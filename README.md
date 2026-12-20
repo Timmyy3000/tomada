@@ -172,7 +172,7 @@ Rules worth knowing:
 - **Atomic batches.** Operations are validated in order. If one fails, none are stored.
 - **Retries.** A repeated `batch_id` returns the first result. The same id with different content is refused.
 - **History.** Nothing is deleted. Undo appends a revision holding the inverse operations.
-- **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG.
+- **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG. The same holds for each kind of output. No output replaces the project file or a source file the project links, under any name that reaches it (a symlink, a hard link, another spelling of the path), whatever `overwrite` says.
 
 ## Timing
 

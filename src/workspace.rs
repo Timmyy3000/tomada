@@ -13,7 +13,7 @@ use crate::contract::*;
 use crate::media::{Encoder, Format, FrameReader};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::Root;
+use crate::paths::{Kept, Root};
 use crate::render::{Group, Paint, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Shown};
@@ -1018,6 +1018,22 @@ impl Workspace {
         Ok(db)
     }
 
+    /// The files no output of a project may replace: the project itself and
+    /// every source file it links, wherever each is now.
+    fn kept(&self, project: &str, library: &Library) -> Vec<Kept> {
+        let mut kept = Vec::new();
+        if let Ok(file) = self.root.existing(project, "toma") {
+            kept.push(Kept { file, what: "the project file".into() });
+        }
+        for media in library.values() {
+            let extension = Path::new(&media.info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if let Ok(file) = self.root.existing(&media.info.path, &extension) {
+                kept.push(Kept { file, what: format!("{:?}, a source file this project links", media.info.name) });
+            }
+        }
+        kept
+    }
+
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`.
     ///
     /// With `master_gain_db` (default 0) the mix is the sources, the level
@@ -1041,7 +1057,7 @@ impl Workspace {
         let library = store::media_library(&conn)?;
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
-        let pending = self.root.begin(output, "wav", options.overwrite)?;
+        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
         let (mut mixed, master_gain_db, normalization) = match options.loudness_target {
             None => (self.mix(tl, &library, first, end, tracks, options.clean)?, Self::master(options)?, None),
             Some(target) => {
@@ -1189,7 +1205,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
-        let pending = self.root.begin(output, format.extension(), overwrite)?;
+        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         let Mixed { pcm, spans: audio, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
         let pcm = pcm_bytes(&pcm);
@@ -1358,7 +1374,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let library = store::media_library(&conn)?;
-        let pending = self.root.begin(output, "otio", overwrite)?;
+        let pending = self.root.begin(output, "otio", overwrite, &self.kept(project, &library))?;
         let root = self.root.path().to_path_buf();
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
         let url = |m: &MediaInfo| {
@@ -1437,7 +1453,7 @@ impl Workspace {
         };
         let Canvas { width, height } = state.canvas;
         let png = image::encode_png(width, height, &rgb)?;
-        let path = self.root.write_png(output, &png, overwrite)?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &store::media_library(&conn)?))?;
         Ok(Render {
             path: path.to_string_lossy().into_owned(),
             revision,

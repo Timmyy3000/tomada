@@ -75,13 +75,13 @@ impl Root {
     }
 
     /// Write a PNG. See [`Root::begin`] for what may be replaced.
-    pub fn write_png(&self, path: &str, bytes: &[u8], overwrite: bool) -> Result<PathBuf> {
-        self.write(path, "png", bytes, overwrite)
+    pub fn write_png(&self, path: &str, bytes: &[u8], overwrite: bool, kept: &[Kept]) -> Result<PathBuf> {
+        self.write(path, "png", bytes, overwrite, kept)
     }
 
     /// Write a whole output file of the given type.
-    pub fn write(&self, path: &str, extension: &str, bytes: &[u8], overwrite: bool) -> Result<PathBuf> {
-        let pending = self.begin(path, extension, overwrite)?;
+    pub fn write(&self, path: &str, extension: &str, bytes: &[u8], overwrite: bool, kept: &[Kept]) -> Result<PathBuf> {
+        let pending = self.begin(path, extension, overwrite, kept)?;
         let io = |e: std::io::Error| Error::new(Code::Io, format!("writing {path:?}: {e}"));
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
         f.write_all(bytes).map_err(io)?;
@@ -93,13 +93,14 @@ impl Root {
     /// one: the caller fills a new temporary file beside the target, and
     /// [`Pending::commit`] renames it into place. An existing target is
     /// replaced only when `overwrite` is set and it is itself a plain, singly
-    /// linked file of the same type.
-    pub fn begin(&self, path: &str, extension: &str, overwrite: bool) -> Result<Pending> {
+    /// linked file of the same type, and never when it is one of `kept`: the
+    /// project and the source files it links, under any name that reaches them.
+    pub fn begin(&self, path: &str, extension: &str, overwrite: bool, kept: &[Kept]) -> Result<Pending> {
         let target = self.locate(path, extension)?;
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let name = target.file_name().unwrap().to_string_lossy();
         let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite };
+        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: kept.to_vec() };
         pending.check()?;
         Ok(pending)
     }
@@ -117,6 +118,33 @@ fn looks_like(extension: &str, head: &[u8]) -> bool {
     }
 }
 
+/// A file no output may replace, whatever the caller asks: where it is and
+/// what to call it in the refusal.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub file: PathBuf,
+    pub what: String,
+}
+
+/// True when two paths reach the same file: the same path once links are
+/// followed, or two names (hard links) for one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(real_a), Ok(real_b)) = (fs::canonicalize(a), fs::canonicalize(b)) else { return false };
+    real_a == real_b || same_inode(&real_a, &real_b)
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+}
+/// Without inode numbers, two names for one file are told by their content.
+#[cfg(not(unix))]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    let same_size = matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.len() == b.len());
+    same_size && matches!((fs::read(a), fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// An output file being written. Dropping it without `commit` leaves nothing behind.
 pub struct Pending {
     target: PathBuf,
@@ -125,6 +153,7 @@ pub struct Pending {
     path: String,
     extension: String,
     overwrite: bool,
+    kept: Vec<Kept>,
 }
 
 impl Pending {
@@ -141,6 +170,10 @@ impl Pending {
     fn check(&self) -> Result<()> {
         let (path, kind) = (&self.path, self.extension.to_ascii_uppercase());
         let Ok(meta) = fs::symlink_metadata(&self.target) else { return Ok(()) };
+        // Before anything else, and whatever `overwrite` says. A link to a kept file counts.
+        if let Some(kept) = self.kept.iter().find(|kept| same_file(&self.target, &kept.file)) {
+            return Err(refuse(format!("{path:?} is {}; an output never replaces it. Choose another name", kept.what)));
+        }
         if !meta.is_file() {
             return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
         }
