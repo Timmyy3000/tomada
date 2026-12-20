@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { Check, ChevronDown, CircleAlert, Folder, Music, PanelLeftClose, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
@@ -7,6 +8,7 @@ import { formatDuration } from "../../domain/time";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
+import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 
@@ -119,6 +121,13 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       .catch((e: unknown) => setResult({ imported: [], rejected: [{ name: "Import", reason: e instanceof Error ? e.message : String(e) }] }))
       .finally(() => setImporting(null));
   };
+  // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
+  const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
+  const importButton = (
+    <Button compact onClick={openPicker} disabled={importing !== null}>
+      Import
+    </Button>
+  );
 
   const preview = (id: Id) => {
     const s = api.getState();
@@ -190,32 +199,32 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       onDrop={onPanelDrop}
       data-dropping={dropping || undefined}
     >
-      <div className={styles.header}>
-        {docked ? <span /> : <h2 className={styles.title}>Media</h2>}
-        <div className={styles.headerActions}>
-          <Button compact onClick={openPicker} disabled={importing !== null}>
-            Import
-          </Button>
-          {!docked && (
+      {docked ? (
+        headerSlot && createPortal(importButton, headerSlot)
+      ) : (
+        <div className={styles.header}>
+          <h2 className={styles.title}>Media</h2>
+          <div className={styles.headerActions}>
+            {importButton}
             <IconButton id={MEDIA_COLLAPSE_ID} label="Collapse left panel" onClick={collapse}>
               <PanelLeftClose size={16} />
             </IconButton>
-          )}
+          </div>
         </div>
-        <input
-          ref={fileInput}
-          type="file"
-          multiple
-          accept="video/*,audio/*,image/*"
-          hidden
-          data-testid="media-import-input"
-          onChange={(e) => {
-            const files = Array.from(e.currentTarget.files ?? []);
-            e.currentTarget.value = "";
-            void runImport(files);
-          }}
-        />
-      </div>
+      )}
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        accept="video/*,audio/*,image/*"
+        hidden
+        data-testid="media-import-input"
+        onChange={(e) => {
+          const files = Array.from(e.currentTarget.files ?? []);
+          e.currentTarget.value = "";
+          void runImport(files);
+        }}
+      />
 
       {(importing || shown) && (
         <div className={styles.importStatus} role="status" aria-live="polite">

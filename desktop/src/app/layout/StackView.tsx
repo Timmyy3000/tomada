@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { Ellipsis, PanelLeftClose, PanelRightClose } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
@@ -8,6 +8,7 @@ import { movePanel, SIDES, type DockDest } from "./model";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { useLayout } from "./store";
+import { headerSlotRef } from "./headerSlots";
 import type { Layout, PanelId, Side, Stack } from "./types";
 import styles from "./StackView.module.css";
 
@@ -111,6 +112,7 @@ export function StackView({
 }) {
   const dragging = useDockDrag((s) => s.drag?.panel);
   const suppressClick = useRef(false);
+  const slotRef = useMemo(() => headerSlotRef(stack.active), [stack.active]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -160,6 +162,8 @@ export function StackView({
         </div>
         <div className={styles.actions}>
           {stack.active === "agent" && <AgentHeaderActions />}
+          {/* The active panel can put its own actions here (Media's Import). */}
+          <span className={styles.slot} key={stack.active} ref={slotRef} />
           <PanelMenu panel={stack.active} />
           {first && (
             <IconButton id={`collapse-${side}`} label={`Collapse ${side} panel`} onClick={() => onCollapse(side)}>

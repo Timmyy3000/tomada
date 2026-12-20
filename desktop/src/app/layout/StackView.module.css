@@ -46,10 +46,13 @@
 .tab:focus-visible { outline-offset: calc(var(--stroke-focus) * -1); box-shadow: none; border-radius: var(--radius-tag); }
 .tab[data-dragging] { opacity: 0.5; }
 
-.actions { margin-left: auto; display: flex; align-items: center; flex: none; }
+.actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }
+.slot { display: contents; }
 
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .body[hidden] { display: none; }
+/* Hosts are display: contents, so each panel's root fills the body and scrolls inside it, however short the stack. */
+.body > [data-panel-host] > * { flex: 1 1 auto; min-height: 0; }
 /* Media's own panel chrome sits inside the stack; drop its duplicate card. */
 .body > [data-panel-host="media"] > * { border-radius: 0; }
 

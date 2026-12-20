@@ -267,3 +267,52 @@ describe("collapse controls follow the docked panels", () => {
   });
 });
 
+describe("Media header actions", () => {
+  it("puts Import in the Media tab group's header, left of the panel menu, with no row of its own", async () => {
+    await setup();
+    const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
+    const buttons = within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    expect(buttons).toEqual(["Import", "Media panel options", "Collapse left panel"]);
+    expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Collapse left panel" })).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Media" })).not.toBeInTheDocument();
+  });
+
+  it("Import in the tab header uses the native dialog in the desktop app", async () => {
+    const { store, user } = await setup();
+    const pickAndImport = vi.fn(async () => null);
+    act(() => store.setState({ nativeImport: () => true, pickAndImport }));
+    const click = vi.spyOn(screen.getByTestId("media-import-input") as HTMLInputElement, "click");
+    const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
+    await user.click(within(header).getByRole("button", { name: "Import" }));
+    expect(pickAndImport).toHaveBeenCalledTimes(1);
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it("Import opens the file picker and follows Media when it moves", async () => {
+    const { user } = await setup();
+    const input = screen.getByTestId("media-import-input") as HTMLInputElement;
+    const click = vi.spyOn(input, "click");
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    expect(click).toHaveBeenCalledTimes(1);
+    await menuMove(user, "Media", "Split below Agent and Properties");
+    const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
+    expect(within(header).getByRole("button", { name: "Import" })).toBeInTheDocument();
+    // Behind another tab it is hidden along with Media.
+    await menuMove(user, "Agent", "Group with Media");
+    expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a left collapse control for whatever stack is left after Media moves right", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    await menuMove(user, "Properties", "Move to left");
+    await menuMove(user, "Media", "Move to right");
+    expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
+    const header = screen.getByRole("tab", { name: "Properties" }).closest("[data-dock-header]") as HTMLElement;
+    await user.click(within(header).getByRole("button", { name: "Collapse left panel" }));
+    expect(layout().left.collapsed).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Collapse right panel" })).toHaveLength(1);
+  });
+});
+
