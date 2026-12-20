@@ -2,7 +2,7 @@ import type { KeyboardEvent } from "react";
 import { AudioWaveform, Clapperboard, Clock, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Type, type LucideIcon } from "lucide-react";
 import type { Project, ReferenceTarget, TrackRole } from "../../domain/types";
 
-const ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)';
+const ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
 
 /** Arrow keys, Home and End move focus between the items of a small menu. */
 export function onMenuKeyDown(e: KeyboardEvent<HTMLElement>) {

@@ -18,6 +18,7 @@ import { useLayout } from "./layout/store";
 import { LIMITS, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout, SHELL } from "./layout/fit";
 import { locate } from "./layout/model";
+import { ViewMenu } from "./layout/ViewMenu";
 
 function useWindowSize() {
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -192,6 +193,7 @@ export function EditorShell() {
         {mode === "demo" && (
           <DemoBadge />
         )}
+        <ViewMenu />
         <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
           {dark ? <Sun size={18} /> : <Moon size={18} />}
         </IconButton>

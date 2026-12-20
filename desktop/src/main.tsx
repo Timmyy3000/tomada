@@ -8,6 +8,9 @@ import "./styles/global.css";
 import { App } from "./app/App";
 import { createClient, startClient, type TomadaClient } from "./adapter";
 import { EngineStartError } from "./app/EngineStartError";
+import { installViewCommands } from "./app/layout/commands";
+
+installViewCommands();
 
 /** Start the engine (desktop) or the demo client (browser), then show the app. */
 function Boot() {
