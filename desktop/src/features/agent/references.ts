@@ -1,3 +1,4 @@
+import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatCompact, formatDuration, parseClock } from "../../domain/time";
 import type { Clip, ContextReference, Frames, Project, ReferenceTarget, Track } from "../../domain/types";
@@ -25,9 +26,8 @@ export function describeTarget(t: ReferenceTarget, fps: number): string {
 }
 
 export function clipTarget(project: Project, clip: Clip): ReferenceTarget {
-  const asset = project.media.find((m) => m.id === clip.assetId);
   const track = project.sequence.tracks.find((t) => t.id === clip.trackId);
-  return { kind: "clip", clipId: clip.id, label: asset?.name ?? "Clip", trackRef: track?.ref ?? "", start: clip.start, end: clipEnd(clip) };
+  return { kind: "clip", clipId: clip.id, label: clipName(project.media, clip, "Clip"), trackRef: track?.ref ?? "", start: clip.start, end: clipEnd(clip) };
 }
 
 export type Mention =
@@ -69,7 +69,7 @@ export function mentionCandidates(project: Project, query: string): Mention[] {
   for (const clip of range ? [] : ordered) {
     const asset = project.media.find((m) => m.id === clip.assetId);
     const track = tracks.find((t) => t.id === clip.trackId);
-    const name = asset?.name ?? "Clip";
+    const name = clipName(project.media, clip, "Clip");
     if (q && !name.toLowerCase().includes(q) && !(track?.ref.toLowerCase().startsWith(q) ?? false)) continue;
     out.push({
       key: `clip-${clip.id}`,

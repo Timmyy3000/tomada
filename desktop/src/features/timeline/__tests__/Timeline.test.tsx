@@ -34,6 +34,20 @@ describe("Timeline", () => {
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("calls a text clip Title, and its end can be dragged longer", async () => {
+    const store = await setup();
+    const title = () => store.getState().project!.sequence.clips.find((c) => c.id === "c-title")!;
+    expect(clip(/^Title, V2, 0:00 to 0:04/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Missing media/ })).toBeNull();
+    press(clip(/^Title, V2/));
+    const before = title().duration;
+    const handle = clip(/^Title, V2/).querySelector('[data-edge="end"]')!;
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 400, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 400, clientY: 10 });
+    await waitFor(() => expect(title().duration).toBeGreaterThan(before));
+  });
+
   it("clicking a clip selects it and its linked partner; Alt selects just the one", async () => {
     const store = await setup();
     press(clip(/^interview-b\.mp4, V1/));

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatDuration, formatTimecode } from "../../domain/time";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
@@ -45,7 +46,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const { fps } = project.sequence;
   const asset = project.media.find((m) => m.id === clip.assetId);
   const track = project.sequence.tracks.find((t) => t.id === clip.trackId);
-  const name = asset?.name ?? "Clip";
+  const name = clipName(project.media, clip, "Clip");
   const tc = (f: number) => formatTimecode(f, fps);
   const group = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId) : [clip];
   const ids = group.map((c) => c.id);

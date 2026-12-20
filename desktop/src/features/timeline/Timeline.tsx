@@ -497,7 +497,8 @@ function TimelineBody({ project }: { project: Project }) {
     e.stopPropagation();
     const p = api.getState().project!;
     const asset = p.media.find((m) => m.id === clip.assetId);
-    const assetDur = asset?.duration ?? clip.sourceIn + clip.duration;
+    // A clip without a file (a title) has no source to run out of, as in applyEdit.
+    const assetDur = asset?.duration ?? Number.MAX_SAFE_INTEGER;
     // Linked picture and sound trim together unless Alt is held.
     const partners = e.altKey ? [] : withLinked(p.sequence, [clip.id]).filter((id) => id !== clip.id);
     const startX = e.clientX;
@@ -513,7 +514,7 @@ function TimelineBody({ project }: { project: Project }) {
       () => {
         setDrag(null);
         if (current.delta === 0) return;
-        const label = trimLabel(asset?.name ?? "clip", edge, current.delta, p.sequence.fps);
+        const label = trimLabel(clipName(p.media, clip), edge, current.delta, p.sequence.fps);
         void (async () => {
           const s = api.getState();
           await s.edit(
@@ -1034,7 +1035,7 @@ function ClipView({
   onSelect: () => void;
 }) {
   const [thumbFailed, setThumbFailed] = useState(false);
-  const name = asset?.name ?? "Missing media";
+  const name = clip.text ? "Title" : (asset?.name ?? "Missing media");
   const width = Math.max(2, timeToX(dur, ppf));
   const audio = isAudioTrack(t);
   // Track colour, or the role's automatic colour. Never changes the video.
