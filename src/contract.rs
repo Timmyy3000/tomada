@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.5.0";
+pub const CONTRACT_VERSION: &str = "0.6.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -414,7 +414,37 @@ pub struct Clip {
     /// Source seconds, on the media file's own clock.
     pub source_in: Time,
     pub duration: Time,
+    /// Level changes over parts of an audio clip, sorted by `offset`. They
+    /// never overlap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gains: Vec<Gain>,
 }
+
+/// A change of level over part of an audio clip. It belongs to the clip and
+/// moves with it. It covers the clip's seconds `offset .. offset + duration`
+/// (end exclusive), which land on output samples by the rule clips follow:
+/// the first sample at or after each instant.
+///
+/// Inside, every sample of the clip is multiplied by `10^(gain_db / 20)`.
+/// With a `ramp`, the level moves there in a straight line of amplitude over
+/// that long at the start and back over that long at the end; both ramps are
+/// inside the interval, so no sample outside it changes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Gain {
+    pub id: String,
+    /// Seconds from the start of the clip.
+    pub offset: Time,
+    pub duration: Time,
+    /// Decibels, from -120 to 24. 0 changes nothing.
+    pub gain_db: f64,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub ramp: Time,
+}
+
+/// Most level changes one clip holds.
+pub const MAX_GAINS: usize = 256;
+/// The range of `gain_db`.
+pub const GAIN_DB: (f64, f64) = (-120.0, 24.0);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -513,6 +543,35 @@ pub enum Op {
         #[serde(default = "zero")]
         source_in: Time,
         duration: Time,
+        /// Level changes the clip starts with. Audio clips only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gains: Vec<Gain>,
+    },
+    /// Sets the level of part of an audio clip, or replaces the level change
+    /// that has this `id`. Give the interval on the timeline (`start`, `end`)
+    /// or on the clip (`offset`, `duration`); the stored form has the latter,
+    /// so the change stays on the same sound when the clip moves.
+    SetGain {
+        clip: String,
+        /// Assigned by the engine when omitted.
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        gain_db: f64,
+        /// Default 0: the level steps at both ends.
+        #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+        ramp: Time,
+    },
+    RemoveGain {
+        clip: String,
+        id: String,
     },
     /// Moves a clip on the timeline. Its source in-point and duration do not
     /// change. Give `start` or `delta_frames`; the stored form has `start`.
@@ -814,6 +873,53 @@ pub enum Request {
         #[serde(default)]
         absolute_media_paths: bool,
     },
+    /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`,
+    /// cut at exact samples.
+    RenderAudio {
+        project: String,
+        output: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// Mix only the clips on these audio tracks. Absent: every track.
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        /// A fixed level for the whole mix, in decibels. Default 0.
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        /// Instead of a fixed level: measure the whole programme and set the
+        /// one level that brings it to this integrated loudness, in LUFS.
+        #[serde(default)]
+        loudness_target: Option<f64>,
+        /// With `loudness_target`: the true peak the result must stay under,
+        /// in dBTP. Default -1. The level is lowered when the target would pass it.
+        #[serde(default)]
+        peak_ceiling: Option<f64>,
+        #[serde(default)]
+        overwrite: bool,
+        /// Decode every source for this mix, neither reading nor filling the cache.
+        #[serde(default)]
+        clean: bool,
+    },
+    /// Measure the loudness and peaks of a range of a revision's mix.
+    AudioMeasure {
+        project: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        #[serde(default)]
+        clean: bool,
+    },
 }
 
 /// MCP tool names, one per [`Request`] variant, in listing order.
@@ -836,6 +942,8 @@ pub const TOOLS: &[&str] = &[
     "render_verify",
     "cache_status",
     "cache_clear",
+    "render_audio",
+    "audio_measure",
 ];
 
 // ------------------------------------------------------------------ results
@@ -1283,6 +1391,106 @@ pub struct AudioSpan {
     pub source_first_sample: i64,
 }
 
+/// Where one level change lands on the output samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GainTiming {
+    pub clip: String,
+    pub id: String,
+    pub track: u32,
+    /// Output samples `first_sample .. end_sample` are the only ones it changes.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// The same interval in timeline seconds, as stored.
+    pub start: Time,
+    pub end: Time,
+    pub gain_db: f64,
+    /// Samples each ramp takes. 0 is a step.
+    pub ramp_samples: i64,
+}
+
+/// Where the source samples of a mix came from.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioReuse {
+    pub mode: RenderMode,
+    /// Clips whose samples were read from decoded sound kept in the cache.
+    pub reused: i64,
+    /// Clips whose source was decoded for this mix.
+    pub decoded: i64,
+}
+
+/// Loudness and peaks of a stretch of the mix. Each is absent for silence.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Levels {
+    /// Integrated loudness in LUFS (ITU-R BS.1770-4: K-weighting, 400 ms
+    /// blocks every 100 ms, gates at -70 LUFS and 10 LU under the mean).
+    /// Absent when no block passes the gates, as for less than 400 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrated_lufs: Option<f64>,
+    /// Highest level between samples, in dBTP, estimated at four times the sample rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_peak_dbtp: Option<f64>,
+    /// Highest sample, in dBFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_peak_dbfs: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Loudness {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    pub master_gain_db: f64,
+    pub levels: Levels,
+    pub sources: AudioReuse,
+}
+
+/// How a mix was brought to a loudness target with one level for the whole programme.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Normalization {
+    pub target_lufs: f64,
+    pub peak_ceiling_dbtp: f64,
+    /// The whole programme before the level was applied.
+    pub measured: Levels,
+    /// The level applied, in decibels.
+    pub gain_db: f64,
+    /// True when reaching the target would have passed the ceiling, so the
+    /// level was set by the ceiling and the result is quieter than the target.
+    pub limited_by_ceiling: bool,
+    /// The whole programme measured again after the level was applied.
+    pub result: Levels,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioRender {
+    /// Absolute path of the file that was written.
+    pub path: String,
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    /// Output samples `first_sample .. end_sample`, per channel.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// SHA-256 of the stereo PCM as 32-bit little-endian floats: the data of the file.
+    pub audio_sha256: String,
+    pub file_sha256: String,
+    /// The level applied to the whole mix, in decibels.
+    pub master_gain_db: f64,
+    /// Highest sample of this range, in dBFS. Absent for silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_peak_dbfs: Option<f64>,
+    /// Absent: every track was mixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<Vec<u32>>,
+    pub audio: Vec<AudioSpan>,
+    /// Level changes that touch this range.
+    pub gains: Vec<GainTiming>,
+    pub sources: AudioReuse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<Normalization>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TimelineInspection {
     pub revision: i64,
@@ -1299,6 +1507,9 @@ pub struct TimelineInspection {
     pub clips: Vec<ClipTiming>,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
+    /// Every level change of the revision, wherever it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gains: Vec<GainTiming>,
     pub warnings: Vec<String>,
 }
 
@@ -1409,6 +1620,11 @@ pub struct CacheStatus {
     pub stored: u64,
     pub evicted: u64,
     pub rejected: u64,
+    /// How many of the entries, and of the bytes, are decoded sound rather than frames.
+    #[serde(default)]
+    pub audio_entries: u64,
+    #[serde(default)]
+    pub audio_bytes: u64,
     /// Why the cache is off, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

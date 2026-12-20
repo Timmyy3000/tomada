@@ -1,5 +1,7 @@
 //! The frame cache: composited frames on disk, named by a hash of everything
-//! that decides their pixels. It holds nothing a render cannot make again.
+//! that decides their pixels, and decoded sound, named by a hash of
+//! everything that decides its samples. It holds nothing a render cannot
+//! make again.
 //!
 //! An entry is found by its key alone, so the same picture is reused whatever
 //! revision, branch, range or output frame asks for it. A changed input gives
@@ -33,6 +35,10 @@ pub const DEFAULT_DIR: &str = ".tomada-cache";
 const MAGIC: &[u8; 8] = b"TOMAFRM1";
 const HEADER: usize = 8 + 32 + 4 + 4 + 32;
 const EXTENSION: &str = "frame";
+/// Decoded sound: the same header with a count of floats where a frame has
+/// its size, then the floats themselves, little-endian.
+const SOUND_MAGIC: &[u8; 8] = b"TOMASND1";
+const SOUND_EXTENSION: &str = "sound";
 /// Eviction stops this far below the limit, so a full cache does not evict on every write.
 const LOW_WATER: (u64, u64) = (9, 10);
 /// A temporary file this old was left by a process that died.
@@ -43,7 +49,7 @@ fn hex(key: &Key) -> String {
 }
 
 fn key_of(name: &str) -> Option<Key> {
-    let stem = name.strip_suffix(".frame")?;
+    let stem = name.strip_suffix(".frame").or_else(|| name.strip_suffix(".sound"))?;
     if stem.len() != 64 {
         return None;
     }
@@ -97,6 +103,8 @@ pub struct FrameCache {
     bytes: u64,
     /// Entries the render in progress plans to read. They are not evicted.
     claimed: HashSet<Key>,
+    /// How many of the entries, and of the bytes, are decoded sound.
+    sound: (u64, u64),
     session: Session,
 }
 
@@ -109,7 +117,7 @@ impl FrameCache {
         if !tag.exists() {
             fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n# Frames drawn by Tomada. Safe to delete; they are drawn again when needed.\n")?;
         }
-        let mut cache = FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), session: Session::default() };
+        let mut cache = FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), session: Session::default() };
         cache.evict(None);
         Ok(cache)
     }
@@ -119,8 +127,12 @@ impl FrameCache {
     }
 
     fn path(&self, key: &Key) -> PathBuf {
+        self.file(key, EXTENSION)
+    }
+
+    fn file(&self, key: &Key, extension: &str) -> PathBuf {
         let name = hex(key);
-        self.dir.join(&name[..2]).join(format!("{name}.{EXTENSION}"))
+        self.dir.join(&name[..2]).join(format!("{name}.{extension}"))
     }
 
     /// Every entry on disk with its size and when it was last used, and the
@@ -165,6 +177,8 @@ impl FrameCache {
         }
         self.known = found.iter().map(|f| (f.0, f.2)).collect();
         self.bytes = found.iter().map(|f| f.2).sum();
+        let sound = || found.iter().filter(|f| f.1.extension().is_some_and(|e| e == SOUND_EXTENSION));
+        self.sound = (sound().count() as u64, sound().map(|f| f.2).sum());
     }
 
     /// Whether an entry is there to be read. A cheap look that does not
@@ -261,22 +275,28 @@ impl FrameCache {
             return;
         }
         let Some(packed) = pack(width, height, rgb) else { return };
-        let size = (HEADER + packed.len()) as u64;
-        if size > self.max_bytes {
+        if (HEADER + packed.len()) as u64 > self.max_bytes {
             return;
         }
-        let path = self.path(key);
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(MAGIC);
+        head.extend(key);
+        head.extend(width.to_le_bytes());
+        head.extend(height.to_le_bytes());
+        head.extend(Sha256::digest(rgb));
+        self.store(key, self.path(key), &head, &packed);
+    }
+
+    /// Write an entry as a new file renamed into place, and make room for it.
+    fn store(&mut self, key: &Key, path: PathBuf, head: &[u8], body: &[u8]) {
+        let size = (head.len() + body.len()) as u64;
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(path.parent().unwrap())?;
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            file.write_all(MAGIC)?;
-            file.write_all(key)?;
-            file.write_all(&width.to_le_bytes())?;
-            file.write_all(&height.to_le_bytes())?;
-            file.write_all(&Sha256::digest(rgb))?;
-            file.write_all(&packed)?;
+            file.write_all(head)?;
+            file.write_all(body)?;
             drop(file);
             fs::rename(&tmp, &path)
         };
@@ -292,6 +312,54 @@ impl FrameCache {
         if self.bytes > self.max_bytes {
             self.evict(Some(key));
         }
+    }
+
+    /// The decoded sound stored under `key`, exactly `floats` samples long,
+    /// or `None` when there is no entry. An entry that fails any check is
+    /// deleted, as a frame is.
+    pub fn get_sound(&mut self, key: &Key, floats: usize) -> Option<Vec<f32>> {
+        let path = self.file(key, SOUND_EXTENSION);
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let sound = || -> Option<Vec<f32>> {
+            let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
+            if &head[..8] != SOUND_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != floats as u64 || data.len() != floats * 4 {
+                return None;
+            }
+            (Sha256::digest(data)[..] == head[48..80]).then(|| data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+        };
+        let found = if read { sound() } else { None };
+        match &found {
+            Some(_) => {
+                if let Ok(file) = fs::File::options().append(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                self.session.hits += 1;
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                if let Some(size) = self.known.remove(key) {
+                    self.bytes -= size.min(self.bytes);
+                }
+                self.session.rejected += read as u64;
+                self.session.misses += 1;
+            }
+        }
+        found
+    }
+
+    /// Store decoded sound. Failing to store is never an error.
+    pub fn put_sound(&mut self, key: &Key, pcm: &[f32]) {
+        if (HEADER + pcm.len() * 4) as u64 > self.max_bytes {
+            return;
+        }
+        let body: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(SOUND_MAGIC);
+        head.extend(key);
+        head.extend((pcm.len() as u64).to_le_bytes());
+        head.extend(Sha256::digest(&body));
+        self.store(key, self.file(key, SOUND_EXTENSION), &head, &body);
     }
 
     /// Delete every entry.
@@ -322,6 +390,8 @@ impl FrameCache {
             stored: s.stored,
             evicted: s.evicted,
             rejected: s.rejected,
+            audio_entries: self.sound.0,
+            audio_bytes: self.sound.1,
             note: None,
         }
     }

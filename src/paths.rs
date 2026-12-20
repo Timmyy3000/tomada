@@ -112,6 +112,7 @@ fn looks_like(extension: &str, head: &[u8]) -> bool {
         "mkv" => head.starts_with(b"\x1a\x45\xdf\xa3"),
         "mp4" => head.len() >= 8 && &head[4..8] == b"ftyp",
         "otio" => head.starts_with(b"{"),
+        "wav" => head.starts_with(b"RIFF"),
         _ => false,
     }
 }

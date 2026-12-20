@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -387,6 +387,53 @@ fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
     Ok(())
 }
 
+fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
+    if clip.stream != Stream::Audio {
+        return Err(invalid(format!("clip {:?} is a video clip; a level change needs an audio clip", clip.id)));
+    }
+    if !valid_id(&g.id) {
+        return Err(invalid("a gain id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+    }
+    if !g.gain_db.is_finite() || g.gain_db < GAIN_DB.0 || g.gain_db > GAIN_DB.1 {
+        return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
+    }
+    if g.offset.is_negative() || !g.duration.is_positive() {
+        return Err(invalid(format!("gain {:?} must start inside clip {:?} and last longer than zero", g.id, clip.id)));
+    }
+    let end = g.offset.plus(g.duration)?;
+    if end > clip.duration {
+        return Err(invalid(format!("gain {:?} would cover {} .. {} s of clip {:?}, which is {} s long", g.id, g.offset, end, clip.id, clip.duration)));
+    }
+    if g.ramp.is_negative() || g.ramp.plus(g.ramp)? > g.duration {
+        return Err(invalid(format!("the two ramps of gain {:?} ({} s each) must fit inside its {} s", g.id, g.ramp, g.duration)));
+    }
+    Ok(())
+}
+
+/// Validates every level change of a clip and puts them in order.
+fn place_gains(clip: &mut Clip) -> Result<()> {
+    if clip.gains.len() > MAX_GAINS {
+        return Err(invalid(format!("a clip holds at most {MAX_GAINS} level changes")));
+    }
+    for g in &clip.gains {
+        valid_gain(clip, g)?;
+    }
+    clip.gains.sort_by(|a, b| (a.offset, &a.id).cmp(&(b.offset, &b.id)));
+    if let Some(twice) = clip.gains.iter().find(|g| clip.gains.iter().filter(|o| o.id == g.id).count() > 1) {
+        return Err(invalid(format!("clip {:?} already has a gain with id {:?}", clip.id, twice.id)));
+    }
+    for pair in clip.gains.windows(2) {
+        let end = pair[0].offset.plus(pair[0].duration)?;
+        if pair[1].offset < end {
+            return Err(invalid(format!(
+                "gain {:?} ({} .. {} s of the clip) would overlap gain {:?}, which starts at {} s; change that one, or choose an interval that does not meet it",
+                pair[0].id, pair[0].offset, end, pair[1].id, pair[1].offset
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Rules that need the media index. Skipped during replay.
 fn check_media(tl: &Timeline, clip: &Clip, check: &dyn AssetCheck) -> Result<()> {
     let Some(media) = check.media(&clip.media)? else {
@@ -760,7 +807,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
-        Op::AddClip { id, media, stream, track, start, source_in, duration } => {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
             if !valid_id(&id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -769,13 +816,15 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone() };
+            place_gains(&mut clip)?;
+            let gains = clip.gains.clone();
             if let Some(check) = check {
                 check_media(tl, &clip, check)?;
             }
             place_clip(tl, clip)?;
             let stored =
-                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration };
+                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains };
             Ok((stored, Op::RemoveClip { id }))
         }
         Op::MoveClip { id, start, delta_frames } => {
@@ -802,7 +851,40 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         Op::RemoveClip { id } => {
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
-            let inverse = Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration };
+            let inverse = Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains };
+            Ok((op.clone(), inverse))
+        }
+        Op::SetGain { clip, id, start, end, offset, duration, gain_db, ramp } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            let (offset, duration) = match (start, end, offset, duration) {
+                (Some(start), Some(end), None, None) => (start.minus(c.start)?, end.minus(*start)?),
+                (None, None, Some(offset), Some(duration)) => (*offset, *duration),
+                _ => return Err(invalid("set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them")),
+            };
+            let id = id.clone().unwrap_or_else(|| format!("gain-{rev}-{index_in_batch}"));
+            let new = Gain { id: id.clone(), offset, duration, gain_db: *gain_db, ramp: *ramp };
+            let before = c.gains.iter().position(|g| g.id == id).map(|i| c.gains.remove(i));
+            if before.as_ref() == Some(&new) {
+                return Err(invalid("set_gain changes nothing"));
+            }
+            c.gains.push(new);
+            place_gains(c)?;
+            let stored = Op::SetGain { clip: clip.clone(), id: Some(id.clone()), start: None, end: None, offset: Some(offset), duration: Some(duration), gain_db: *gain_db, ramp: *ramp };
+            let inverse = match before {
+                Some(g) => Op::SetGain { clip: clip.clone(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp },
+                None => Op::RemoveGain { clip: clip.clone(), id },
+            };
+            Ok((stored, inverse))
+        }
+        Op::RemoveGain { clip, id } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            let i = c.gains.iter().position(|g| &g.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no gain with id {id:?}")))?;
+            let g = c.gains.remove(i);
+            let inverse = Op::SetGain { clip: clip.clone(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp };
             Ok((op.clone(), inverse))
         }
     }
@@ -999,7 +1081,7 @@ mod tests {
             layers: vec![],
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![] }),
         };
-        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration };
+        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![] };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);

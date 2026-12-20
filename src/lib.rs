@@ -14,6 +14,9 @@
 //! [`Workspace`] is the SDK. The `tomada-mcp` binary serves the same
 //! operations over MCP. Both speak the types in [`contract`].
 
+#![recursion_limit = "256"]
+
+pub mod audio;
 pub mod cache;
 pub mod contract;
 pub mod export;
@@ -34,4 +37,4 @@ pub mod timeline;
 mod workspace;
 
 pub use contract::*;
-pub use workspace::{CacheConfig, Workspace};
+pub use workspace::{CacheConfig, MixOptions, Workspace};

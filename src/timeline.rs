@@ -163,6 +163,32 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
     Ok(spans)
 }
 
+/// Where every level change of the timeline lands on the output samples, in
+/// clip order. A change covers the first sample at or after each of its ends,
+/// as its clip does, so it never reaches outside the clip.
+pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
+    let rate = Time::int(tl.audio_rate as i64);
+    let mut out = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+        for g in &c.gains {
+            let start = c.start.plus(g.offset)?;
+            let end = start.plus(g.duration)?;
+            out.push(GainTiming {
+                clip: c.id.clone(),
+                id: g.id.clone(),
+                track: c.track,
+                first_sample: grid(start, rate)?,
+                end_sample: grid(end, rate)?,
+                start,
+                end,
+                gain_db: g.gain_db,
+                ramp_samples: crate::audio::ramp_samples(g.ramp, tl.audio_rate),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// Half-open runs of the indices where `hit` holds, offset by `first`.
 pub fn runs(first: i64, hit: impl Iterator<Item = bool>) -> Vec<[i64; 2]> {
     let mut out: Vec<[i64; 2]> = Vec::new();
@@ -226,7 +252,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![] }
     }
 
     #[test]

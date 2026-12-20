@@ -1,0 +1,305 @@
+//! Sound arithmetic that needs no file: the level of a sample under a gain,
+//! loudness and peak measurement, and the `.wav` a mix is written to.
+//!
+//! Everything here is a pure function of its samples, so a preview of a few
+//! samples and a render of the whole programme agree sample for sample.
+
+use crate::contract::{Levels, Time};
+
+/// Decibels to an amplitude factor.
+pub fn amplitude(db: f64) -> f64 {
+    10f64.powf(db / 20.0)
+}
+
+/// Amplitude to decibels. `None` for silence.
+pub fn decibels(amplitude: f64) -> Option<f64> {
+    (amplitude > 0.0).then(|| 20.0 * amplitude.log10())
+}
+
+/// A level change resolved to output samples: `first .. end` at `factor`,
+/// reached and left over `ramp` samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub first: i64,
+    pub end: i64,
+    pub factor: f64,
+    pub ramp: i64,
+}
+
+impl Shape {
+    /// What sample `n` is multiplied by. 1 outside `first .. end`.
+    ///
+    /// With a ramp of `r` samples the weight of the change climbs in `r + 1`
+    /// equal steps: the first sample inside is already one step in, and the
+    /// last sample inside is one step from leaving. A ramp of 0 is a step.
+    pub fn at(&self, n: i64) -> f64 {
+        if n < self.first || n >= self.end {
+            return 1.0;
+        }
+        let steps = (self.ramp + 1) as f64;
+        let weight = (((n - self.first + 1).min(self.end - n)) as f64 / steps).min(1.0);
+        1.0 + (self.factor - 1.0) * weight
+    }
+}
+
+/// How many samples a ramp of `ramp` seconds takes at `rate`.
+pub fn ramp_samples(ramp: Time, rate: u32) -> i64 {
+    ramp.times(Time::int(rate as i64)).map(|t| t.floor()).unwrap_or(0).max(0)
+}
+
+/// One sample under a factor. A factor of exactly 1 returns the sample itself.
+#[inline]
+pub fn scaled(sample: f32, factor: f64) -> f32 {
+    if factor == 1.0 {
+        sample
+    } else {
+        (sample as f64 * factor) as f32
+    }
+}
+
+// ------------------------------------------------------------------ measuring
+
+/// A second-order filter section, direct form I, in f64.
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl Biquad {
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+}
+
+/// The two K-weighting sections of ITU-R BS.1770 for any sample rate: a
+/// high shelf of about +4 dB above 1.7 kHz and a high-pass at 38 Hz. At
+/// 48 kHz these are the coefficients the recommendation prints.
+fn k_weighting(rate: f64) -> [Biquad; 2] {
+    let pi = std::f64::consts::PI;
+    let (f0, gain, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+    let k = (pi * f0 / rate).tan();
+    let vh = 10f64.powf(gain / 20.0);
+    let vb = vh.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    let shelf = Biquad { b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], x: [0.0; 2], y: [0.0; 2] };
+    let (f0, q) = (38.13547087602444, 0.5003270373238773);
+    let k = (pi * f0 / rate).tan();
+    let a0 = 1.0 + k / q + k * k;
+    let pass = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], x: [0.0; 2], y: [0.0; 2] };
+    [shelf, pass]
+}
+
+fn lufs(mean_square: f64) -> f64 {
+    -0.691 + 10.0 * mean_square.log10()
+}
+
+/// Integrated loudness of interleaved stereo, in LUFS: BS.1770-4 with both
+/// channels weighted 1. `None` when no 400 ms block passes the gates.
+pub fn integrated_lufs(pcm: &[f32], rate: u32) -> Option<f64> {
+    let frames = pcm.len() / 2;
+    let (block, step) = (rate as usize * 2 / 5, rate as usize / 10);
+    if block == 0 || step == 0 || frames < block {
+        return None;
+    }
+    // Energy of both weighted channels per 100 ms step; a block is four of them.
+    let mut steps = vec![0f64; frames / step];
+    let mut filters = [k_weighting(rate as f64), k_weighting(rate as f64)];
+    for (i, frame) in pcm.chunks_exact(2).enumerate().take(steps.len() * step) {
+        let mut energy = 0.0;
+        for (channel, filter) in filters.iter_mut().enumerate() {
+            let shelved = filter[0].run(frame[channel] as f64);
+            let y = filter[1].run(shelved);
+            energy += y * y;
+        }
+        steps[i / step] += energy;
+    }
+    let blocks: Vec<f64> = steps.windows(4).map(|w| w.iter().sum::<f64>() / block as f64).collect();
+    let mean = |over: &[f64]| over.iter().sum::<f64>() / over.len() as f64;
+    let loud: Vec<f64> = blocks.iter().copied().filter(|z| *z > 0.0 && lufs(*z) > -70.0).collect();
+    if loud.is_empty() {
+        return None;
+    }
+    let relative = lufs(mean(&loud)) - 10.0;
+    let kept: Vec<f64> = loud.iter().copied().filter(|z| lufs(*z) > relative).collect();
+    (!kept.is_empty()).then(|| lufs(mean(&kept)))
+}
+
+/// Taps on each side of a sample that the peak estimate reads.
+const REACH: usize = 12;
+
+/// The three sets of weights that estimate the signal a quarter, a half and
+/// three quarters of the way to the next sample: a sinc under a Kaiser window.
+fn between() -> [[f64; 2 * REACH]; 3] {
+    let pi = std::f64::consts::PI;
+    // Zeroth-order modified Bessel function, by its series.
+    let bessel = |x: f64| {
+        let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+        while term > 1e-12 * sum {
+            term *= (x / (2.0 * k)) * (x / (2.0 * k));
+            sum += term;
+            k += 1.0;
+        }
+        sum
+    };
+    let beta = 8.0;
+    let mut out = [[0f64; 2 * REACH]; 3];
+    for (phase, weights) in out.iter_mut().enumerate() {
+        let fraction = (phase + 1) as f64 / 4.0;
+        for (tap, weight) in weights.iter_mut().enumerate() {
+            // Tap `tap` reads the sample at offset `tap - (REACH - 1)` from the one before the point.
+            let x = fraction - (tap as f64 - (REACH as f64 - 1.0));
+            let sinc = if x == 0.0 { 1.0 } else { (pi * x).sin() / (pi * x) };
+            let position = x / REACH as f64;
+            let window = if position.abs() >= 1.0 { 0.0 } else { bessel(beta * (1.0 - position * position).sqrt()) / bessel(beta) };
+            *weight = sinc * window;
+        }
+        let sum: f64 = weights.iter().sum();
+        weights.iter_mut().for_each(|w| *w /= sum);
+    }
+    out
+}
+
+/// The highest sample and the highest level between samples, as amplitudes.
+/// Samples before and after the buffer count as silence.
+pub fn peaks(pcm: &[f32]) -> (f64, f64) {
+    let frames = pcm.len() / 2;
+    let weights = between();
+    let (mut sample, mut truth) = (0f64, 0f64);
+    for channel in 0..2 {
+        let at = |i: isize| if i < 0 || i as usize >= frames { 0.0 } else { pcm[i as usize * 2 + channel] as f64 };
+        for i in 0..frames as isize {
+            let here = at(i).abs();
+            sample = sample.max(here);
+            truth = truth.max(here);
+            // Only a neighbourhood that is already loud can peak higher in between.
+            if here.max(at(i + 1).abs()) * 2.0 < truth {
+                continue;
+            }
+            for phase in &weights {
+                let mut value = 0.0;
+                for (tap, weight) in phase.iter().enumerate() {
+                    value += weight * at(i + tap as isize - (REACH as isize - 1));
+                }
+                truth = truth.max(value.abs());
+            }
+        }
+    }
+    (sample, truth)
+}
+
+pub fn levels(pcm: &[f32], rate: u32) -> Levels {
+    let (sample, truth) = peaks(pcm);
+    Levels { integrated_lufs: integrated_lufs(pcm, rate), true_peak_dbtp: decibels(truth), sample_peak_dbfs: decibels(sample) }
+}
+
+// ------------------------------------------------------------------ files
+
+/// A 32-bit float stereo WAV file holding `pcm` exactly: a 58-byte header
+/// (`fmt ` of 18 bytes, `fact`, `data`) and the samples, little-endian.
+pub fn wav(pcm: &[f32], rate: u32) -> Vec<u8> {
+    let data = (pcm.len() * 4) as u32;
+    let mut out = Vec::with_capacity(WAV_HEADER + pcm.len() * 4);
+    out.extend(b"RIFF");
+    out.extend((WAV_HEADER as u32 - 8 + data).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(18u32.to_le_bytes());
+    out.extend(3u16.to_le_bytes()); // IEEE float
+    out.extend(2u16.to_le_bytes());
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 8).to_le_bytes());
+    out.extend(8u16.to_le_bytes());
+    out.extend(32u16.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend(b"fact");
+    out.extend(4u32.to_le_bytes());
+    out.extend((pcm.len() as u32 / 2).to_le_bytes());
+    out.extend(b"data");
+    out.extend(data.to_le_bytes());
+    for v in pcm {
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+/// Bytes before the samples in a file written by [`wav`].
+pub const WAV_HEADER: usize = 58;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(frequency: f64, amplitude: f64, seconds: f64, rate: u32) -> Vec<f32> {
+        (0..(seconds * rate as f64) as usize).flat_map(|n| [(amplitude * (2.0 * std::f64::consts::PI * frequency * n as f64 / rate as f64).sin()) as f32; 2]).collect()
+    }
+
+    /// BS.1770 fixes its own scale: a 997 Hz sine at full scale in one channel
+    /// reads -3.01 LKFS, so the same sine in both reads 0.00, at -23 dBFS in
+    /// both reads -23.0, and at -23 dBFS in one reads -26.01.
+    #[test]
+    fn loudness_is_on_the_scale_of_the_recommendation() {
+        let stereo = tone(997.0, amplitude(-23.0), 5.0, 48000);
+        assert!((integrated_lufs(&stereo, 48000).unwrap() - -23.0).abs() < 0.02, "{:?}", integrated_lufs(&stereo, 48000));
+        let left: Vec<f32> = stereo.chunks_exact(2).flat_map(|f| [f[0], 0.0]).collect();
+        assert!((integrated_lufs(&left, 48000).unwrap() - (-23.0 - 3.01)).abs() < 0.02);
+        // Another sample rate uses other coefficients for the same curve.
+        let slower = tone(997.0, amplitude(-23.0), 5.0, 44100);
+        assert!((integrated_lufs(&slower, 44100).unwrap() - -23.0).abs() < 0.02);
+        // A level shifts loudness by the same number of LU.
+        let louder: Vec<f32> = stereo.iter().map(|v| scaled(*v, amplitude(6.0))).collect();
+        assert!((integrated_lufs(&louder, 48000).unwrap() - integrated_lufs(&stereo, 48000).unwrap() - 6.0).abs() < 1e-4);
+        assert_eq!(integrated_lufs(&vec![0.0; 96000], 48000), None);
+        assert_eq!(integrated_lufs(&stereo[..2000], 48000), None, "shorter than one block");
+    }
+
+    /// The gates: silence does not dilute a programme, and a passage more
+    /// than 10 LU under the rest is left out. The three blocks that straddle
+    /// the change are partly loud and pass the gate, which is worth 0.11 LU here.
+    #[test]
+    fn quiet_passages_are_gated() {
+        let loud = tone(997.0, amplitude(-20.0), 6.0, 48000);
+        let alone = integrated_lufs(&loud, 48000).unwrap();
+        let mut padded = loud.clone();
+        padded.extend(vec![0f32; 48000 * 2 * 6]);
+        assert!((integrated_lufs(&padded, 48000).unwrap() - alone).abs() < 0.15);
+        let mut with_quiet = loud.clone();
+        with_quiet.extend(tone(997.0, amplitude(-45.0), 6.0, 48000));
+        assert!((integrated_lufs(&with_quiet, 48000).unwrap() - alone).abs() < 0.15);
+        // 6 LU under is inside the gate and counts: the mean of the two energies.
+        let mut with_softer = loud.clone();
+        with_softer.extend(tone(997.0, amplitude(-26.0), 6.0, 48000));
+        let expected = alone + 10.0 * ((1.0 + 10f64.powf(-0.6)) / 2.0).log10();
+        assert!((integrated_lufs(&with_softer, 48000).unwrap() - expected).abs() < 0.1);
+    }
+
+    /// A sine at a quarter of the sample rate, sampled 45 degrees off its
+    /// crests, never shows a sample above 0.707 of its height. It swells and
+    /// fades, because a tone that starts at full height really does overshoot.
+    #[test]
+    fn the_true_peak_is_found_between_samples() {
+        let swell = |n: i32| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * (n as f64 + 0.5) / 4800.0).cos();
+        let pcm: Vec<f32> = (0..4800).flat_map(|n| [(0.5 * swell(n) * (std::f64::consts::PI * (n as f64 / 2.0 + 0.25)).sin()) as f32; 2]).collect();
+        let (sample, truth) = peaks(&pcm);
+        assert!((sample - 0.5 * 0.5f64.sqrt()).abs() < 1e-4);
+        assert!((truth - 0.5).abs() < 0.001, "{truth}");
+        let (sample, truth) = peaks(&tone(100.0, 0.25, 0.5, 48000));
+        assert!((sample - 0.25).abs() < 1e-4 && (truth - 0.25).abs() < 1e-3, "a slow sine peaks at its samples: {sample} {truth}");
+        assert_eq!(peaks(&[]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_gain_shape_is_one_outside_and_ramps_inside() {
+        let step = Shape { first: 10, end: 20, factor: 0.5, ramp: 0 };
+        assert_eq!([9, 10, 19, 20].map(|n| step.at(n)), [1.0, 0.5, 0.5, 1.0]);
+        let ramped = Shape { first: 10, end: 20, factor: 0.5, ramp: 3 };
+        assert_eq!([9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20].map(|n| ramped.at(n)), [1.0, 0.875, 0.75, 0.625, 0.5, 0.5, 0.5, 0.625, 0.75, 0.875, 1.0]);
+        assert_eq!(scaled(0.3, 1.0).to_bits(), 0.3f32.to_bits());
+        assert_eq!(ramp_samples(Time::new(1, 100).unwrap(), 48000), 480);
+        let bytes = wav(&[0.5, -0.5, 0.25, 0.0], 48000);
+        assert_eq!((bytes.len(), &bytes[..4], &bytes[WAV_HEADER..WAV_HEADER + 4]), (WAV_HEADER + 16, &b"RIFF"[..], &0.5f32.to_le_bytes()[..]));
+    }
+}

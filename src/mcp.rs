@@ -26,7 +26,10 @@ Times are exact seconds, written as an integer or a fraction string such as \"3/
 To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
 timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped. \
 Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
-After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. Sound is mixed from the sources on every render and is never cached. cache_status shows the cache and its size limit; cache_clear empties it.";
+After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
+Sound: every audio clip is a whole-sample copy of its source and all tracks are summed. set_gain changes the level of part of one clip, such as a single word, by exact timeline seconds; it touches only that clip's samples inside the interval, which timeline_inspect lists under gains. \
+render_audio writes a range of the mix as a .wav at a fixed master_gain_db, for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
+Loudness is a separate step for the finished programme: audio_measure reports integrated loudness and true peak, and render_audio with loudness_target sets one level for the whole programme and reports what it measured before and after.";
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
@@ -45,6 +48,9 @@ pub fn tools() -> Value {
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
     let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
+    let tracks = json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "description": "Mix only the clips on these audio tracks. Default every track." });
+    let master = json!({ "type": "number", "minimum": -120, "maximum": 24, "description": "A fixed level for the whole mix, in decibels. Default 0." });
+    let sound_clean = json!({ "type": "boolean", "description": "Decode every source for this mix: cached decoded sound is neither read nor written. Default false." });
     let title_fields = json!({
         "text": { "type": "string", "description": "One line, 1 to 512 characters, drawn glyph by glyph with no shaping: no kerning, ligatures, combining accents, joining or right-to-left text. Use add_text for those." },
         "font": { "type": "string", "description": "hash of an imported font asset" },
@@ -156,8 +162,25 @@ pub fn tools() -> Value {
                 "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "Default 0. Video: the highest track with a clip at a given time fills the canvas. Audio: all tracks are summed. Clips on one track cannot overlap." },
                 "start": time("Timeline position"),
                 "source_in": time("Where in the source the clip begins. Default 0"),
-                "duration": time("Length of the clip") },
+                "duration": time("Length of the clip"),
+                "gains": { "type": "array", "description": "Audio clips: level changes the clip starts with, as set_gain stores them.",
+                  "items": { "type": "object", "properties": { "id": { "type": "string" }, "offset": time("Seconds from the start of the clip"), "duration": time("Length of the change"),
+                      "gain_db": { "type": "number", "minimum": -120, "maximum": 24 }, "ramp": time("Length of each ramp. Default 0") },
+                    "required": ["id", "offset", "duration", "gain_db"], "additionalProperties": false } } },
               "required": ["op", "media", "stream", "start", "duration"], "additionalProperties": false },
+            { "type": "object", "description": "Set the level of part of an audio clip, such as one word, or replace the level change that has this id. Give the interval as start and end on the timeline, or as offset and duration on the clip; never a mix. It is stored on the clip and moves with it. It changes output samples ceil(start * audio_rate) .. ceil(end * audio_rate) of that clip and no others; timeline_inspect lists them. Changes on one clip cannot overlap.",
+              "properties": { "op": { "const": "set_gain" },
+                "clip": { "type": "string", "description": "An audio clip" },
+                "id": { "type": "string", "description": "Optional id of the level change. Assigned and returned when omitted. An existing id is replaced." },
+                "start": time("Start of the interval on the timeline"),
+                "end": time("End of the interval on the timeline (exclusive)"),
+                "offset": time("Start of the interval in seconds from the start of the clip"),
+                "duration": time("Length of the interval"),
+                "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Decibels. Every sample of the clip inside is multiplied by 10^(gain_db / 20): -6.0206 halves it, 0 changes nothing." },
+                "ramp": time("Default 0, a step at both ends. Otherwise the level moves in a straight line of amplitude over this long at the start and back over this long at the end, both inside the interval") },
+              "required": ["op", "clip", "gain_db"], "additionalProperties": false },
+            { "type": "object", "description": "Remove one level change from an audio clip.",
+              "properties": { "op": { "const": "remove_gain" }, "clip": { "type": "string" }, "id": { "type": "string" } }, "required": ["op", "clip", "id"], "additionalProperties": false },
             { "type": "object", "description": "Move a clip in time. Its source_in and duration stay the same. Give exactly one of start and delta_frames.",
               "properties": { "op": { "const": "move_clip" }, "id": { "type": "string" },
                 "start": time("New timeline position"),
@@ -271,8 +294,24 @@ pub fn tools() -> Value {
             &["project"]),
         tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started (hits, misses, stored, evicted to stay under the limit, rejected because an entry failed its check). The cache holds only frames a render can draw again.",
             json!({}), &[]),
-        tool("cache_clear", "Delete every cached frame. Projects, media and rendered files are not touched; the next render draws its frames again.",
+        tool("cache_clear", "Delete every cached frame and all cached decoded sound. Projects, media and rendered files are not touched; the next render draws its frames and decodes its sound again.",
             json!({}), &[]),
+        tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav inside the workspace, cut at exact samples: the first sample at or after start up to the first at or after end. Every sample is the sum of the clips there, each under its level changes, times one level for the whole mix. With master_gain_db (default 0) that level is fixed, so the same range of two revisions can be compared sample for sample, and any range equals the same samples of a longer render. With loudness_target the whole programme is measured first, whatever range is asked for, and one level brings it to that integrated loudness unless the true peak would pass peak_ceiling, in which case the level is set by the ceiling and limited_by_ceiling is true; normalization reports the measurement before and after. Nothing is compressed or limited. Returns the sample range, a hash of the samples, the clips and level changes inside the range, and how many clips were read from cached decoded sound.",
+            json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .wav. Its directory must exist." },
+                    "revision": revision,
+                    "start": time("Start of the range. The first sample at or after it. Default 0"),
+                    "end": time("End of the range (exclusive). Default the end of the timeline"),
+                    "tracks": tracks, "master_gain_db": master,
+                    "loudness_target": { "type": "number", "minimum": -70, "maximum": 0, "description": "Integrated loudness to bring the whole programme to, in LUFS, such as -14 or -23. Not with master_gain_db." },
+                    "peak_ceiling": { "type": "number", "minimum": -60, "maximum": 0, "description": "With loudness_target: the true peak the result stays at or under, in dBTP. Default -1." },
+                    "overwrite": { "type": "boolean", "description": "Replace an existing .wav at that path. Default false." },
+                    "clean": sound_clean }),
+            &["project", "output"]),
+        tool("audio_measure", "Measure a range of a revision's mix at a fixed level without writing a file: integrated loudness in LUFS (ITU-R BS.1770-4, gated), true peak in dBTP (estimated at four times the sample rate) and sample peak in dBFS. Each is absent for silence, and loudness is absent for less than 400 ms. Measure the whole programme for a loudness figure; a short range measures only itself.",
+            json!({ "project": project, "revision": revision,
+                    "start": time("Start of the range. Default 0"), "end": time("End of the range (exclusive). Default the end of the timeline"),
+                    "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
+            &["project"]),
     ])
 }
 
@@ -371,6 +410,8 @@ mod tests {
                     (_, "kind") => json!("image"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (Some("integer"), _) => json!(1),
+                    (Some("number"), _) => json!(-1.5),
+                    (Some("array"), _) => json!([1]),
                     (Some("boolean"), _) => json!(true),
                     _ => json!("1"),
                 };
