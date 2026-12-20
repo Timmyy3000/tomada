@@ -3,7 +3,7 @@ import type { Peaks } from "../features/media/peaks";
 /**
  * Ten minutes of sound at 100 Hz for layout tests and the conformance page (jsdom
  * can't decode, and the page's files don't exist): a lobe about every 0.3 s,
- * swinging from about -41 dB to -2 dB, so the dB waveform pinches like the 10D drawing.
+ * swinging from about -41 dB to -2 dB, so the waveform pinches like the 10D drawing.
  */
 const RATE = 100;
 const max = Float32Array.from({ length: 600 * RATE }, (_, i) => {
