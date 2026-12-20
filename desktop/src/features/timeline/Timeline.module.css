@@ -403,7 +403,6 @@
 }
 .readout { display: inline-flex; align-items: center; height: 28px; }
 .dropReadout { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: var(--space-4) var(--space-12); transform: none; }
-.consequence { font-weight: 400; opacity: 0.8; }
 .dropReadout[data-blocked] { background: var(--color-error); }
 
 @media (prefers-reduced-motion: no-preference) {
