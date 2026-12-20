@@ -10,6 +10,7 @@ import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { useLayout } from "./store";
 import { headerSlotRef } from "./headerSlots";
 import { stackId } from "./ids";
+import { splitRefusal } from "./room";
 import type { Layout, PanelId, Side, Stack } from "./types";
 import styles from "./StackView.module.css";
 
@@ -56,21 +57,34 @@ function PanelMenu({ panel }: { panel: PanelId }) {
     >
       {open && (
         <div role="menu" aria-label={label} className={styles.menu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-          {menuDestinations(layout, panel).map(({ label: text, dest }) => (
-            <button
-              key={text}
-              type="button"
-              role="menuitem"
-              className={styles.menuRow}
-              onClick={() => {
-                setOpen(false);
-                useLayout.getState().movePanel(panel, dest);
-                focusTabSoon(panel);
-              }}
-            >
-              {text}
-            </button>
-          ))}
+          {menuDestinations(layout, panel).map(({ label: text, dest }, i) => {
+            // Refused items stay focusable (aria-disabled) so the reason can be read.
+            const refused = splitRefusal(layout, panel, dest);
+            const reasonId = `${panel}-move-reason-${i}`;
+            return (
+              <button
+                key={text}
+                type="button"
+                role="menuitem"
+                className={styles.menuRow}
+                aria-disabled={refused ? true : undefined}
+                aria-describedby={refused ? reasonId : undefined}
+                onClick={() => {
+                  if (refused) return;
+                  setOpen(false);
+                  useLayout.getState().movePanel(panel, dest);
+                  focusTabSoon(panel);
+                }}
+              >
+                <span>{text}</span>
+                {refused && (
+                  <span id={reasonId} className={styles.menuReason}>
+                    {refused}
+                  </span>
+                )}
+              </button>
+            );
+          })}
           <div role="separator" className={styles.separator} />
           <button
             type="button"

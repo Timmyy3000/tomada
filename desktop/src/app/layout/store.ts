@@ -24,6 +24,8 @@ export interface LayoutState {
   focusPanel(panel: PanelId): void;
   /** Hide a panel without losing its place; see model.hidePanel. */
   hidePanel(panel: PanelId): void;
+  /** Set one share per stack in a column (stack dividers); all `undefined` means even. */
+  setShares(side: Side, shares: (number | undefined)[]): void;
 }
 
 export const LAYOUT_STORAGE_KEY = "tomada.layout.v1";
@@ -106,6 +108,7 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
       setActive: (panel) => apply(model.setActive(get().layout, panel)),
       focusPanel: (panel) => apply(model.focusPanel(get().layout, panel)),
       hidePanel: (panel) => apply(model.hidePanel(get().layout, panel)),
+      setShares: (side, shares) => apply(model.setShares(get().layout, side, shares)),
     };
   });
   return Object.assign(store, { flush });

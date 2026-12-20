@@ -27,6 +27,10 @@ beforeEach(() => {
   original = Element.prototype.getBoundingClientRect;
   Element.prototype.getBoundingClientRect = function (this: Element) {
     const el = this as HTMLElement;
+    // Columns are 808 px: two stacks of 400 px and the 8 px divider between them.
+    if (el.dataset?.dockColumn) {
+      return rect({ left: COLUMN_X[el.dataset.dockColumn as Side][0], top: 60, width: 240, height: 808 });
+    }
     if (el.dataset?.dockStrip) return rect({ left: el.dataset.dockStrip === "left" ? 60 : 1324, top: 60, width: 96, height: 800 });
     if (el.dataset?.dockStack) {
       const [side, i] = el.dataset.dockStack.split(":") as [Side, string];
@@ -206,7 +210,8 @@ describe("drag to dock", () => {
     expect(useDockDrag.getState().drag?.dest).toEqual({ kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
     const previews = document.querySelectorAll("[data-dock-preview]");
     expect(previews).toHaveLength(1);
-    expect((previews[0] as HTMLElement).style.top).toBe("460px");
+    // Properties gets 0.4 of the Media stack (Media keeps 0.6), so the preview covers the bottom 320 px.
+    expect((previews[0] as HTMLElement).style.top).toBe("540px");
     expect(screen.getByText("Properties", { selector: "div" })).toBeInTheDocument(); // ghost
     release(150, 800);
     expect(useDockDrag.getState().drag).toBeNull();
@@ -369,6 +374,97 @@ describe("names and references that follow the layout", () => {
     act(() => store.getState().setRailTool("effects"));
     expect(rail).toHaveAttribute("aria-controls", "right-panels");
     expect(controlled()).not.toBeNull();
+  });
+});
+
+describe("stack dividers", () => {
+  const split = () => act(() => useLayout.getState().movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" }));
+  const shares = () => layout().right.stacks.map((s) => Number(s.share!.toFixed(3)));
+
+  it("resize two stacks from the keyboard, with limits, and double-click evens them", async () => {
+    const { user } = await setup();
+    split();
+    const divider = screen.getByRole("separator", { name: "Resize Agent and Properties" });
+    expect(divider).toHaveAttribute("aria-valuenow", "400");
+    expect(divider).toHaveAttribute("aria-valuemin", "160");
+    expect(divider).toHaveAttribute("aria-valuemax", "640");
+    divider.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(shares()).toEqual([0.52, 0.48]);
+    await user.keyboard("{End}");
+    expect(shares()).toEqual([0.8, 0.2]);
+    await user.keyboard("{Home}");
+    expect(shares()).toEqual([0.2, 0.8]);
+    await user.dblClick(divider);
+    expect(shares()).toEqual([0.5, 0.5]);
+  });
+
+  it("previews a pointer drag, writes on release, and Escape cancels", async () => {
+    const { user } = await setup();
+    split();
+    const divider = screen.getByRole("separator", { name: "Resize Agent and Properties" });
+    const agentStack = () => document.getElementById("stack-right-0")!;
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, clientY: 464 });
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 564 });
+    expect(agentStack().style.flex).toMatch(/^0\.625 /);
+    expect(shares()).toEqual([0.5, 0.5]);
+    await user.keyboard("{Escape}");
+    expect(agentStack().style.flex).toMatch(/^0\.5 /);
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, clientY: 464 });
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 1000 });
+    fireEvent.pointerUp(divider, { pointerId: 1, clientY: 1000 });
+    expect(shares()).toEqual([0.8, 0.2]);
+  });
+
+  it("keeps a minimum height per stack", async () => {
+    await setup();
+    split();
+    expect(document.getElementById("stack-right-0")!.style.minHeight).toBe("160px");
+  });
+});
+
+describe("refusing splits without room", () => {
+  // Three stacks on the right: each is 800 / 3 ≈ 267 px, too short to split in two 160 px stacks.
+  const three = () =>
+    act(() => {
+      const l = useLayout.getState();
+      l.movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
+      l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
+    });
+
+  it("disables menu splits with the reason, and keeps the rest", async () => {
+    const { user } = await setup();
+    three();
+    await user.click(screen.getByRole("button", { name: "Agent panel options" }));
+    const below = screen.getByRole("menuitem", { name: /Split below Properties/ });
+    expect(below).toHaveAttribute("aria-disabled", "true");
+    expect(below).toHaveAccessibleDescription("Not enough room to split here");
+    const before = layout();
+    await user.click(below);
+    expect(layout()).toBe(before);
+    expect(screen.getByRole("menuitem", { name: "Group with Properties" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("menuitem", { name: "Move to left" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("shows the reason in the drop preview and refuses the drop", async () => {
+    await setup();
+    three();
+    const before = layout();
+    // Properties' stack spans y ≈ 327–593 (right:1); its bottom quarter splits.
+    drag(screen.getByRole("tab", { name: "Agent" }), [
+      [1200, 120],
+      [1200, 580],
+    ]);
+    expect(useDockDrag.getState().drag?.dest).toBeNull();
+    const preview = document.querySelector("[data-dock-preview]")!;
+    expect(preview).toHaveAttribute("data-refused");
+    expect(preview).toHaveTextContent("Not enough room to split here");
+    release(1200, 580);
+    expect(layout()).toBe(before);
+    // The middle of the same stack still joins it.
+    drag(screen.getByRole("tab", { name: "Agent" }), [[1200, 460]]);
+    expect(useDockDrag.getState().drag?.dest).toEqual({ kind: "tab", side: "right", stackIndex: 1 });
+    release(1200, 460);
   });
 });
 

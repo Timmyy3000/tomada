@@ -1,11 +1,13 @@
 .column {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
   height: 100%;
   min-height: 0;
   min-width: 0;
 }
+
+/* Stack dividers sit in the 8 px gap between stacks (STACK_DIVIDER). */
+.divider { flex: none; height: 8px; }
 
 .layer { position: fixed; inset: 0; z-index: 70; pointer-events: none; }
 
@@ -15,6 +17,26 @@
   border: 2px solid var(--color-accent);
   border-radius: var(--radius-panel);
   background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+}
+
+/* A refused split keeps the outline quiet and says why, without inviting the drop. */
+.preview[data-refused] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  border-color: var(--color-text-muted);
+  background: color-mix(in srgb, var(--color-raised) 70%, transparent);
+}
+.refusal {
+  max-width: calc(100% - var(--space-16));
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  color: var(--color-text);
+  font-size: var(--type-meta-size);
+  text-align: center;
+  box-shadow: 0 0 0 1px var(--color-rule);
 }
 
 /* Empty or collapsed columns take no space, so they get a drop strip at the window edge while dragging. */

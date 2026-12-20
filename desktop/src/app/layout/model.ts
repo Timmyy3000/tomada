@@ -135,20 +135,28 @@ export function movePanel(layout: Layout, panel: PanelId, dest: DockDest): Layou
   if (dest.kind === "tab") {
     const stack = target[dest.stackIndex] as Stack; // not the placeholder: that case returned above
     target[dest.stackIndex] = { ...stack, tabs: [...stack.tabs, panel], active: panel };
-  } else if (dest.kind === "split") {
-    const neighbour = target[dest.stackIndex] as Stack;
-    const n = layout[dest.side].stacks.length;
-    const half = (neighbour.share ?? 1 / n) / 2;
-    const fresh: Stack = { tabs: [panel], active: panel, share: half };
-    target[dest.stackIndex] = { ...neighbour, share: half };
-    // Other stacks without a share get their even split made explicit so the halves stay halves.
-    for (let i = 0; i < target.length; i++) {
-      const s = target[i]!;
-      if (s !== placeholder && i !== dest.stackIndex && s.share === undefined) target[i] = { ...s, share: 1 / n };
-    }
-    target.splice(dest.edge === "top" ? dest.stackIndex : dest.stackIndex + 1, 0, fresh);
   } else {
-    target.push({ tabs: [panel], active: panel });
+    // A split, or a new stack at the bottom of a column: the new stack takes part of its
+    // neighbour's share (see splitShare). An empty column just gets the stack.
+    let neighbourIndex = dest.kind === "split" ? dest.stackIndex : -1;
+    if (dest.kind === "column") for (let i = target.length - 1; i >= 0 && neighbourIndex < 0; i--) if (target[i] !== placeholder) neighbourIndex = i;
+    if (neighbourIndex < 0) {
+      target.push({ tabs: [panel], active: panel });
+    } else {
+      const neighbour = target[neighbourIndex] as Stack;
+      const n = target.filter((s) => s !== placeholder).length;
+      const share = neighbour.share ?? 1 / n;
+      const r = splitShare(panel, neighbour);
+      const fresh: Stack = { tabs: [panel], active: panel, share: share * r };
+      target[neighbourIndex] = { ...neighbour, share: share * (1 - r) };
+      // Other stacks without a share get their even split made explicit so the split stays exact.
+      for (let i = 0; i < target.length; i++) {
+        const s = target[i]!;
+        if (s !== placeholder && i !== neighbourIndex && s.share === undefined) target[i] = { ...s, share: 1 / n };
+      }
+      const at = dest.kind === "split" ? (dest.edge === "top" ? dest.stackIndex : dest.stackIndex + 1) : target.length;
+      target.splice(at, 0, fresh);
+    }
   }
 
   const column = (side: Side): Column => ({
@@ -157,6 +165,35 @@ export function movePanel(layout: Layout, panel: PanelId, dest: DockDest): Layou
     collapsed: side === dest.side ? false : layout[side].collapsed,
   });
   return normalize({ ...layout, left: column("left"), right: column("right") });
+}
+
+/** Media's share of the space when it is split with another panel. */
+export const MEDIA_SPLIT_SHARE = 0.6;
+
+/** The fraction of a neighbour's space a new stack takes when split off next to it. */
+export function splitShare(panel: PanelId, neighbour: Stack): number {
+  if (panel === "media") return MEDIA_SPLIT_SHARE;
+  if (neighbour.tabs.includes("media")) return 1 - MEDIA_SPLIT_SHARE;
+  return 0.5;
+}
+
+/**
+ * Set a column's shares (one per stack, positive and finite). Returns the layout unchanged for a
+ * wrong count or bad values. `undefined` for every stack returns the column to even shares.
+ */
+export function setShares(layout: Layout, side: Side, shares: (number | undefined)[]): Layout {
+  const stacks = layout[side].stacks;
+  if (shares.length !== stacks.length) return layout;
+  const even = shares.every((s) => s === undefined);
+  if (!even && !shares.every((s) => typeof s === "number" && Number.isFinite(s) && s > 0)) return layout;
+  const next = normalizeShares(
+    stacks.map((s, i) => {
+      const { share: _old, ...rest } = s;
+      return even ? rest : { ...rest, share: shares[i]! };
+    }),
+  );
+  if (next.every((s, i) => s.share === stacks[i]!.share)) return layout;
+  return { ...layout, [side]: { ...layout[side], stacks: next } };
 }
 
 /** Re-establish the share invariant for one column. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkInvariants, focusPanel, hidePanel, isVisible, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
+import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
 import { DEFAULT_LAYOUT, LIMITS, type Layout, type PanelId } from "../types";
 
 const ok = (l: Layout) => expect(checkInvariants(l)).toEqual([]);
@@ -24,7 +24,8 @@ describe("movePanel", () => {
   it("moves Properties to the left as a split, leaving Agent open on the right", () => {
     ok(propsLeft);
     expect(shape(propsLeft)).toEqual({ left: ["media:media", "properties:properties"], right: ["agent:agent"] });
-    expect(propsLeft.left.stacks.map((s) => s.share)).toEqual([0.5, 0.5]);
+    // Media keeps the larger share when split with another panel.
+    expect(propsLeft.left.stacks.map((s) => s.share)).toEqual([0.6, 0.4]);
     expect(isVisible(propsLeft, "properties")).toBe(true);
     expect(isVisible(propsLeft, "agent")).toBe(true);
   });
@@ -99,10 +100,10 @@ describe("movePanel", () => {
     expect(shape(l).right).toEqual(["agent+properties:properties"]);
   });
 
-  it("halves the target's share and keeps others", () => {
+  it("halves a non-Media target's share and keeps others", () => {
     const three = movePanel(propsLeft, "agent", { kind: "split", side: "left", stackIndex: 1, edge: "bottom" });
     ok(three);
-    expect(three.left.stacks.map((s) => s.share)).toEqual([0.5, 0.25, 0.25]);
+    three.left.stacks.forEach((s, i) => expect(s.share).toBeCloseTo([0.6, 0.2, 0.2][i]!));
     expect(three.right.stacks).toEqual([]);
   });
 
@@ -126,6 +127,31 @@ describe("movePanel", () => {
       else l = focusPanel(l, panel);
       expect(checkInvariants(l)).toEqual([]);
     }
+  });
+});
+
+describe("shares", () => {
+  it("gives Media 0.6 when it is split off, or split against, and for a new bottom stack", () => {
+    const split = movePanel(DEFAULT_LAYOUT, "media", { kind: "split", side: "right", stackIndex: 0, edge: "top" });
+    expect(shape(split).right).toEqual(["media:media", "agent+properties:agent"]);
+    expect(split.right.stacks.map((s) => s.share)).toEqual([0.6, 0.4]);
+    const column = movePanel(DEFAULT_LAYOUT, "agent", { kind: "column", side: "left" });
+    expect(shape(column).left).toEqual(["media:media", "agent:agent"]);
+    expect(column.left.stacks.map((s) => s.share)).toEqual([0.6, 0.4]);
+    const plain = movePanel(DEFAULT_LAYOUT, "properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
+    expect(plain.right.stacks.map((s) => s.share)).toEqual([0.5, 0.5]);
+  });
+
+  it("setShares writes normalised shares, returns to even, and refuses bad input", () => {
+    const l = setShares(propsLeft, "left", [3, 1]);
+    ok(l);
+    expect(l.left.stacks.map((s) => s.share)).toEqual([0.75, 0.25]);
+    const even = setShares(l, "left", [undefined, undefined]);
+    expect(even.left.stacks.map((s) => s.share)).toEqual([undefined, undefined]);
+    expect(setShares(l, "left", [1])).toBe(l);
+    expect(setShares(l, "left", [1, -1])).toBe(l);
+    expect(setShares(l, "left", [1, NaN])).toBe(l);
+    expect(setShares(l, "left", [0.75, 0.25])).toBe(l);
   });
 });
 

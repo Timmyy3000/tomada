@@ -42,6 +42,8 @@ export const LIMITS = {
   timeline: { min: 120, max: 640 },
   /** The viewer keeps at least this much so the picture and transport stay usable. */
   viewer: { minWidth: 320, minHeight: 200 },
+  /** Every stack keeps at least this height; splits that would go below it are refused. Still open with UX. */
+  stack: { minHeight: 160 },
 } as const;
 
 export const DEFAULT_LAYOUT: Layout = {

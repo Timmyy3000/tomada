@@ -71,6 +71,18 @@
   white-space: nowrap;
 }
 .menuRow:hover { background: var(--color-hover); }
+.menuRow[aria-disabled="true"] {
+  height: auto;
+  min-height: 32px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--space-4) var(--space-8);
+  color: var(--color-text-muted);
+  cursor: default;
+}
+.menuRow[aria-disabled="true"]:hover { background: transparent; }
+.menuReason { font-size: 12px; line-height: 16px; white-space: normal; }
 .separator { height: 1px; margin: var(--space-4) 0; background: var(--color-rule); }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { movePanel, type DockDest } from "./model";
+import { movePanel, splitShare, type DockDest } from "./model";
 import { useLayout } from "./store";
+import { splitRefusal } from "./room";
 import type { PanelId, Side } from "./types";
 
 /** Pixels the pointer travels before a press on a tab becomes a drag. */
@@ -23,6 +24,8 @@ export interface DragState {
   dest: DockDest | null;
   /** Where the preview highlight goes, in viewport px. */
   preview: Rect | null;
+  /** Why the destination under the pointer is refused (shown in the preview); dropping does nothing. */
+  refused: string | null;
 }
 
 export const useDockDrag = create<{ drag: DragState | null }>()(() => ({ drag: null }));
@@ -38,7 +41,7 @@ const inside = (r: Rect, x: number, y: number) => r.width > 0 && r.height > 0 &&
  * `data-dock-header` tab bar; empty or collapsed columns show `data-dock-strip="side"` while dragging.
  * The tab bar and the middle of a stack join its group; the top and bottom quarters split.
  */
-export function hitTest(root: ParentNode, x: number, y: number): { dest: DockDest; preview: Rect } | null {
+export function hitTest(root: ParentNode, x: number, y: number, panel?: PanelId): { dest: DockDest; preview: Rect } | null {
   for (const el of root.querySelectorAll<HTMLElement>("[data-dock-strip]")) {
     const r = rectOf(el);
     if (inside(r, x, y)) return { dest: { kind: "column", side: el.dataset.dockStrip as Side }, preview: r };
@@ -53,9 +56,11 @@ export function hitTest(root: ParentNode, x: number, y: number): { dest: DockDes
     const bodyHeight = r.top + r.height - headerBottom;
     if (y < headerBottom || bodyHeight <= 0) return { dest: { kind: "tab", side, stackIndex }, preview: r };
     const rel = (y - headerBottom) / bodyHeight;
-    const half = r.height / 2;
-    if (rel < EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "top" }, preview: { ...r, height: half } };
-    if (rel > 1 - EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "bottom" }, preview: { ...r, top: r.top + half, height: half } };
+    // The preview shows the space the new stack would get (Media takes more; see splitShare).
+    const stack = useLayout.getState().layout[side].stacks[stackIndex];
+    const part = r.height * (panel && stack ? splitShare(panel, stack) : 0.5);
+    if (rel < EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "top" }, preview: { ...r, height: part } };
+    if (rel > 1 - EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "bottom" }, preview: { ...r, top: r.top + r.height - part, height: part } };
     return { dest: { kind: "tab", side, stackIndex }, preview: r };
   }
   return null;
@@ -71,10 +76,12 @@ export function beginTabPress(panel: PanelId, start: { x: number; y: number; poi
   const set = (drag: DragState | null) => useDockDrag.setState({ drag });
 
   const update = (x: number, y: number) => {
-    const hit = hitTest(document, x, y);
+    const hit = hitTest(document, x, y, panel);
+    const layout = useLayout.getState().layout;
     // Dropping where the panel already is changes nothing, so it previews nothing.
-    const live = hit && movePanel(useLayout.getState().layout, panel, hit.dest) !== useLayout.getState().layout ? hit : null;
-    set({ panel, x, y, dest: live?.dest ?? null, preview: live?.preview ?? null });
+    const live = hit && movePanel(layout, panel, hit.dest) !== layout ? hit : null;
+    const refused = live ? splitRefusal(layout, panel, live.dest) : null;
+    set({ panel, x, y, dest: refused ? null : (live?.dest ?? null), preview: live?.preview ?? null, refused });
   };
   const finish = (commit: boolean) => {
     window.removeEventListener("pointermove", onMove, true);
