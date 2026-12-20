@@ -300,12 +300,26 @@ export type MovePlan =
  * of its kind (a row of the other kind is ignored); every other moving clip,
  * including a linked partner, starts from its own row. Each is then redirected
  * by the placement rule, so a move never stacks or overwrites.
+ *
+ * That routing is for one clip or one linked group. A wider selection keeps
+ * every clip on its row and ignores `target`: if any clip would land on a clip
+ * that is not moving, the whole move is refused with a reason naming both
+ * (from `media`).
  */
-export function planMove(seq: Sequence, clipIds: Id[], delta: Frames, dragged?: { clipId: Id; target?: Id | "new" | undefined }): MovePlan {
+export function planMove(seq: Sequence, clipIds: Id[], delta: Frames, dragged?: { clipId: Id; target?: Id | "new" | undefined }, media: MediaAsset[] = []): MovePlan {
   const moving = seq.clips.filter((c) => clipIds.includes(c.id) && !isLocked(seq, c.trackId));
   if (moving.length === 0) return { ok: false, reason: "Nothing to move there." };
   const d = Math.max(delta, -Math.min(...moving.map((c) => c.start)));
   const kindOf = (c: Clip): RowKind => rowKind(seq.tracks.find((t) => t.id === c.trackId)!);
+  const first = moving[0]!;
+  const oneGroup = moving.every((c) => c.id === first.id || (c.linkId !== undefined && c.linkId === first.linkId));
+  if (!oneGroup) {
+    dragged = undefined;
+    for (const c of d === 0 ? [] : moving) {
+      const hit = seq.clips.find((o) => !moving.includes(o) && o.trackId === c.trackId && overlaps(o, c.start + d, clipEnd(c) + d));
+      if (hit) return { ok: false, reason: `Can't move: ${nameOf(media, c)} would overlap ${nameOf(media, hit)} on ${seq.tracks.find((t) => t.id === c.trackId)!.ref}.` };
+    }
+  }
   const order = [...moving].sort((a, b) => Number(b.id === dragged?.clipId) - Number(a.id === dragged?.clipId));
   const items: PlaceItem[] = order.map((c) => {
     let target: Id | "new" = c.trackId;

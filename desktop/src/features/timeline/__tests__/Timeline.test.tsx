@@ -254,7 +254,37 @@ describe("Timeline placement", () => {
     expect(store.getState().toast).toBeNull();
   });
 
-  it("a wider selection moves in time only: hovering another track does not split it", async () => {
+  it("a wider selection that would collide is refused: the preview and the toast say why, nothing moves", async () => {
+    const store = await setup();
+    act(() => store.getState().toggleSnapping());
+    press(clip(/^street\.mov/));
+    press(clip(/^product\.mp4/), { shiftKey: true });
+    const before = store.getState().project!.sequence;
+    const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
+    const dx = timeToX(6 * FPS, ppf);
+    hover("t-v1");
+    // 6 s later, street would land on the interview on V1.
+    fireEvent.pointerDown(clip(/^street\.mov/), { button: 0, clientX: 100, clientY: 100 });
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 100 + dx, clientY: 100 });
+    });
+    const why = "Can't move: street.mov would overlap interview-b.mp4 on V1.";
+    expect(screen.getByRole("status")).toHaveTextContent(why);
+    expect(screen.queryByLabelText(/^New track/)).toBeNull();
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100 + dx, clientY: 100 }));
+    expect(store.getState().toast?.text).toBe(why);
+    expect(store.getState().project!.sequence).toBe(before);
+    expect(store.getState().canUndo).toBe(false);
+    // The same selection nudged one frame later is refused the same way.
+    act(() => store.getState().dismissToast());
+    const el = clip(/^street\.mov/);
+    el.focus();
+    await act(async () => fireEvent.keyDown(el, { key: "ArrowRight", altKey: true }));
+    expect(store.getState().toast?.text).toBe(why);
+    expect(store.getState().project!.sequence).toBe(before);
+  });
+
+  it("a wider selection released over another track with no time change is not an edit", async () => {
     const store = await setup();
     press(clip(/^street\.mov/));
     press(clip(/^product\.mp4/), { shiftKey: true });

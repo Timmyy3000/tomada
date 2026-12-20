@@ -334,8 +334,8 @@ function TimelineBody({ project }: { project: Project }) {
       // Frame nudges ignore snapping.
       const { delta } = moveDelta({ ...ctx(), snapping: false }, s.selectedClipIds, dir);
       if (delta === 0) return;
-      // A nudge into a neighbour is redirected to a free row like any move.
-      const plan = planMove(s.project.sequence, s.selectedClipIds, delta);
+      // One clip or linked pair nudged into a neighbour goes to a free row like any move; a wider selection is refused.
+      const plan = planMove(s.project.sequence, s.selectedClipIds, delta, undefined, s.project.media);
       if (!plan.ok) return s.notify(plan.reason);
       const first = Object.values(plan.tracks)[0];
       const to = first ? plan.placement.tracks.find((t) => t.id === first) : undefined;
@@ -500,7 +500,8 @@ function TimelineBody({ project }: { project: Project }) {
       return c && !trackOf(c.trackId)?.locked;
     });
     const kind = rowKind(trackOf(clip.trackId)!);
-    // Rows change only for one clip or a linked picture + sound; a wider selection moves in time only.
+    // Only one clip or a linked picture + sound follows the pointer to another row. A wider selection
+    // keeps its rows, and planMove refuses it when a clip would land on one that is not moving.
     const linked = withLinked(p.sequence, [clip.id]);
     const canChangeTrack = ids.every((id) => linked.includes(id));
     const startX = e.clientX;
@@ -515,7 +516,7 @@ function TimelineBody({ project }: { project: Project }) {
         const { delta, snap } = moveDelta(ctx(), ids, raw);
         // Picture goes to the hovered video row, sound to the hovered audio row; the partner keeps sync.
         const target = canChangeTrack ? rowAtPoint(ev.clientX, ev.clientY, kind) : undefined;
-        const plan = planMove(api.getState().project!.sequence, ids, delta, { clipId: clip.id, target });
+        const plan = planMove(api.getState().project!.sequence, ids, delta, { clipId: clip.id, target }, p.media);
         current = { kind: "move", ids, draggedId: clip.id, delta, snap, plan };
         setDrag(current);
       },

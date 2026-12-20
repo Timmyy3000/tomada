@@ -368,6 +368,23 @@ describe("planned moves", () => {
     expect(plan.ok && plan.tracks).toEqual({ "c-street": "t-v2" });
   });
 
+  it("a wider selection keeps its rows: a colliding move is refused, a free one moves in time only", () => {
+    const { sequence: seq, media } = demoProject();
+    const both = ["c-street", "c-product"];
+    // 6 s later street (V1, 0:00 to 0:06) would land on the interview; product has room on V2.
+    expect(planMove(seq, both, 6 * FPS, undefined, media)).toEqual({ ok: false, reason: "Can't move: street.mov would overlap interview-b.mp4 on V1." });
+    // The hovered row is ignored too: nothing goes to another row.
+    expect(planMove(seq, both, 6 * FPS, { clipId: "c-street", target: "new" }, media).ok).toBe(false);
+    // Where both have room (1 s later) they move in time only, even with another row hovered.
+    const later = planMove(seq, ["c-product", "c-beach"], FPS, { clipId: "c-beach", target: "t-v2" }, media);
+    if (!later.ok) throw new Error(later.reason);
+    expect(later.tracks).toEqual({});
+    expect(later.placement.created).toEqual([]);
+    const after = apply(seq, later);
+    expect(at(after, "c-product")).toMatchObject({ trackId: "t-v2", start: 13 * FPS });
+    expect(at(after, "c-beach")).toMatchObject({ trackId: "t-v1", start: 25 * FPS });
+  });
+
   it("blocks a move onto a locked row or past the row limit", () => {
     const seq = project().sequence;
     const locked = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-v2" ? { ...t, locked: true } : t)) };
