@@ -3,7 +3,8 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Layer, MediaInfo, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind};
+use crate::contract::{AssetKind, Clip, Code, Error, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind};
+use crate::motion::rig;
 use crate::{shape, svg};
 
 /// What validation needs to know about embedded assets. Absent during replay.
@@ -13,11 +14,13 @@ pub trait AssetCheck {
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>>;
     /// An imported media file, by hash.
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>>;
-    /// Shape a text layer with its font chain. An error names what cannot be drawn.
+    /// Shape a text layer with its font chain and find its camera target.
+    /// An error names what cannot be drawn or found.
     fn shape_text(&self, text: &Text) -> Result<()>;
     /// The selectable path ids of an imported SVG, in paint order.
     fn svg_paths(&self, hash: &str) -> Result<Vec<String>>;
-    /// Place a vector layer's paths on the canvas. An error names a path that cannot be drawn at this size.
+    /// Place a vector layer's paths on the canvas. An error names a path
+    /// that cannot be drawn at this size, or a trim with no stroke to draw.
     fn place_vector(&self, vector: &Vector) -> Result<()>;
 }
 
@@ -208,6 +211,7 @@ fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
             return Err(invalid(format!("range {:?} is {}..{}; it must hold at least one character and end by {length}, the length of the text", r.id, r.start, r.end)));
         }
     }
+    rig::check_ranges(t)?;
     if let Some(check) = check {
         let bounds = shape::boundaries(&t.text);
         for r in &t.ranges {
@@ -313,6 +317,15 @@ fn new_layer_id(state: &State, id: &Option<String>, prefix: &str, rev: i64, inde
     Ok((id, index))
 }
 
+/// What a motion needs of the project and of the kind of layer it is put on.
+fn validate_motion(state: &State, motion: &Option<Motion>, kind: LayerKind) -> Result<()> {
+    let Some(m) = motion else { return Ok(()) };
+    if state.timeline.is_none() {
+        return Err(invalid("motion needs time: this project has no timeline. Create the project with frame_rate"));
+    }
+    rig::validate(m, kind)
+}
+
 fn add_text_op(t: &Text, index: usize) -> Op {
     Op::AddText {
         id: Some(t.id.clone()),
@@ -329,11 +342,12 @@ fn add_text_op(t: &Text, index: usize) -> Op {
         opacity: t.opacity,
         tracking_px: t.tracking_px,
         ranges: t.ranges.clone(),
+        motion: t.motion.clone(),
     }
 }
 
 fn add_vector_op(v: &Vector, index: usize) -> Op {
-    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone() }
+    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone() }
 }
 
 pub const MAX_TRACK: u32 = 63;
@@ -504,8 +518,9 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, motion } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
+            validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
                 kind: TextKind::Text,
                 id: id.clone(),
@@ -521,6 +536,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 opacity: *opacity,
                 tracking_px: *tracking_px,
                 ranges: ranges.clone(),
+                motion: motion.clone(),
             };
             sort_ranges(&mut t.ranges);
             validate_text(&t, check)?;
@@ -636,12 +652,14 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 invalid(format!("layer {layer:?} has no range {range:?}; its ranges are {ids:?}"))
             })?;
             let r = t.ranges.remove(at);
+            rig::check_ranges(&t)?;
             state.layers[i] = Layer::Text(t);
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
-        Op::AddVector { id, index, svg, x, y, scale, opacity, paths } => {
+        Op::AddVector { id, index, svg, x, y, scale, opacity, paths, motion } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
-            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone() };
+            validate_motion(state, motion, LayerKind::Vector)?;
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone() };
             validate_vector(&v, check)?;
             let stored = add_vector_op(&v, index);
             state.layers.insert(index, Layer::Vector(v));
@@ -710,6 +728,37 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 opacity: opacity.map(|_| old.opacity),
             };
             Ok((stored, inverse))
+        }
+        Op::SetMotion { layer, motion } => {
+            let i = find(state, layer)?;
+            validate_motion(state, motion, state.layers[i].kind())?;
+            let before = match &state.layers[i] {
+                Layer::Text(old) => {
+                    let mut new = old.clone();
+                    new.motion = motion.clone();
+                    if new == *old {
+                        return Err(invalid("set_motion changes nothing"));
+                    }
+                    validate_text(&new, check)?;
+                    let before = old.motion.clone();
+                    state.layers[i] = Layer::Text(new);
+                    before
+                }
+                Layer::Vector(old) => {
+                    let mut new = old.clone();
+                    new.motion = motion.clone();
+                    if new == *old {
+                        return Err(invalid("set_motion changes nothing"));
+                    }
+                    validate_vector(&new, check)?;
+                    let before = old.motion.clone();
+                    state.layers[i] = Layer::Vector(new);
+                    before
+                }
+                // `validate_motion` refuses a motion on a title; this is `null` on a title.
+                Layer::Title(_) => return Err(invalid("set_motion changes nothing: a title has no motion")),
+            };
+            Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
         Op::AddClip { id, media, stream, track, start, source_in, duration } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
@@ -888,6 +937,7 @@ mod tests {
                 opacity: 1.0,
                 tracking_px: 0.0,
                 ranges: vec![r("two", 4, 7), r("one", 0, 3)],
+                motion: None,
             },
             Op::EditText { id: "t".into(), start: 0, end: 3, text: "".into() }, // refused below, replaced by the next
             Op::EditText { id: "t".into(), start: 3, end: 4, text: " and ".into() },
@@ -896,7 +946,7 @@ mod tests {
             Op::SetRange { layer: "t".into(), range: "x".into(), start: 0, end: 1 }, // changes nothing, refused
             Op::SetRange { layer: "t".into(), range: "y".into(), start: 0, end: 1 },
             Op::RemoveRange { layer: "t".into(), range: "x".into() },
-            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![] },
+            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None },
             path(Some(Some("M0 0h1v1z")), Some(Some("#FF0000")), Some(Some(0.5))),
             path(Some(None), Some(Some("none")), None),
             path(None, Some(None), Some(None)),

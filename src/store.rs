@@ -276,13 +276,21 @@ impl AssetCheck for Check<'_> {
     fn shape_text(&self, t: &Text) -> Result<()> {
         let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset_bytes(self.0, hash)).collect::<Result<Vec<_>>>()?;
         let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
-        shape::layout(&fonts, t).map(|_| ())
+        let line = shape::layout(&fonts, t)?;
+        if let Some(camera) = t.motion.as_ref().and_then(|m| m.camera.as_ref()) {
+            crate::motion::rig::target(&line, t, &camera.target)?;
+        }
+        Ok(())
     }
     fn svg_paths(&self, hash: &str) -> Result<Vec<String>> {
         Ok(svg::parse(&asset_bytes(self.0, hash)?)?.paths.into_iter().map(|p| p.id).collect())
     }
     fn place_vector(&self, v: &Vector) -> Result<()> {
-        svg::place(&svg::parse(&asset_bytes(self.0, &v.svg)?)?, v).map(|_| ())
+        let placed = svg::place(&svg::parse(&asset_bytes(self.0, &v.svg)?)?, v)?;
+        if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
+            return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
+        }
+        Ok(())
     }
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)

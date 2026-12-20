@@ -19,7 +19,7 @@ use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::contract::{Align, Code, Direction, Error, Rect, Result, Text};
-use crate::text::{face, Outline, Shape, Xf};
+use crate::text::{face, Cmd, Outline, Shape, Xf};
 
 pub const MAX_CHARS: usize = 512;
 pub const MAX_FALLBACK: usize = 8;
@@ -28,8 +28,16 @@ pub const MAX_RANGES: usize = 64;
 pub struct Glyph {
     pub id: u32,
     pub name: String,
-    /// Device-space outline. Empty for a space.
+    /// Device-space outline at rest. Empty for a space.
     pub shape: Shape,
+    /// The outline in font units, y up, for drawing the glyph somewhere else.
+    pub outline: Vec<Cmd>,
+    /// Pixels per font unit.
+    pub scale: f64,
+    /// The glyph's origin in pixels from the pen position of its cluster:
+    /// to the right, and up from the baseline.
+    pub dx: f64,
+    pub up: f64,
 }
 
 /// Characters `start .. end` drawn by `glyphs` as one unit.
@@ -43,6 +51,8 @@ pub struct Cluster {
     pub x0: f64,
     pub x1: f64,
     pub glyphs: Range<usize>,
+    /// How far the pen moves across the cluster, before tracking.
+    pub advance: f64,
 }
 
 pub struct Run {
@@ -132,6 +142,14 @@ struct Placed {
     /// Pen position of the glyph origin, before alignment, and its offset up.
     x: f64,
     up: f64,
+    /// The same origin measured from where its cluster's pen started.
+    dx: f64,
+}
+
+/// True when the clusters of this layer are spaced apart, at rest or while
+/// it moves. Optional ligatures are then off, so every character can be spaced.
+pub fn spaced(t: &Text) -> bool {
+    t.tracking_px != 0.0 || t.motion.as_ref().and_then(|m| m.tracking.as_ref()).is_some_and(|c| c.base != 0.0 || !c.tracks.is_empty())
 }
 
 /// Shape `t` with the fonts of its chain, `fonts[0]` being `t.font`.
@@ -221,7 +239,7 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
 
     // Shape. Tracking turns optional ligatures off so every character can be spaced.
     let off = |tag: &[u8; 4]| harfrust::Feature::new(harfrust::Tag::new(tag), 0, ..);
-    let features: Vec<harfrust::Feature> = if t.tracking_px != 0.0 { vec![off(b"liga"), off(b"clig")] } else { Vec::new() };
+    let features: Vec<harfrust::Feature> = if spaced(t) { vec![off(b"liga"), off(b"clig")] } else { Vec::new() };
     let mut placed: Vec<Placed> = Vec::new();
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
@@ -253,12 +271,12 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
                 if infos[i].glyph_id == 0 || infos[i].glyph_id > u16::MAX as u32 {
                     return Err(invalid(format!("the font has no glyph for part of {:?}; nothing is drawn as a missing-glyph box", slice(&t.text, value, value + 1))));
                 }
-                placed.push(Placed { id: infos[i].glyph_id, font: piece.font, x: pen + positions[i].x_offset as f64 * scale, up: positions[i].y_offset as f64 * scale });
+                placed.push(Placed { id: infos[i].glyph_id, font: piece.font, x: pen + positions[i].x_offset as f64 * scale, up: positions[i].y_offset as f64 * scale, dx: pen + positions[i].x_offset as f64 * scale - x0 });
                 pen += positions[i].x_advance as f64 * scale;
                 i += 1;
             }
             let next = starts.iter().copied().find(|s| *s > value).unwrap_or(piece.end as u32);
-            clusters.push(Cluster { start: value, end: next, font: piece.font, rtl: piece.rtl, x0: x0.min(pen), x1: x0.max(pen), glyphs: first_glyph..placed.len() });
+            clusters.push(Cluster { start: value, end: next, font: piece.font, rtl: piece.rtl, x0: x0.min(pen), x1: x0.max(pen), glyphs: first_glyph..placed.len(), advance: pen - x0 });
             pen += t.tracking_px;
         }
         runs.push(Run { start: piece.start as u32, end: piece.end as u32, script: piece.script.short_name().to_string(), rtl: piece.rtl, font: piece.font });
@@ -286,7 +304,7 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
         }
         let shaper = harfrust::ShaperFont::new(&shapers[p.font]);
         let name = shaper.glyph_name(harfrust::GlyphId::new(p.id)).map(|n| n.to_string()).unwrap_or_else(|| format!("gid{}", p.id));
-        glyphs.push(Glyph { id: p.id, name, shape });
+        glyphs.push(Glyph { id: p.id, name, shape, outline: outline.0, scale, dx: p.dx, up: p.up });
     }
     for c in clusters.iter_mut() {
         c.x0 += left;

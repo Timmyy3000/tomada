@@ -7,7 +7,7 @@ use crate::contract::{Align, Code, Error, Rect, Result, Title};
 pub(crate) const FLATTEN_TOL: f64 = 0.02;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Cmd {
+pub enum Cmd {
     Move(f64, f64),
     Line(f64, f64),
     Quad(f64, f64, f64, f64),
@@ -37,7 +37,7 @@ impl ttf_parser::OutlineBuilder for Outline {
 
 /// X = sx·x + tx, Y = sy·y + ty.
 #[derive(Clone, Copy)]
-pub(crate) struct Xf {
+pub struct Xf {
     pub(crate) sx: f64,
     pub(crate) sy: f64,
     pub(crate) tx: f64,
@@ -51,6 +51,7 @@ impl Xf {
 }
 
 /// Closed outlines of one glyph as device-space line segments.
+#[derive(Clone)]
 pub struct Shape {
     /// `[x0, y0, x1, y1]`; horizontal segments are dropped (they add no coverage).
     pub segs: Vec<[f64; 4]>,
@@ -58,13 +59,13 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub(crate) fn new() -> Shape {
+    pub fn new() -> Shape {
         Shape { segs: Vec::new(), bounds: Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY } }
     }
     pub fn is_empty(&self) -> bool {
         !(self.bounds.x1 > self.bounds.x0 && self.bounds.y1 > self.bounds.y0)
     }
-    fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
+    pub(crate) fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
         for p in [a, b] {
             self.bounds.x0 = self.bounds.x0.min(p.0);
             self.bounds.y0 = self.bounds.y0.min(p.1);
@@ -82,7 +83,7 @@ impl Shape {
             *cur = q;
         }
     }
-    pub(crate) fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
+    pub fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
         let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
         let (mut start, mut cur, mut open) = ((0.0, 0.0), (0.0, 0.0), false);
         for c in cmds {

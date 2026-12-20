@@ -1,3 +1,6 @@
 /target/
 /.local/
 /out/
+
+__pycache__/
+*.pyc

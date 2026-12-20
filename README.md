@@ -1,6 +1,6 @@
 # Tomada
 
-A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, adds shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. No UI, animation, effects, transitions or plugins yet.
+A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. No UI, effects, transitions or plugins yet.
 
 What works today:
 
@@ -11,7 +11,8 @@ What works today:
 - range renders with sound, lossless for checking or H.264 for viewing, and a frame-by-frame, sample-by-sample comparison of two revisions
 - a cuts-only OpenTimelineIO export with a report of what survived, what was approximated and what was dropped
 - text shaped with the font's own rules, in any direction: joining scripts, ligatures, kerning, combining accents and font fallback, with named character ranges that survive edits to the wording
-- SVG layers: filled paths, each selectable by id and editable on its own
+- SVG layers: filled and stroked paths, each selectable by id and editable on its own
+- motion on text and vector layers, authored as channels of eased tracks and evaluated from the frame's time alone, so a seek, a replay and a restart give the same frame
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
@@ -50,6 +51,14 @@ It also covers a 30000/1001 fps timeline with clips that fall between frames, a 
 - undo restores each state and each frame byte for byte, and after a restart every revision replays through the SDK to the same pixels
 
 The SDK tests check combining accents (composed and decomposed spellings give the same ink; stacked marks sit over their letter), ligatures (one cluster, one glyph, and off under tracking), kerning, Arabic joining forms and right-to-left order, a mixed-direction line with font fallback, that rendered ink matches the outlines edge for edge with nothing clipped, that a missing glyph is an error, how ranges follow insertions and deletions, exact placement of SVG paths, even-odd fill, every refusal of the SVG subset, and every stated limit.
+
+`tests/motion.rs` covers motion on a quarter-size canvas. Over MCP alone, an agent builds a sequence with a headline that lands out of depth, squashes, opens its tracking and lets a camera through its first O, over a rule drawn by length; then changes MOTION to MOTIONLAB. The test checks that
+
+- single frames asked for in a shuffled order, for both headlines, are the frames that played, and still are after a restart
+- from some frame on the O's outline holds the whole canvas, the headline leaves no ink, and the frame equals the frame of a revision without the headline, pixel for pixel
+- the two headlines differ only while the headline is on screen, and the sound not at all
+
+The SDK tests work out every channel of every letter at every frame with their own arithmetic, and where depth, squash, tracking and the camera put each letter; check that a stroke grows from its start by the trimmed length; that removing, replacing and undoing a motion restore states and pixels; and every refusal, such as a camera target that no longer exists or depth behind the viewer.
 
 ## Try it
 
@@ -93,6 +102,14 @@ python3 scripts/editable_type.py --server target/debug/tomada-mcp --root out/edi
 
 `editable_type.py` builds a card with a logo, a headline and an Arabic line over MCP, replaces one word, edits one path, undoes both, and compares its four PNGs with the ones in `docs/editable-type`. [docs/editable-type.md](docs/editable-type.md) explains text layers, ranges, vector layers, the SVG subset and the limits.
 
+Motion:
+
+```
+python3 scripts/motion.py --server target/debug/tomada-mcp --make-media target/debug/examples/make_media --root out/motion
+```
+
+`motion.py` generates a ten-second plate, builds the sequence over MCP, changes the headline from MOTION to MOTIONLAB, renders both to `out/motion`, and checks seeks, a restart and the camera's pass through the O. [docs/motion.md](docs/motion.md) explains channels, tracks, the camera, strokes and the limits.
+
 To connect an agent, register the server with a workspace directory:
 
 ```json
@@ -107,17 +124,17 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | --- | --- |
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
 | `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
-| `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled paths. Returns its SHA-256, which edits refer to. |
+| `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
+| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
 | `timeline_inspect` | Where each clip lands on the output grid and which source frames and samples each run uses. No rendering. |
-| `render_png` | Render a still revision to a PNG inside the workspace. |
+| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. |
 | `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
-| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. |
+| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
 
@@ -161,6 +178,8 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 - Text layers (`add_text`) are ordered by the Unicode bidirectional algorithm and shaped by HarfRust 0.16.2 with each font's default OpenType features. Positions stay in f64 until rasterising; there is no hinting and no pixel snapping.
 - Vector paths are flattened to the same 0.02 px and filled by the same area coverage. Non-zero fills clamp the winding sum to one; even-odd fills fold it to parity. Each path is one tile, so a path's pixels do not depend on the other paths.
 - Video is converted to RGB8 by FFmpeg with `scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24`, using the file's own colour tags. Rotation tags and non-square pixels are ignored and reported at import.
+- Strokes are outlined (butt caps, mitre joins) and filled like any other path.
+- A layer with a motion is posed for each frame from that frame's time alone and composited on every frame it is on screen.
 - A video frame the size of the canvas with no title over it is passed through unchanged, without the compositor.
 - Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
 - State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. `TOMADA_ADAPTER=<name substring>` picks one.
@@ -169,9 +188,9 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
 - No redo and no merging of versions.
-- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. Titles, text and vector layers stay on screen for the whole timeline and do not move.
-- Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
-- M0 and M1 projects open unchanged and render the same pixels. A project that uses text or vector layers needs this build or a later one: older builds do not know those operations.
+- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
+- Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
+- M0, M1 and M2a projects open unchanged and render the same pixels. A project that uses motion or strokes needs this build or a later one: older builds do not know those operations.
 - A clip's audio must be mono or stereo at the timeline's sample rate. There is no resampling yet.
 - Decoding starts from the beginning of a file for every run of frames, so a cut deep into a long file is slow to reach. Each render mixes its whole audio range in memory.
 - Media with video timestamps that do not increase is refused.
@@ -185,7 +204,7 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - `fixtures/still.png` is synthetic, generated by `examples/make_fixture.rs`.
 - No video or audio is checked in. `examples/make_media.rs` generates the test media from FFmpeg's built-in test patterns and tone generators, with the same bytes on every run of one FFmpeg build.
-- `fixtures/mark.svg` is synthetic and written by hand for the tests.
+- `fixtures/mark.svg` and `fixtures/underline.svg` are synthetic and written by hand for the tests.
 - `fixtures/fonts/Inter-Bold.otf` is Inter 4.1 by The Inter Project Authors, from <https://github.com/rsms/inter/releases/tag/v4.1>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-Inter.txt`.
 - `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
 - `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.

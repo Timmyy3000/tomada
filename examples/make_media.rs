@@ -44,13 +44,38 @@ pub fn generate(dir: &Path) {
     ffmpeg(&args, &dir.join("small.mp4"));
 }
 
+/// `plate.mp4`: a moving background for motion tests, `seconds` long at 30
+/// fps, with a quiet 220 Hz tone (AAC, 48 kHz stereo). Every frame differs.
+#[allow(dead_code)]
+pub fn plate(dir: &Path, width: u32, height: u32, seconds: u32) {
+    let picture = format!("testsrc2=size={width}x{height}:rate=30:duration={seconds},eq=brightness=-0.25:saturation=0.6");
+    let tone = format!("sine=frequency=220:sample_rate=48000:duration={seconds},volume=0.25");
+    ffmpeg(
+        &["-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &tone, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads", "1", "-g", "30", "-c:a", "aac", "-b:a", "96k", "-ac", "2"],
+        &dir.join("plate.mp4"),
+    );
+}
+
 #[allow(dead_code)]
 fn main() {
-    let dir = std::env::args().nth(1).unwrap_or_else(|| {
-        eprintln!("usage: make_media <directory>");
+    let mut args = std::env::args().skip(1);
+    let usage = || -> ! {
+        eprintln!("usage: make_media <directory>\n       make_media <directory> plate <width> <height> <seconds>");
         std::process::exit(2);
-    });
+    };
+    let dir = args.next().unwrap_or_else(|| usage());
     std::fs::create_dir_all(&dir).expect("create the directory");
-    generate(Path::new(&dir));
-    println!("wrote founder.mp4, screen.mp4 and small.mp4 to {dir}");
+    match args.next().as_deref() {
+        None => {
+            generate(Path::new(&dir));
+            println!("wrote founder.mp4, screen.mp4 and small.mp4 to {dir}");
+        }
+        Some("plate") => {
+            let mut number = || args.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or_else(|| usage());
+            let (width, height, seconds) = (number(), number(), number());
+            plate(Path::new(&dir), width, height, seconds);
+            println!("wrote plate.mp4 to {dir}");
+        }
+        Some(_) => usage(),
+    }
 }

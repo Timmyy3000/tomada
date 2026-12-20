@@ -2,7 +2,10 @@
 //! still; M1 "first cut" adds a timeline of video and audio clips at exact
 //! rational times, branching history, range renders and a cuts-only export.
 //! M2a "editable type" adds shaped multilingual text with named ranges and
-//! SVG layers whose paths can be selected and edited.
+//! SVG layers whose paths can be selected and edited. M2b "motion" lets a
+//! text layer move by depth, squash, tracking and camera, and a vector layer
+//! draw its strokes, with every frame a pure function of the project and the
+//! frame number.
 //! Everything lives in a SQLite `.toma` project with replayable history.
 //!
 //! [`Workspace`] is the SDK. The `tomada-mcp` binary serves the same
@@ -13,11 +16,13 @@ pub mod export;
 pub mod image;
 pub mod mcp;
 pub mod media;
+pub mod motion;
 mod paths;
 pub mod render;
 pub mod shape;
 pub mod state;
 pub mod store;
+pub mod stroke;
 pub mod svg;
 pub mod text;
 pub mod time;

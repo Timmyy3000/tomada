@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::media::{Encoder, Format, FrameReader};
+use crate::motion::rig::{self, PathRig, TextRig};
 use crate::paths::Root;
 use crate::render::{Paint, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
@@ -51,9 +52,24 @@ enum Laid {
 }
 
 struct Drawn {
+    id: String,
     laid: Laid,
     /// The layer's own colour and opacity. Vector paths bring their own colour.
     color: [f32; 4],
+    /// Present when the layer has a motion and the project a timeline.
+    rig: Option<Rig>,
+}
+
+enum Rig {
+    Text(TextRig),
+    Paths(PathRig),
+}
+
+/// Shapes a motion made for one frame, painted with one colour.
+struct Made {
+    shapes: Vec<text::Shape>,
+    color: [f32; 4],
+    even_odd: bool,
 }
 
 fn rgba(rgb: [u8; 3], alpha: f64) -> [f32; 4] {
@@ -70,9 +86,50 @@ impl Drawn {
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false }],
             Laid::Vector(_, paths) => paths
                 .iter()
-                .filter_map(|p| p.fill.map(|fill| Paint { shapes: vec![&p.shape], color: rgba(fill, p.opacity * self.color[3] as f64), even_odd: p.even_odd }))
+                .flat_map(|p| {
+                    let fill = p.fill.map(|fill| Paint { shapes: vec![&p.shape], color: rgba(fill, p.opacity * self.color[3] as f64), even_odd: p.even_odd });
+                    let stroke = p.stroke.as_ref().map(|s| Paint { shapes: vec![&s.shape], color: rgba(s.color, s.opacity * self.color[3] as f64), even_odd: false });
+                    fill.into_iter().chain(stroke)
+                })
                 .collect(),
         }
+    }
+
+    /// What the layer paints at an output frame, when its motion decides
+    /// that. `None`: the layer has no motion, or no frame was asked for, and
+    /// it is painted at rest. An empty list: it is not on screen then.
+    fn made(&self, frame: Option<i64>) -> Result<Option<Vec<Made>>> {
+        let (Some(frame), Some(rig)) = (frame, &self.rig) else { return Ok(None) };
+        let alpha = self.color[3] as f64;
+        Ok(Some(match (rig, &self.laid) {
+            (Rig::Text(rig), Laid::Text(line)) => {
+                let pose = rig.pose(&self.id, frame)?;
+                if !pose.visible {
+                    return Ok(Some(Vec::new()));
+                }
+                let [r, g, b, _] = self.color;
+                rig.shapes(line, &pose).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect()
+            }
+            (Rig::Paths(rig), Laid::Vector(_, paths)) => {
+                let pose = rig.pose(&self.id, frame)?;
+                if !pose.visible {
+                    return Ok(Some(Vec::new()));
+                }
+                let mut out = Vec::new();
+                for (i, p) in paths.iter().enumerate() {
+                    if let Some(fill) = p.fill {
+                        out.push(Made { shapes: vec![p.shape.clone()], color: rgba(fill, p.opacity * alpha), even_odd: p.even_odd });
+                    }
+                    let (Some(s), Some(n)) = (&p.stroke, rig.paths.iter().position(|at| *at == i)) else { continue };
+                    let state = &pose.states[n];
+                    // A whole stroke is the stroke at rest, to the bit.
+                    let shape = if state.fraction >= 1.0 { s.shape.clone() } else { s.drawn(state.drawn_length) };
+                    out.push(Made { shapes: vec![shape], color: rgba(s.color, s.opacity * alpha), even_odd: false });
+                }
+                out
+            }
+            _ => unreachable!("a rig is built for its own kind of layer"),
+        }))
     }
 
     /// The layer, or the listed glyphs or paths of it, alone in opaque white:
@@ -82,10 +139,40 @@ impl Drawn {
         match &self.laid {
             Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false }],
             Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false }],
-            Laid::Vector(_, paths) => {
-                paths.iter().enumerate().filter(|(i, p)| wanted(*i) && p.fill.is_some()).map(|(_, p)| Paint { shapes: vec![&p.shape], color: MASK, even_odd: p.even_odd }).collect()
+            Laid::Vector(_, paths) => paths
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| wanted(*i))
+                .flat_map(|(_, p)| {
+                    let fill = p.fill.map(|_| Paint { shapes: vec![&p.shape], color: MASK, even_odd: p.even_odd });
+                    let stroke = p.stroke.as_ref().map(|s| Paint { shapes: vec![&s.shape], color: MASK, even_odd: false });
+                    fill.into_iter().chain(stroke)
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Scene {
+    fn moving(&self) -> bool {
+        self.layers.iter().any(|l| l.rig.is_some())
+    }
+
+    /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
+    fn made(&self, frame: Option<i64>) -> Result<Vec<Option<Vec<Made>>>> {
+        self.layers.iter().map(|l| l.made(frame)).collect()
+    }
+
+    /// Everything to paint, in paint order: each layer as made, or at rest.
+    fn paints<'a>(&'a self, made: &'a [Option<Vec<Made>>]) -> Vec<Paint<'a>> {
+        let mut out = Vec::new();
+        for (layer, made) in self.layers.iter().zip(made) {
+            match made {
+                None => out.extend(layer.paints()),
+                Some(made) => out.extend(made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: m.color, even_odd: m.even_odd })),
             }
         }
+        out
     }
 }
 
@@ -280,20 +367,31 @@ impl Workspace {
         Ok(self.renderer.as_mut().unwrap())
     }
 
-    /// Lay one layer out in device space: shape its text, or place its paths.
-    fn lay(conn: &Connection, layer: &Layer) -> Result<Drawn> {
+    /// Lay one layer out in device space: shape its text, or place its
+    /// paths. With a frame rate, a layer that has a motion also gets its rig.
+    fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
+        let id = layer.id().to_string();
         Ok(match layer {
-            Layer::Title(t) => Drawn { laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)? },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
                 let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
-                Drawn { laid: Laid::Text(shape::layout(&fonts, t)?), color: stored(&t.color, t.opacity)? }
+                let line = shape::layout(&fonts, t)?;
+                let rig = match (&t.motion, rate) {
+                    (Some(m), Some(rate)) => Some(Rig::Text(TextRig::new(&line, t, m, canvas, rate)?)),
+                    _ => None,
+                };
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
                 let paths = svg::place(&doc, v)?;
-                Drawn { laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32] }
+                let rig = match (&v.motion, rate) {
+                    (Some(m), Some(rate)) => Some(Rig::Paths(PathRig::new(&paths, m, rate)?)),
+                    _ => None,
+                };
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig }
             }
         })
     }
@@ -303,19 +401,41 @@ impl Workspace {
             Some(hash) => Some(image::decode_png(&store::asset_bytes(conn, hash)?)?),
             None => None,
         };
-        let layers = state.layers.iter().map(|l| Self::lay(conn, l)).collect::<Result<Vec<_>>>()?;
+        let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
+        let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
         Ok(Scene { canvas: state.canvas, layers, background })
     }
 
-    /// Composite the scene over `picture`, or over the still background when there is none.
-    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>) -> Result<Vec<u8>> {
-        let paints: Vec<Paint> = scene.layers.iter().flat_map(Drawn::paints).collect();
+    /// Composite the scene over `picture`, or over the still background when
+    /// there is none. With a frame, every layer is as its motion has it then;
+    /// without one, every layer is at rest.
+    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, frame: Option<i64>) -> Result<Vec<u8>> {
+        let made = scene.made(frame)?;
+        let paints = scene.paints(&made);
         self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &paints)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None)
+        self.composite(&scene, None, None)
+    }
+
+    /// One output frame of a timeline as packed RGB8: the video under it and
+    /// every layer as its motion has it then. Frames past the last clip show
+    /// the still background or black under the layers.
+    fn frame_rgb(&mut self, conn: &Connection, state: &State, frame: i64) -> Result<Vec<u8>> {
+        let tl = timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
+        let frames = timeline::frames(tl)?;
+        if !(0..frames).contains(&frame) {
+            return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
+        }
+        let library = store::media_library(conn)?;
+        let mut out = None;
+        self.frames(conn, state, &library, frame, frame + 1, |_, rgb| {
+            out = Some(rgb.to_vec());
+            Ok(())
+        })?;
+        out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
     }
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
@@ -343,6 +463,9 @@ impl Workspace {
         let scene = self.scene(conn, state)?;
         let Canvas { width, height } = scene.canvas;
         let plain = scene.layers.is_empty();
+        // With a motion in the scene every frame is its own picture.
+        let moving = scene.moving();
+        let at = |k: i64| moving.then_some(k);
         let mut composited = false;
         // Frames with no clip all look the same: the still under the titles, or black.
         let mut empty: Option<Vec<u8>> = None;
@@ -350,12 +473,12 @@ impl Workspace {
         for (offset, what) in shown.iter().enumerate() {
             let k = first + offset as i64;
             let Some((clip, source)) = *what else {
-                if empty.is_none() {
+                if empty.is_none() || moving {
                     empty = Some(if plain && scene.background.is_none() {
                         vec![0; width as usize * height as usize * 3]
                     } else {
                         composited = true;
-                        self.composite(&scene, None)?
+                        self.composite(&scene, None, at(k))?
                     });
                 }
                 sink(k, empty.as_ref().unwrap())?;
@@ -375,7 +498,7 @@ impl Workspace {
             } else {
                 let picture = image::Rgba { width: video.width, height: video.height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
                 composited = true;
-                sink(k, &self.composite(&scene, Some(&picture))?)?;
+                sink(k, &self.composite(&scene, Some(&picture), at(k))?)?;
             }
         }
         Ok((shown, composited))
@@ -618,10 +741,32 @@ impl Workspace {
         Ok((state.canvas, self.draw(&conn, &state)?))
     }
 
+    /// Render one output frame of a timeline (head revision when `None`) to
+    /// packed RGB8 without touching disk. The same pixels as that frame of a
+    /// range render, whatever was rendered before.
+    pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, revision)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, frame)?))
+    }
+
+    /// Every layer at rest, over the still background.
     pub fn render_png(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Render> {
+        self.render_png_at(project, output, revision, overwrite, None)
+    }
+
+    /// One output frame of a timeline as a PNG.
+    pub fn render_frame_png(&mut self, project: &str, output: &str, revision: Option<i64>, frame: i64, overwrite: bool) -> Result<Render> {
+        self.render_png_at(project, output, revision, overwrite, Some(frame))
+    }
+
+    fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let rgb = self.draw(&conn, &state)?;
+        let rgb = match frame {
+            Some(frame) => self.frame_rgb(&conn, &state, frame)?,
+            None => self.draw(&conn, &state)?,
+        };
         let Canvas { width, height } = state.canvas;
         let png = image::encode_png(width, height, &rgb)?;
         let path = self.root.write_png(output, &png, overwrite)?;
@@ -634,6 +779,7 @@ impl Workspace {
             pixels_sha256: sha256_hex(&rgb),
             file_sha256: sha256_hex(&png),
             adapter: self.renderer()?.adapter().clone(),
+            frame,
         })
     }
 
@@ -647,6 +793,20 @@ impl Workspace {
     /// [`Workspace::layer_inspect`], narrowed to one named range of a text
     /// layer or one path of a vector layer.
     pub fn layer_inspect_part(&mut self, project: &str, layer: &str, revision: Option<i64>, range: Option<&str>, path: Option<&str>) -> Result<Inspection> {
+        self.inspect(project, layer, revision, range, path, None)
+    }
+
+    /// Measure one layer as its motion has it at an output frame: where its
+    /// ink lands then, and what every channel evaluates to. A layer without
+    /// a motion is measured at rest.
+    pub fn layer_inspect_at(&mut self, project: &str, layer: &str, revision: Option<i64>, frame: i64) -> Result<Inspection> {
+        self.inspect(project, layer, revision, None, None, Some(frame))
+    }
+
+    fn inspect(&mut self, project: &str, layer: &str, revision: Option<i64>, range: Option<&str>, path: Option<&str>, frame: Option<i64>) -> Result<Inspection> {
+        if frame.is_some() && (range.is_some() || path.is_some()) {
+            return Err(Error::new(Code::InvalidRequest, "range and path measure part of a layer at rest; leave them out when asking for a frame"));
+        }
         let conn = self.open(project)?;
         let (revision, state, _) = store::replay(&conn, revision)?;
         let found = state.layers.iter().find(|l| l.id() == layer).ok_or_else(|| {
@@ -659,8 +819,22 @@ impl Workspace {
             _ => {}
         }
         let canvas = state.canvas;
-        let drawn = Self::lay(&conn, found)?;
-        let (ink_bounds, ink_pixels) = self.ink(canvas, &drawn.mask(None))?;
+        let rate = match frame {
+            None => None,
+            Some(k) if k >= 0 => Some(timeline::of(&state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out"))?.frame_rate),
+            Some(_) => return Err(Error::new(Code::InvalidRequest, "frame must be 0 or greater")),
+        };
+        let drawn = Self::lay(&conn, found, canvas, rate)?;
+        // The layer alone, opaque: as its motion has it at the frame, or at rest.
+        let made = drawn.made(frame)?;
+        let (ink_bounds, ink_pixels) = match &made {
+            Some(made) => {
+                let mask: Vec<Paint> = made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: MASK, even_odd: m.even_odd }).collect();
+                self.ink(canvas, &mask)?
+            }
+            None => self.ink(canvas, &drawn.mask(None))?,
+        };
+        let posed = made.is_some();
         let mut seen = Inspection {
             layer: layer.to_string(),
             kind: found.kind(),
@@ -676,7 +850,9 @@ impl Workspace {
             ranges: Vec::new(),
             paths: Vec::new(),
             adapter: self.renderer()?.adapter().clone(),
+            motion: None,
         };
+        let frame = frame.unwrap_or(0);
         match (&drawn.laid, found) {
             (Laid::Title(layout), Layer::Title(t)) => {
                 seen.text = t.text.clone();
@@ -714,7 +890,32 @@ impl Workspace {
                     }
                 }
                 let measure_all = t.ranges.len() <= MAX_MEASURED_PARTS;
-                for r in t.ranges.iter().filter(|r| range.is_none_or(|wanted| wanted == r.id)) {
+                if let Some(Rig::Text(rig)) = drawn.rig.as_ref().filter(|_| posed) {
+                    let pose = rig.pose(layer, frame)?;
+                    seen.outline_bounds = pose.frame.glyphs.iter().filter_map(|g| g.ink).filter(|_| pose.visible).fold(None, union);
+                    seen.motion = Some(MotionInspection {
+                        frame,
+                        local_frame: pose.local,
+                        first_frame: rig.span.first,
+                        end_frame: rig.span.end,
+                        visible: pose.visible,
+                        tracking_px: Some(pose.frame.tracking),
+                        camera_scale: pose.frame.camera_centre.map(|_| pose.frame.camera_scale),
+                        camera_centre: pose.frame.camera_centre.map(|(x, y)| [x, y]),
+                        camera_target: rig.target.map(|i| i as u32),
+                        clusters: pose
+                            .frame
+                            .glyphs
+                            .iter()
+                            .zip(&line.clusters)
+                            .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink })
+                            .collect(),
+                        paths: Vec::new(),
+                        fingerprint: format!("{:016x}", pose.frame.fingerprint()),
+                    });
+                }
+                // Named ranges are measured on the resting line.
+                for r in t.ranges.iter().filter(|r| !posed && range.is_none_or(|wanted| wanted == r.id)) {
                     let span = shape::span(line, &t.text, r.start, r.end);
                     let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
                     let ink = if measure_all || range.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&glyphs)))?) } else { None };
@@ -733,7 +934,31 @@ impl Workspace {
             }
             (Laid::Vector(doc, paths), Layer::Vector(v)) => {
                 seen.line_box = svg::view_rect(doc, v.x, v.y, v.scale);
-                seen.outline_bounds = paths.iter().filter(|p| !p.shape.is_empty()).fold(None, |u, p| union(u, p.shape.bounds));
+                let whole = |p: &svg::Placed| [Some(&p.shape), p.stroke.as_ref().map(|s| &s.shape)].into_iter().flatten().filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
+                seen.outline_bounds = paths.iter().filter_map(whole).fold(None, union);
+                if let (Some(Rig::Paths(rig)), Some(made)) = (&drawn.rig, &made) {
+                    let pose = rig.pose(layer, frame)?;
+                    seen.outline_bounds = made.iter().flat_map(|m| &m.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
+                    seen.motion = Some(MotionInspection {
+                        frame,
+                        local_frame: pose.local,
+                        first_frame: rig.span.first,
+                        end_frame: rig.span.end,
+                        visible: pose.visible,
+                        tracking_px: None,
+                        camera_scale: None,
+                        camera_centre: None,
+                        camera_target: None,
+                        clusters: Vec::new(),
+                        paths: pose
+                            .states
+                            .iter()
+                            .zip(&rig.paths)
+                            .map(|(s, i)| PathTrim { id: paths[*i].id.clone(), length: paths[*i].stroke.as_ref().map_or(0.0, |k| k.length), fraction: s.fraction, drawn_length: s.drawn_length })
+                            .collect(),
+                        fingerprint: format!("{:016x}", rig::path_fingerprint(&pose.states)),
+                    });
+                }
                 if let Some(wanted) = path {
                     if !paths.iter().any(|p| p.id == wanted) {
                         let ids: Vec<&str> = paths.iter().take(24).map(|p| p.id.as_str()).collect();
@@ -741,7 +966,7 @@ impl Workspace {
                     }
                 }
                 let measure_all = paths.len() <= MAX_MEASURED_PARTS;
-                for (index, p) in paths.iter().enumerate().filter(|(_, p)| path.is_none_or(|wanted| wanted == p.id)) {
+                for (index, p) in paths.iter().enumerate().filter(|(_, p)| !posed && path.is_none_or(|wanted| wanted == p.id)) {
                     let ink = if measure_all || path.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&[index])))?) } else { None };
                     seen.paths.push(PathInspection {
                         id: p.id.clone(),
@@ -751,9 +976,13 @@ impl Workspace {
                         fill: svg::fill_text(p.fill),
                         opacity: p.opacity,
                         fill_rule: if p.even_odd { "evenodd" } else { "nonzero" }.into(),
-                        outline_bounds: (!p.shape.is_empty()).then_some(p.shape.bounds),
+                        outline_bounds: whole(p),
                         ink_bounds: ink.and_then(|i| i.0),
                         ink_pixels: ink.map(|i| i.1),
+                        stroke: p.stroke.as_ref().map(|s| svg::fill_text(Some(s.color))),
+                        stroke_width: p.stroke.as_ref().map(|s| s.width),
+                        stroke_opacity: p.stroke.as_ref().map(|s| s.opacity),
+                        length: p.stroke.as_ref().map(|s| s.length),
                     });
                 }
             }
@@ -787,8 +1016,8 @@ impl Workspace {
             Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes } => out(self.render_range(&project, &output, revision, start, end, overwrite, frame_hashes)?),
             Request::RenderCompare { project, a, b, start, end } => out(self.render_compare(&project, a, b, start, end)?),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
-            Request::RenderPng { project, output, revision, overwrite } => out(self.render_png(&project, &output, revision, overwrite)?),
-            Request::LayerInspect { project, layer, revision, range, path } => out(self.layer_inspect_part(&project, &layer, revision, range.as_deref(), path.as_deref())?),
+            Request::RenderPng { project, output, revision, overwrite, frame } => out(self.render_png_at(&project, &output, revision, overwrite, frame)?),
+            Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
         }
     }

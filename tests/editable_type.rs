@@ -184,6 +184,7 @@ fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f6
         opacity: 1.0,
         tracking_px: 0.0,
         ranges: Vec::new(),
+        motion: None,
     }
 }
 
@@ -637,7 +638,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let (mut ws, latin, _, _) = studio(&root, p);
     let svg = ws.asset_import(p, "mark.svg", AssetKind::Svg).unwrap();
     assert_eq!((svg.kind, svg.width, svg.height), (AssetKind::Svg, Some(120), Some(120)));
-    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new() };
+    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None };
     let placed = commit(&mut ws, p, &[add("mark", 100.0, 40.0, 2.0)]);
     let placed_hash = ws.project_status(p, None).unwrap().state_hash;
     let seen = ws.layer_inspect(p, "mark", None).unwrap();
@@ -727,7 +728,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
         (Op::UpdatePath { layer: "nope".into(), path: "dot".into(), d: None, fill: Some(None), opacity: None }, "no layer"),
         (add("mark", 0.0, 0.0, 1.0), "already exists"),
         (add("m2", 0.0, 0.0, 0.0), "scale must be greater than 0"),
-        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new() }, "not an imported SVG"),
+        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None }, "not an imported SVG"),
         (retext("mark", "x", None), "not a text layer"),
     ] {
         let e = refuse(&mut ws, p, &[op.clone()]);
@@ -755,7 +756,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let assets = ws.project_status(p, None).unwrap().assets.len();
     let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
     for (name, body, code, needle) in [
-        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" fill="none"/>"##), Code::Unsupported, "stroke"),
+        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="round" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
         ("gradient.svg", wrap(r##"<defs><linearGradient id="g"/></defs><path d="M0 0h5v5z" fill="url(#g)"/>"##), Code::Unsupported, "<defs>"),
         ("rect.svg", wrap(r##"<rect width="5" height="5"/>"##), Code::Unsupported, "convert shapes to <path>"),
         ("text.svg", wrap(r##"<text x="0" y="5">hi</text>"##), Code::Unsupported, "use a text layer"),

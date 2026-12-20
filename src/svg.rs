@@ -1,14 +1,17 @@
-//! A strict SVG subset: filled paths. Everything the renderer cannot draw
-//! exactly is refused by name, so an imported file never looks different from
-//! what it says.
+//! A strict SVG subset: filled and stroked paths. Everything the renderer
+//! cannot draw exactly is refused by name, so an imported file never looks
+//! different from what it says.
 //!
 //! Accepted: `<svg>` with a `viewBox` (or unitless/px `width` and `height`),
 //! `<g>`, `<path>`, the attributes `id`, `d`, `transform`, `fill`,
-//! `fill-rule`, `fill-opacity`, `opacity` (on paths), and the same properties
-//! in a `style` attribute. `<title>`, `<desc>`, `<metadata>` and an empty
-//! `<defs>` are skipped.
+//! `fill-rule`, `fill-opacity`, `opacity` (on paths), `stroke`,
+//! `stroke-width`, `stroke-opacity` and `stroke-miterlimit`, and the same
+//! properties in a `style` attribute. A stroke has butt caps and mitre joins,
+//! the SVG defaults; other caps, joins and dashes are refused. `<title>`,
+//! `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
 
 use crate::contract::{Code, Error, Rect, Result, Vector};
+use crate::stroke::{self, Polyline};
 use crate::text::{Cmd, Shape, Xf, FLATTEN_TOL};
 
 pub const MAX_SVG_BYTES: usize = 1024 * 1024;
@@ -54,6 +57,18 @@ pub struct SvgPath {
     /// `fill-opacity` times the path's `opacity`.
     pub opacity: f64,
     pub even_odd: bool,
+    /// `None` is `stroke="none"`, the default.
+    pub stroke: Option<Stroke>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub color: [u8; 3],
+    /// In the path's own units.
+    pub width: f64,
+    /// `stroke-opacity` times the path's `opacity`.
+    pub opacity: f64,
+    pub miter_limit: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -304,9 +319,9 @@ fn arc(out: &mut Vec<Cmd>, from: (f64, f64), to: (f64, f64), rx: f64, ry: f64, r
     }
 }
 
-/// Path commands as one device-space shape. Open subpaths are closed, as fill
-/// does. Refuses a path that would flatten to more than [`MAX_SEGMENTS`].
-pub(crate) fn shape(cmds: &[Cmd], m: Affine) -> Result<Shape> {
+/// Path commands moved into device space, with the number of line segments
+/// they flatten to. Refuses more than [`MAX_SEGMENTS`].
+fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
     let moved: Vec<Cmd> = cmds
         .iter()
         .map(|c| match *c {
@@ -353,9 +368,38 @@ pub(crate) fn shape(cmds: &[Cmd], m: Affine) -> Result<Shape> {
     if segments > MAX_SEGMENTS {
         return Err(unsupported(format!("the path would need {segments} line segments at this size; the limit is {MAX_SEGMENTS}. Use a smaller scale or a simpler path")));
     }
+    Ok(moved)
+}
+
+/// Path commands as one device-space shape. Open subpaths are closed, as fill
+/// does. Refuses a path that would flatten to more than [`MAX_SEGMENTS`].
+pub(crate) fn shape(cmds: &[Cmd], m: Affine) -> Result<Shape> {
+    let moved = device(cmds, m)?;
     let mut shape = Shape::new();
     shape.add_outline(&moved, Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
     Ok(shape)
+}
+
+/// A path's stroke on the canvas: its centre line, ready to be cut to a
+/// length, and the outline of all of it.
+pub struct PlacedStroke {
+    pub color: [u8; 3],
+    pub opacity: f64,
+    /// Canvas pixels.
+    pub width: f64,
+    pub miter_limit: f64,
+    pub lines: Vec<Polyline>,
+    /// Canvas pixels along `lines`.
+    pub length: f64,
+    /// The whole stroke.
+    pub shape: Shape,
+}
+
+impl PlacedStroke {
+    /// The outline of the first `drawn` pixels of the stroke.
+    pub fn drawn(&self, drawn: f64) -> Shape {
+        stroke::outline(&stroke::trim(&self.lines, drawn), self.width, self.miter_limit)
+    }
 }
 
 /// One path of a vector layer with the layer's edits applied, on the canvas.
@@ -368,6 +412,23 @@ pub struct Placed {
     pub fill: Option<[u8; 3]>,
     pub opacity: f64,
     pub even_odd: bool,
+    /// Painted over the fill.
+    pub stroke: Option<PlacedStroke>,
+}
+
+/// The stroke of `cmds` under `m`. A stroke keeps one width all the way
+/// round, so `m` may move, turn, mirror and scale evenly, and nothing else.
+fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke) -> Result<PlacedStroke> {
+    let (a, b, c, d) = (m[0], m[1], m[2], m[3]);
+    let (len_x, len_y) = (a * a + b * b, c * c + d * d);
+    let even = (len_x - len_y).abs() <= 1.0e-9 * len_x.max(len_y) && (a * c + b * d).abs() <= 1.0e-9 * len_x.max(len_y);
+    if !even {
+        return Err(unsupported("a stroke under a transform that skews or scales unevenly is not supported; its width would vary. Convert the stroke to a filled path"));
+    }
+    let width = s.width * len_x.sqrt();
+    let lines = stroke::flatten(&device(cmds, m)?);
+    let shape = stroke::outline(&lines, width, s.miter_limit);
+    Ok(PlacedStroke { color: s.color, opacity: s.opacity, width, miter_limit: s.miter_limit, length: stroke::length(&lines), lines, shape })
 }
 
 /// Every path of `doc` as `v` places and edits it, in paint order.
@@ -381,11 +442,17 @@ pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
             Some(fill) => parse_fill(fill)?,
             None => p.fill,
         };
-        let shape = shape(&parse_path(&d)?, compose(to_canvas, p.transform)).map_err(|mut e| {
+        let named = |mut e: Error| {
             e.message = format!("path {:?}: {}", p.id, e.message);
             e
-        })?;
-        out.push(Placed { id: p.id.clone(), d, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd });
+        };
+        let (cmds, m) = (parse_path(&d)?, compose(to_canvas, p.transform));
+        let shape = shape(&cmds, m).map_err(named)?;
+        let stroke = match &p.stroke {
+            Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s).map_err(named)?),
+            _ => None,
+        };
+        out.push(Placed { id: p.id.clone(), d, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke });
     }
     Ok(out)
 }
@@ -471,12 +538,18 @@ struct Inherited {
     fill: Option<[u8; 3]>,
     fill_opacity: f64,
     even_odd: bool,
+    stroke: Option<[u8; 3]>,
+    stroke_width: f64,
+    stroke_opacity: f64,
+    miter_limit: f64,
 }
 
 /// Presentation attributes and `style` properties that would change the
 /// picture and are not drawn. `(name, the one value that is harmless)`.
 const REFUSED: &[(&str, &str)] = &[
-    ("stroke", "none"),
+    ("stroke-linecap", "butt"),
+    ("stroke-linejoin", "miter"),
+    ("stroke-dasharray", "none"),
     ("clip-path", "none"),
     ("mask", "none"),
     ("filter", "none"),
@@ -539,7 +612,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
 
     let mut paths: Vec<SvgPath> = Vec::new();
     let mut unnamed: Vec<usize> = Vec::new();
-    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false };
+    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false, stroke: None, stroke_width: 1.0, stroke_opacity: 1.0, miter_limit: 4.0 };
     // (node, what it inherits, depth); children are pushed in reverse to keep document order.
     let mut stack: Vec<(roxmltree::Node, Inherited, usize)> = vec![(root, top, 0)];
     while let Some((node, parent, depth)) = stack.pop() {
@@ -583,13 +656,27 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             let value = value.trim();
             if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
                 if value != *harmless {
-                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; only filled paths are drawn")));
+                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; a stroke has butt caps, mitre joins and no dashes, and nothing is clipped, masked or filtered")));
                 }
                 continue;
             }
             match key.as_str() {
                 "fill" => own.fill = parse_fill(value).map_err(|e| unsupported(format!("{} (on <{name}> at {here})", e.message)))?,
                 "fill-opacity" => own.fill_opacity = unit(key, value)?,
+                "stroke" => own.stroke = parse_fill(value).map_err(|e| unsupported(format!("{} (stroke on <{name}> at {here})", e.message.replacen("fill ", "", 1))))?,
+                "stroke-opacity" => own.stroke_opacity = unit(key, value)?,
+                "stroke-width" => {
+                    own.stroke_width = match value.strip_suffix("px").unwrap_or(value).trim().parse::<f64>() {
+                        Ok(v) if v.is_finite() && (0.0..=1.0e6).contains(&v) => v,
+                        _ => return Err(unsupported(format!("stroke-width={value:?} at {here} is not a plain number of user units"))),
+                    }
+                }
+                "stroke-miterlimit" => {
+                    own.miter_limit = match value.parse::<f64>() {
+                        Ok(v) if v.is_finite() && (1.0..=1.0e6).contains(&v) => v,
+                        _ => return Err(unsupported(format!("stroke-miterlimit={value:?} at {here} is not a number of at least 1"))),
+                    }
+                }
                 "fill-rule" => {
                     own.even_odd = match value {
                         "evenodd" => true,
@@ -616,7 +703,8 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             if id.is_none() {
                 unnamed.push(paths.len());
             }
-            paths.push(SvgPath { id: id.unwrap_or_default(), d: d.to_string(), transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd });
+            let stroke = own.stroke.map(|color| Stroke { color, width: own.stroke_width, opacity: own.stroke_opacity * opacity, miter_limit: own.miter_limit });
+            paths.push(SvgPath { id: id.unwrap_or_default(), d: d.to_string(), transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd, stroke });
         } else {
             if opacity != 1.0 {
                 return Err(unsupported(format!("opacity={opacity} on <{name}> at {here} is not supported: group opacity needs its own compositing pass. Put opacity on the paths")));
@@ -727,8 +815,10 @@ mod tests {
             (r##"<style>path{fill:red}</style>"##, "<style>"),
             (r##"<defs><linearGradient id="g"/></defs>"##, "<defs>"),
             (r##"<image href="a.png"/>"##, "<image>"),
-            (r##"<path d="M0 0h1v1z" stroke="#000"/>"##, "stroke"),
-            (r##"<path d="M0 0h1v1z" style="stroke:#000;fill:none"/>"##, "stroke"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 2"/>"##, "stroke-dasharray"),
+            (r##"<path d="M0 0h1v1z" style="stroke:#000;stroke-linejoin:round;fill:none"/>"##, "stroke-linejoin"),
+            (r##"<path d="M0 0h1v1z" stroke="url(#g)"/>"##, "url(#g)"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-width="2em"/>"##, "stroke-width"),
             (r##"<path d="M0 0h1v1z" fill="url(#g)"/>"##, "url(#g)"),
             (r##"<path d="M0 0h1v1z" fill="currentColor"/>"##, "currentColor"),
             (r##"<path d="M0 0h1v1z" clip-path="url(#c)"/>"##, "clip-path"),

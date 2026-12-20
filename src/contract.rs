@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.3.0";
+pub const CONTRACT_VERSION: &str = "0.4.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -165,6 +165,116 @@ pub struct Text {
     /// Named character ranges, sorted by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<TextRange>,
+    /// How the line moves over time. Absent: it stays as laid out, for the
+    /// whole timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
+}
+
+// ------------------------------------------------------------------ motion
+
+pub use crate::motion::Ease;
+
+/// One timed change to a channel. It adds `amount · ease(p)`, where `p` runs
+/// from 0 to 1 over `start .. start + duration`, delayed by `stagger` for
+/// each element after the first. Times are seconds on the motion's own
+/// clock, which starts at the motion's `start`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotionTrack {
+    pub amount: f64,
+    pub start: Time,
+    /// Zero makes a step at `start`.
+    pub duration: Time,
+    /// Extra delay per element: per cluster of a line, counted from the
+    /// left, or per stroked path in paint order. May be negative. Ignored by
+    /// channels that belong to the whole layer (tracking and camera scale).
+    #[serde(default = "zero")]
+    pub stagger: Time,
+    pub ease: Ease,
+}
+
+/// A value over time: `base` plus every track, added in order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotionChannel {
+    pub base: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<MotionTrack>,
+}
+
+/// The one cluster a camera looks at. Give exactly one of `range`, `text`
+/// and `cluster`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MotionTarget {
+    /// A named range of the layer. It must cover exactly one cluster. The
+    /// target then follows the range through edits to the wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// The `nth` cluster (from zero, counted from the left) whose text is exactly this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nth: Option<u32>,
+    /// The cluster at this position, counted from the left, from zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<u32>,
+}
+
+/// A zoom of the whole line about the centre of one cluster's resting ink.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotionCamera {
+    /// 1 is no zoom. Must stay above zero.
+    pub scale: MotionChannel,
+    pub target: MotionTarget,
+}
+
+/// Depth moves a cluster toward the vanishing point by `focal / (focal + depth)`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MotionProjection {
+    pub vanish_x: f64,
+    pub vanish_y: f64,
+    pub focal: f64,
+}
+
+/// How a layer moves. A layer with a motion is on screen only for
+/// `start .. start + duration`. A text layer takes `depth`, `opacity`,
+/// `squash`, `tracking`, `projection` and `camera`; a vector layer takes
+/// `trim`. A channel left out keeps its resting value.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    /// Timeline seconds at which the layer appears and the motion's clock reads zero.
+    #[serde(default = "zero")]
+    pub start: Time,
+    /// How long the layer stays. Absent: to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Time>,
+    /// Text: pixels behind the picture plane, per cluster. Rest is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<MotionChannel>,
+    /// Text: per cluster, clamped to 0..1 and multiplied by the layer's opacity. Rest is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<MotionChannel>,
+    /// Text: vertical scale of each cluster about the middle of its advance on the baseline. Rest is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squash: Option<MotionChannel>,
+    /// Text: extra pixels between clusters, added to the layer's `tracking_px`.
+    /// The line stays aligned as it widens. Rest is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<MotionChannel>,
+    /// Text: the vanishing point for `depth`. Absent: the centre of the canvas, focal length 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<MotionProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<MotionCamera>,
+    /// Vector: the fraction of each stroked path's length that is drawn, from
+    /// its start, clamped to 0..1. Rest is 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<MotionChannel>,
 }
 
 /// A change to one path of a vector layer. An absent field leaves the path as
@@ -207,6 +317,9 @@ pub struct Vector {
     /// Edited paths, sorted by path id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathEdit>,
+    /// How the layer's strokes are drawn over time. Absent: it stays as placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +550,9 @@ pub enum Op {
         tracking_px: f64,
         #[serde(default)]
         ranges: Vec<TextRange>,
+        /// The same as a `set_motion` right after.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motion: Option<Motion>,
     },
     /// Changes only the fields that are present. A new `text` is applied as
     /// the smallest replacement between the old and new text, and named
@@ -509,6 +625,9 @@ pub enum Op {
         /// Path edits to start with. Empty unless restoring a removed layer.
         #[serde(default)]
         paths: Vec<PathEdit>,
+        /// The same as a `set_motion` right after.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motion: Option<Motion>,
     },
     /// Changes only the fields that are present.
     UpdateVector {
@@ -534,6 +653,13 @@ pub enum Op {
         fill: Option<Option<String>>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         opacity: Option<Option<f64>>,
+    },
+    /// Gives a text or vector layer a motion, replaces the one it has, or
+    /// with `null` removes it. The whole motion is replaced: read it from
+    /// `project_status`, change it and send it back.
+    SetMotion {
+        layer: String,
+        motion: Option<Motion>,
     },
 }
 
@@ -598,6 +724,10 @@ pub enum Request {
         revision: Option<i64>,
         #[serde(default)]
         overwrite: bool,
+        /// Render this output frame of the timeline: the video under it and
+        /// every layer as its motion has it then. Absent: the layers at rest.
+        #[serde(default)]
+        frame: Option<i64>,
     },
     LayerInspect {
         project: String,
@@ -610,6 +740,9 @@ pub enum Request {
         /// Measure only this path of a vector layer, and return its full path data.
         #[serde(default)]
         path: Option<String>,
+        /// Measure the layer as its motion has it at this output frame.
+        #[serde(default)]
+        frame: Option<i64>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -819,6 +952,9 @@ pub struct Render {
     pub pixels_sha256: String,
     pub file_sha256: String,
     pub adapter: Adapter,
+    /// The output frame rendered, when one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -827,6 +963,12 @@ pub struct Rect {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+}
+
+impl Rect {
+    pub fn centre(&self) -> (f64, f64) {
+        ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)
+    }
 }
 
 /// Whole pixels: columns `x0..x1` and rows `y0..y1` (ends exclusive).
@@ -927,6 +1069,80 @@ pub struct PathInspection {
     pub ink_bounds: Option<PixelRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink_pixels: Option<u64>,
+    /// `#rrggbb` of the path's stroke, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<String>,
+    /// Stroke width in canvas pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_opacity: Option<f64>,
+    /// Length of a stroked path in canvas pixels: what `trim` is a fraction of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+}
+
+/// One cluster of a text layer at one frame.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClusterMotion {
+    /// Characters `start .. end` of the layer's text.
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+    pub depth: f64,
+    /// The channel's value, before the layer's own opacity.
+    pub opacity: f64,
+    pub squash: f64,
+    /// `focal / (focal + depth)`.
+    pub perspective: f64,
+    /// Where the cluster's outline box lands in the frame. May leave the canvas.
+    pub outline_bounds: Option<Rect>,
+}
+
+/// One stroked path of a vector layer at one frame.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PathTrim {
+    pub id: String,
+    /// Canvas pixels along the whole path.
+    pub length: f64,
+    /// Drawn from the start: a fraction of the length, and the same in pixels.
+    pub fraction: f64,
+    pub drawn_length: f64,
+}
+
+/// What a layer's motion evaluates to at one output frame.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MotionInspection {
+    pub frame: i64,
+    /// Frames since the motion's start: the time every channel was read at.
+    pub local_frame: f64,
+    /// The output frames the layer is on screen for: `first_frame .. end_frame`.
+    /// `end_frame` is absent when the motion has no duration.
+    pub first_frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_frame: Option<i64>,
+    /// False when `frame` is outside those frames. The values are still given.
+    pub visible: bool,
+    /// Text: pixels between clusters, the layer's `tracking_px` included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_scale: Option<f64>,
+    /// The point the camera scales about, `[x, y]` in canvas pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_centre: Option<[f64; 2]>,
+    /// Index into `clusters` of the cluster the camera looks at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_target: Option<u32>,
+    /// Text: clusters in visual order, left to right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clusters: Vec<ClusterMotion>,
+    /// Vector: stroked paths in paint order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathTrim>,
+    /// A hash of every evaluated number, bit for bit. Equal values give equal
+    /// fingerprints on every machine, so it tells whether two seeks agree.
+    pub fingerprint: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -959,6 +1175,11 @@ pub struct Inspection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathInspection>,
     pub adapter: Adapter,
+    /// Present when a `frame` was asked for and the layer has a motion.
+    /// Everything measured above is then the layer at that frame; `shaping`
+    /// still describes the resting line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionInspection>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

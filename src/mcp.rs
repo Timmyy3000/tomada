@@ -10,12 +10,16 @@ use crate::Workspace;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art and video cuts in a .toma project file. All paths are relative to the workspace root. \
+const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art, motion and video cuts in a .toma project file. All paths are relative to the workspace root. \
 Every edit names the revision it expects; on stale_revision read project_status and retry. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
 Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png, then layer_inspect to check where the ink landed. \
 Type: add_text shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
 Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
-Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. SVG features that cannot be drawn exactly (strokes, gradients, shapes other than path) are refused by name at import. \
+Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. Paths may be filled and stroked (butt caps, mitre joins). SVG features that cannot be drawn exactly (gradients, dashes, round caps, shapes other than path) are refused by name at import. \
+Motion needs a project with frame_rate. set_motion gives a text layer channels over time: depth (pixels behind the picture, toward a vanishing point), opacity, squash (vertical scale on the baseline), tracking (extra pixels between clusters) and a camera that zooms the line about one cluster; a vector layer takes trim, the fraction of each stroke that is drawn. \
+A channel is a base value plus tracks; a track adds amount * ease(progress) over start..start+duration, in exact seconds on the motion's own clock, and stagger delays it per cluster. The layer is on screen only for the motion's start..start+duration. \
+Every frame is a pure function of the project and the frame number: render_png with frame renders one output frame, the same pixels as that frame of render_range (ask for frame_hashes to compare), in any order. layer_inspect with frame returns every channel's value and where the ink lands at that frame. \
+Point a camera at a named range over one letter and it follows that letter through edit_text. \
 Video: project_create with frame_rate, media_import each file, edit_apply with add_clip (picture and sound are separate clips; leave out the audio clip for a muted insert), \
 timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
@@ -81,6 +85,51 @@ pub fn tools() -> Value {
         json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
     };
     let layer_id = |what: &str| json!({ "type": "string", "description": what });
+    let channel = |what: &str| json!({
+        "type": "object", "description": what,
+        "properties": {
+            "base": { "type": "number", "description": "The value before any track has started." },
+            "tracks": { "type": "array", "maxItems": 16, "description": "Timed changes, added in order.",
+                "items": { "type": "object", "properties": {
+                    "amount": { "type": "number", "description": "What the track has added once it is over." },
+                    "start": time("When the change begins, on the motion's clock (0 is the motion's start)"),
+                    "duration": time("How long it takes. 0 is a step"),
+                    "stagger": time("Extra delay for each next cluster (from the left) or stroked path. May be negative. Default 0. Ignored by tracking and camera scale"),
+                    "ease": { "description": "\"linear\"; {\"in\": n} starts slowly (progress to the power n); {\"out\": n} ends slowly; {\"in_out\": n} both, n from 1 to 8; {\"wobble\": {\"cycles\": c}} swings by the amount and settles back where it was.",
+                        "oneOf": [ { "const": "linear" },
+                            { "type": "object", "properties": { "in": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["in"], "additionalProperties": false },
+                            { "type": "object", "properties": { "out": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["out"], "additionalProperties": false },
+                            { "type": "object", "properties": { "in_out": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["in_out"], "additionalProperties": false },
+                            { "type": "object", "properties": { "wobble": { "type": "object", "properties": { "cycles": { "type": "number" } }, "required": ["cycles"], "additionalProperties": false } }, "required": ["wobble"], "additionalProperties": false } ] } },
+                  "required": ["amount", "start", "duration", "ease"], "additionalProperties": false } } },
+        "required": ["base"], "additionalProperties": false });
+    let motion = json!({
+        "type": ["object", "null"],
+        "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim. A channel left out keeps its resting value. null removes the motion.",
+        "properties": {
+            "start": time("Timeline time at which the layer appears and the motion's clock reads 0. Default 0"),
+            "duration": time("How long the layer stays (end exclusive). Left out: to the end of the timeline"),
+            "depth": channel("Text: pixels behind the picture plane, per cluster. A cluster shrinks toward the vanishing point by focal / (focal + depth). Rest is 0."),
+            "opacity": channel("Text: per cluster, clamped to 0..1, multiplied by the layer's opacity. Rest is 1."),
+            "squash": channel("Text: vertical scale of each cluster about the middle of its advance on the baseline. Rest is 1."),
+            "tracking": channel("Text: extra pixels between clusters, added to tracking_px. The line stays aligned as it widens, and optional ligatures are off. Rest is 0."),
+            "projection": { "type": "object", "description": "Text: where depth recedes to. Default: the centre of the canvas, focal 1000.",
+                "properties": { "vanish_x": { "type": "number" }, "vanish_y": { "type": "number" }, "focal": { "type": "number", "exclusiveMinimum": 0 } },
+                "required": ["vanish_x", "vanish_y", "focal"], "additionalProperties": false },
+            "camera": { "type": "object", "description": "Text: zoom the whole line about the centre of one cluster's resting ink. That point never moves, so a zoom into a letter with an opening passes through it.",
+                "properties": {
+                    "scale": channel("1 is no zoom. Must stay above 0."),
+                    "target": { "type": "object", "description": "Exactly one of range, text and cluster.",
+                        "properties": {
+                            "range": { "type": "string", "description": "A named range covering one cluster. Follows the letter through edits to the wording." },
+                            "text": { "type": "string", "description": "The cluster with exactly this text." },
+                            "nth": { "type": "integer", "minimum": 0, "description": "With text: which match, from 0, from the left. Default 0." },
+                            "cluster": { "type": "integer", "minimum": 0, "description": "Position in the line from the left, from 0." } },
+                        "additionalProperties": false } },
+                "required": ["scale", "target"], "additionalProperties": false },
+            "trim": channel("Vector: the fraction of each stroked path's length that is drawn, from its start, clamped to 0..1. Rest is 1. Fills are not trimmed.")
+        },
+        "additionalProperties": false });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
     let ops = json!({
         "type": "array",
@@ -112,7 +161,8 @@ pub fn tools() -> Value {
               "required": ["op", "id"], "additionalProperties": false },
             { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
             with_text(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
-                              "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." } }),
+                              "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
+                              "motion": motion }),
                  "add_text", "Add one line of shaped text: bidirectional order, joining scripts, ligatures, kerning and accents, with font fallback.",
                  &["op", "text", "font", "size_px", "x", "y"]),
             with_text(json!({ "id": layer_id("Text layer to change. Only the fields given are changed.") }),
@@ -137,8 +187,12 @@ pub fn tools() -> Value {
                 "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
                 "paths": { "type": "array", "description": "Path edits to start with. Normally omitted; update_path is the way to edit.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "d": { "type": "string" }, "fill": { "type": "string" }, "opacity": { "type": "number" } },
-                               "required": ["path"], "additionalProperties": false } } },
+                               "required": ["path"], "additionalProperties": false } },
+                "motion": motion },
               "required": ["op", "svg", "x", "y"], "additionalProperties": false },
+            { "type": "object", "description": "Give a text or vector layer a motion, replace the one it has, or remove it with null. The whole motion is replaced: read it from project_status, change it and send it back. Needs a project created with frame_rate.",
+              "properties": { "op": { "const": "set_motion" }, "layer": layer_id("Text or vector layer"), "motion": motion },
+              "required": ["op", "layer", "motion"], "additionalProperties": false },
             { "type": "object", "description": "Move, scale or fade a vector layer. Only the fields given are changed.",
               "properties": { "op": { "const": "update_vector" }, "id": layer_id("Vector layer"), "x": { "type": "number" }, "y": { "type": "number" },
                 "scale": { "type": "number", "exclusiveMinimum": 0 }, "opacity": { "type": "number", "minimum": 0, "maximum": 1 } },
@@ -159,7 +213,7 @@ pub fn tools() -> Value {
             &["project", "width", "height"]),
         tool("project_status", "Read a project: the state at a revision (background, layers in paint order with their text, named ranges and path edits, timeline clips), its hash, every branch with its tip, embedded assets and linked media. A layer with kind text or vector is one; a layer with no kind is a plain title. head_revision is the tip of main.",
             json!({ "project": project, "revision": revision }), &["project"]),
-        tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be filled paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities); anything else, such as a stroke, gradient, rect or text element, is refused with an unsupported error that names it and where it is.",
+        tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
         tool("edit_apply", "Commit a batch of operations as one new revision. All of them apply or none do. Returns the new revision and the operations as stored, including assigned layer ids. Repeating a call with the same batch_id returns the first result instead of editing twice.",
@@ -171,14 +225,16 @@ pub fn tools() -> Value {
         tool("edit_undo", "Undo the newest edit that has not been undone, whole batch at once, as a new revision. History is kept.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
         tool("history_list", "List every revision with its parent, stored operations and state hash, and every branch with its tip.", json!({ "project": project }), &["project"]),
-        tool("render_png", "Render a revision to a PNG file inside the workspace. Returns the absolute path, pixel hash and the graphics adapter used.",
+        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then; pixels_sha256 equals that frame's hash from render_range with frame_hashes, in whatever order frames are asked for. Returns the absolute path, pixel hash and the graphics adapter used.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
-                    "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." } }),
+                    "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
+                    "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." } }),
             &["project", "output"]),
-        tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill and measured ink.",
+        tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill, stroke and measured ink. With frame, the layer is measured as its motion has it at that output frame: ink and outline bounds are of that frame, and motion gives the frames it is on screen, the time on its clock, and per cluster the depth, opacity, squash, perspective and outline box, the camera scale and centre, or per stroked path the length drawn. Ink is measured at full opacity, so a cluster that has not faded in yet still counts. An empty frame with the camera target's outline box around the whole canvas means the camera is inside that letter's opening.",
             json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision,
                     "range": { "type": "string", "description": "Text layers: measure only this named range." },
-                    "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." } }), &["project", "layer"]),
+                    "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." },
+                    "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project", "layer"]),
         tool("project_replay", "Rebuild the project from its stored operations alone and verify every revision's state hash on every branch.", json!({ "project": project }), &["project"]),
         tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration. Not an edit: the revision does not change. Importing a moved file again relinks it.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),
