@@ -1,0 +1,28 @@
+[package]
+name = "tomada"
+version = "0.0.1"
+edition = "2021"
+publish = false
+rust-version = "1.91"
+description = "Headless editing engine with an MCP service and a typed SDK. M0: one still, one title."
+
+[[bin]]
+name = "tomada-mcp"
+path = "src/bin/tomada-mcp.rs"
+
+[dependencies]
+wgpu = { version = "=24.0.5", default-features = false, features = ["wgsl", "dx12", "metal"] }
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
+pollster = "0.4"
+bytemuck = "1.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+png = "0.17"
+sha2 = "0.10"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,140 @@
+// All colour maths happens on sRGB-encoded 8-bit values (no linearisation).
+// Targets are *Unorm, never *Srgb.
+
+// ---------- background: source rectangle scaled to fill, bilinear, clamped ----------
+
+struct Bg {
+    crop: vec4<f32>, // x, y, w, h in source pixels
+    out_size: vec4<f32>, // w, h, unused, unused
+};
+@group(0) @binding(0) var<uniform> bg: Bg;
+@group(0) @binding(1) var src_tex: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let x = f32(i32(vi & 1u) * 4 - 1);
+    let y = f32(i32(vi >> 1u) * 4 - 1);
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_bg(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // pos.xy is the destination pixel centre. Map it into the crop and take the
+    // four nearest texels by hand so weights are exact on every adapter.
+    let scale = bg.crop.zw / bg.out_size.xy;
+    let lo = bg.crop.xy;
+    let hi = bg.crop.xy + bg.crop.zw - vec2<f32>(1.0, 1.0);
+    let s = clamp(bg.crop.xy + pos.xy * scale - vec2<f32>(0.5, 0.5), lo, hi);
+    let i0 = floor(s);
+    let f = s - i0;
+    let i1 = min(i0 + vec2<f32>(1.0, 1.0), hi);
+    let a = textureLoad(src_tex, vec2<i32>(i32(i0.x), i32(i0.y)), 0);
+    let b = textureLoad(src_tex, vec2<i32>(i32(i1.x), i32(i0.y)), 0);
+    let c = textureLoad(src_tex, vec2<i32>(i32(i0.x), i32(i1.y)), 0);
+    let d = textureLoad(src_tex, vec2<i32>(i32(i1.x), i32(i1.y)), 0);
+    let top = mix(a, b, f.x);
+    let bot = mix(c, d, f.x);
+    return vec4<f32>(mix(top, bot, f.y).rgb, 1.0);
+}
+
+// ---------- coverage accumulation: exact signed area per edge ----------
+//
+// Each instance is one line segment of a flattened outline. Its quad spans from
+// the segment's left extent to the right edge of the layer's tile. The fragment
+// adds the signed area of the pixel that lies to the right of the segment.
+// Summed over a closed outline that is the winding-weighted area coverage.
+//
+// Quad and segment are relative to the tile's top-left corner, and the fragment
+// works in the same tile-local pixel coordinates. Only the whole-pixel atlas
+// origin places the tile, so coverage does not depend on where a tile is packed.
+
+struct AccOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) seg: vec4<f32>,
+    @location(1) @interpolate(flat) origin: vec2<f32>, // tile's atlas x, y (whole pixels)
+};
+
+struct Atlas {
+    size: vec4<f32>, // atlas w, h, out w, out h
+};
+@group(0) @binding(0) var<uniform> atlas: Atlas;
+
+fn corner(vi: u32, rect: vec4<f32>) -> vec2<f32> {
+    let cx = select(rect.x, rect.z, (vi & 1u) == 1u);
+    let cy = select(rect.y, rect.w, (vi & 2u) == 2u);
+    return vec2<f32>(cx, cy);
+}
+
+@vertex
+fn vs_acc(@builtin(vertex_index) vi: u32,
+          @location(0) rect: vec4<f32>,
+          @location(1) seg: vec4<f32>,
+          @location(2) origin: vec2<f32>) -> AccOut {
+    let p = corner(vi, rect) + origin;
+    var o: AccOut;
+    o.pos = vec4<f32>(p.x / atlas.size.x * 2.0 - 1.0, 1.0 - p.y / atlas.size.y * 2.0, 0.0, 1.0);
+    o.seg = seg;
+    o.origin = origin;
+    return o;
+}
+
+fn ramp_integral(v: f32) -> f32 {
+    // Antiderivative of clamp(v, 0, 1).
+    if (v <= 0.0) { return 0.0; }
+    if (v >= 1.0) { return v - 0.5; }
+    return 0.5 * v * v;
+}
+
+@fragment
+fn fs_acc(i: AccOut) -> @location(0) vec4<f32> {
+    let px = floor(i.pos.x) - i.origin.x;
+    let py = floor(i.pos.y) - i.origin.y;
+    let p0 = i.seg.xy;
+    let p1 = i.seg.zw;
+    let dy = p1.y - p0.y;
+    let ya = clamp(p0.y, py, py + 1.0);
+    let yb = clamp(p1.y, py, py + 1.0);
+    let xa = p0.x + (p1.x - p0.x) * ((ya - p0.y) / dy);
+    let xb = p0.x + (p1.x - p0.x) * ((yb - p0.y) / dy);
+    let ga = px + 1.0 - xa;
+    let gb = px + 1.0 - xb;
+    let lo = min(ga, gb);
+    let hi = max(ga, gb);
+    var avg: f32;
+    if (hi - lo < 1e-4) {
+        avg = clamp(0.5 * (lo + hi), 0.0, 1.0);
+    } else {
+        avg = (ramp_integral(hi) - ramp_integral(lo)) / (hi - lo);
+    }
+    return vec4<f32>((yb - ya) * avg, 0.0, 0.0, 0.0);
+}
+
+// ---------- composite: one quad per layer, straight alpha source-over ----------
+
+struct CompOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) origin: vec4<f32>, // dst x, y, atlas x, y
+    @location(1) @interpolate(flat) color: vec4<f32>,
+};
+
+@group(0) @binding(1) var acc_tex: texture_2d<f32>;
+
+@vertex
+fn vs_comp(@builtin(vertex_index) vi: u32,
+           @location(0) rect: vec4<f32>,
+           @location(1) atlas_xy: vec4<f32>,
+           @location(2) color: vec4<f32>) -> CompOut {
+    let p = corner(vi, rect);
+    var o: CompOut;
+    o.pos = vec4<f32>(p.x / atlas.size.z * 2.0 - 1.0, 1.0 - p.y / atlas.size.w * 2.0, 0.0, 1.0);
+    o.origin = vec4<f32>(rect.xy, atlas_xy.xy);
+    o.color = color;
+    return o;
+}
+
+@fragment
+fn fs_comp(i: CompOut) -> @location(0) vec4<f32> {
+    let t = floor(i.pos.xy) - i.origin.xy + i.origin.zw;
+    let cov = min(abs(textureLoad(acc_tex, vec2<i32>(i32(t.x), i32(t.y)), 0).r), 1.0);
+    return vec4<f32>(i.color.rgb, i.color.a * cov);
+}

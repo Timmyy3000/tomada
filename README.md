@@ -1,0 +1,84 @@
+# Tomada
+
+A headless editing engine that agents drive directly. This is **M0, "hello frame"**: one still, one title, a replayable history. No UI, video, audio, branching or plugins yet.
+
+What works today:
+
+- a `.toma` project: one SQLite file holding embedded assets and every committed edit
+- a Rust/wgpu renderer that draws a still and single-line titles and writes a PNG
+- an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
+- inspection that reports where the ink actually landed, measured from rasterised pixels
+- grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
+- replay: the state at any revision is rebuilt from stored operations and checked against its hash
+
+## Build and test
+
+Needs Rust 1.91.1 (picked up from `rust-toolchain.toml`), a C compiler for the bundled SQLite, and a Vulkan, DX12 or Metal adapter. A software adapter such as Mesa llvmpipe is enough.
+
+```
+cargo test
+```
+
+The tests start the real `tomada-mcp` binary and talk MCP to it. They cover initialize, tool listing and calls; placing, editing and undoing a title; ink bounds checked against the PNG on disk; a failed batch leaving nothing behind; stale revisions; output path safety; a server restart; and replay through the SDK with identical state and pixels on the same adapter.
+
+## Try it
+
+```
+cargo build
+python3 scripts/demo.py --server target/debug/tomada-mcp --root out/demo
+cargo run --example replay -- out/demo hello.toma frame-sdk-replay.png
+cmp out/demo/frame-3-undone.png out/demo/frame-sdk-replay.png
+```
+
+`demo.py` is a standard-library MCP client. It places a title on the synthetic still, renders, inspects, edits, undoes, and prints the PNG paths and hashes. `replay` then reopens the project in a new process through the SDK, verifies the history and renders the head; `cmp` shows the two files are the same bytes.
+
+To connect an agent, register the server with a workspace directory:
+
+```json
+{ "command": "/path/to/tomada-mcp", "args": ["--root", "/path/to/workspace"] }
+```
+
+## Operations
+
+Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`. Paths are relative to the workspace root.
+
+| Tool | What it does |
+| --- | --- |
+| `project_create` | New project with a fixed canvas. Revision 0. |
+| `project_status` | Head revision, full state, state hash, embedded assets. |
+| `asset_import` | Embed a PNG or an OTF/TTF font. Returns its SHA-256, which edits refer to. |
+| `edit_apply` | Commit a batch (`set_background`, `add_title`, `update_title`, `remove_layer`) as one revision. |
+| `edit_undo` | Undo the newest edit not yet undone, as a new revision. |
+| `history_list` | Every revision with its stored operations. |
+| `render_png` | Render a revision to a PNG inside the workspace. |
+| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. |
+| `project_replay` | Rebuild from stored operations and verify every hash. |
+
+Rules worth knowing:
+
+- **Revisions.** Every edit names `expected_revision`. If the head has moved the edit is refused with `stale_revision` and the current head.
+- **Atomic batches.** Operations are validated in order. If one fails, none are stored.
+- **Retries.** A repeated `batch_id` returns the first result. The same id with different content is refused.
+- **History.** Nothing is deleted. Undo appends a revision holding the inverse operations.
+- **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG.
+
+## Rendering profile
+
+- 8-bit sRGB-encoded values, straight-alpha source-over, no linearisation.
+- The still is stretched to the canvas with exact bilinear weights. At equal size it is copied unchanged.
+- Glyph outlines are flattened to 0.02 px and filled by exact area coverage. No hinting, no gamma adjustment. Each glyph is rasterised relative to its own tile, so moving a title by whole pixels changes no pixel values.
+- Titles use the character map and advance widths only: one line, no shaping, kerning, ligatures or right-to-left text.
+- State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. `TOMADA_ADAPTER=<name substring>` picks one.
+
+## Limits
+
+- The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
+- No redo, and no editing from an older revision (branching).
+- Embedded assets are limited to 16 MB each and 64 MB per project. Canvas sides are 16 to 4096 pixels.
+- Asset imports are not part of the edit history.
+- Tested on Linux with Mesa llvmpipe only. Windows and macOS are untested.
+
+## Fixtures and licences
+
+- `fixtures/still.png` is synthetic, generated by `examples/make_fixture.rs`.
+- `fixtures/fonts/Inter-Bold.otf` is Inter 4.1 by The Inter Project Authors, from <https://github.com/rsms/inter/releases/tag/v4.1>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-Inter.txt`.

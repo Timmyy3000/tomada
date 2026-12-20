@@ -1,0 +1,55 @@
+//! PNG in and out. Encoding is fixed so equal pixels give equal files.
+
+use crate::contract::{Code, Error, Result};
+
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    /// Opaque RGBA8, row by row. Source alpha is flattened over black.
+    pub data: Vec<u8>,
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
+    let bad = |e: String| Error::new(Code::InvalidRequest, format!("not a usable PNG image: {e}"));
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|e| bad(e.to_string()))?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(bad(format!("{width}x{height} is outside 1..8192 pixels")));
+    }
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut buf).map_err(|e| bad(e.to_string()))?;
+    let px = &buf[..frame.buffer_size()];
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    let over_black = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
+    match frame.color_type {
+        png::ColorType::Rgb => px.chunks_exact(3).for_each(|p| data.extend_from_slice(&[p[0], p[1], p[2], 255])),
+        png::ColorType::Rgba => {
+            px.chunks_exact(4).for_each(|p| data.extend_from_slice(&[over_black(p[0], p[3]), over_black(p[1], p[3]), over_black(p[2], p[3]), 255]))
+        }
+        png::ColorType::Grayscale => px.iter().for_each(|&g| data.extend_from_slice(&[g, g, g, 255])),
+        png::ColorType::GrayscaleAlpha => px.chunks_exact(2).for_each(|p| {
+            let g = over_black(p[0], p[1]);
+            data.extend_from_slice(&[g, g, g, 255])
+        }),
+        other => return Err(bad(format!("unsupported colour type {other:?}"))),
+    }
+    Ok(Rgba { width, height, data })
+}
+
+/// Encode packed RGB8 as an 8-bit truecolour PNG.
+pub fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>> {
+    let err = |e: png::EncodingError| Error::new(Code::Io, format!("PNG encoding failed: {e}"));
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Default);
+    encoder.set_filter(png::FilterType::Paeth);
+    encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
+    let mut writer = encoder.write_header().map_err(err)?;
+    writer.write_image_data(rgb).map_err(err)?;
+    writer.finish().map_err(err)?;
+    Ok(out)
+}
