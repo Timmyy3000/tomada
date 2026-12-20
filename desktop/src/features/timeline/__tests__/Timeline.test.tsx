@@ -452,4 +452,67 @@ describe("Timeline split", () => {
     expect(seq.clips.find((c) => c.id === "c-product")).toMatchObject({ trackId: "t-v2", start: 12 * FPS, duration: 8 * FPS });
     expect(seq.clips.find((c) => c.id === "c-interview")).toMatchObject({ start: 6 * FPS, duration: 18 * FPS });
   });
+
+  it("F4: beach dropped on V2 at 0:01 goes to V3 with its sound on A3, nothing stacked; a no-selection split cuts every clip under the playhead, each on its own row", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().selectAsset("m-beach");
+    });
+    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-beach" }) };
+    dragOverAt(row("t-v2"), timeToX(FPS, ppf()), data);
+    await act(async () => {
+      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
+    });
+    await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
+    const seq = store.getState().project!.sequence;
+    const beach = seq.clips.filter((c) => c.assetId === "m-beach" && c.id !== "c-beach");
+    expect(beach.map((c) => [c.trackId, c.start, c.duration])).toEqual([
+      ["t-v3", FPS, 20 * FPS],
+      ["t-a3", FPS, 20 * FPS],
+    ]);
+    expect(beach[0]!.linkId).toBe(beach[1]!.linkId);
+    // V2 and A1 hold only what they held before: nothing is stacked on them in the timeline.
+    expect(seq.clips.filter((c) => c.trackId === "t-v2").map((c) => c.id)).toEqual(["c-product", "c-title", "c-still"]);
+    expect(seq.clips.filter((c) => c.trackId === "t-a1").map((c) => c.id)).toEqual(["c-interview-a"]);
+    noOverlaps(store);
+    // No selection: every clip under the playhead is cut (as before), one per row, and nothing ends up overlapping.
+    act(() => {
+      store.getState().selectClips([]);
+      store.getState().seek(15 * FPS);
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    noOverlaps(store);
+    const cutRows = store.getState().project!.sequence.clips.filter((c) => c.start === 15 * FPS).map((c) => c.trackId).sort();
+    expect(cutRows).toEqual(["t-a1", "t-a2", "t-a3", "t-v1", "t-v2", "t-v3"]);
+  });
+
+  it("F5: dragging the split right half 1.3 s later never overlaps beach on V1; it is routed to a free track", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().seek(17 * FPS + 8);
+    });
+    press(clip(/^interview-b\.mp4, V1/));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    const right = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-v1" && c.start === 17 * FPS + 8)!;
+    const rightSound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.start === 17 * FPS + 8)!;
+    const shift = 39; // 1.3 s
+    hover("t-v1");
+    const el = document.querySelector(`[data-clip-id="${right.id}"]`)!;
+    fireEvent.pointerDown(el, { button: 0, clientX: 300, clientY: 100 });
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 300 + timeToX(shift, ppf()), clientY: 100 });
+    });
+    // Preview says where it lands: V1 is taken by beach at 0:24, V2 by product, so a new V3.
+    expect(screen.getByRole("status")).toHaveTextContent("Lands on V3 (new track) · sound on A1");
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 300 + timeToX(shift, ppf()), clientY: 100 }));
+    await waitFor(() => expect(clipById(store, right.id).start).toBe(17 * FPS + 8 + shift));
+    expect(clipById(store, right.id).trackId).toBe("t-v3");
+    expect(clipById(store, right.id).duration).toBe(right.duration);
+    // Its sound moves in sync and stays on A1, where nothing is in the way.
+    expect(clipById(store, rightSound.id)).toMatchObject({ trackId: "t-a1", start: 17 * FPS + 8 + shift });
+    expect(clipById(store, "c-beach")).toMatchObject({ trackId: "t-v1", start: 24 * FPS, duration: 8 * FPS });
+    noOverlaps(store);
+  });
 });
