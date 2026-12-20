@@ -606,4 +606,23 @@ describe("Timeline split", () => {
     // Toolbar 37 + ruler + tallest row 44 + bottom padding 4.
     expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + RULER_HEIGHT + 44 + 4);
   });
+
+  it("runs the playhead line from under the ruler to the panel's bottom edge, below the last track too", async () => {
+    await setup();
+    const scroller = screen.getByTestId("timeline-scroller");
+    const band = scroller.querySelector("[data-ruler-band]")!;
+    const line = scroller.querySelector<HTMLElement>("[data-playhead-line]")!;
+    // The head stays in the sticky ruler band; the line lives with the rows and is clipped by the scroller.
+    expect(band.querySelector("[data-playhead-head]")).not.toBeNull();
+    expect(band.contains(line)).toBe(false);
+    expect(line.style.top).toBe(`${RULER_HEIGHT}px`);
+    expect(line.style.bottom).toBe("0px");
+    expect(line.style.height).toBe("");
+    // Its box (the content) is at least as tall as the scroller, so "bottom: 0" is the panel bottom when
+    // the tracks are short, and the content bottom when they scroll.
+    expect(line.parentElement).toBe(scroller.querySelector("[data-timeline-content]"));
+    expect(/\.content\s*{([^}]*)}/.exec(timelineCss)![1]).toMatch(/min-height:\s*100%/);
+    // No scroller padding, which would make a filled panel scroll by 4 px.
+    expect(/\.scroller\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/padding/);
+  });
 });

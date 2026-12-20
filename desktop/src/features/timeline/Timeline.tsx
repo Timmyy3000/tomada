@@ -79,6 +79,7 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 
 const ROW_GAP = 6;
+const CONTENT_BOTTOM = 4;
 /** Top of the playhead line in the ruler band; its cap sits 8 px above, level with the labels. */
 const PLAYHEAD_TOP = 12;
 const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : 44);
@@ -708,7 +709,8 @@ function TimelineBody({ project }: { project: Project }) {
     rowTop.set(t.id, y);
     y += rowHeight(t) + ROW_GAP;
   }
-  const contentHeight = y;
+  // Rows plus 4 px of breathing room at the bottom (it used to be the scroller's padding).
+  const contentHeight = y + CONTENT_BOTTOM;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
   const minorTicks: number[] = [];
@@ -837,7 +839,7 @@ function TimelineBody({ project }: { project: Project }) {
         }}
         onDrop={(e) => void onDrop(e)}
       >
-        <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }}>
+        <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }} data-timeline-content>
           {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
               It spans the full content width, so it still scrolls sideways with the lanes. */}
           <div className={styles.rulerBand} data-ruler-band>
@@ -1100,16 +1102,16 @@ function TimelineBody({ project }: { project: Project }) {
             <>
               <span
                 className={styles.pickFill}
-                style={{ left: X(Math.min(pickDrag.start, pickDrag.end)), width: timeToX(Math.abs(pickDrag.end - pickDrag.start), ppf), height: contentHeight }}
+                style={{ left: X(Math.min(pickDrag.start, pickDrag.end)), width: timeToX(Math.abs(pickDrag.end - pickDrag.start), ppf), bottom: 0 }}
                 aria-hidden
               />
-              <span className={styles.pickEdge} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
-              <span className={styles.pickEdge} style={{ left: X(Math.max(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
+              <span className={styles.pickEdge} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) - 1, bottom: 0 }} aria-hidden />
+              <span className={styles.pickEdge} style={{ left: X(Math.max(pickDrag.start, pickDrag.end)) - 1, bottom: 0 }} aria-hidden />
             </>
           )}
 
           {/* Snap guide, playhead and readouts */}
-          {snapLine !== undefined && <span className={styles.snapLine} style={{ left: X(snapLine) - 1, top: RULER_HEIGHT - 4, height: contentHeight - RULER_HEIGHT + 4 }} aria-hidden />}
+          {snapLine !== undefined && <span className={styles.snapLine} style={{ left: X(snapLine) - 1, top: RULER_HEIGHT - 4, bottom: 0 }} aria-hidden />}
           {trimClip && drag?.kind === "trim" && (
             <span
               className={styles.guide}
@@ -1121,7 +1123,8 @@ function TimelineBody({ project }: { project: Project }) {
               aria-hidden
             />
           )}
-          <div className={styles.playhead} style={{ left: X(frame) - 1, top: RULER_HEIGHT, height: contentHeight - RULER_HEIGHT - 2 }} aria-hidden />
+          {/* The line runs from under the ruler to the panel's bottom edge, even below the last track. */}
+          <div className={styles.playhead} style={{ left: X(frame) - 1, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
         </div>
       </OverlayScroll>
     </div>
