@@ -52,6 +52,15 @@ describe("ruler math", () => {
     expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(964, 6);
   });
 
+  it("fits a short cut to the full width, and an empty timeline to 60 s", () => {
+    // A 6.5 s cut ends exactly at the end of the time area: no empty space after the last clip.
+    const short = timelineScale(1096, 6.5 * FPS, 1, FPS);
+    expect(timeToX(6.5 * FPS, short.pxPerFrame)).toBeCloseTo(short.usable, 6);
+    const empty = timelineScale(1096, 0, 1, FPS);
+    expect(empty.fitFrames).toBe(60 * FPS);
+    expect(rulerSteps(empty.pxPerFrame * FPS)).toEqual({ major: 10, minor: 5 });
+  });
+
   it("offsets ruler labels like 10D: 4 px in, 10 px past the playhead cap, the last one 34 px before the end", () => {
     const ps = 30.125;
     expect(tickLabelLeft(4 * ps, 16 * ps, 964)).toBe(4);

@@ -29,8 +29,9 @@ export function timelineScale(panelWidth: number, duration: Frames, zoom: number
   // scroller overflows by under a pixel and its scrollbars toggle during playback.
   const width = Math.floor(panelWidth || DEFAULT_PANEL_WIDTH);
   const usable = Math.max(120, width - TRACK_AREA_LEFT - TRACK_AREA_RIGHT_INSET);
-  // An empty or very short cut still gets a readable 10 s ruler.
-  const fitFrames = Math.max(duration, Math.round(fps * 10));
+  // Fit ends the time area at the end of the cut, however short (item 31); at
+  // least 1 s so a one-frame cut isn't absurdly zoomed. An empty timeline shows 60 s (10D empty).
+  const fitFrames = duration > 0 ? Math.max(duration, Math.round(fps)) : Math.round(fps * 60);
   const z = Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM);
   const contentWidth = Math.floor(usable * z);
   return { usable, contentWidth, pxPerFrame: contentWidth / fitFrames, fitFrames };
@@ -48,11 +49,12 @@ export function xToTime(x: number, pxPerFrame: number, max: Frames): Frames {
 /** Snap threshold: 8 px expressed in frames (at least one frame). */
 export const snapThresholdFrames = (pxPerFrame: number, px = 8): Frames => Math.max(1, Math.ceil(px / Math.max(pxPerFrame, 1e-6)));
 
-/** Major (labelled) and minor tick steps in seconds. 4 s / 1 s at Fit on a 32 s cut. */
+/** Major (labelled) and minor tick steps in seconds. 4 s / 1 s at Fit on a 32 s cut, 10 s / 5 s on an empty 60 s ruler. */
 export function rulerSteps(pxPerSecond: number): { major: number; minor: number } {
   const steps = [0.5, 1, 2, 4, 5, 10, 15, 30, 60, 120, 300, 600];
   const major = steps.find((s) => s * pxPerSecond >= 100) ?? 600;
-  const div = major === 4 || major === 60 || major === 120 ? 4 : major >= 5 && major % 5 === 0 ? 5 : 2;
+  // 10 s majors get 5 s minors (10D empty); 4 s majors get 1 s (10D populated).
+  const div = major === 4 || major === 60 || major === 120 ? 4 : major === 10 ? 2 : major >= 5 && major % 5 === 0 ? 5 : 2;
   const minor = major / div;
   return { major, minor: minor * pxPerSecond >= 6 ? minor : major };
 }
