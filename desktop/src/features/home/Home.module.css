@@ -23,6 +23,7 @@
 .muted { color: var(--color-text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); margin: 0; }
 
 .content { flex: 1; min-height: 0; padding: 0 var(--space-12) var(--space-12); display: flex; }
+.surfaceWrap { flex: 1; min-width: 0; }
 .surface {
   flex: 1;
   min-width: 0;

@@ -11,6 +11,7 @@ import { useSwitchTheme } from "../../app/themeTransition";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
 import styles from "./Home.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
 
@@ -203,7 +204,7 @@ export function Home() {
       </header>
 
       <div className={styles.content}>
-        <main className={[styles.surface, drag && styles.dragging, drag?.kind === "invalid" && styles.dragInvalid].filter(Boolean).join(" ")}>
+        <OverlayScroll as="main" wrapperClassName={styles.surfaceWrap} className={[styles.surface, drag && styles.dragging, drag?.kind === "invalid" && styles.dragInvalid].filter(Boolean).join(" ")}>
           {drag ? (
             <DropState verdict={drag} />
           ) : (
@@ -313,7 +314,7 @@ export function Home() {
               </section>
             </>
           )}
-        </main>
+        </OverlayScroll>
       </div>
 
       <input
@@ -403,11 +404,11 @@ function DropState({ verdict }: { verdict: DragVerdict }) {
             Drop {verdict.count} {verdict.noun} to start a project
           </p>
           {verdict.names.length > 0 && (
-            <ul className={styles.dropList}>
+            <OverlayScroll as="ul" className={styles.dropList}>
               {verdict.names.map((n, i) => (
                 <li key={`${n}-${i}`}>{n}</li>
               ))}
-            </ul>
+            </OverlayScroll>
           )}
           <p className={styles.muted}>
             {verdict.hasVideo ? "The first video opens in the viewer. " : ""}Press Esc to cancel.

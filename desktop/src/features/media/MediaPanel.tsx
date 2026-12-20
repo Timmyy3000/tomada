@@ -9,6 +9,7 @@ import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -328,8 +329,9 @@ export function MediaPanel() {
           {media.length === 0 ? "No media yet. Import files or drop them here." : query ? `Nothing matches “${query.trim()}”.` : "Nothing here with these filters."}
         </p>
       ) : (
-        <div
-          ref={listRef}
+        <OverlayScroll
+          wrapperClassName={styles.listWrap}
+          viewportRef={listRef}
           className={styles.list}
           role="listbox"
           aria-labelledby="media-list-heading"
@@ -351,7 +353,7 @@ export function MediaPanel() {
               onDragStart={(e) => onDragStart(e, m)}
             />
           ))}
-        </div>
+        </OverlayScroll>
       )}
 
       {dropping && <div className={styles.dropHint} aria-hidden>Drop to import</div>}
