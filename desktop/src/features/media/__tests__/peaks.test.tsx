@@ -44,11 +44,14 @@ describe("peaks", () => {
     expect(levelAt(p, 5, 6)).toBe(0); // past the end: no bar
   });
 
-  it("scales bars in dB: silence draws nothing, full scale draws full height", () => {
+  it("scales bars as the square root of linear amplitude: nothing at -60 dBFS or below, full at 0 dBFS", () => {
     expect(barHeight(0)).toBe(0);
-    expect(barHeight(0.001)).toBe(0); // -60 dB
+    expect(barHeight(0.001)).toBe(0); // -60 dBFS
+    expect(barHeight(0.0005)).toBe(0);
     expect(barHeight(1)).toBe(1);
-    expect(barHeight(10 ** (-24 / 20))).toBeCloseTo(0.5);
+    expect(barHeight(2)).toBe(1);
+    expect(barHeight(-0.25)).toBeCloseTo(Math.sqrt(0.249 / 0.999), 12); // sqrt of linear amplitude, either sign
+    expect(barHeight(0.1)).toBeCloseTo(Math.sqrt(0.099 / 0.999), 12); // -20 dBFS: about 31 % of the height
   });
 
   it("only decodes assets that have sound", () => {

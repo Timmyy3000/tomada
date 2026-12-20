@@ -51,11 +51,15 @@ export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
   return Math.min(1, v);
 }
 
-/** Waveforms show level in dB, as editors do, so quiet speech is visible: -48 dB and below is no bar, 0 dB full height. */
-export const FLOOR_DB = -48;
+/** Peak amplitude at and below which a waveform shows nothing: −60 dBFS. */
+export const FLOOR = 0.001;
+/**
+ * Waveform height (0..1) for a linear peak (UX, design system 09): the square root of the amplitude
+ * above the floor, so quiet speech stays visible. Nothing at or below −60 dBFS, full at 0 dBFS; the same
+ * scale on every clip, never normalised.
+ */
 export function barHeight(level: number): number {
-  if (level <= 0) return 0;
-  return Math.max(0, Math.min(1, (20 * Math.log10(level) - FLOOR_DB) / -FLOOR_DB));
+  return Math.sqrt(Math.max(0, Math.min(1, (Math.abs(level) - FLOOR) / (1 - FLOOR))));
 }
 
 async function decodePeaks(url: string): Promise<Peaks> {
