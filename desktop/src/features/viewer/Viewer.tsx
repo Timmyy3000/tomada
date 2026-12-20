@@ -13,6 +13,8 @@ import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
+import { posterCache } from "../media/posters";
+import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -209,6 +211,13 @@ function ViewerBody({ project }: { project: Project }) {
   const total = isSource ? sourceAsset.duration : sequenceDuration(seq);
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
+  // A file that failed is tried again on the next play: it may have been put back. Before the media sync
+  // below, so its play() lands on the reloaded element.
+  useEffect(() => {
+    if (!forward) return;
+    setFailedUrl(null);
+    rootRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.error && el.load());
+  }, [forward]);
 
   // What to show and hear.
   const picture = isSource
@@ -263,6 +272,14 @@ function ViewerBody({ project }: { project: Project }) {
     // Code 4 also means "couldn't open the file": a missing or unreadable file is the "may have moved" case, never a decode verdict.
     if (asset.status === "missing" || !url) return void (url && setFailedUrl(url));
     void reachable(url).then((ok) => (ok ? report() : setFailedUrl(url)));
+  };
+
+  /** The file plays here: forget a failure for it, and let its poster and waveform try again (a moved file put back). */
+  const loaded = (url: string | undefined) => {
+    if (!url) return;
+    if (failedUrl === url) setFailedUrl(null);
+    posterCache.retry(url);
+    peaksCache.retry(url);
   };
 
   // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.
@@ -355,7 +372,7 @@ function ViewerBody({ project }: { project: Project }) {
               const v = pictureVideo && metadataVerdict(e.currentTarget, pictureVideo);
               if (v && pictureVideo) reportUnplayable(pictureVideo, v);
             }}
-            onLoadedData={() => failedUrl === pictureAssetUrl && setFailedUrl(null)}
+            onLoadedData={() => loaded(pictureAssetUrl)}
             aria-hidden
           />
           {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
@@ -397,7 +414,14 @@ function ViewerBody({ project }: { project: Project }) {
           )}
         </div>
         {slots.map((v, i) => (
-          <SoundSlot key={i} voice={v} forward={forward} muted={silent} onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")} />
+          <SoundSlot
+            key={i}
+            voice={v}
+            forward={forward}
+            muted={silent}
+            onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")}
+            onLoaded={(asset) => loaded(asset?.url)}
+          />
         ))}
       </div>
 
@@ -499,11 +523,13 @@ function SoundSlot({
   forward,
   muted,
   onError,
+  onLoaded,
 }: {
   voice: SlotVoice | undefined;
   forward: boolean;
   muted: boolean;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined) => void;
+  onLoaded: (asset: MediaAsset | undefined) => void;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const url = usePlayableUrl(voice?.asset.url);
@@ -513,7 +539,7 @@ function SoundSlot({
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, gain);
   }, [gain]);
-  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} aria-hidden />;
+  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} aria-hidden />;
 }
 
 /** Set an in or out mark; a mark that would invert the range clears the other one. */

@@ -77,7 +77,7 @@ import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
-import { Waveform } from "./Waveform";
+import { soundLayout, Waveform } from "./Waveform";
 import { UnplayableMark } from "../media/UnplayableMark";
 
 const ROW_GAP = 6;
@@ -1462,9 +1462,9 @@ function ClipView({
   }, [name]);
   // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
   // waveform shows, across the clip, and the name stays in the clip's label and title.
-  const room = width - 16;
-  const nameHidden = audio && room < (nameW / Math.max(1, name.length)) * 3 + 8;
-  const waveStart = nameHidden ? 4 : Math.round(8 + Math.min(nameW, room) + 12);
+  const lay = soundLayout(width, nameW, name.length);
+  const nameHidden = audio && lay.nameHidden;
+  const waveStart = lay.waveStart;
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";

@@ -93,7 +93,9 @@ function drawPoster(url: string): Promise<string> {
 
 /** A poster is one decoded frame: a file that takes longer is stuck, not slow. */
 export const POSTER_TIMEOUT_MS = 15_000;
-const cache = asyncCache(drawPoster, 2, () => POSTER_TIMEOUT_MS);
+/** A failed poster is tried again on the next ask after this long: a moved file may be back, and a failure is quick. */
+export const POSTER_RETRY_MS = 10_000;
+const cache = asyncCache(drawPoster, 2, () => POSTER_TIMEOUT_MS, POSTER_RETRY_MS);
 
 export type Poster = { state: "audio" } | { state: "loading" } | { state: "failed" } | { state: "ready"; url: string };
 

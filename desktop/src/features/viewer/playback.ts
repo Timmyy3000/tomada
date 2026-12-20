@@ -68,19 +68,21 @@ export function mediaErrorMessage(asset: MediaAsset): string {
  * over contiguous source (a plain split) is not a cut and plays straight through.
  *
  * While playing, drift is corrected only once a seek has landed, and only past
- * half a second. A seek into a file with sparse keyframes (a timelapse with one
+ * 0.75 s. A seek into a file with sparse keyframes (a timelapse with one
  * every 8 s) takes ~0.3 s to decode; re-seeking every time the playhead pulled
  * 0.25 s ahead restarted that decode over and over and left the viewer black
- * for the whole clip (MCP Test, 0:24). Measured in Edge on that file: 0.25 s
- * still re-seeks after each landing (stutter); 0.35 to 1 s seek once. 0.5 s
- * leaves room for a slower decode. The ~0.3 s a landing seek runs behind is
- * left until per-layer decks seek the next clip before its cut.
+ * for the whole clip (MCP Test, 0:24). Measured in Edge: a seek lands 0.3 s
+ * behind on that timelapse and 0.46-0.50 s behind on the talking head at
+ * 73 s (keyframe 7 s earlier, MCP Test 0:28.6), so 0.5 s sometimes re-seeked
+ * there (stutter); 0.75 s seeks once on both. The picture carries its own
+ * sound, so lip sync holds; the offset against other sounds is left until
+ * per-layer decks seek the next clip before its cut.
  */
 export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number, seeking = false): boolean {
   if (cut || !playing) return true;
   return !seeking && Math.abs(current - target) > DRIFT_TOLERANCE;
 }
-const DRIFT_TOLERANCE = 0.5;
+const DRIFT_TOLERANCE = 0.75;
 
 /** What a media element is showing, for telling a real cut from a split joint. */
 export interface Shown {

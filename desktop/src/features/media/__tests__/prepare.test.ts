@@ -40,4 +40,32 @@ describe("prepare functions for the import queue", () => {
     await Promise.all([c.load("x"), c.load("x")]);
     expect(work).toHaveBeenCalledTimes(2);
   });
+
+  it("asks a failure again after retryAfterMs or on retry, never a value (a moved file put back)", async () => {
+    let back = false;
+    const work = vi.fn(async (k: string) => {
+      if (!back) throw new Error("gone");
+      return k;
+    });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const timed = asyncCache(work, 1, undefined, 10_000);
+    expect(await timed.load("a")).toMatchObject({ state: "failed" });
+    back = true;
+    expect(timed.get("a")).toMatchObject({ state: "failed" }); // remembered for now
+    now.mockReturnValue(11_000);
+    expect(await timed.load("a")).toEqual({ state: "ready", value: "a" });
+    now.mockReturnValue(99_000);
+    expect(await timed.load("a")).toEqual({ state: "ready", value: "a" });
+    expect(work).toHaveBeenCalledTimes(2);
+
+    back = false;
+    const manual = asyncCache(work, 1);
+    expect(await manual.load("b")).toMatchObject({ state: "failed" });
+    back = true;
+    now.mockReturnValue(1e9);
+    expect(manual.get("b")).toMatchObject({ state: "failed" }); // no timed retry without the option
+    manual.retry("b");
+    expect(await manual.load("b")).toEqual({ state: "ready", value: "b" });
+    now.mockRestore();
+  });
 });
