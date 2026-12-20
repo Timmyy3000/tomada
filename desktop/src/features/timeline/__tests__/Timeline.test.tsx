@@ -80,7 +80,8 @@ describe("Timeline", () => {
     });
     await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(false));
     expect(store.getState().toast?.text).toBe("Deleted product.mp4");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    // Undo lives in the editor top bar (decision 0037); call it directly here.
+    await act(async () => void (await store.getState().undo()));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
   });
 
@@ -202,7 +203,8 @@ describe("Timeline placement", () => {
     expect(clipById(store, "c-interview-a")).toMatchObject({ trackId: "t-a1", start: 6 * FPS });
     expect(clipById(store, "c-product").trackId).toBe("t-v2");
     expect(store.getState().toast?.text).toBe("Moved interview-b.mp4 to V3");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    // Undo lives in the editor top bar (decision 0037); call it directly here.
+    await act(async () => void (await store.getState().undo()));
     expect(store.getState().project!.sequence).toEqual(before);
   });
 
@@ -344,7 +346,8 @@ describe("Timeline placement", () => {
     expect(added[0]!.linkId).toBe(added[1]!.linkId);
     expect(seq.clips.filter((c) => !added.includes(c))).toEqual(before.clips);
     expect(store.getState().toast?.text).toBe("Added beach-01.mov at 0:02");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    // Undo lives in the editor top bar (decision 0037); call it directly here.
+    await act(async () => void (await store.getState().undo()));
     expect(store.getState().project!.sequence).toEqual(before);
     expect(store.getState().canUndo).toBe(false);
   });
@@ -409,8 +412,10 @@ describe("Timeline split", () => {
     expect(clipById(store, "c-interview-a")).toMatchObject({ start: 6 * FPS, duration: 7 * FPS, trackId: "t-a1" });
     noOverlaps(store);
     // Undo the move, then the split: one interview clip again.
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    // Undo lives in the editor top bar (decision 0037); call it directly here.
+    await act(async () => void (await store.getState().undo()));
+    // Undo lives in the editor top bar (decision 0037); call it directly here.
+    await act(async () => void (await store.getState().undo()));
     const restored = store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-interview");
     expect(restored.map((c) => [c.id, c.start, c.duration])).toEqual([
       ["c-interview", 6 * FPS, 18 * FPS],
@@ -554,6 +559,10 @@ describe("Timeline split", () => {
   it("draws flat track headers with no row bands: icon and reference left, controls right, no rule under the toolbar", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
+    // Undo moved to the editor top bar (decision 0037); the toolbar starts with Split.
+    const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
+    expect(tools.querySelector("button")).toHaveAccessibleName("Split at playhead");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // Headers have no card of their own: the panel colour, no radius.
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
     expect(header).toMatch(/background:\s*var\(--color-hover\)/);

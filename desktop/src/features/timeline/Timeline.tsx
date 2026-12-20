@@ -21,7 +21,6 @@ import {
   Magnet,
   Scissors,
   Trash2,
-  Undo2,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -183,7 +182,6 @@ function TimelineBody({ project }: { project: Project }) {
   const selected = useEditor((s) => s.selectedClipIds);
   const zoom = useEditor((s) => s.zoom);
   const snapping = useEditor((s) => s.snapping);
-  const canUndo = useEditor((s) => s.canUndo);
   const playing = useEditor((s) => s.playing);
   const playTarget = useEditor((s) => s.playTarget);
   const picking = useEditor((s) => s.picking);
@@ -739,9 +737,6 @@ function TimelineBody({ project }: { project: Project }) {
       )}
       <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
         <div className={styles.group}>
-          <IconButton label="Undo" title="Undo  Ctrl+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
-            <Undo2 size={16} />
-          </IconButton>
           <IconButton
             label="Split at playhead"
             title={api.getState().unsupported("split") ?? splitNow.reason ?? "Split at playhead  S"}
