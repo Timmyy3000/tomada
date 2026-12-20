@@ -1,0 +1,280 @@
+//! The evaluator: which source frame and which source samples are active at
+//! each output frame and sample. Pure integer and rational arithmetic over a
+//! state and the media index; nothing here touches a file.
+//!
+//! Output frame `k` is the instant `k / frame_rate`; output sample `n` is
+//! `n / audio_rate`. A clip owns the instants in `start .. start + duration`,
+//! so it covers frames `ceil(start * rate) .. ceil(end * rate)`. Rounding
+//! happens only here, at the output grid.
+
+use std::collections::HashMap;
+
+use crate::contract::*;
+use crate::media::Index;
+
+pub struct Media {
+    pub info: MediaInfo,
+    pub index: Index,
+}
+
+pub type Library = HashMap<String, Media>;
+
+fn lookup<'a>(library: &'a Library, clip: &Clip) -> Result<&'a Media> {
+    library.get(&clip.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", clip.id, clip.media)))
+}
+
+pub fn of(state: &State) -> Result<&Timeline> {
+    state.timeline.as_ref().ok_or_else(|| Error::new(Code::InvalidRequest, "this project has no timeline; create a project with frame_rate"))
+}
+
+/// End of the last clip.
+pub fn duration(tl: &Timeline) -> Result<Time> {
+    let mut end = Time::ZERO;
+    for c in &tl.clips {
+        end = end.max(c.start.plus(c.duration)?);
+    }
+    Ok(end)
+}
+
+/// First output index at or after `t` on a grid of `rate` per second.
+fn grid(t: Time, rate: Time) -> Result<i64> {
+    Ok(t.times(rate)?.ceil())
+}
+
+pub fn frames(tl: &Timeline) -> Result<i64> {
+    grid(duration(tl)?, tl.frame_rate)
+}
+
+/// The first sample at or after the start of output frame `frame`. Ranges cut
+/// at frames therefore tile the sample line exactly, at any frame rate.
+pub fn sample_at_frame(tl: &Timeline, frame: i64) -> Result<i64> {
+    grid(Time::int(frame).over(tl.frame_rate)?, Time::int(tl.audio_rate as i64))
+}
+
+/// A requested time range as whole output frames, widened to cover it and
+/// kept inside the timeline. Defaults to everything.
+pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
+    let total = frames(tl)?;
+    let first = match start {
+        Some(s) => s.times(tl.frame_rate)?.floor().max(0),
+        None => 0,
+    };
+    let last = match end {
+        Some(e) => grid(e, tl.frame_rate)?.min(total),
+        None => total,
+    };
+    if first >= last {
+        let seconds = duration(tl)?;
+        return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no frames; the timeline has {total} frames ({seconds} s)")));
+    }
+    Ok((first, last))
+}
+
+pub fn clip_timing(tl: &Timeline, c: &Clip) -> Result<ClipTiming> {
+    let end = c.start.plus(c.duration)?;
+    let rate = match c.stream {
+        Stream::Video => tl.frame_rate,
+        Stream::Audio => Time::int(tl.audio_rate as i64),
+    };
+    Ok(ClipTiming {
+        id: c.id.clone(),
+        stream: c.stream,
+        track: c.track,
+        media: c.media.clone(),
+        start: c.start,
+        end,
+        source_in: c.source_in,
+        duration: c.duration,
+        first: grid(c.start, rate)?,
+        end_index: grid(end, rate)?,
+        on_grid: c.start.times(rate)?.is_integer() && end.times(rate)?.is_integer(),
+    })
+}
+
+/// What one output frame shows: a clip (by position in `tl.clips`) and a
+/// zero-based source frame, or nothing.
+pub type Shown = Option<(usize, i64)>;
+
+pub fn video(tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<Vec<Shown>> {
+    let mut clips = Vec::new();
+    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
+        let t = clip_timing(tl, c)?;
+        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index));
+    }
+    let mut out = Vec::with_capacity((end - first).max(0) as usize);
+    for k in first..end {
+        let top = clips.iter().filter(|(_, _, a, b, _)| *a <= k && k < *b).max_by_key(|(_, c, ..)| c.track);
+        out.push(match top {
+            None => None,
+            Some((i, c, _, _, index)) => {
+                let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+                Some((*i, index.frame_at(source)?))
+            }
+        });
+    }
+    Ok(out)
+}
+
+pub fn video_spans(tl: &Timeline, shown: &[Shown], first: i64) -> Result<Vec<VideoSpan>> {
+    let mut spans: Vec<VideoSpan> = Vec::new();
+    let mut previous: Option<Option<usize>> = None;
+    for (offset, s) in shown.iter().enumerate() {
+        let k = first + offset as i64;
+        let clip = s.map(|(i, _)| i);
+        if previous != Some(clip) {
+            let c = clip.map(|i| &tl.clips[i]);
+            let source_time = match c {
+                Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
+                None => None,
+            };
+            spans.push(VideoSpan {
+                first_frame: k,
+                end_frame: k,
+                clip: c.map(|c| c.id.clone()),
+                media: c.map(|c| c.media.clone()),
+                source_first_frame: s.map(|(_, f)| f),
+                source_last_frame: None,
+                source_time,
+            });
+            previous = Some(clip);
+        }
+        let span = spans.last_mut().unwrap();
+        span.end_frame = k + 1;
+        span.source_last_frame = s.map(|(_, f)| f);
+    }
+    Ok(spans)
+}
+
+/// Every audio clip's contribution to output samples `first .. end`.
+pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<Vec<AudioSpan>> {
+    let rate = Time::int(tl.audio_rate as i64);
+    let mut spans = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+        let t = clip_timing(tl, c)?;
+        let (a, b) = (t.first.max(first), t.end_index.min(end));
+        if a >= b {
+            continue;
+        }
+        let info = lookup(library, c)?.info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", c.media)))?;
+        // Output sample n plays source sample n + offset: a whole-sample shift, never a resample.
+        let offset = c.source_in.minus(c.start)?.minus(info.start)?.times(rate)?.floor();
+        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset });
+    }
+    Ok(spans)
+}
+
+/// Half-open runs of the indices where `hit` holds, offset by `first`.
+pub fn runs(first: i64, hit: impl Iterator<Item = bool>) -> Vec<[i64; 2]> {
+    let mut out: Vec<[i64; 2]> = Vec::new();
+    for (i, h) in hit.enumerate() {
+        let k = first + i as i64;
+        match out.last_mut() {
+            Some(last) if h && last[1] == k => last[1] = k + 1,
+            _ if h => out.push([k, k + 1]),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans: &[VideoSpan]) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in timings.iter().filter(|t| !t.on_grid) {
+        let unit = if t.stream == Stream::Video { "frames" } else { "samples" };
+        out.push(format!("clip {:?} starts or ends between output {unit}; it covers {unit} {} .. {}", t.id, t.first, t.end_index));
+    }
+    for s in spans.iter().filter(|s| s.clip.is_none()) {
+        out.push(format!("no video clip covers frames {} .. {}; the still background or black is shown", s.first_frame, s.end_frame));
+    }
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Video) {
+        if let Some(v) = library.get(&c.media).and_then(|m| m.info.video.as_ref()) {
+            if v.frame_rate != tl.frame_rate {
+                out.push(format!("clip {:?} plays {} fps media on a {} fps timeline: source frames are repeated or skipped, never blended", c.id, v.frame_rate, tl.frame_rate));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(n: i64, d: i64) -> Time {
+        Time::new(n, d).unwrap()
+    }
+
+    fn library() -> Library {
+        let video = |frames: i64, rate: Time, tb: Time, step: i64| Media {
+            info: MediaInfo { hash: String::new(), name: String::new(), path: String::new(), bytes: 0, video: None, audio: None, warnings: vec![] },
+            index: Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect() },
+        }
+        .with_rate(rate);
+        let mut l = Library::new();
+        l.insert("film".into(), video(96, t(24000, 1001), t(1, 24000), 1001));
+        l.insert("screen".into(), video(240, Time::int(60), t(1, 60), 1));
+        let audio = AudioInfo { sample_rate: 48000, channels: 2, samples: 192_000, codec: String::new(), start: Time::ZERO, end: Time::int(4) };
+        l.get_mut("film").unwrap().info.audio = Some(audio);
+        l
+    }
+
+    impl Media {
+        fn with_rate(mut self, rate: Time) -> Media {
+            self.info.video = Some(VideoInfo { width: 2, height: 2, frames: self.index.pts.len() as u64, frame_rate: rate, codec: String::new(), start: Time::ZERO, end: Time::ZERO });
+            self
+        }
+    }
+
+    fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration }
+    }
+
+    #[test]
+    fn mixed_rates_resolve_on_the_output_grid() {
+        let l = library();
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![] };
+        tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
+        tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
+        tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
+        assert_eq!((frames(&tl).unwrap(), duration(&tl).unwrap()), (120, Time::int(4)));
+        let shown = video(&tl, &l, 0, 120).unwrap();
+        // 23.976 fps under 30 fps: frame k shows floor(k / 30 * 24000 / 1001).
+        for k in (0i64..45).chain(75..120) {
+            assert_eq!(shown[k as usize], Some((0, (k * 24000).div_euclid(30 * 1001))), "frame {k}");
+        }
+        // 60 fps over 30 fps: every second source frame, starting at the in-point.
+        for k in 45i64..75 {
+            assert_eq!(shown[k as usize], Some((1, 60 + (k - 45) * 2)), "frame {k}");
+        }
+        let spans = video_spans(&tl, &shown, 0).unwrap();
+        assert_eq!(spans.iter().map(|s| (s.first_frame, s.end_frame, s.clip.as_deref())).collect::<Vec<_>>(), [(0, 45, Some("talk")), (45, 75, Some("insert")), (75, 120, Some("talk"))]);
+        assert_eq!((spans[1].source_first_frame, spans[1].source_last_frame, spans[1].source_time), (Some(60), Some(118), Some(Time::int(1))));
+        let audio = audio_spans(&tl, &l, 0, 192_000).unwrap();
+        assert_eq!((audio[0].first_sample, audio[0].end_sample, audio[0].source_first_sample), (0, 192_000, 0));
+
+        // A range is the same frames as the whole.
+        assert_eq!(video(&tl, &l, 40, 50).unwrap(), shown[40..50]);
+        assert_eq!(frame_range(&tl, Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
+        assert_eq!(frame_range(&tl, Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
+        assert!(frame_range(&tl, Some(Time::int(9)), None).is_err());
+    }
+
+    #[test]
+    fn ntsc_ranges_tile_the_sample_line() {
+        let l = library();
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![] };
+        // Off the frame grid on purpose: half-open ownership decides each boundary frame.
+        tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
+        let timing = clip_timing(&tl, &tl.clips[0]).unwrap();
+        assert_eq!((timing.first, timing.end_index, timing.on_grid), (5, 65, false));
+        let mut total = 0;
+        for k in 0..65 {
+            let (a, b) = (sample_at_frame(&tl, k).unwrap(), sample_at_frame(&tl, k + 1).unwrap());
+            assert!(b - a == 1601 || b - a == 1602);
+            total += b - a;
+        }
+        assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
+        assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &video(&tl, &l, 0, 65).unwrap(), 0).unwrap()).is_empty());
+    }
+}

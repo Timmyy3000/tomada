@@ -1,0 +1,117 @@
+//! Export transpilers. Each reads one pinned revision and reports what the
+//! target file keeps. The first is a cuts-only OpenTimelineIO timeline.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use crate::contract::*;
+use crate::timeline::{self, Library};
+
+fn rational_time(value: f64, rate: f64) -> Value {
+    json!({ "OTIO_SCHEMA": "RationalTime.1", "rate": rate, "value": value })
+}
+
+fn range(start: f64, duration: f64, rate: f64) -> Value {
+    json!({ "OTIO_SCHEMA": "TimeRange.1", "start_time": rational_time(start, rate), "duration": rational_time(duration, rate) })
+}
+
+fn item(schema: &str, name: &str, source_range: Value, metadata: Value) -> Value {
+    json!({ "OTIO_SCHEMA": schema, "name": name, "metadata": metadata, "source_range": source_range, "effects": [], "markers": [] })
+}
+
+/// A cuts-only OpenTimelineIO timeline: one track per video and audio track,
+/// clips and gaps on the timeline's frame grid, media linked by URL. Every
+/// boundary is the frame the engine itself cuts on. `url` maps a media record
+/// to the link written into the file.
+pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInfo) -> String) -> Result<(Value, ExportReport)> {
+    let tl = timeline::of(state)?;
+    let fps = tl.frame_rate;
+    let rate = fps.as_f64();
+    let mut report = ExportReport::default();
+    let note = |list: &mut Vec<ExportNote>, item: &str, text: String| list.push(ExportNote { item: item.to_string(), note: text });
+
+    let mut tracks: BTreeMap<(Stream, u32), Vec<&Clip>> = BTreeMap::new();
+    for c in &tl.clips {
+        tracks.entry((c.stream, c.track)).or_default().push(c);
+    }
+    let mut children = Vec::new();
+    for ((stream, _), clips) in &tracks {
+        let number = children.iter().filter(|t: &&Value| t["kind"] == if *stream == Stream::Video { "Video" } else { "Audio" }).count() + 1;
+        let (kind, label) = if *stream == Stream::Video { ("Video", format!("V{number}")) } else { ("Audio", format!("A{number}")) };
+        let mut items = Vec::new();
+        let mut cursor = 0i64;
+        for c in clips {
+            let media = library.get(&c.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", c.id, c.media)))?;
+            // The frames this clip owns, as the engine renders them: start <= k / fps < end.
+            let first = c.start.times(fps)?.ceil();
+            let end = c.start.plus(c.duration)?.times(fps)?.ceil();
+            if end <= first {
+                note(&mut report.dropped, &c.id, format!("covers no whole frame at {fps} fps, so it is not in the exported timeline"));
+                continue;
+            }
+            if first > cursor {
+                items.push(item("Gap.1", "", range(0.0, (first - cursor) as f64, rate), json!({})));
+            }
+            // Source position of the clip's first frame, expressed at the timeline rate.
+            let source = c.source_in.plus(Time::int(first).over(fps)?.minus(c.start)?)?.times(fps)?;
+            let exact = c.start.times(fps)?.is_integer() && c.duration.times(fps)?.is_integer() && source.is_integer();
+            let available = match (&media.info.video, &media.info.audio) {
+                (Some(v), _) if v.frame_rate.is_positive() => {
+                    let r = v.frame_rate;
+                    range(v.start.times(r)?.as_f64(), v.end.minus(v.start)?.times(r)?.as_f64(), r.as_f64())
+                }
+                (_, Some(a)) => range(a.start.as_f64() * a.sample_rate as f64, a.samples as f64, a.sample_rate as f64),
+                _ => Value::Null,
+            };
+            let mut clip = item(
+                "Clip.1",
+                &c.id,
+                range(source.as_f64(), (end - first) as f64, rate),
+                json!({ "tomada": { "id": c.id, "media_sha256": c.media, "start": c.start, "source_in": c.source_in, "duration": c.duration } }),
+            );
+            clip["media_reference"] = json!({ "OTIO_SCHEMA": "ExternalReference.1", "name": media.info.name, "metadata": {}, "available_range": available, "target_url": url(&media.info) });
+            items.push(clip);
+            cursor = end;
+
+            let place = format!("{label} frames {first} .. {end}, source from {} s", c.source_in);
+            let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps);
+            if !exact {
+                note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));
+            } else if mixed {
+                let native = media.info.video.as_ref().map(|v| v.frame_rate).unwrap_or(Time::ZERO);
+                note(&mut report.approximated, &c.id, format!("{place}; cut points are exact, but the media is {native} fps on a {fps} fps timeline and the receiving editor chooses which source frame fills each timeline frame"));
+            } else {
+                note(&mut report.survived, &c.id, format!("{place}; exact"));
+            }
+            if let Some(v) = media.info.video.as_ref().filter(|v| *stream == Stream::Video && (v.width, v.height) != (state.canvas.width, state.canvas.height)) {
+                note(&mut report.dropped, &c.id, format!("the engine stretches this {}x{} picture to the {}x{} canvas; the exported clip carries no scaling", v.width, v.height, state.canvas.width, state.canvas.height));
+            }
+        }
+        let mut track = item("Track.1", &label, Value::Null, json!({}));
+        track["kind"] = json!(kind);
+        track["children"] = json!(items);
+        children.push(track);
+    }
+    if children.is_empty() {
+        return Err(Error::new(Code::InvalidRequest, "the timeline has no clips to export"));
+    }
+    for t in &state.layers {
+        note(&mut report.dropped, &t.id, format!("title {:?} is not part of a cuts-only export", t.text));
+    }
+    if state.background.is_some() {
+        note(&mut report.dropped, "background", "the still background is not part of a cuts-only export".to_string());
+    }
+    note(&mut report.dropped, "canvas", format!("the {}x{} canvas size is not carried by OpenTimelineIO; set the timeline resolution in the receiving editor", state.canvas.width, state.canvas.height));
+
+    let mut stack = item("Stack.1", "tracks", Value::Null, json!({}));
+    stack["children"] = json!(children);
+    let doc = json!({
+        "OTIO_SCHEMA": "Timeline.1",
+        "name": name,
+        "metadata": { "tomada": { "contract": CONTRACT_VERSION, "frame_rate": fps, "audio_rate": tl.audio_rate, "canvas": state.canvas } },
+        "global_start_time": rational_time(0.0, rate),
+        "tracks": stack,
+    });
+    Ok((doc, report))
+}

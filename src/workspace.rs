@@ -1,26 +1,61 @@
 //! The SDK: typed calls over projects inside one workspace root. The MCP
 //! service calls [`Workspace::execute`], which dispatches to these same methods.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::media::{Encoder, Format, FrameReader};
 use crate::paths::Root;
 use crate::render::{Paint, Renderer};
-use crate::state::{parse_color, sha256_hex};
-use crate::{image, store, text};
+use crate::state::{hex, parse_color, sha256_hex};
+use crate::timeline::{self, Library, Shown};
+use crate::{export, image, media, store, text};
+
+/// Longest range one render or comparison accepts.
+const MAX_RANGE_FRAMES: i64 = 216_000;
 
 pub struct Workspace {
     root: Root,
     /// Created on first render and kept for the life of the workspace.
     renderer: Option<Renderer>,
+    /// Content hashes of media files already read, valid while size and
+    /// modification time are unchanged.
+    hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
+}
+
+/// Everything that stays the same from frame to frame: titles laid out once
+/// and the still background.
+struct Scene {
+    canvas: Canvas,
+    layouts: Vec<(text::Layout, [f32; 4])>,
+    background: Option<image::Rgba>,
+}
+
+fn file_sha256(file: &Path) -> std::io::Result<String> {
+    let mut f = std::fs::File::open(file)?;
+    let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(hex(&hasher.finalize())),
+            n => hasher.update(&buf[..n]),
+        }
+    }
+}
+
+fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
+    pcm.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 impl Workspace {
     /// All project, asset and output paths must stay inside `root`.
     pub fn new(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new() })
     }
 
     pub fn root(&self) -> &Path {
@@ -31,9 +66,20 @@ impl Workspace {
         store::open(&self.root.existing(project, "toma")?)
     }
 
+    /// A project for stills: a canvas and titles, no timeline.
     pub fn project_create(&mut self, project: &str, width: u32, height: u32) -> Result<ProjectStatus> {
+        self.create(project, width, height, None)
+    }
+
+    /// A project with a timeline at an exact frame rate, such as
+    /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
+    pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new() }))
+    }
+
+    fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
         let path = self.root.new_file(project, "toma")?;
-        if let Err(e) = store::create(&path, Canvas { width, height }) {
+        if let Err(e) = store::create(&path, Canvas { width, height }, timeline) {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
@@ -52,6 +98,12 @@ impl Workspace {
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
+            branches: store::branches(&conn)?,
+            media: {
+                let mut media: Vec<MediaInfo> = store::media_library(&conn)?.into_values().map(|m| m.info).collect();
+                media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
+                media
+            },
         })
     }
 
@@ -72,23 +124,93 @@ impl Workspace {
         store::import_asset(&mut conn, &name, kind, &bytes)
     }
 
+    /// Link a video or audio file by content hash and index it. The file
+    /// stays where it is; the project records its hash, where it was seen and
+    /// its frame times. Importing the same bytes from a new place relinks it.
+    pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
+        let mut conn = self.open(project)?;
+        let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !media::EXTENSIONS.contains(&extension.as_str()) {
+            return Err(Error::new(Code::InvalidRequest, format!("media must be one of {:?}", media::EXTENSIONS)));
+        }
+        let file = self.root.existing(path, &extension)?;
+        let hash = self.hash_of(&file)?;
+        let relative = file.strip_prefix(self.root.path()).unwrap_or(&file).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
+        store::import_media(&mut conn, &info, &index)?;
+        Ok(info)
+    }
+
+    fn hash_of(&mut self, file: &Path) -> Result<String> {
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+        let meta = std::fs::metadata(file).map_err(io)?;
+        let stamp = (meta.len(), meta.modified().map_err(io)?);
+        if let Some((len, modified, hash)) = self.hashed.get(file) {
+            if (*len, *modified) == stamp {
+                return Ok(hash.clone());
+            }
+        }
+        let hash = file_sha256(file).map_err(io)?;
+        self.hashed.insert(file.to_path_buf(), (stamp.0, stamp.1, hash.clone()));
+        Ok(hash)
+    }
+
+    /// The file behind a media record, verified by content. A missing or
+    /// changed file is an error naming the exact media needed; nothing else
+    /// is ever used in its place.
+    fn locate(&mut self, media: &MediaInfo) -> Result<PathBuf> {
+        let extension = Path::new(&media.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
+        let file = self
+            .root
+            .existing(&media.path, &extension)
+            .map_err(|_| Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)))?;
+        let found = self.hash_of(&file)?;
+        if found != media.hash {
+            return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {found}); {wanted} is needed and a different file is never used in its place", media.path)));
+        }
+        Ok(file)
+    }
+
+    /// Edit `main`.
     pub fn edit_apply(&mut self, project: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
-        store::commit(&mut self.open(project)?, expected_revision, ops, batch_id, label)
+        self.edit_apply_on(project, store::MAIN, expected_revision, ops, batch_id, label)
+    }
+
+    /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
+    pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
+        store::commit(&mut self.open(project)?, branch, expected_revision, ops, batch_id, label)
     }
 
     pub fn edit_undo(&mut self, project: &str, expected_revision: i64) -> Result<Undo> {
-        store::undo(&mut self.open(project)?, expected_revision)
+        self.edit_undo_on(project, store::MAIN, expected_revision)
+    }
+
+    pub fn edit_undo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Undo> {
+        store::undo(&mut self.open(project)?, branch, expected_revision)
+    }
+
+    /// Start a named version at any saved revision. Existing branches are untouched.
+    pub fn branch_create(&mut self, project: &str, name: &str, revision: i64) -> Result<Branch> {
+        store::branch_create(&mut self.open(project)?, name, revision)
+    }
+
+    pub fn branch_list(&mut self, project: &str) -> Result<Vec<Branch>> {
+        store::branches(&self.open(project)?)
     }
 
     pub fn history_list(&mut self, project: &str) -> Result<Vec<Revision>> {
         store::revisions(&self.open(project)?)
     }
 
-    /// Rebuild every revision from its stored operations and verify each hash.
+    /// Rebuild every revision on every branch from its stored operations and verify each hash.
     pub fn project_replay(&mut self, project: &str) -> Result<Replay> {
         let conn = self.open(project)?;
+        let revisions_verified = store::verify(&conn)?;
         let (head_revision, state, state_hash) = store::replay(&conn, None)?;
-        Ok(Replay { revisions_verified: head_revision + 1, head_revision, state_hash, state })
+        Ok(Replay { revisions_verified, head_revision, state_hash, state, branches: store::branches(&conn)? })
     }
 
     fn renderer(&mut self) -> Result<&mut Renderer> {
@@ -98,7 +220,7 @@ impl Workspace {
         Ok(self.renderer.as_mut().unwrap())
     }
 
-    fn draw(&mut self, conn: &Connection, state: &State, only: Option<&Title>) -> Result<Vec<u8>> {
+    fn scene(&mut self, conn: &Connection, state: &State, only: Option<&Title>) -> Result<Scene> {
         let background = match (&state.background, only) {
             (Some(hash), None) => Some(image::decode_png(&store::asset_bytes(conn, hash)?)?),
             _ => None,
@@ -110,9 +232,297 @@ impl Workspace {
             let layout = text::layout(&store::asset_bytes(conn, &t.font)?, t)?;
             layouts.push((layout, [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0, opacity]));
         }
-        let paints: Vec<Paint> = layouts.iter().map(|(l, color)| Paint { shapes: &l.shapes, color: *color }).collect();
+        Ok(Scene { canvas: state.canvas, layouts, background })
+    }
+
+    /// Composite the scene over `picture`, or over the still background when there is none.
+    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>) -> Result<Vec<u8>> {
+        let paints: Vec<Paint> = scene.layouts.iter().map(|(l, color)| Paint { shapes: &l.shapes, color: *color }).collect();
+        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &paints)
+    }
+
+    fn draw(&mut self, conn: &Connection, state: &State, only: Option<&Title>) -> Result<Vec<u8>> {
+        let scene = self.scene(conn, state, only)?;
+        self.composite(&scene, None)
+    }
+
+    /// Render output frames `first .. end` of a timeline, handing each to
+    /// `sink` as packed RGB8. Returns what every frame showed and whether the
+    /// compositor ran. A source frame the size of the canvas with nothing
+    /// over it is passed through untouched, which is what the compositor
+    /// would produce.
+    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<(Vec<Shown>, bool)> {
+        let tl = timeline::of(state)?;
+        let shown = timeline::video(tl, library, first, end)?;
+        let scene = self.scene(conn, state, None)?;
+        let Canvas { width, height } = scene.canvas;
+        let plain = scene.layouts.is_empty();
+        let mut composited = false;
+        // Frames with no clip all look the same: the still under the titles, or black.
+        let mut empty: Option<Vec<u8>> = None;
+        let mut reader: Option<(usize, FrameReader)> = None;
+        for (offset, what) in shown.iter().enumerate() {
+            let k = first + offset as i64;
+            let Some((clip, source)) = *what else {
+                if empty.is_none() {
+                    empty = Some(if plain && scene.background.is_none() {
+                        vec![0; width as usize * height as usize * 3]
+                    } else {
+                        composited = true;
+                        self.composite(&scene, None)?
+                    });
+                }
+                sink(k, empty.as_ref().unwrap())?;
+                continue;
+            };
+            let info = &library[&tl.clips[clip].media].info;
+            let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
+            if !reader.as_ref().is_some_and(|(c, r)| *c == clip && r.reaches(source)) {
+                // One decoder per run of frames from the same clip; it stops at the last frame the run needs.
+                let last = shown[offset..].iter().map_while(|s| s.filter(|(c, _)| *c == clip)).map(|(_, f)| f).max().unwrap_or(source);
+                let file = self.locate(info)?;
+                reader = Some((clip, FrameReader::open(&file, video.width, video.height, source, last)?));
+            }
+            let rgb = reader.as_mut().unwrap().1.frame(source)?;
+            if plain && (video.width, video.height) == (width, height) {
+                sink(k, rgb)?;
+            } else {
+                let picture = image::Rgba { width: video.width, height: video.height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+                composited = true;
+                sink(k, &self.composite(&scene, Some(&picture))?)?;
+            }
+        }
+        Ok((shown, composited))
+    }
+
+    /// Mix output samples `first .. end` to interleaved stereo floats. Each
+    /// clip is a whole-sample copy of its source; overlapping clips are summed
+    /// in timeline order. A sample only one clip touches is that clip's
+    /// sample, bit for bit.
+    fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<(Vec<f32>, Vec<AudioSpan>)> {
+        let spans = timeline::audio_spans(tl, library, first, end)?;
+        let count = (end - first).max(0) as usize;
+        let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
+        for span in &spans {
+            let info = &library[&span.media].info;
+            let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
+            // Source positions before the first sample are silence.
+            let skip = (-span.source_first_sample).max(0);
+            let length = span.end_sample - span.first_sample - skip;
+            if length <= 0 {
+                continue;
+            }
+            let file = self.locate(info)?;
+            let from = span.source_first_sample + skip;
+            let pcm = media::decode_audio(&file, channels, from, from + length)?;
+            let at = (span.first_sample - first + skip) as usize;
+            for (i, frame) in pcm.chunks_exact(2).enumerate() {
+                let o = at + i;
+                if written[o] {
+                    out[o * 2] += frame[0];
+                    out[o * 2 + 1] += frame[1];
+                } else {
+                    out[o * 2] = frame[0];
+                    out[o * 2 + 1] = frame[1];
+                    written[o] = true;
+                }
+            }
+        }
+        Ok((out, spans))
+    }
+
+    /// Resolve a revision's timeline without rendering: where every clip
+    /// lands on the output grid, which source frames and samples each run of
+    /// output uses, and what deserves a look.
+    pub fn timeline_inspect(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<TimelineInspection> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let tl = timeline::of(&state)?;
+        let library = store::media_library(&conn)?;
+        let frames = timeline::frames(tl)?;
+        let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(tl, start, end)? };
+        let shown = timeline::video(tl, &library, first_frame, end_frame)?;
+        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
+        let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
+        let duration = timeline::duration(tl)?;
+        Ok(TimelineInspection {
+            revision,
+            state_hash,
+            frame_rate: tl.frame_rate,
+            audio_rate: tl.audio_rate,
+            duration,
+            frames,
+            samples: duration.times(Time::int(tl.audio_rate as i64))?.ceil(),
+            first_frame,
+            end_frame,
+            warnings: timeline::warnings(tl, &library, &clips, &video),
+            clips,
+            video,
+            audio,
+        })
+    }
+
+    /// Render a time range of a revision with picture and sound. The range is
+    /// widened to whole frames and defaults to the whole timeline. `.mkv`
+    /// output is lossless and decodes to exactly the frames and samples
+    /// hashed here; `.mp4` is for viewing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_range(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
+        let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("mkv") => Format::Mkv,
+            Some("mp4") => Format::Mp4,
+            _ => return Err(Error::new(Code::InvalidRequest, "output must end in .mkv (lossless, for checking) or .mp4 (H.264 and AAC, for viewing)")),
+        };
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let tl = timeline::of(&state)?;
+        let library = store::media_library(&conn)?;
+        let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
+        if end_frame - first_frame > MAX_RANGE_FRAMES {
+            return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
+        }
         let Canvas { width, height } = state.canvas;
-        self.renderer()?.render(width, height, background.as_ref(), &paints)
+        if format == Format::Mp4 && (width % 2 == 1 || height % 2 == 1) {
+            return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
+        }
+        let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
+        let pending = self.root.begin(output, format.extension(), overwrite)?;
+        let (pcm, audio) = self.mix(tl, &library, first_sample, end_sample)?;
+        let pcm = pcm_bytes(&pcm);
+        std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
+
+        let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
+        let mut all = Sha256::new();
+        let mut each = frame_hashes.then(Vec::new);
+        let (shown, composited) = self.frames(&conn, &state, &library, first_frame, end_frame, |_, rgb| {
+            all.update(rgb);
+            if let Some(each) = each.as_mut() {
+                each.push(sha256_hex(rgb));
+            }
+            encoder.frame(rgb)
+        })?;
+        encoder.finish()?;
+        let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
+        let path = pending.commit()?;
+        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
+        Ok(RangeRender {
+            path: path.to_string_lossy().into_owned(),
+            revision,
+            state_hash,
+            format: format.extension().into(),
+            lossless: format == Format::Mkv,
+            width,
+            height,
+            frame_rate: tl.frame_rate,
+            first_frame,
+            end_frame,
+            audio_rate: tl.audio_rate,
+            first_sample,
+            end_sample,
+            frames_sha256: hex(&all.finalize()),
+            audio_sha256: sha256_hex(&pcm),
+            frame_hashes: each,
+            file_sha256,
+            warnings: timeline::warnings(tl, &library, &clips, &video),
+            video,
+            audio,
+            adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
+        })
+    }
+
+    /// Render two revisions over the same range with the same settings and
+    /// compare them: every frame's pixels and every sample of the mix. Also
+    /// reports which frames the two timelines resolve differently, so a
+    /// difference anywhere else stands out.
+    pub fn render_compare(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>) -> Result<Comparison> {
+        let conn = self.open(project)?;
+        let (_, state_a, _) = store::replay(&conn, Some(a))?;
+        let (_, state_b, _) = store::replay(&conn, Some(b))?;
+        let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
+        let library = store::media_library(&conn)?;
+        // The range covers whichever version is longer.
+        let longer = if timeline::frames(tl_a)? >= timeline::frames(tl_b)? { tl_a } else { tl_b };
+        let (first_frame, end_frame) = timeline::frame_range(longer, start, end)?;
+        if end_frame - first_frame > MAX_RANGE_FRAMES {
+            return Err(Error::new(Code::InvalidRequest, format!("a comparison is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
+        }
+        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Shown>, Vec<[u8; 32]>)> {
+            let mut hashes = Vec::new();
+            let (shown, _) = ws.frames(&conn, state, &library, first_frame, end_frame, |_, rgb| {
+                hashes.push(Sha256::digest(rgb).into());
+                Ok(())
+            })?;
+            Ok((shown, hashes))
+        };
+        let (shown_a, pixels_a) = render(self, &state_a)?;
+        let (shown_b, pixels_b) = render(self, &state_b)?;
+        let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
+        // What a frame draws from: its media and source frame, not the clip id.
+        let source = |tl: &Timeline, s: &Shown| s.map(|(clip, frame)| (tl.clips[clip].media.clone(), frame));
+        let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
+
+        let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
+        let (pcm_a, _) = self.mix(tl_a, &library, first_sample, end_sample)?;
+        let (pcm_b, _) = self.mix(tl_b, &library, first_sample, end_sample)?;
+        let differs = |i: usize| pcm_a[i * 2].to_bits() != pcm_b[i * 2].to_bits() || pcm_a[i * 2 + 1].to_bits() != pcm_b[i * 2 + 1].to_bits();
+        let samples = pcm_a.len() / 2;
+        let first_differing = (0..samples).find(|i| differs(*i));
+        Ok(Comparison {
+            a,
+            b,
+            first_frame,
+            end_frame,
+            differing_frames: timeline::runs(first_frame, differing.iter().copied()),
+            affected_frames: timeline::runs(first_frame, affected.iter().copied()),
+            unexpected_frames: timeline::runs(first_frame, differing.iter().zip(&affected).map(|(d, a)| *d && !*a)),
+            first_sample,
+            end_sample,
+            audio_identical: first_differing.is_none(),
+            first_differing_sample: first_differing.map(|i| first_sample + i as i64),
+            differing_samples: (0..samples).filter(|i| differs(*i)).count() as i64,
+            a_audio_sha256: sha256_hex(&pcm_bytes(&pcm_a)),
+            b_audio_sha256: sha256_hex(&pcm_bytes(&pcm_b)),
+        })
+    }
+
+    /// Write a revision as a cuts-only OpenTimelineIO file another editor can
+    /// open, with a report of what the file keeps. The project and its
+    /// history are not touched. Media links are relative to the exported file
+    /// unless `absolute_media_paths` is set.
+    pub fn timeline_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, absolute_media_paths: bool) -> Result<Export> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let library = store::media_library(&conn)?;
+        let pending = self.root.begin(output, "otio", overwrite)?;
+        let root = self.root.path().to_path_buf();
+        let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
+        let url = |m: &MediaInfo| {
+            let file = root.join(&m.path);
+            if absolute_media_paths {
+                let encoded: String = file.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+                return format!("file://{encoded}");
+            }
+            let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), file.components().collect());
+            let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let up = std::iter::repeat_n("..".to_string(), a.len() - shared);
+            up.chain(b[shared..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/")
+        };
+        let name = Path::new(project).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let (doc, mut report) = export::otio(&format!("{name} r{revision}"), &state, &library, &url)?;
+        let mut used: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| timeline::of(&state).is_ok_and(|tl| tl.clips.iter().any(|c| c.media == m.hash))).collect();
+        used.sort_by(|a, b| a.hash.cmp(&b.hash));
+        for m in used {
+            if let Err(e) = self.locate(m) {
+                report.dropped.push(ExportNote { item: m.hash.clone(), note: format!("the link will not resolve: {}", e.message) });
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&doc).expect("timeline serialises");
+        std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        let path = pending.commit()?;
+        Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format: "otio".into(), file_sha256: sha256_hex(&bytes), report })
     }
 
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
@@ -181,14 +591,24 @@ impl Workspace {
             Ok(serde_json::to_value(v).expect("results serialise"))
         }
         match request {
-            Request::ProjectCreate { project, width, height } => out(self.project_create(&project, width, height)?),
+            Request::ProjectCreate { project, width, height, frame_rate, audio_rate } => match frame_rate {
+                Some(frame_rate) => out(self.project_create_timeline(&project, width, height, frame_rate, audio_rate)?),
+                None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
+                None => out(self.project_create(&project, width, height)?),
+            },
             Request::ProjectStatus { project, revision } => out(self.project_status(&project, revision)?),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
-            Request::EditApply { project, expected_revision, ops, batch_id, label } => {
-                out(self.edit_apply(&project, expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
+            Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
+            Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
+            Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
+                out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
-            Request::EditUndo { project, expected_revision } => out(self.edit_undo(&project, expected_revision)?),
-            Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)? })),
+            Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
+            Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
+            Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes } => out(self.render_range(&project, &output, revision, start, end, overwrite, frame_hashes)?),
+            Request::RenderCompare { project, a, b, start, end } => out(self.render_compare(&project, a, b, start, end)?),
+            Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::RenderPng { project, output, revision, overwrite } => out(self.render_png(&project, &output, revision, overwrite)?),
             Request::LayerInspect { project, layer, revision } => out(self.layer_inspect(&project, &layer, revision)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),

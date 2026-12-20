@@ -1,6 +1,8 @@
-//! The `.toma` project file: one SQLite database holding embedded assets and
-//! the full edit history. State is never stored; it is rebuilt from the
-//! stored operations and checked against each revision's hash.
+//! The `.toma` project file: one SQLite database holding embedded assets,
+//! the index of linked media and the full edit history. History is a tree:
+//! every revision names its parent and each branch is a named pointer to a
+//! tip. State is never stored; it is rebuilt from the stored operations along
+//! a revision's ancestry and checked against each revision's hash.
 
 use std::path::Path;
 
@@ -8,11 +10,19 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::contract::*;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
-use crate::{image, text};
+use crate::timeline::{Library, Media};
+use crate::{image, media, text};
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
 const APPLICATION_ID: i64 = 0x544F_4D41;
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
+pub const MAIN: &str = "main";
+/// Added in format 2. Format 1 files (M0) gain them on first open.
+const FORMAT_2: &str = "
+    CREATE TABLE branches (name TEXT PRIMARY KEY, tip INTEGER NOT NULL REFERENCES revisions(id), origin INTEGER NOT NULL REFERENCES revisions(id)) WITHOUT ROWID;
+    CREATE TABLE media (hash TEXT PRIMARY KEY, info TEXT NOT NULL, video_index TEXT NOT NULL) WITHOUT ROWID;
+    INSERT INTO branches SELECT 'main', max(id), 0 FROM revisions;
+    PRAGMA user_version = 2;";
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 /// Aggregate budget for everything embedded in one project.
 pub const MAX_EMBEDDED_BYTES: u64 = 64 * 1024 * 1024;
@@ -30,10 +40,16 @@ fn json<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> Result<T> {
     serde_json::from_str(s).map_err(|e| corrupt(format!("stored {what} is unreadable: {e}")))
 }
 
-pub fn create(path: &Path, canvas: Canvas) -> Result<Connection> {
+pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result<Connection> {
     let ok = |v: u32| (16..=MAX_CANVAS).contains(&v);
     if !ok(canvas.width) || !ok(canvas.height) {
         return Err(Error::new(Code::InvalidRequest, format!("width and height must be between 16 and {MAX_CANVAS}")));
+    }
+    if let Some(tl) = &timeline {
+        let fps = tl.frame_rate;
+        if fps < Time::int(1) || fps > Time::int(240) || fps.den() > 1_000_000 || !(8000..=192_000).contains(&tl.audio_rate) {
+            return Err(Error::new(Code::InvalidRequest, "frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
+        }
     }
     let mut conn = Connection::open(path).map_err(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
@@ -51,11 +67,15 @@ pub fn create(path: &Path, canvas: Canvas) -> Result<Connection> {
              ops TEXT NOT NULL, inverse TEXT NOT NULL, state_hash TEXT NOT NULL);"
     ))
     .map_err(db)?;
-    let initial = State { canvas, background: None, layers: Vec::new() };
+    let initial = State { canvas, background: None, layers: Vec::new(), timeline };
     tx.execute("INSERT INTO meta VALUES ('contract', ?1), ('canvas', ?2)", params![CONTRACT_VERSION, serde_json::to_string(&canvas).unwrap()])
         .map_err(db)?;
+    if let Some(tl) = &initial.timeline {
+        tx.execute("INSERT INTO meta VALUES ('timeline', ?1)", params![serde_json::to_string(tl).unwrap()]).map_err(db)?;
+    }
     tx.execute("INSERT INTO revisions (id, kind, ops, inverse, state_hash) VALUES (0, 'create', '[]', '[]', ?1)", params![state_hash(&initial)])
         .map_err(db)?;
+    tx.execute_batch(FORMAT_2).map_err(db)?;
     tx.commit().map_err(db)?;
     Ok(conn)
 }
@@ -67,18 +87,78 @@ pub fn open(path: &Path) -> Result<Connection> {
     let pragma = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
     match (pragma("application_id"), pragma("user_version")) {
         (Ok(APPLICATION_ID), Ok(FORMAT)) => Ok(conn),
+        (Ok(APPLICATION_ID), Ok(1)) => {
+            // An M0 project: one line of history becomes the branch `main`.
+            conn.execute_batch(&format!("BEGIN IMMEDIATE; {FORMAT_2} COMMIT;")).map_err(db)?;
+            Ok(conn)
+        }
         (Ok(APPLICATION_ID), Ok(v)) => Err(corrupt(format!("project format {v} is not supported by this build (expects {FORMAT})"))),
         _ => Err(corrupt("not a .toma project file")),
     }
 }
 
+/// The tip of `main`.
 pub fn head(conn: &Connection) -> Result<i64> {
-    conn.query_row("SELECT max(id) FROM revisions", [], |r| r.get::<_, Option<i64>>(0)).map_err(db)?.ok_or_else(|| corrupt("project has no revisions"))
+    tip(conn, MAIN)
 }
 
-fn canvas(conn: &Connection) -> Result<Canvas> {
-    let s: String = conn.query_row("SELECT value FROM meta WHERE key = 'canvas'", [], |r| r.get(0)).map_err(db)?;
-    json(&s, "canvas")
+/// The tip of a branch.
+pub fn tip(conn: &Connection, branch: &str) -> Result<i64> {
+    let tip: Option<i64> = conn.query_row("SELECT tip FROM branches WHERE name = ?1", [branch], |r| r.get(0)).optional().map_err(db)?;
+    tip.ok_or_else(|| {
+        let names: Vec<String> = branch_tips(conn).map(|b| b.into_iter().map(|(name, ..)| name).collect()).unwrap_or_default();
+        Error::new(Code::NotFound, format!("no branch {branch:?}; branches are {names:?}. Create one with branch_create"))
+    })
+}
+
+fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
+    let mut q = conn.prepare("SELECT name, tip, origin FROM branches ORDER BY name != 'main', name").map_err(db)?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db)
+}
+
+/// Every branch, `main` first, with the hash of the state at its tip.
+pub fn branches(conn: &Connection) -> Result<Vec<Branch>> {
+    let mut out = Vec::new();
+    for (name, tip, origin) in branch_tips(conn)? {
+        let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
+        out.push(Branch { name, tip, origin, state_hash });
+    }
+    Ok(out)
+}
+
+/// Name an existing revision as the start of a new line of edits. Repeating
+/// the same call is a no-op, even after the branch has moved on.
+pub fn branch_create(conn: &mut Connection, name: &str, revision: i64) -> Result<Branch> {
+    if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Error::new(Code::InvalidRequest, "a branch name is 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let known: Option<i64> = tx.query_row("SELECT origin FROM branches WHERE name = ?1", [name], |r| r.get(0)).optional().map_err(db)?;
+    match known {
+        Some(origin) if origin == revision => {}
+        Some(origin) => return Err(Error::new(Code::InvalidRequest, format!("branch {name:?} already exists, created from revision {origin}; choose another name"))),
+        None => {
+            let exists: Option<i64> = tx.query_row("SELECT id FROM revisions WHERE id = ?1", [revision], |r| r.get(0)).optional().map_err(db)?;
+            if exists.is_none() {
+                return Err(Error::new(Code::NotFound, format!("no revision {revision} to branch from")));
+            }
+            tx.execute("INSERT INTO branches VALUES (?1, ?2, ?2)", params![name, revision]).map_err(db)?;
+        }
+    }
+    let branch = branches(&tx)?.into_iter().find(|b| b.name == name).ok_or_else(|| corrupt("branch vanished"))?;
+    tx.commit().map_err(db)?;
+    Ok(branch)
+}
+
+fn initial(conn: &Connection) -> Result<State> {
+    let meta = |key: &str| conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get::<_, String>(0)).optional().map_err(db);
+    let canvas = json(&meta("canvas")?.ok_or_else(|| corrupt("project has no canvas"))?, "canvas")?;
+    let timeline = match meta("timeline")? {
+        Some(s) => Some(json(&s, "timeline")?),
+        None => None,
+    };
+    Ok(State { canvas, background: None, layers: Vec::new(), timeline })
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
@@ -102,30 +182,80 @@ pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
     Ok(out)
 }
 
-/// Rebuild the state at `revision` (head when `None`) from stored operations
-/// alone, checking every revision's parent link and state hash on the way.
-/// Returns the revision number, its state and its hash.
+fn step(state: &mut State, rev: &Revision) -> Result<()> {
+    for (k, op) in rev.ops.iter().enumerate() {
+        state::apply(state, op, rev.revision, k, None).map_err(|e| corrupt(format!("revision {} does not replay: {}", rev.revision, e.message)))?;
+    }
+    if state_hash(state) != rev.state_hash {
+        return Err(corrupt(format!("revision {} replays to a different state than was committed", rev.revision)));
+    }
+    Ok(())
+}
+
+/// Revision ids count up from 0 and every parent is an earlier revision.
+fn well_formed(all: &[Revision]) -> Result<()> {
+    for (i, rev) in all.iter().enumerate() {
+        let parent_ok = if i == 0 { rev.parent.is_none() } else { rev.parent.is_some_and(|p| (0..i as i64).contains(&p)) };
+        if rev.revision != i as i64 || !parent_ok {
+            return Err(corrupt(format!("history is broken at revision {}", rev.revision)));
+        }
+    }
+    Ok(())
+}
+
+/// Rebuild the state at `revision` (the tip of `main` when `None`) from the
+/// stored operations on its ancestry alone, checking every state hash on the
+/// way. Sibling branches are never replayed. Returns the revision number, its
+/// state and its hash.
 pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, String)> {
     let all = revisions(conn)?;
-    let target = revision.unwrap_or(all.len() as i64 - 1);
+    well_formed(&all)?;
+    let target = match revision {
+        Some(r) => r,
+        None => head(conn)?,
+    };
     if target < 0 || target >= all.len() as i64 {
-        return Err(Error::new(Code::NotFound, format!("no revision {target}; head is {}", all.len() as i64 - 1)));
+        return Err(Error::new(Code::NotFound, format!("no revision {target}; the newest revision is {}", all.len() as i64 - 1)));
     }
-    let mut state = State { canvas: canvas(conn)?, background: None, layers: Vec::new() };
-    for (i, rev) in all.iter().enumerate().take(target as usize + 1) {
-        let expect_parent = if i == 0 { None } else { Some(i as i64 - 1) };
-        if rev.revision != i as i64 || rev.parent != expect_parent {
-            return Err(corrupt(format!("history is not a single line at revision {}", rev.revision)));
-        }
-        for (k, op) in rev.ops.iter().enumerate() {
-            state::apply(&mut state, op, rev.revision, k, None).map_err(|e| corrupt(format!("revision {} does not replay: {}", rev.revision, e.message)))?;
-        }
-        if state_hash(&state) != rev.state_hash {
-            return Err(corrupt(format!("revision {} replays to a different state than was committed", rev.revision)));
-        }
+    let mut state = initial(conn)?;
+    for id in ancestry(&all, target) {
+        step(&mut state, &all[id as usize])?;
     }
     let hash = state_hash(&state);
     Ok((target, state, hash))
+}
+
+/// `target` and its ancestors, oldest first.
+fn ancestry(all: &[Revision], target: i64) -> Vec<i64> {
+    let mut chain = vec![target];
+    while let Some(parent) = all[*chain.last().unwrap() as usize].parent {
+        chain.push(parent);
+    }
+    chain.reverse();
+    chain
+}
+
+/// Rebuild every revision on every branch from scratch and verify each hash
+/// and each branch pointer. Returns how many revisions were verified.
+pub fn verify(conn: &Connection) -> Result<i64> {
+    let all = revisions(conn)?;
+    well_formed(&all)?;
+    let mut states: Vec<State> = Vec::with_capacity(all.len());
+    for rev in &all {
+        let mut state = match rev.parent {
+            Some(parent) => states[parent as usize].clone(),
+            None => initial(conn)?,
+        };
+        step(&mut state, rev)?;
+        states.push(state);
+    }
+    for (name, tip, origin) in branch_tips(conn)? {
+        let known = |r: i64| (0..all.len() as i64).contains(&r);
+        if !known(tip) || !known(origin) || !ancestry(&all, tip).contains(&origin) {
+            return Err(corrupt(format!("branch {name:?} does not point into the history")));
+        }
+    }
+    Ok(all.len() as i64)
 }
 
 struct Check<'a>(&'a Connection);
@@ -138,25 +268,47 @@ impl AssetCheck for Check<'_> {
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)
     }
+    fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
+        Ok(media_one(self.0, hash)?.map(|m| m.info))
+    }
 }
 
-fn stale(expected: i64, head: i64) -> Error {
+fn stale(branch: &str, expected: i64, head: i64) -> Error {
     Error {
         code: Code::StaleRevision,
-        message: format!("expected_revision {expected} is not the head; the project is at revision {head}. Read the current state, then retry with {head}"),
+        message: format!(
+            "expected_revision {expected} is not the tip of branch {branch:?}, which is at revision {head}. Read the current state, then retry with {head}; to edit from an older revision, start a new version with branch_create"
+        ),
         head_revision: Some(head),
     }
 }
 
-/// Commit a batch as one revision, or nothing at all.
-pub fn commit(conn: &mut Connection, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
+fn next_revision(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT max(id) + 1 FROM revisions", [], |r| r.get::<_, Option<i64>>(0)).map_err(db)?.ok_or_else(|| corrupt("project has no revisions"))
+}
+
+/// Move a branch pointer from `from` to `to`, only if it is still at `from`.
+fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
+    match conn.execute("UPDATE branches SET tip = ?3 WHERE name = ?1 AND tip = ?2", params![branch, from, to]).map_err(db)? {
+        1 => Ok(()),
+        _ => Err(stale(branch, from, tip(conn, branch)?)),
+    }
+}
+
+/// Commit a batch as one revision at the tip of `branch`, or nothing at all.
+pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
     if label.is_some_and(|l| l.len() > 2000) || batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "label is limited to 2000 bytes and batch_id to 1..200"));
     }
-    let request_hash = sha256_hex(&serde_json::to_vec(&(expected, ops)).unwrap());
+    // `main` hashes as it did in format 1, so an old retry key still matches.
+    let request_hash = if branch == MAIN {
+        sha256_hex(&serde_json::to_vec(&(expected, ops)).unwrap())
+    } else {
+        sha256_hex(&serde_json::to_vec(&(branch, expected, ops)).unwrap())
+    };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
 
     // A retried batch returns the result of its first commit, even if the head moved since.
@@ -175,16 +327,16 @@ pub fn commit(conn: &mut Connection, expected: i64, ops: &[Op], batch_id: Option
         }
     }
 
-    let head = head(&tx)?;
+    let head = tip(&tx, branch)?;
     if expected != head {
-        return Err(stale(expected, head));
+        return Err(stale(branch, expected, head));
     }
     let (_, mut state, _) = replay(&tx, Some(head))?;
-    let revision = head + 1;
+    let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     for (i, op) in ops.iter().enumerate() {
         let (s, inv) = state::apply(&mut state, op, revision, i, Some(&Check(&tx))).map_err(|mut e| {
-            e.message = format!("ops[{i}]: {}. Nothing was committed; the project is still at revision {head}", e.message);
+            e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         })?;
         stored.push(s);
@@ -197,31 +349,34 @@ pub fn commit(conn: &mut Connection, expected: i64, ops: &[Op], batch_id: Option
         params![revision, head, batch_id, request_hash, label, serde_json::to_string(&stored).unwrap(), serde_json::to_string(&inverse).unwrap(), hash],
     )
     .map_err(db)?;
+    advance(&tx, branch, head, revision)?;
     tx.commit().map_err(db)?;
     Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false })
 }
 
-/// Undo the newest edit that has not been undone, as a new revision.
-pub fn undo(conn: &mut Connection, expected: i64) -> Result<Undo> {
+/// Undo the newest edit on `branch` that has not been undone, as a new
+/// revision. Edits on other branches are not considered.
+pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-    let head = head(&tx)?;
+    let head = tip(&tx, branch)?;
     if expected != head {
-        return Err(stale(expected, head));
+        return Err(stale(branch, expected, head));
     }
-    let target: Option<(i64, String, String)> = tx
-        .query_row(
-            "SELECT id, ops, inverse FROM revisions WHERE kind = 'edit' AND id NOT IN (SELECT undoes FROM revisions WHERE undoes IS NOT NULL) ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(db)?;
+    let all = revisions(&tx)?;
+    well_formed(&all)?;
+    let line = ancestry(&all, head);
+    let undone: Vec<i64> = line.iter().filter_map(|id| all[*id as usize].undoes).collect();
+    let newest = line.iter().rev().find(|id| all[**id as usize].kind == RevisionKind::Edit && !undone.contains(id));
+    let target: Option<(i64, String, String)> = match newest {
+        Some(id) => Some(tx.query_row("SELECT id, ops, inverse FROM revisions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?),
+        None => None,
+    };
     let Some((target, original, inverse_json)) = target else {
         return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
     };
     let inverse: Vec<Op> = json(&inverse_json, "inverse operations")?;
     let (_, mut state, _) = replay(&tx, Some(head))?;
-    let revision = head + 1;
+    let revision = next_revision(&tx)?;
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
     }
@@ -231,8 +386,42 @@ pub fn undo(conn: &mut Connection, expected: i64) -> Result<Undo> {
         params![revision, head, target, inverse_json, original, hash],
     )
     .map_err(db)?;
+    advance(&tx, branch, head, revision)?;
     tx.commit().map_err(db)?;
     Ok(Undo { revision, undone_revision: target, state_hash: hash })
+}
+
+fn media_row(info: String, index: String) -> Result<Media> {
+    Ok(Media { info: json(&info, "media record")?, index: json(&index, "media index")? })
+}
+
+fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
+    let row: Option<(String, String)> = conn.query_row("SELECT info, video_index FROM media WHERE hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?;
+    row.map(|(info, index)| media_row(info, index)).transpose()
+}
+
+/// Every linked media file with its index, by hash.
+pub fn media_library(conn: &Connection) -> Result<Library> {
+    let mut q = conn.prepare("SELECT hash, info, video_index FROM media ORDER BY hash").map_err(db)?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(db)?;
+    let mut out = Library::new();
+    for row in rows {
+        let (hash, info, index) = row.map_err(db)?;
+        out.insert(hash, media_row(info, index)?);
+    }
+    Ok(out)
+}
+
+/// Record a linked media file under its content hash. Importing the same
+/// bytes again only updates where the file was last seen. Like assets, media
+/// records are not part of the edit history.
+pub fn import_media(conn: &mut Connection, info: &MediaInfo, index: &media::Index) -> Result<()> {
+    conn.execute(
+        "INSERT INTO media VALUES (?1, ?2, ?3) ON CONFLICT(hash) DO UPDATE SET info = excluded.info, video_index = excluded.video_index",
+        params![info.hash, serde_json::to_string(info).unwrap(), serde_json::to_string(index).unwrap()],
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {

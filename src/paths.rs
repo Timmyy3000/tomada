@@ -74,46 +74,101 @@ impl Root {
         Ok(located)
     }
 
-    /// Write a PNG without ever opening or truncating an existing file: the
-    /// bytes go to a new temporary file beside the target, which is then
-    /// renamed into place. An existing target is replaced only when
-    /// `overwrite` is set and it is itself a plain, singly linked PNG file.
+    /// Write a PNG. See [`Root::begin`] for what may be replaced.
     pub fn write_png(&self, path: &str, bytes: &[u8], overwrite: bool) -> Result<PathBuf> {
-        let target = self.locate(path, "png")?;
-        let check = || -> Result<()> {
-            let Ok(meta) = fs::symlink_metadata(&target) else { return Ok(()) };
-            if !meta.is_file() {
-                return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
-            }
-            if !overwrite {
-                return Err(refuse(format!("{path:?} already exists; pass overwrite: true to replace a PNG, or choose a new name")));
-            }
-            if hard_links(&meta) > 1 {
-                return Err(refuse(format!("{path:?} has more than one hard link")));
-            }
-            let mut head = [0u8; 8];
-            let is_png = fs::File::open(&target).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && head == PNG_SIGNATURE;
-            if !is_png {
-                return Err(refuse(format!("{path:?} exists and is not a PNG; it will not be replaced")));
-            }
-            Ok(())
-        };
-        check()?;
+        self.write(path, "png", bytes, overwrite)
+    }
+
+    /// Write a whole output file of the given type.
+    pub fn write(&self, path: &str, extension: &str, bytes: &[u8], overwrite: bool) -> Result<PathBuf> {
+        let pending = self.begin(path, extension, overwrite)?;
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("writing {path:?}: {e}"));
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
+        f.write_all(bytes).map_err(io)?;
+        f.sync_all().map_err(io)?;
+        pending.commit()
+    }
+
+    /// Start an output file without ever opening or truncating an existing
+    /// one: the caller fills a new temporary file beside the target, and
+    /// [`Pending::commit`] renames it into place. An existing target is
+    /// replaced only when `overwrite` is set and it is itself a plain, singly
+    /// linked file of the same type.
+    pub fn begin(&self, path: &str, extension: &str, overwrite: bool) -> Result<Pending> {
+        let target = self.locate(path, extension)?;
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let name = target.file_name().unwrap().to_string_lossy();
-        let tmp = target.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
-        let io = |e: std::io::Error| Error::new(Code::Io, format!("writing {path:?}: {e}"));
-        let written = (|| -> Result<()> {
-            let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(io)?;
-            f.write_all(bytes).map_err(io)?;
-            f.sync_all().map_err(io)?;
-            check()?;
-            fs::rename(&tmp, &target).map_err(io)
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
+        let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite };
+        pending.check()?;
+        Ok(pending)
+    }
+}
+
+/// True when the first bytes of a file look like the type its extension claims.
+fn looks_like(extension: &str, head: &[u8]) -> bool {
+    match extension {
+        "png" => head.starts_with(PNG_SIGNATURE),
+        "mkv" => head.starts_with(b"\x1a\x45\xdf\xa3"),
+        "mp4" => head.len() >= 8 && &head[4..8] == b"ftyp",
+        "otio" => head.starts_with(b"{"),
+        _ => false,
+    }
+}
+
+/// An output file being written. Dropping it without `commit` leaves nothing behind.
+pub struct Pending {
+    target: PathBuf,
+    tmp: PathBuf,
+    side: PathBuf,
+    path: String,
+    extension: String,
+    overwrite: bool,
+}
+
+impl Pending {
+    /// Where to write the output. Does not exist yet.
+    pub fn tmp(&self) -> &Path {
+        &self.tmp
+    }
+
+    /// A second scratch file beside the target, removed with the first.
+    pub fn side(&self) -> &Path {
+        &self.side
+    }
+
+    fn check(&self) -> Result<()> {
+        let (path, kind) = (&self.path, self.extension.to_ascii_uppercase());
+        let Ok(meta) = fs::symlink_metadata(&self.target) else { return Ok(()) };
+        if !meta.is_file() {
+            return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
         }
-        written.map(|()| target)
+        if !self.overwrite {
+            return Err(refuse(format!("{path:?} already exists; pass overwrite: true to replace a {kind}, or choose a new name")));
+        }
+        if hard_links(&meta) > 1 {
+            return Err(refuse(format!("{path:?} has more than one hard link")));
+        }
+        let mut head = [0u8; 8];
+        let read = fs::File::open(&self.target).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+        if !looks_like(&self.extension, &head[..read]) {
+            return Err(refuse(format!("{path:?} exists and is not a {kind}; it will not be replaced")));
+        }
+        Ok(())
+    }
+
+    /// Rename the finished temporary file onto the target.
+    pub fn commit(self) -> Result<PathBuf> {
+        self.check()?;
+        fs::rename(&self.tmp, &self.target).map_err(|e| Error::new(Code::Io, format!("writing {:?}: {e}", self.path)))?;
+        Ok(self.target.clone())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.tmp);
+        let _ = fs::remove_file(&self.side);
     }
 }
 

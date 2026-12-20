@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2021"
 publish = false
 rust-version = "1.91"
-description = "Headless editing engine with an MCP service and a typed SDK. M0: one still, one title."
+description = "Headless editing engine with an MCP service and a typed SDK. M1: a first cut with video, audio and versions."
 
 [[bin]]
 name = "tomada-mcp"

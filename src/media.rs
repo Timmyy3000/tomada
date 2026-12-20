@@ -1,0 +1,321 @@
+//! Media I/O through the `ffmpeg` and `ffprobe` programs. Tomada decides
+//! which source frame and sample belongs at each output position; FFmpeg only
+//! decodes, converts to RGB8 or float PCM, and encodes the result.
+//!
+//! `TOMADA_FFMPEG` and `TOMADA_FFPROBE` name the programs; the defaults are
+//! found on `PATH`.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo};
+
+/// Containers `media_import` accepts, by file extension.
+pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg"];
+
+/// Colour conversion to RGB8 is part of the rendering profile.
+const TO_RGB: &str = "scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24";
+
+fn err(msg: impl Into<String>) -> Error {
+    Error::new(Code::Media, msg)
+}
+
+fn program(var: &str, default: &str) -> String {
+    std::env::var(var).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+fn ffmpeg() -> Command {
+    let mut c = Command::new(program("TOMADA_FFMPEG", "ffmpeg"));
+    c.args(["-hide_banner", "-nostdin", "-v", "error"]);
+    c
+}
+
+fn spawn(mut c: Command) -> Result<Child> {
+    let name = c.get_program().to_string_lossy().into_owned();
+    c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE")))
+}
+
+/// Run to completion and return stdout, or the program's own error text.
+fn output(mut c: Command, what: &str) -> Result<Vec<u8>> {
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = spawn(c)?.wait_with_output().map_err(|e| err(format!("{what}: {e}")))?;
+    if !out.status.success() {
+        return Err(err(format!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(out.stdout)
+}
+
+/// What the timeline needs to pick a source frame: every video frame's
+/// presentation timestamp, in units of `time_base` seconds, in display order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Index {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_base: Option<Time>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pts: Vec<i64>,
+}
+
+impl Index {
+    /// The frame on screen at source time `s`: the last one whose timestamp
+    /// is not after `s`. Before the first frame, the first.
+    pub fn frame_at(&self, s: Time) -> Result<i64> {
+        let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
+        let ticks = s.over(tb)?.floor();
+        Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
+    }
+}
+
+fn rational(v: &Value) -> Option<Time> {
+    Time::parse(&v.as_str()?.replace(':', "/"))
+}
+
+/// Read a file's streams and index its video timestamps. Decodes the whole
+/// file once: video to list frame times, audio to count samples.
+pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error", "-show_streams", "-of", "json"]).arg(file);
+    let streams: Value = serde_json::from_slice(&output(c, "ffprobe")?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
+    let streams = streams["streams"].as_array().cloned().unwrap_or_default();
+    let first = |kind: &str| streams.iter().find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1);
+    let text = |s: &Value, key: &str| s[key].as_str().unwrap_or("").to_string();
+    let mut warnings = Vec::new();
+    let mut index = Index::default();
+
+    let video = match first("video") {
+        None => None,
+        Some(s) => {
+            let tb = rational(&s["time_base"]).filter(|t| t.is_positive()).ok_or_else(|| err("the video stream has no time base"))?;
+            let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+            c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"]).arg(file);
+            let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
+            let mut pts = Vec::new();
+            for line in listing.lines().map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
+                pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
+            }
+            if pts.is_empty() {
+                return Err(err("the video stream has no frames"));
+            }
+            if pts.windows(2).any(|w| w[1] <= w[0]) {
+                return Err(err("video timestamps do not increase from frame to frame; this file is not supported"));
+            }
+            let nominal = [&s["r_frame_rate"], &s["avg_frame_rate"]].into_iter().filter_map(rational).find(|r| r.is_positive());
+            // The last frame lasts as long as the one before it, or one nominal frame.
+            let last = match (pts.len(), nominal) {
+                (n, _) if n > 1 => pts[n - 1] - pts[n - 2],
+                (_, Some(rate)) => Time::int(1).over(rate)?.over(tb)?.ceil().max(1),
+                _ => 1,
+            };
+            let ticks = |t: i64| Time::int(t).times(tb);
+            let size = |key: &str| s[key].as_u64().filter(|v| (1..=8192).contains(v)).map(|v| v as u32).ok_or_else(|| err(format!("video {key} is outside 1..8192")));
+            let rotated = s["side_data_list"].as_array().is_some_and(|l| l.iter().any(|d| d["rotation"].as_i64().unwrap_or(0) != 0));
+            if rotated {
+                warnings.push("the file carries a rotation tag, which is ignored: frames are used as stored".to_string());
+            }
+            if s["sample_aspect_ratio"].as_str().is_some_and(|a| a != "1:1" && a != "0:1") {
+                warnings.push("pixels are not square; the stored pixel grid is used as is".to_string());
+            }
+            let nominal = nominal.unwrap_or(Time::ZERO);
+            let deltas: Vec<i64> = pts.windows(2).map(|w| w[1] - w[0]).collect();
+            if deltas.iter().any(|d| *d != deltas[0]) {
+                warnings.push("frame times are irregular (variable frame rate); each frame is shown from its own timestamp".to_string());
+            }
+            let info = VideoInfo {
+                width: size("width")?,
+                height: size("height")?,
+                frames: pts.len() as u64,
+                frame_rate: nominal,
+                codec: text(s, "codec_name"),
+                start: ticks(pts[0])?,
+                end: ticks(pts[pts.len() - 1] + last)?,
+            };
+            index = Index { time_base: Some(tb), pts };
+            Some(info)
+        }
+    };
+
+    let audio = match first("audio") {
+        None => None,
+        Some(s) => {
+            let sample_rate = s["sample_rate"].as_str().and_then(|r| r.parse::<u32>().ok()).filter(|r| *r > 0).ok_or_else(|| err("the audio stream has no sample rate"))?;
+            let channels = s["channels"].as_u64().filter(|c| *c > 0).ok_or_else(|| err("the audio stream has no channels"))? as u32;
+            let start = match (s["start_pts"].as_i64(), rational(&s["time_base"])) {
+                (Some(pts), Some(tb)) => Time::int(pts).times(tb)?,
+                _ => Time::ZERO,
+            };
+            let samples = count_samples(file, channels)?;
+            Some(AudioInfo { sample_rate, channels, samples, codec: text(s, "codec_name"), start, end: start.plus(Time::new(samples as i64, sample_rate as i64).unwrap())? })
+        }
+    };
+    if video.is_none() && audio.is_none() {
+        return Err(err("the file has no video or audio stream"));
+    }
+    Ok((MediaInfo { hash: hash.to_string(), name: name.to_string(), path: path.to_string(), bytes, video, audio, warnings }, index))
+}
+
+fn audio_command(file: &Path, filter: Option<String>) -> Command {
+    let mut c = ffmpeg();
+    c.arg("-i").arg(file).args(["-map", "0:a:0"]);
+    if let Some(filter) = filter {
+        c.args(["-af", &filter]);
+    }
+    c.args(["-f", "f32le", "-"]);
+    c
+}
+
+fn count_samples(file: &Path, channels: u32) -> Result<u64> {
+    let mut c = audio_command(file, None);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(c)?;
+    let mut stdout = child.stdout.take().unwrap();
+    let (mut total, mut buf) = (0u64, vec![0u8; 1 << 16]);
+    loop {
+        match stdout.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => total += n as u64,
+            Err(e) => return Err(err(format!("decoding audio: {e}"))),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;
+    if !out.status.success() {
+        return Err(err(format!("decoding audio failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(total / (4 * channels as u64))
+}
+
+/// Decode source samples `first .. end` (per channel, zero-based, in decode
+/// order) to interleaved stereo floats. Mono is copied to both channels.
+/// Samples past the end of the stream are silence.
+pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<Vec<f32>> {
+    let want = (end - first).max(0) as usize;
+    let bytes = output(audio_command(file, Some(format!("atrim=start_sample={first}:end_sample={end}"))), "decoding audio")?;
+    let mut flat = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut out = Vec::with_capacity(want * 2);
+    for _ in 0..want {
+        let (l, r) = match channels {
+            1 => {
+                let v = flat.next().unwrap_or(0.0);
+                (v, v)
+            }
+            _ => (flat.next().unwrap_or(0.0), flat.next().unwrap_or(0.0)),
+        };
+        out.extend([l, r]);
+    }
+    Ok(out)
+}
+
+/// Decodes a run of source video frames in order as packed RGB8.
+pub struct FrameReader {
+    child: Child,
+    stdout: ChildStdout,
+    first: i64,
+    /// Index of the frame held in `frame`; `first - 1` before any read.
+    at: i64,
+    last: i64,
+    frame: Vec<u8>,
+}
+
+impl FrameReader {
+    /// Frames `first ..= last`, zero-based in display order. FFmpeg decodes
+    /// from the start of the file and passes only these, untouched by any
+    /// frame-rate conversion.
+    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64) -> Result<FrameReader> {
+        let mut c = ffmpeg();
+        c.arg("-noautorotate").arg("-i").arg(file);
+        c.args(["-map", "0:v:0", "-vf", &format!("select='between(n\\,{first}\\,{last})',{TO_RGB}"), "-fps_mode", "passthrough", "-f", "rawvideo", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c)?;
+        let stdout = child.stdout.take().unwrap();
+        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3] })
+    }
+
+    /// True when `index` can still be reached by reading forward.
+    pub fn reaches(&self, index: i64) -> bool {
+        index <= self.last && (index > self.at || (index == self.at && self.at >= self.first))
+    }
+
+    pub fn frame(&mut self, index: i64) -> Result<&[u8]> {
+        while self.at < index {
+            self.stdout.read_exact(&mut self.frame).map_err(|_| err(format!("the decoder stopped before source frame {index}")))?;
+            self.at += 1;
+        }
+        Ok(&self.frame)
+    }
+}
+
+impl Drop for FrameReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Matroska with FFV1 and 32-bit float PCM. Decodes to the exact frames and samples.
+    Mkv,
+    /// MP4 with H.264 and AAC, for viewing.
+    Mp4,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Mkv => "mkv",
+            Format::Mp4 => "mp4",
+        }
+    }
+}
+
+/// Encodes RGB8 frames written one by one, with a finished PCM file as sound.
+pub struct Encoder {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl Encoder {
+    pub fn start(output: &Path, format: Format, width: u32, height: u32, frame_rate: Time, pcm: &Path, audio_rate: u32) -> Result<Encoder> {
+        let mut c = ffmpeg();
+        c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{width}x{height}"), "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den()), "-i", "-"]);
+        c.args(["-f", "f32le", "-ar", &audio_rate.to_string(), "-ac", "2", "-i"]).arg(pcm);
+        c.args(["-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]);
+        match format {
+            Format::Mkv => c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]),
+            Format::Mp4 => c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
+        };
+        c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = spawn(c)?;
+        let stdin = child.stdin.take();
+        Ok(Encoder { child, stdin })
+    }
+
+    pub fn frame(&mut self, rgb: &[u8]) -> Result<()> {
+        // A failed write means the encoder exited; `finish` reports why.
+        let _ = self.stdin.as_mut().unwrap().write_all(rgb);
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        drop(self.stdin.take());
+        let mut stderr = String::new();
+        if let Some(mut e) = self.child.stderr.take() {
+            let _ = e.read_to_string(&mut stderr);
+        }
+        let status = self.child.wait().map_err(|e| err(format!("encoding: {e}")))?;
+        if !status.success() {
+            return Err(err(format!("encoding failed: {}", stderr.trim())));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
