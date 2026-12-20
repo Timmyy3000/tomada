@@ -84,15 +84,15 @@ export async function spawnEngine(bin: string, root: string): Promise<NodeTransp
 }
 
 /** A short test clip with picture and sound, made with ffmpeg. */
-export async function makeClip(path: string, seconds = 2): Promise<void> {
+export async function makeClip(path: string, seconds = 2, sound = true): Promise<void> {
   const cp = await nodeModule<ChildProcess>("node:child_process");
   const r = cp.spawnSync(
     "ffmpeg",
     [
       "-loglevel", "error", "-y",
       "-f", "lavfi", "-i", `testsrc=size=320x240:rate=30:duration=${seconds}`,
-      "-f", "lavfi", "-i", `sine=frequency=440:sample_rate=48000:duration=${seconds}`,
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path,
+      ...(sound ? ["-f", "lavfi", "-i", `sine=frequency=440:sample_rate=48000:duration=${seconds}`] : []),
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", ...(sound ? ["-c:a", "aac", "-shortest"] : []), path,
     ],
     { encoding: "utf8" },
   );

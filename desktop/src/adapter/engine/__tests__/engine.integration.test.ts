@@ -262,6 +262,18 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect((await a.openProject(project.id)).sequence.clips).toEqual([]);
   });
 
+  it("gives a file without a sound stream no sound clip", async () => {
+    await makeClip(`${root}/media/silent.mp4`, 1, false);
+    const p = await a.createProject({ name: "Silent", folder: root });
+    const r = await a.importPaths(p.id, [`${root}/media/silent.mp4`]);
+    expect(r.imported[0]).toMatchObject({ name: "silent.mp4", kind: "video", hasAudio: false });
+    const plan = insertOps(p.sequence, r.imported[0]!, 0, 0, r.imported[0]!.duration, "V1");
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.clipIds).toHaveLength(1);
+    const applied = await a.applyEdit(p.id, plan.op);
+    expect(applied.sequence.clips.map((c) => c.trackId)).toEqual(["V1"]);
+  });
+
   it("fails cleanly with the engine's last output when it dies mid-session", async () => {
     const { client, t } = await start();
     t.kill();
