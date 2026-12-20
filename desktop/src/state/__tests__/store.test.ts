@@ -215,7 +215,7 @@ describe("review fixes: isolation and history", () => {
       await gate;
       return {
         ...(await real(id, files)),
-        imported: [{ id: "m-late", name: "late.mp4", kind: "video", duration: 30, hasAudio: false, status: "ready", addedAt: 0 }],
+        imported: [{ id: "m-street", name: "street.mov", kind: "video", duration: 240, hasAudio: true, status: "ready", addedAt: 0 }, { id: "m-late", name: "late.mp4", kind: "video", duration: 30, hasAudio: false, status: "ready", addedAt: 0 }],
       };
     };
     const store = createEditorStore(client);
@@ -225,6 +225,8 @@ describe("review fixes: isolation and history", () => {
     release();
     await pending;
     expect(store.getState().project!.media.filter((m) => m.id === "m-late")).toHaveLength(1);
+    // An asset the reopened project already lists is not added twice.
+    expect(store.getState().project!.media.filter((m) => m.id === "m-street")).toHaveLength(1);
   });
 
   it("an edit that changes nothing records no undo step", async () => {
@@ -254,6 +256,12 @@ describe("review fixes: isolation and history", () => {
     expect(store.getState().lastImport).not.toBeNull();
     await store.getState().openProject("p-walkthrough");
     expect(store.getState().lastImport).toBeNull();
+  });
+
+  it("shows the Media panel when arriving with rejections", async () => {
+    const store = createEditorStore(rejectingClient(), { railTool: "effects" });
+    await store.getState().createFromFiles([new File(["x"], "clip.mp4", { type: "video/mp4" })]);
+    expect(store.getState().railTool).toBe("media");
   });
 
   it("the Launch teaser demo recent opens", async () => {

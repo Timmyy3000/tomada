@@ -32,4 +32,18 @@ describe("starting a project from files", () => {
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(/wasn't imported/)).not.toBeInTheDocument();
   });
+  it("refuses a file dropped in the editor outside the Media panel", async () => {
+    const client = new FixtureClient();
+    render(<App client={client} />);
+    const user = userEvent.setup({ delay: null });
+    await user.click(await screen.findByText("First walkthrough"));
+    await screen.findByRole("button", { name: "Back to projects" });
+    for (const type of ["dragover", "drop"]) {
+      const e = new Event(type, { bubbles: true, cancelable: true }) as Event & { dataTransfer: { types: string[]; dropEffect: string } };
+      e.dataTransfer = { types: ["Files"], dropEffect: "copy" };
+      window.dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(true);
+      expect(e.dataTransfer.dropEffect).toBe("none");
+    }
+  });
 });

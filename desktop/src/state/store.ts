@@ -209,6 +209,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         picking: null,
         // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
         lastImport,
+        // Rejections are listed in the Media panel, so make sure it's the one showing.
+        ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
     };
 
