@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, Moon, PanelRightOpen, Sun } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
@@ -12,11 +12,14 @@ import { Timeline } from "../features/timeline/Timeline";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
-import { LIMITS, type Layout, type ResizeTarget, type Side } from "./layout/types";
+import { LIMITS, type Column, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout, SHELL } from "./layout/fit";
 import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
 import { PANEL_LABEL, PanelHosts } from "./layout/panels";
 import { COLUMN_ID } from "./layout/ids";
+
+const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
+const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
 import { ViewMenu } from "./layout/ViewMenu";
 
 function useWindowSize() {
@@ -71,7 +74,11 @@ export function EditorShell() {
   useEffect(() => {
     if (!focusRestore) return;
     setFocusRestore(null);
-    const el = focusRestore === "right" ? rootRef.current?.querySelector<HTMLElement>('[aria-label="Open right panel"]') : document.getElementById(RAIL_MEDIA_ID);
+    // The left column reopens from the rail's Media button only while it holds Media.
+    const el =
+      focusRestore === "left" && holdsMedia(useLayout.getState().layout.left)
+        ? document.getElementById(RAIL_MEDIA_ID)
+        : document.getElementById(REOPEN_ID[focusRestore]);
     el?.focus();
   }, [focusRestore]);
   const switchTheme = useSwitchTheme();
@@ -209,6 +216,11 @@ export function EditorShell() {
 
         <nav className={styles.rail} aria-label="Tools">
           <ToolRail />
+          {layout.left.collapsed && layout.left.stacks.length > 0 && !holdsMedia(layout.left) && (
+            <IconButton id={REOPEN_ID.left} className={styles.reopenLeft} label="Open left panel" onClick={() => setCollapsed("left", false)}>
+              <PanelLeftOpen size={16} />
+            </IconButton>
+          )}
         </nav>
         {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
         <section id={COLUMN_ID.left} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
@@ -267,7 +279,7 @@ export function EditorShell() {
           <DockColumn side="right" railTool={railTool} onCollapse={collapseAndRefocus} />
         </aside>
         {layout.right.collapsed && layout.right.stacks.length > 0 && (
-          <IconButton className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
+          <IconButton id={REOPEN_ID.right} className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
             <PanelRightOpen size={16} />
           </IconButton>
         )}

@@ -249,7 +249,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
 
   if (messages.length === 0) {
     return (
-      <div className={styles.thread} ref={scrollRef}>
+      <div className={styles.thread} ref={scrollRef} data-testid="agent-thread">
         {lead}
         <div className={styles.empty}>
           <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
@@ -276,7 +276,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
   }
 
   return (
-    <div className={styles.thread} ref={scrollRef} data-scroll-end>
+    <div className={styles.thread} ref={scrollRef} data-scroll-end data-testid="agent-thread">
       {lead}
       <div className={styles.log} role="log" aria-label="Conversation">
       {messages.map((m) => {

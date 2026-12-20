@@ -179,12 +179,21 @@ describe("keeping panels mounted", () => {
 
   it("restores scroll positions inside a panel after it moves", async () => {
     const { user } = await setup();
-    const host = document.querySelector('[data-panel-host="agent"]')!;
-    const scroller = host.querySelector("div")!.lastElementChild!.previousElementSibling as HTMLElement | null;
-    const el = scroller ?? (host.firstElementChild as HTMLElement);
+    const el = screen.getByTestId("agent-thread");
+    // jsdom keeps scrollTop across a reparent; browsers reset it. Mimic the browser: moving any
+    // ancestor of the thread zeroes its offset, so only restoreScroll can bring 120 back.
+    let top = 0;
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => void (top = v) });
+    const append = Node.prototype.appendChild;
+    vi.spyOn(Node.prototype, "appendChild").mockImplementation(function <T extends Node>(this: Node, node: T): T {
+      const result = append.call(this, node) as T;
+      if (node.contains(el)) top = 0;
+      return result;
+    });
     el.scrollTop = 120;
     fireEvent.scroll(el);
     await menuMove(user, "Agent", "Move to left");
+    expect(within(screen.getByRole("region", { name: "Left panels" })).getByTestId("agent-thread")).toBe(el);
     expect(el.scrollTop).toBe(120);
   });
 
@@ -315,6 +324,29 @@ describe("collapse controls follow the docked panels", () => {
     expect(layout().right.collapsed).toBe(false);
     expect(isVisible(layout(), "media")).toBe(true);
     expect(screen.getByRole("button", { name: "Collapse right panel" })).toHaveFocus();
+  });
+
+  it("a collapsed left column without Media gets its own reopen control, and focus goes to it", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    await menuMove(user, "Properties", "Move to left");
+    await menuMove(user, "Media", "Move to right");
+    expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
+    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    expect(layout().left.collapsed).toBe(true);
+    const reopen = screen.getByRole("button", { name: "Open left panel" });
+    expect(reopen).toHaveFocus();
+    await user.click(reopen);
+    expect(layout().left.collapsed).toBe(false);
+    expect(layout().right.collapsed).toBe(false);
+    expect(screen.queryByRole("button", { name: "Open left panel" })).not.toBeInTheDocument();
+  });
+
+  it("a collapsed left column holding Media reopens from the rail's Media button, which gets focus", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    expect(screen.queryByRole("button", { name: "Open left panel" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Media" })).toHaveFocus();
   });
 });
 
