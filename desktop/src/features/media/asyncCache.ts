@@ -3,6 +3,8 @@ import { useSyncExternalStore } from "react";
 export type Entry<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "failed" };
 
 const LOADING: Entry<never> = { state: "loading" };
+/** Longest one key's work may take before it counts as failed, so a hung decode can't block the keys behind it. */
+export const WORK_TIMEOUT_MS = 120_000;
 
 /**
  * An in-memory cache of slow per-file work (decoding sound, drawing a poster
@@ -22,12 +24,15 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
       running++;
       // Let the caller's render and the import finish first.
       setTimeout(() => {
-        work(key)
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Timed out")), WORK_TIMEOUT_MS)));
+        Promise.race([work(key), late])
           .then(
             (value) => entries.set(key, { state: "ready", value }),
             () => entries.set(key, { state: "failed" }),
           )
           .finally(() => {
+            clearTimeout(timer);
             running--;
             notify();
             pump();

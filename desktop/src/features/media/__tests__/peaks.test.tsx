@@ -2,7 +2,7 @@ import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
 import { Waveform } from "../../timeline/Waveform";
-import { asyncCache } from "../asyncCache";
+import { asyncCache, WORK_TIMEOUT_MS } from "../asyncCache";
 import { barHeight, computePeaks, levelAt, peaksCache, peaksKey } from "../peaks";
 
 // Unmount first: a mounted waveform would ask again after the reset and hold the cache's one worker.
@@ -87,6 +87,20 @@ describe("peaks", () => {
 });
 
 describe("asyncCache", () => {
+  it("gives up on work that hangs, so the keys behind it still run", async () => {
+    vi.useFakeTimers();
+    try {
+      const c = asyncCache((k: string) => (k === "hang" ? new Promise<number>(() => {}) : Promise.resolve(k.length)), 1);
+      c.get("hang");
+      c.get("next");
+      await vi.advanceTimersByTimeAsync(WORK_TIMEOUT_MS + 10);
+      expect(c.peek("hang")).toEqual({ state: "failed" });
+      expect(c.peek("next")).toEqual({ state: "ready", value: 4 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does each key's work once, a limited number at a time", async () => {
     let running = 0;
     let most = 0;
