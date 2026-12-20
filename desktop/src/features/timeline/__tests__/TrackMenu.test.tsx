@@ -9,6 +9,15 @@ import { DND_ASSET } from "../../../domain/dnd";
 import { planInsert } from "../editMath";
 import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
 
+// @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
+const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
+const timelineCss = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+const rule = (selector: string) => {
+  const at = timelineCss.indexOf(`${selector} {`);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return timelineCss.slice(at, timelineCss.indexOf("}", at));
+};
+
 async function setup() {
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
@@ -261,5 +270,23 @@ describe("Pick on timeline", () => {
     expect(rulerPickRange(330, 331, 30, 1)).toBeNull();
     expect(rangeReadout(330, 420, 30)).toBe("0:11–0:14 · 3 s");
     expect(rangeReadout(330, 375, 30)).toBe("0:11–0:12 · 1.5 s");
+  });
+});
+
+describe("Track menu colour swatches", () => {
+  it("ring the selected swatch thinly without changing its footprint, and keep focus distinct", async () => {
+    await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    const selected = screen.getAllByRole("menuitemradio").filter((el) => el.closest('[aria-labelledby^="color-h-"]') && el.getAttribute("aria-checked") === "true");
+    expect(selected).toHaveLength(1);
+    // The checkmark stays.
+    expect(selected[0]!.querySelector("svg")).not.toBeNull();
+    // A 2 px ring 2 px out, drawn with box-shadow: no border, width, height or margin change.
+    const ring = rule('.swatch[aria-checked="true"]');
+    expect(ring).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-raised\),\s*0 0 0 4px var\(--color-text\)/);
+    expect(ring).not.toMatch(/border|width|height|margin|padding/);
+    // Focus is the focus colour, outside the ring.
+    expect(rule(".swatch:focus-visible")).toMatch(/outline:\s*2px solid var\(--color-focus\)/);
+    expect(rule('.swatch[aria-checked="true"]:focus-visible')).toMatch(/outline-offset:\s*6px/);
   });
 });

@@ -202,7 +202,9 @@
   cursor: pointer;
   flex: none;
 }
-.swatch[aria-checked="true"] { box-shadow: 0 0 0 4px var(--color-raised), 0 0 0 8px var(--color-focus); }
+/* Selected: a thin 2 px ring 2 px out, in the text colour. box-shadow, so the swatch keeps its footprint. */
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-raised), 0 0 0 4px var(--color-text); }
+/* Focus stays distinct: the focus colour, outside the selected ring. */
 .swatch:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .swatch[aria-checked="true"]:focus-visible { outline-offset: 6px; }
 .resetBtn {
