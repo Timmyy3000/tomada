@@ -21,6 +21,8 @@ const SORT_LABELS: Record<SortKey, string> = { added: "Date added", name: "Name"
 
 const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files") && !Array.from(dt.types).includes(DND_ASSET);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** How long "Imported 2 files." stays when nothing else happens. */
+const NOTICE_MS = 4000;
 
 /**
  * `docked` when a dock tab already names the panel and its stack header holds the collapse
@@ -41,14 +43,37 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const [folderId, setFolderId] = useState<Id | null>(null);
   const [menu, setMenu] = useState<"type" | "sort" | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
+  // Rejected files matter: they stay until dismissed. Success is a brief notice.
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [notice, setNotice] = useState<{ text: string } | null>(null);
   // Files rejected while starting a project from Home show here until dismissed.
   const lastImport = useEditor((s) => s.lastImport);
   const shown = result ?? (lastImport && lastImport.rejected.length > 0 ? lastImport : null);
   const dismiss = () => {
     setResult(null);
+    setNotice(null);
     api.setState({ lastImport: null });
   };
+  const report = (r: ImportResult | null) => {
+    setResult(r && r.rejected.length > 0 ? r : null);
+    setNotice(r && r.imported.length > 0 ? { text: `Imported ${plural(r.imported.length, "file", "files")}.` } : null);
+  };
+  // The notice clears itself after 4 s, or on the next click or key press.
+  useEffect(() => {
+    if (!notice) return;
+    const clear = () => setNotice(null);
+    const timer = setTimeout(clear, NOTICE_MS);
+    const arm = setTimeout(() => {
+      window.addEventListener("pointerdown", clear, true);
+      window.addEventListener("keydown", clear, true);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(arm);
+      window.removeEventListener("pointerdown", clear, true);
+      window.removeEventListener("keydown", clear, true);
+    };
+  }, [notice]);
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -98,7 +123,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       dismiss();
       setImporting(`Importing ${plural(files.length, "file", "files")}…`);
       try {
-        setResult(await api.getState().importFiles(files));
+        report(await api.getState().importFiles(files));
       } finally {
         setImporting(null);
       }
@@ -118,7 +143,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     void api
       .getState()
       .pickAndImport()
-      .then((r) => r && setResult(r))
+      .then((r) => r && report(r))
       .catch((e: unknown) => setResult({ imported: [], rejected: [{ name: "Import", reason: e instanceof Error ? e.message : String(e) }] }))
       .finally(() => setImporting(null));
   };
@@ -227,10 +252,10 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         }}
       />
 
-      {(importing || shown) && (
+      {(importing || shown || notice) && (
         <div className={styles.importStatus} role="status" aria-live="polite">
           {importing}
-          {!importing && shown && shown.imported.length > 0 && `Imported ${plural(shown.imported.length, "file", "files")}.`}
+          {!importing && notice?.text}
           {!importing && shown && shown.rejected.length > 0 && (
             <div className={styles.rejections}>
               <ul>

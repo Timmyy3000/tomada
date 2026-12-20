@@ -146,6 +146,32 @@ describe("MediaPanel", () => {
     }
   });
 
+  it("clears the import notice after 4 s or on the next action, but keeps rejections until dismissed", async () => {
+    const asset = { id: "m-new", name: "new.mp4", kind: "video" as const, duration: 90, hasAudio: true, status: "ready" as const, addedAt: Date.now() + 1 };
+    vi.spyOn(client, "importFiles").mockResolvedValue({ imported: [asset], rejected: [{ name: "x.toma", reason: "Open one project or choose media files." }] });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.upload(screen.getByTestId("media-import-input"), [new File(["x"], "new.mp4", { type: "video/mp4" })]);
+      expect(await screen.findByText("Imported 1 file.")).toBeInTheDocument();
+      await act(async () => {}); // the notice's effect starts its timer
+      await act(async () => vi.advanceTimersByTime(4100));
+      expect(screen.queryByText("Imported 1 file.")).not.toBeInTheDocument();
+      expect(screen.getByText(/x\.toma/)).toBeInTheDocument();
+
+      vi.mocked(client.importFiles).mockResolvedValue({ imported: [{ ...asset, id: "m-2", name: "two.mp4" }], rejected: [] });
+      await user.upload(screen.getByTestId("media-import-input"), [new File(["x"], "two.mp4", { type: "video/mp4" })]);
+      expect(await screen.findByText("Imported 1 file.")).toBeInTheDocument();
+      // Let the notice's effect run, then arm its listeners.
+      await act(async () => {});
+      await act(async () => vi.advanceTimersByTime(10));
+      fireEvent.pointerDown(row("product.mp4"));
+      expect(screen.queryByText("Imported 1 file.")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rows drag an asset payload", () => {
     const data = new Map<string, string>();
     const dataTransfer = { setData: (k: string, v: string) => data.set(k, v), effectAllowed: "", types: [] };
