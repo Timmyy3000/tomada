@@ -1,11 +1,12 @@
 import type { Frames } from "../../domain/types";
 
 /**
- * Timeline geometry. The time area starts after the 112 px track header column
- * and stops 20 px before the right edge, so in Fit the whole cut ends just
- * inside the panel.
+ * Timeline geometry (design 10C / 13). The time area starts after the 114 px
+ * header column (icon and reference on the left, controls right-aligned toward
+ * the lane) and stops 20 px before the right edge, so in Fit the whole cut ends
+ * just inside the panel. 114 px is measured from the design frame.
  */
-export const TRACK_AREA_LEFT = 112;
+export const TRACK_AREA_LEFT = 114;
 /** Ruler band under the toolbar, measured from the design: labels 3 px in, ticks to 23, rows from 28. */
 export const RULER_HEIGHT = 28;
 export const TRACK_AREA_RIGHT_INSET = 20;

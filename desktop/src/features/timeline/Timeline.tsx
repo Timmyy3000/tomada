@@ -1214,7 +1214,7 @@ function ClipView({
             {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
             <span className={styles.name}>{name}</span>
           </span>
-          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} />
+          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={Math.max(12, height - 8)} />
         </>
       ) : (
         <>
@@ -1235,17 +1235,20 @@ function ClipView({
   );
 }
 
-function Waveform({ assetId, sourceIn, width, ppf }: { assetId: Id; sourceIn: Frames; width: number; ppf: number }) {
+/** Bars across the whole clip, nearly its full height (design 10C / 13); the name masks the bars behind it. */
+function Waveform({ assetId, sourceIn, width, ppf, height }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number }) {
   const offset = sourceIn * ppf;
   const first = Math.floor(offset / 3);
   const count = Math.min(Math.ceil(width / 3) + 1, 4000);
   const bars = waveform(assetId, first, count);
   const shift = first * 3 - offset;
-  const h = 20;
+  const h = height;
   return (
     <svg className={styles.wave} width={width} height={h} aria-hidden>
       {bars.map((v, i) => {
         const x = shift + i * 3 + 1.5;
+        // Keep the clip's left edge (and its selection ring) clear.
+        if (x < 3) return null;
         const half = Math.max(1, (v * h) / 2 - 1);
         return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
       })}

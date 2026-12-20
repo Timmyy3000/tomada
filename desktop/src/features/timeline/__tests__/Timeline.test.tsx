@@ -556,7 +556,7 @@ describe("Timeline split", () => {
     noOverlaps(store);
   });
 
-  it("draws flat track headers with no row bands: icon and reference left, controls right, no rule under the toolbar", async () => {
+  it("draws flat track headers in the design's column: icon and reference left, controls right, no rule under the toolbar", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
     // Undo moved to the editor top bar (decision 0037); the toolbar starts with Split.
@@ -580,6 +580,10 @@ describe("Timeline split", () => {
     expect(kids.slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Hide V1", "Lock V1"]);
     const sound = screen.getByText("A1").closest<HTMLElement>("[data-track-id]")!;
     expect([...sound.querySelector(".header")!.children].slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Mute A1", "Solo A1"]);
+    // Sound clips: the name top-left, the waveform across the clip at nearly its full height.
+    const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
+    expect(soundClip.firstElementChild).toHaveClass("audioName");
+    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", String(36 - 8));
   });
 
   it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
