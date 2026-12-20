@@ -1,0 +1,172 @@
+import type { AnimatedProp, Clip, ClipSound, Easing, FrameSettings, Frames, Framing, Keyframe, TextStyle, Transform } from "./types";
+
+/*
+ * Clip properties as the Properties panel and viewer see them. Defaults live
+ * here so a clip only stores what was changed. These are demo-only: the engine
+ * has no clip transform, framing, per-clip ducking or clip keyframes yet.
+ */
+
+export const DEFAULT_TRANSFORM: Transform = { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 };
+export const DEFAULT_SOUND: ClipSound = { volumeDb: 0, fadeIn: 0, fadeOut: 0, duck: { on: false, depthDb: -12 } };
+export const DEFAULT_FRAME: FrameSettings = { width: 1920, height: 1080, backdrop: "#000000" };
+export const DEFAULT_TEXT: TextStyle = {
+  words: "Title",
+  font: "DM Sans",
+  weight: "Semibold",
+  size: 64,
+  align: "center",
+  color: "#FFFFFF",
+  background: false,
+};
+
+/** Value ranges, used for clamping and for sliders. Volume follows the engine's gain range. */
+export const RANGE: Record<AnimatedProp, { min: number; max: number }> = {
+  x: { min: -10_000, max: 10_000 },
+  y: { min: -10_000, max: 10_000 },
+  scale: { min: 1, max: 1000 },
+  rotation: { min: -3600, max: 3600 },
+  opacity: { min: 0, max: 100 },
+  volume: { min: -60, max: 24 },
+  size: { min: 4, max: 800 },
+};
+export const DUCK_RANGE = { min: -60, max: -1 };
+
+export const isText = (c: Clip) => c.text !== undefined;
+
+export const transformOf = (c: Clip): Transform => ({ ...DEFAULT_TRANSFORM, ...c.transform });
+export const soundOf = (c: Clip): ClipSound => ({ ...DEFAULT_SOUND, ...c.sound, duck: { ...DEFAULT_SOUND.duck, ...c.sound?.duck } });
+export const framingOf = (c: Clip): Framing => c.framing ?? "fit";
+
+/** The stored (un-animated) value of a property. */
+export function baseValue(c: Clip, prop: AnimatedProp): number {
+  switch (prop) {
+    case "volume":
+      return soundOf(c).volumeDb;
+    case "size":
+      return (c.text ?? DEFAULT_TEXT).size;
+    default:
+      return transformOf(c)[prop];
+  }
+}
+
+export const keyframesOf = (c: Clip, prop: AnimatedProp): Keyframe[] => c.keyframes?.[prop] ?? [];
+
+const EASE: Record<Easing, (t: number) => number> = {
+  linear: (t) => t,
+  easeIn: (t) => t * t,
+  easeOut: (t) => 1 - (1 - t) * (1 - t),
+  smooth: (t) => t * t * (3 - 2 * t),
+};
+
+/** A property's value at a timeline frame: keyframes hold before the first and after the last. */
+export function valueAt(c: Clip, prop: AnimatedProp, frame: Frames): number {
+  const keys = keyframesOf(c, prop);
+  if (keys.length === 0) return baseValue(c, prop);
+  const at = frame - c.start;
+  const first = keys[0]!;
+  const last = keys[keys.length - 1]!;
+  if (at <= first.at) return first.value;
+  if (at >= last.at) return last.value;
+  const i = keys.findIndex((k) => k.at > at);
+  const a = keys[i - 1]!;
+  const b = keys[i]!;
+  const t = EASE[b.easing]((at - a.at) / (b.at - a.at));
+  return a.value + (b.value - a.value) * t;
+}
+
+export const keyframeAt = (c: Clip, prop: AnimatedProp, frame: Frames): Keyframe | undefined =>
+  keyframesOf(c, prop).find((k) => k.at === frame - c.start);
+
+export const clamp = (prop: AnimatedProp, v: number) => Math.min(RANGE[prop].max, Math.max(RANGE[prop].min, v));
+
+/** Size of the clip's box in frame pixels at a scale: the asset fitted into the frame, then scaled. */
+export function boxSize(frame: FrameSettings, asset: { width?: number; height?: number } | undefined, scale: number, framing: Framing = "fit") {
+  const aw = asset?.width ?? frame.width;
+  const ah = asset?.height ?? frame.height;
+  const fit = framing === "fill" ? Math.max(frame.width / aw, frame.height / ah) : Math.min(frame.width / aw, frame.height / ah);
+  return { width: Math.round(aw * fit * (scale / 100)), height: Math.round(ah * fit * (scale / 100)) };
+}
+
+/** Patch carried by the "props" edit op. Nested groups merge; keyframes are edited with the "keyframe" op. */
+export interface ClipPatch {
+  transform?: Partial<Transform>;
+  framing?: Framing;
+  sound?: Partial<Omit<ClipSound, "duck">> & { duck?: Partial<ClipSound["duck"]> };
+  text?: Partial<TextStyle>;
+}
+
+export function patchClip(c: Clip, patch: ClipPatch): Clip {
+  const next: Clip = { ...c };
+  if (patch.transform) next.transform = { ...c.transform, ...patch.transform };
+  if (patch.framing) next.framing = patch.framing;
+  if (patch.sound) {
+    const { duck, ...rest } = patch.sound;
+    next.sound = { ...c.sound, ...rest, ...(duck || c.sound?.duck ? { duck: { ...soundOf(c).duck, ...c.sound?.duck, ...duck } } : {}) };
+  }
+  if (patch.text && c.text) next.text = { ...c.text, ...patch.text };
+  return next;
+}
+
+/** Restore the defaults of one panel section. */
+export function resetSection(c: Clip, section: "transform" | "sound" | "text"): Clip {
+  const next: Clip = { ...c };
+  const keys = { ...c.keyframes };
+  if (section === "transform") {
+    delete next.transform;
+    for (const p of ["x", "y", "scale", "rotation", "opacity"] as const) delete keys[p];
+  } else if (section === "sound") {
+    delete next.sound;
+    delete keys.volume;
+  } else if (c.text) {
+    next.text = { ...DEFAULT_TEXT, words: c.text.words };
+    delete keys.size;
+  }
+  if (Object.keys(keys).length) next.keyframes = keys;
+  else delete next.keyframes;
+  return next;
+}
+
+/** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. */
+export function setKeyframe(c: Clip, prop: AnimatedProp, at: Frames, value: number, easing?: Easing): Clip {
+  const keys = keyframesOf(c, prop).filter((k) => k.at !== at);
+  const prev = keyframesOf(c, prop).find((k) => k.at === at);
+  keys.push({ at, value: clamp(prop, value), easing: easing ?? prev?.easing ?? "smooth" });
+  keys.sort((a, b) => a.at - b.at);
+  return { ...c, keyframes: { ...c.keyframes, [prop]: keys } };
+}
+
+/** Remove a keyframe; removing the last one keeps its value as the stored value so nothing jumps. */
+export function removeKeyframe(c: Clip, prop: AnimatedProp, at: Frames): Clip {
+  const all = keyframesOf(c, prop);
+  const gone = all.find((k) => k.at === at);
+  if (!gone) return c;
+  const keys = all.filter((k) => k !== gone);
+  const keyframes = { ...c.keyframes };
+  if (keys.length) keyframes[prop] = keys;
+  else delete keyframes[prop];
+  let next: Clip = { ...c, keyframes };
+  if (!Object.keys(keyframes).length) delete next.keyframes;
+  if (!keys.length) next = withBase(next, prop, gone.value);
+  return next;
+}
+
+/** Set a property's stored value. */
+export function withBase(c: Clip, prop: AnimatedProp, value: number): Clip {
+  const v = clamp(prop, value);
+  if (prop === "volume") return patchClip(c, { sound: { volumeDb: v } });
+  if (prop === "size") return patchClip(c, { text: { size: v } });
+  return patchClip(c, { transform: { [prop]: v } });
+}
+
+/**
+ * Typing a value: with keyframes on the property it sets a keyframe at the
+ * playhead (as editors do), otherwise it changes the stored value.
+ */
+export function editValue(c: Clip, prop: AnimatedProp, value: number, frame: Frames): Clip {
+  if (keyframesOf(c, prop).length === 0) return withBase(c, prop, value);
+  const at = Math.min(Math.max(frame - c.start, 0), c.duration - 1);
+  return setKeyframe(c, prop, at, value);
+}
+
+/** Linear amplitude for decibels. */
+export const dbToGain = (db: number) => Math.pow(10, db / 20);

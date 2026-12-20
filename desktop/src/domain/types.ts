@@ -79,10 +79,75 @@ export interface Clip {
   duration: Frames;
   /** Clips sharing a link group move together (picture + its sound). */
   linkId?: Id;
+  /*
+   * Properties below are absent until set; read them through domain/properties.ts,
+   * which supplies defaults. Demo-only: the engine has no clip transform, framing,
+   * per-clip ducking or clip keyframes yet (see the desktop README).
+   */
+  transform?: Partial<Transform>;
+  /** Still images: how the picture meets the frame. */
+  framing?: Framing;
+  sound?: Partial<ClipSound>;
+  /** Present on text clips, which have no media asset (assetId is ""). */
+  text?: TextStyle;
+  keyframes?: Partial<Record<AnimatedProp, Keyframe[]>>;
+}
+
+/** Position is the clip centre's offset from the frame centre, in frame pixels. Scale and opacity are percentages. */
+export interface Transform {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+}
+
+export type Framing = "fit" | "fill";
+
+export interface ClipSound {
+  volumeDb: number;
+  fadeIn: Frames;
+  fadeOut: Frames;
+  /** "Lower music during this clip". */
+  duck: { on: boolean; depthDb: number };
+}
+
+export type TextWeight = "Regular" | "Medium" | "Semibold" | "Bold";
+export type TextAlign = "left" | "center" | "right";
+
+export interface TextStyle {
+  words: string;
+  font: string;
+  weight: TextWeight;
+  size: number;
+  align: TextAlign;
+  /** #RRGGBB */
+  color: string;
+  background: boolean;
+}
+
+export type AnimatedProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "size";
+/** Incoming easing: how the value travels from the previous keyframe to this one. */
+export type Easing = "linear" | "easeIn" | "easeOut" | "smooth";
+
+export interface Keyframe {
+  /** Frames from the clip's start. */
+  at: Frames;
+  value: number;
+  easing: Easing;
+}
+
+/** Project frame. Demo-only fields where the engine differs: its backdrop is an image, not a colour. */
+export interface FrameSettings {
+  width: number;
+  height: number;
+  /** #RRGGBB */
+  backdrop: string;
 }
 
 export interface Sequence {
   fps: number;
+  frame: FrameSettings;
   /** Top-to-bottom display order. */
   tracks: Track[];
   clips: Clip[];

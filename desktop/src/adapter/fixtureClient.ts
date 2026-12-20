@@ -1,3 +1,4 @@
+import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { AgentSendResult, EditResult, ImportResult, TomadaClient } from "./client";
@@ -186,6 +187,7 @@ export class FixtureClient implements TomadaClient {
       folders: [],
       sequence: {
         fps: FPS,
+        frame: { ...DEFAULT_FRAME },
         tracks: [
           { id: "t-v1", ref: "V1", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null },
           { id: "t-a1", ref: "A1", role: "audio", initialRole: "audio", hidden: false, muted: false, locked: false, soloed: false, color: null },

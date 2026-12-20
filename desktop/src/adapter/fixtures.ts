@@ -1,3 +1,4 @@
+import { DEFAULT_FRAME } from "../domain/properties";
 import type { AgentConnection, MediaAsset, Project, RecentProject } from "../domain/types";
 
 /**
@@ -55,6 +56,7 @@ export function demoProject(): Project {
     folders: [{ id: "f-sound", name: "Sound" }],
     sequence: {
       fps: FPS,
+      frame: { ...DEFAULT_FRAME },
       tracks: [
         { id: "t-v2", ref: "V2", role: "overlay", initialRole: "overlay", hidden: false, muted: false, locked: false, soloed: false, color: null },
         { id: "t-v1", ref: "V1", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null },

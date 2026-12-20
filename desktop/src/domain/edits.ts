@@ -1,4 +1,5 @@
-import type { Clip, Frames, Id, Sequence, Track } from "./types";
+import { editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
+import type { AnimatedProp, Clip, Easing, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
  * Manual edit operations a client can request. The engine is the authority;
@@ -13,6 +14,14 @@ export type EditOp =
   | { type: "delete"; clipIds: Id[] }
   | { type: "insert"; clip: Omit<Clip, "id">; id: Id }
   | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked" | "soloed" | "role" | "color">> }
+  /** Change clip properties (demo-only; see domain/properties.ts). Locked tracks are skipped. */
+  | { type: "props"; clipIds: Id[]; patch: ClipPatch }
+  /** Type a value: sets a keyframe at `frame` when the property is animated, else the stored value. */
+  | { type: "value"; clipIds: Id[]; prop: AnimatedProp; value: number; frame: Frames }
+  /** Add or replace (value/easing) or remove a keyframe; `at` is frames from the clip's start. */
+  | { type: "keyframe"; clipId: Id; prop: AnimatedProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
+  | { type: "reset"; clipIds: Id[]; section: "transform" | "sound" | "text" }
+  | { type: "frame"; patch: Partial<FrameSettings> }
   /** Several ops committed as one undoable step (e.g. picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -29,6 +38,11 @@ export function withLinked(seq: Sequence, ids: Id[]): Id[] {
 }
 
 const isLocked = (seq: Sequence, trackId: Id) => seq.tracks.find((t) => t.id === trackId)?.locked ?? false;
+
+function mapClips(seq: Sequence, ids: Id[], f: (c: Clip) => Clip): Sequence {
+  const set = new Set(ids);
+  return { ...seq, clips: seq.clips.map((c) => (set.has(c.id) && !isLocked(seq, c.trackId) ? f(c) : c)) };
+}
 
 export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Frames): Sequence {
   switch (op.type) {
@@ -107,6 +121,20 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
     case "track":
       return { ...seq, tracks: seq.tracks.map((t) => (t.id === op.trackId ? { ...t, ...op.patch } : t)) };
+    case "props":
+      return mapClips(seq, op.clipIds, (c) => patchClip(c, op.patch));
+    case "value":
+      return mapClips(seq, op.clipIds, (c) => editValue(c, op.prop, op.value, op.frame));
+    case "keyframe":
+      return mapClips(seq, [op.clipId], (c) => {
+        if (op.remove) return removeKeyframe(c, op.prop, op.at);
+        if (!op.set || op.at < 0 || op.at >= c.duration) return c;
+        return setKeyframe(c, op.prop, op.at, op.set.value, op.set.easing);
+      });
+    case "reset":
+      return mapClips(seq, op.clipIds, (c) => resetSection(c, op.section));
+    case "frame":
+      return { ...seq, frame: { ...seq.frame, ...op.patch } };
   }
 }
 
