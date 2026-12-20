@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { Popover } from "../../components/Popover";
 import { focusMenu, onMenuKeyDown } from "../../features/agent/shared";
 import { useEditor, useEditorApi } from "../../state/store";
-import { isVisible } from "./model";
+import { isMediaShown, isVisible } from "./model";
 import { useLayout } from "./store";
 import type { PanelId } from "./types";
 import styles from "./ViewMenu.module.css";
@@ -21,8 +21,8 @@ export function ViewMenu() {
   const railTool = useEditor((s) => s.railTool);
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
-  // Media also needs its rail tool selected to show.
-  const shown = (p: PanelId) => isVisible(layout, p) && (p !== "media" || railTool === "media");
+  // Media alone in its stack also needs its rail tool selected (model.isMediaShown).
+  const shown = (p: PanelId) => (p === "media" ? isMediaShown(layout, railTool) : isVisible(layout, p));
 
   const toggle = (p: PanelId) => {
     const l = useLayout.getState();

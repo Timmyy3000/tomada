@@ -328,6 +328,30 @@ export function shownStacks(column: Column, railTool: string): number[] {
   return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" ? [] : [i]));
 }
 
+/**
+ * Whether Media is on screen: its tab is active in a shown stack. The single rule for the View
+ * menu, the rail's Media button and the Media panel; the rail tool only matters when Media is
+ * alone in its stack (see shownStacks).
+ */
+export function isMediaShown(layout: Layout, railTool: string): boolean {
+  const at = locate(layout, "media");
+  return !!at && isVisible(layout, "media") && shownStacks(layout[at.side], railTool).includes(at.stackIndex);
+}
+
+/**
+ * Hide Media from the rail. When Media's stack is the only one its column shows, the column
+ * collapses (as before docking). Otherwise only Media goes, as with View > Media, so the other
+ * stacks in the column stay on screen.
+ */
+export function hideMediaFromRail(layout: Layout, railTool: string): Layout {
+  const at = locate(layout, "media");
+  if (!at || !isMediaShown(layout, railTool)) return layout;
+  const column = layout[at.side];
+  const shown = shownStacks(column, railTool);
+  if (shown.length === 1) return { ...layout, [at.side]: { ...column, collapsed: true } };
+  return hidePanel(layout, "media");
+}
+
 /** A stack's minimum height: the largest minimum of its tabs. */
 export const stackMinHeight = (stack: Stack) => Math.max(...stack.tabs.map((t) => STACK.minHeight[t]));
 

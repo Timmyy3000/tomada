@@ -350,6 +350,47 @@ describe("collapse controls follow the docked panels", () => {
   });
 });
 
+describe("Media visibility has one rule", () => {
+  const viewMediaChecked = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const checked = screen.getByRole("menuitemcheckbox", { name: "Media" }).getAttribute("aria-checked");
+    await user.keyboard("{Escape}");
+    return checked;
+  };
+
+  it("Media grouped with other panels stays shown, and says so, under another rail tool", async () => {
+    const { user } = await setup();
+    await menuMove(user, "Media", "Group with Agent and Properties");
+    await user.click(screen.getByRole("tab", { name: "Media" }));
+    await user.click(screen.getByRole("button", { name: "Effects" }));
+    expect(screen.getByRole("tabpanel", { name: "Media" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Media" })).toHaveAttribute("aria-expanded", "true");
+    expect(await viewMediaChecked(user)).toBe("true");
+  });
+
+  it("Media alone in its stack hides under another rail tool, and says so", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Effects" }));
+    expect(screen.getByRole("button", { name: "Media" })).toHaveAttribute("aria-expanded", "false");
+    expect(await viewMediaChecked(user)).toBe("false");
+  });
+
+  it("the rail's Media button hides only Media when another stack shares its column", async () => {
+    const { user } = await setup();
+    await menuMove(user, "Media", "Split below Agent and Properties");
+    expect(shape().right).toEqual(["agent+properties", "media"]);
+    const rail = screen.getByRole("button", { name: "Media" });
+    await user.click(rail);
+    expect(layout().right.collapsed).toBe(false);
+    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeVisible();
+    expect(isVisible(layout(), "media")).toBe(false);
+    expect(rail).toHaveAttribute("aria-expanded", "false");
+    await user.click(rail);
+    expect(isVisible(layout(), "media")).toBe(true);
+    expect(rail).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
 describe("Media header actions", () => {
   it("puts Import in the Media tab group's header, left of the panel menu, with no row of its own", async () => {
     await setup();

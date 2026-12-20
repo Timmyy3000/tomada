@@ -3,7 +3,7 @@ import { Ellipsis, Film, Music, Type, WandSparkles, type LucideIcon } from "luci
 import { IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
 import { useLayout } from "../../app/layout/store";
-import { isVisible, locate, shownStacks } from "../../app/layout/model";
+import { isMediaShown, locate, shownStacks } from "../../app/layout/model";
 import { COLUMN_ID, stackId } from "../../app/layout/ids";
 import styles from "./ToolRail.module.css";
 
@@ -11,11 +11,10 @@ import styles from "./ToolRail.module.css";
 export const RAIL_MEDIA_ID = "rail-media";
 export const MEDIA_COLLAPSE_ID = "media-collapse";
 
-/** The Media panel is on screen when Media is the rail tool and its tab is visible (layout store). */
+/** Whether the Media panel is on screen (model.isMediaShown, the one rule for this). */
 export function useMediaOpen() {
-  const media = useEditor((s) => s.railTool === "media");
-  const visible = useLayout((s) => isVisible(s.layout, "media"));
-  return media && visible;
+  const railTool = useEditor((s) => s.railTool);
+  return useLayout((s) => isMediaShown(s.layout, railTool));
 }
 /**
  * What the rail's Media button controls: the stack holding Media when it is on screen, otherwise
@@ -55,8 +54,8 @@ export function ToolRail() {
   const mediaControls = useMediaControls();
   const toggleMedia = () => {
     const s = api.getState();
-    if (s.railTool === "media" && isVisible(useLayout.getState().layout, "media")) {
-      setMediaCollapsed(true);
+    if (isMediaShown(useLayout.getState().layout, s.railTool)) {
+      useLayout.getState().hideMediaFromRail(s.railTool);
       return;
     }
     // Commit first so the panel is visible before focus moves into it.
