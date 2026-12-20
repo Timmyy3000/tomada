@@ -5,7 +5,7 @@ import { asyncCache } from "./asyncCache";
 const WIDTH = 160;
 const TIMEOUT_MS = 20_000;
 
-/** Where in the file to take the poster: 10% in, at most 1 s. */
+/** Where to take the poster when the first frame is black: 10% in, at most 1 s. */
 export const posterTime = (duration: number) => (Number.isFinite(duration) && duration > 0 ? Math.min(1, duration * 0.1) : 0);
 
 const crossOrigin = (url: string) => {
@@ -17,21 +17,39 @@ const crossOrigin = (url: string) => {
   }
 };
 
+/** Mean luma (0..255) below this reads as a black or faded-in opening frame. */
+const DARK = 16;
+
+/** Mean luma of a small canvas, sampled every 4th pixel. */
+export function meanLuma(data: ArrayLike<number>): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i + 2 < data.length; i += 16) {
+    sum += 0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!;
+    n++;
+  }
+  return n ? sum / n : 0;
+}
+
 /**
- * Draw one frame of a video to a small WebP (JPEG where WebP isn't
- * encodable) and return a blob URL. Rejects when this computer can't decode
- * the file, which for UHD HEVC in WebView2 without the HEVC extension is
- * expected.
+ * Draw one frame of a video to a small WebP blob URL. Rejects when this
+ * computer can't decode the file (HEVC in WebView2 without the extension).
+ *
+ * The first frame comes free with loading: no seek, one decode (about
+ * 0.1 s for 1080p, 0.2 s for 4K here). Seeking to 1 s instead decodes every
+ * frame since the previous keyframe (1-3 s for 4K), so only a black or
+ * faded-in opening frame is replaced by the frame 10% in, at most 1 s.
  */
 function drawPoster(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const v = document.createElement("video");
     let settled = false;
+    let seeked = false;
     const finish = (err: Error | null, out?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      v.onloadedmetadata = v.onseeked = v.onerror = null;
+      v.onloadedmetadata = v.onloadeddata = v.onseeked = v.onerror = null;
       v.removeAttribute("src");
       v.load();
       if (err) reject(err);
@@ -39,36 +57,36 @@ function drawPoster(url: string): Promise<string> {
     };
     const timer = setTimeout(() => finish(new Error("Timed out")), TIMEOUT_MS);
     v.muted = true;
-    // Metadata first; the seek then fetches only what the poster frame needs.
-    v.preload = "metadata";
+    v.preload = "auto";
     v.playsInline = true;
     // The asset protocol (http://asset.localhost on Windows) is another origin. Tauri 2 answers it with
     // Access-Control-Allow-Origin set to the window's origin, so a CORS request keeps the canvas readable.
     if (crossOrigin(url)) v.crossOrigin = "anonymous";
     v.onerror = () => finish(new Error("Can't decode"));
     v.onloadedmetadata = () => {
-      if (!v.videoWidth || !v.videoHeight) return finish(new Error("No picture"));
-      const t = posterTime(v.duration);
-      if (t === 0) v.onseeked?.(new Event("seeked"));
-      else v.currentTime = t;
+      if (!v.videoWidth || !v.videoHeight) finish(new Error("No picture"));
     };
-    v.onseeked = () => {
+    const draw = () => {
       try {
         const c = document.createElement("canvas");
         c.width = WIDTH;
         c.height = Math.max(1, Math.round((WIDTH * v.videoHeight) / v.videoWidth));
-        const g = c.getContext("2d");
+        const g = c.getContext("2d", { willReadFrequently: true });
         if (!g) return finish(new Error("No canvas"));
         g.drawImage(v, 0, 0, c.width, c.height);
-        c.toBlob(
-          (blob) => (blob ? finish(null, URL.createObjectURL(blob)) : finish(new Error("No image"))),
-          "image/webp",
-          0.75,
-        );
+        const later = posterTime(v.duration);
+        if (!seeked && later > 0 && meanLuma(g.getImageData(0, 0, c.width, c.height).data) < DARK) {
+          seeked = true;
+          v.currentTime = later;
+          return;
+        }
+        c.toBlob((blob) => (blob ? finish(null, URL.createObjectURL(blob)) : finish(new Error("No image"))), "image/webp", 0.75);
       } catch (e) {
         finish(e instanceof Error ? e : new Error(String(e)));
       }
     };
+    v.onloadeddata = draw;
+    v.onseeked = draw;
     v.src = url;
   });
 }

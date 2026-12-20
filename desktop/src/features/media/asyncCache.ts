@@ -45,6 +45,22 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
     return LOADING;
   };
 
+  /** Settles when `key`'s work is done (at once when cached), starting it if needed. Never rejects. */
+  const load = (key: string): Promise<Entry<T>> => {
+    const now = get(key);
+    if (now.state !== "loading") return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const check = () => {
+        const e = entries.get(key);
+        if (e && e.state !== "loading") {
+          listeners.delete(check);
+          resolve(e);
+        }
+      };
+      listeners.add(check);
+    });
+  };
+
   const subscribe = (l: () => void) => {
     listeners.add(l);
     return () => listeners.delete(l);
@@ -65,5 +81,5 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
     notify();
   };
 
-  return { get, peek: (key: string) => entries.get(key), use, subscribe, reset };
+  return { get, load, peek: (key: string) => entries.get(key), use, subscribe, reset };
 }
