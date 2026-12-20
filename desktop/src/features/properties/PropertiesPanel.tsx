@@ -47,9 +47,10 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const track = project.sequence.tracks.find((t) => t.id === clip.trackId);
   const name = asset?.name ?? "Clip";
   const tc = (f: number) => formatTimecode(f, fps);
-  const locked = track?.locked ?? false;
-
-  const ids = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId).map((c) => c.id) : [clip.id];
+  const group = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId) : [clip];
+  const ids = group.map((c) => c.id);
+  // Linked clips trim together, so a lock on any of their tracks holds them all.
+  const locked = group.some((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.locked);
 
   const trim = (edge: "start" | "end", delta: number) => {
     const where = edge === "start" ? "start" : "end";

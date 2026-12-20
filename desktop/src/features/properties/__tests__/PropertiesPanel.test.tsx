@@ -86,5 +86,15 @@ describe("Properties panel", () => {
     await user.click(screen.getByRole("button", { name: "End −1 frame" }));
     await waitFor(() => expect(clip(store, "c-interview").duration).toBe(before[0]! - 1), { timeout: 5000 });
     expect(clip(store, "c-interview-a").duration).toBe(before[1]! - 1);
+    await act(() => store.getState().undo());
+    expect(clip(store, "c-interview").duration).toBe(before[0]);
+    expect(clip(store, "c-interview-a").duration).toBe(before[1]);
+  });
+
+  it("holds a linked pair when either track is locked", async () => {
+    const { store } = await setup();
+    await act(() => store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1"));
+    act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    expect(screen.getByRole("button", { name: "End −1 frame" })).toBeDisabled();
   });
 });

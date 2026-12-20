@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { pictureAt, shouldSeek, soundAt, sourceRange } from "../playback";
@@ -192,11 +192,58 @@ describe("playback model", () => {
   });
 });
 
-describe("review fix: cuts always resync", () => {
-  it("seeks on a clip change even inside the drift tolerance", () => {
-    // A 5-frame cut within the same source at 30 fps is ~0.17 s: below the tolerance.
+describe("review fix: playback across cuts", () => {
+  it("skips a short removed stretch but plays through a contiguous joint", () => {
+    // 5 frames removed at 30 fps is ~0.17 s: below drift tolerance, above the cut tolerance.
     expect(shouldSeek(false, true, 10.0, 10.17)).toBe(false);
     expect(shouldSeek(true, true, 10.0, 10.17)).toBe(true);
+    expect(shouldSeek(true, true, 13.0, 13.01)).toBe(false);
     expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
+  });
+
+  async function playAcross(gapFrames: number) {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    const store = await setup();
+    // Interview split at 0:09 on V1, its second part starting `gapFrames` later in the source.
+    act(() =>
+      store.setState((s) => ({
+        project: {
+          ...s.project!,
+          sequence: {
+            ...s.project!.sequence,
+            clips: [
+              { id: "c-a", trackId: "t-v1", assetId: "m-interview", start: 180, sourceIn: 300, duration: 90 },
+              { id: "c-b", trackId: "t-v1", assetId: "m-interview", start: 270, sourceIn: 390 + gapFrames, duration: 90 },
+            ],
+          },
+        },
+        frame: 260,
+      })),
+    );
+    const video = document.querySelector("video")!;
+    let now = 0;
+    const seeks: number[] = [];
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get: () => now,
+      set: (v: number) => {
+        seeks.push(v);
+        now = v;
+      },
+    });
+    act(() => store.setState({ playing: true, frame: 261 }));
+    seeks.length = 0;
+    now = 13.0 - 0.01; // the element has played up to just before the joint
+    act(() => store.setState({ frame: 270 }));
+    vi.restoreAllMocks();
+    return seeks;
+  }
+
+  it("does not seek at a razor joint over contiguous source", async () => {
+    expect(await playAcross(0)).toEqual([]);
+  });
+
+  it("seeks past a removed stretch shorter than the drift tolerance", async () => {
+    expect(await playAcross(3)).toEqual([13.1]);
   });
 });

@@ -62,9 +62,13 @@ export function mediaErrorMessage(asset: MediaAsset): string {
 
 /**
  * Whether a media element must seek to `target`. While playing, small drift is
- * tolerated so playback stays smooth, but a cut (a different clip, even from the
- * same file) always seeks so removed material is never shown.
+ * tolerated so playback stays smooth. At a cut (a different clip, even from the
+ * same file) the tolerance drops to about a frame: a removed stretch is skipped,
+ * but a razor joint over contiguous source plays straight through.
  */
-export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number, tolerance = 0.25): boolean {
-  return cut || !playing || Math.abs(current - target) > tolerance;
+export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number): boolean {
+  if (!playing) return true;
+  return Math.abs(current - target) > (cut ? CUT_TOLERANCE : DRIFT_TOLERANCE);
 }
+const DRIFT_TOLERANCE = 0.25;
+const CUT_TOLERANCE = 0.05;
