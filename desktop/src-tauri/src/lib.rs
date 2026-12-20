@@ -1,15 +1,19 @@
 //! Tomada native host. A thin shell around the web UI in `desktop/src`.
 //!
-//! No engine dependency lives here. The UI talks to the engine through the
-//! typed client boundary (a local app server). When that lands, this is where
-//! the host will start or discover the server and hand its address to the UI,
-//! e.g. in a `.setup(|app| { ... })` hook. Keep the bridge out of Tauri
-//! commands so the browser demo mode and the desktop app share one path.
+//! The UI starts the local `tomada-mcp` engine as a sidecar through the shell
+//! plugin and speaks MCP to it over stdio (see `src/adapter/host`). Files,
+//! dialogs and media playback also go through official plugins, so there are
+//! no custom Tauri commands here. Permissions live in `capabilities/`.
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // Engine/SDK bridge attaches here (local app server per the typed client boundary).
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_dialog::init())
+        // After fs: restores the fs and asset-protocol scopes the dialog granted
+        // (the chosen workspace) when the app restarts.
+        .plugin(tauri_plugin_persisted_scope::init())
         .run(tauri::generate_context!())
         .expect("error while running Tomada");
 }

@@ -3,7 +3,7 @@ name = "tomada-desktop"
 version = "0.0.0"
 description = "Tomada desktop host"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.94"
 publish = false
 
 # Standalone: not a member of the root app/Cargo.toml workspace.
@@ -17,4 +17,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-shell = "=2.6.0"
+tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-fs = "=2.8.0"
+tauri-plugin-persisted-scope = "=2.5.0"
