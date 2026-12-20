@@ -64,18 +64,34 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       };
     }
     case "split": {
+      // New ids must be unique even when the same frame is split again later.
+      const taken = new Set(seq.clips.map((c) => c.id));
+      const takenLinks = new Set(seq.clips.flatMap((c) => (c.linkId ? [c.linkId] : [])));
+      const fresh = (base: string, used: Set<string>) => {
+        let id = base;
+        for (let n = 2; used.has(id); n++) id = `${base}.${n}`;
+        used.add(id);
+        return id;
+      };
+      // Linked partners split together keep sharing one new link id.
+      const newLinks = new Map<string, string>();
       const out: Clip[] = [];
       for (const c of seq.clips) {
         if (op.clipIds.includes(c.id) && !isLocked(seq, c.trackId) && op.at > c.start && op.at < clipEnd(c)) {
           const left = op.at - c.start;
           out.push({ ...c, duration: left });
+          let linkId: string | undefined;
+          if (c.linkId) {
+            linkId = newLinks.get(c.linkId);
+            if (!linkId) newLinks.set(c.linkId, (linkId = fresh(`${c.linkId}~${op.at}`, takenLinks)));
+          }
           out.push({
             ...c,
-            id: `${c.id}~${op.at}`,
+            id: fresh(`${c.id}~${op.at}`, taken),
             start: op.at,
             sourceIn: c.sourceIn + left,
             duration: c.duration - left,
-            ...(c.linkId ? { linkId: `${c.linkId}~${op.at}` } : {}),
+            ...(linkId ? { linkId } : {}),
           });
         } else out.push(c);
       }
@@ -118,10 +134,15 @@ export function isAudible(seq: Sequence, trackId: Id): boolean {
   return !anySolo || t.soloed;
 }
 
-/** Clips under a timeline frame, topmost visible video first. */
+/**
+ * Clips under a timeline frame, topmost first. Upper tracks cover lower ones;
+ * on the same track the most recently added clip covers earlier ones, matching
+ * the "Covers part of …" placement preview.
+ */
 export function clipsAt(seq: Sequence, frame: Frames): Clip[] {
   const order = new Map(seq.tracks.map((t, i) => [t.id, i]));
+  const added = new Map(seq.clips.map((c, i) => [c.id, i]));
   return seq.clips
     .filter((c) => frame >= c.start && frame < clipEnd(c))
-    .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0));
+    .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0) || (added.get(b.id) ?? 0) - (added.get(a.id) ?? 0));
 }

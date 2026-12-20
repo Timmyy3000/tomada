@@ -61,3 +61,30 @@ describe("time", () => {
     expect(parseClock("x", 30)).toBeNull();
   });
 });
+
+describe("review fixes: split ids and overlap precedence", () => {
+  it("splitting the same frame twice never reuses an id or link id", () => {
+    let s = seq();
+    const at = 12 * 30;
+    s = applyEdit(s, { type: "split", clipIds: ["c-interview", "c-interview-a"], at }, dur);
+    const right = s.clips.filter((c) => c.start === at && c.assetId === "m-interview");
+    expect(right).toHaveLength(2);
+    expect(right[0]!.linkId).toBe(right[1]!.linkId);
+    // Move the right pieces away, extend the left ones back over the frame, split again.
+    s = applyEdit(s, { type: "move", clipIds: right.map((c) => c.id), delta: 30 * 30 }, dur);
+    s = applyEdit(s, { type: "trim", clipId: "c-interview", edge: "end", delta: 120 }, dur);
+    s = applyEdit(s, { type: "trim", clipId: "c-interview-a", edge: "end", delta: 120 }, dur);
+    s = applyEdit(s, { type: "split", clipIds: ["c-interview", "c-interview-a"], at }, dur);
+    const ids = s.clips.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const second = s.clips.filter((c) => c.start === at && c.assetId === "m-interview");
+    expect(second).toHaveLength(2);
+    expect(second[0]!.linkId).toBe(second[1]!.linkId);
+    expect(second[0]!.linkId).not.toBe(right[0]!.linkId);
+  });
+
+  it("on one track the clip added last is on top", () => {
+    const s = applyEdit(seq(), { type: "insert", id: "late", clip: { trackId: "t-v1", assetId: "m-harbor", start: 300, sourceIn: 0, duration: 90 } }, dur);
+    expect(clipsAt(s, 330).filter((c) => c.trackId === "t-v1")[0]!.id).toBe("late");
+  });
+});
