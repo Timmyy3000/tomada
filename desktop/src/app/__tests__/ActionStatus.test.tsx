@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
@@ -97,6 +97,23 @@ describe("Action status (decision 0037)", () => {
       act(() => vi.advanceTimersByTime(STATUS_MS));
       expect(status().firstElementChild).toHaveAttribute("data-leaving");
       act(() => vi.advanceTimersByTime(FADE_MS));
+      expect(store.getState().toast).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("fades the next status after Undo removed one under the pointer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = await setup();
+      await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted"));
+      fireEvent.pointerEnter(status());
+      await act(async () => within(status()).getByRole("button", { name: "Undo" }).click());
+      expect(store.getState().toast).toBeNull();
+      await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted again"));
+      expect(store.getState().toast).not.toBeNull();
+      act(() => vi.advanceTimersByTime(STATUS_MS));
+      act(() => vi.advanceTimersByTime(FADE_MS + 100));
       expect(store.getState().toast).toBeNull();
     } finally {
       vi.useRealTimers();
