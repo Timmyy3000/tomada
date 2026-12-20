@@ -8,6 +8,7 @@ import { Composer } from "./Composer";
 import { describeTarget } from "./references";
 import { focusMenu, onMenuKeyDown } from "./shared";
 import styles from "./AgentPanel.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 /** New chat and Previous chats, rendered by the shell in the dock header. */
 export function AgentHeaderActions() {
@@ -96,7 +97,7 @@ function ChatHistory() {
             onKeyDown={onKeyDown}
           />
         </label>
-        <ul id={listId} role="listbox" aria-label="Chats in this project" className={styles.historyList}>
+        <OverlayScroll as="ul" id={listId} role="listbox" aria-label="Chats in this project" className={styles.historyList}>
           {filtered.length === 0 && <li className={styles.historyEmpty}>No chats match “{query}”</li>}
           {filtered.map((c, i) => {
             const hasDraft = c.draft.trim() !== "" || c.draftReferences.length > 0;
@@ -122,7 +123,7 @@ function ChatHistory() {
               </li>
             );
           })}
-        </ul>
+        </OverlayScroll>
       </div>
     </Popover>
   );
@@ -249,7 +250,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
 
   if (messages.length === 0) {
     return (
-      <div className={styles.thread} ref={scrollRef} data-testid="agent-thread">
+      <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={scrollRef} data-testid="agent-thread">
         {lead}
         <div className={styles.empty}>
           <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
@@ -271,12 +272,12 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
             ))}
           </div>
         </div>
-      </div>
+      </OverlayScroll>
     );
   }
 
   return (
-    <div className={styles.thread} ref={scrollRef} data-scroll-end data-testid="agent-thread">
+    <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={scrollRef} data-scroll-end data-testid="agent-thread">
       {lead}
       <div className={styles.log} role="log" aria-label="Conversation">
       {messages.map((m) => {
@@ -314,6 +315,6 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
         );
       })}
       </div>
-    </div>
+    </OverlayScroll>
   );
 }

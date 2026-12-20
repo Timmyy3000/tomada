@@ -7,6 +7,7 @@ import { formatDuration, formatTimecode } from "../../domain/time";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -24,7 +25,11 @@ export function PropertiesPanel() {
     const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
     body = asset ? <AssetProperties project={project} asset={asset} /> : <p className={styles.empty}>Select a clip to see its properties.</p>;
   }
-  return <div className={styles.panel}>{body}</div>;
+  return (
+    <OverlayScroll className={styles.panel} wrapperClassName={styles.panelWrap}>
+      {body}
+    </OverlayScroll>
+  );
 }
 
 function primaryOf(project: Project, clips: Clip[]): Clip {

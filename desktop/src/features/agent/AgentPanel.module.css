@@ -54,6 +54,7 @@
 .banner svg { flex: none; margin-top: 2px; }
 
 /* Thread */
+.threadWrap { flex: 1 1 auto; min-height: 0; }
 .thread {
   flex: 1 1 auto;
   min-height: 0;

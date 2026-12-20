@@ -8,6 +8,7 @@ import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { focusMenu, onMenuKeyDown, RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 const MAX_DRAFT_HEIGHT = 160;
 
@@ -374,7 +375,7 @@ function MentionMenu({
   const pickIndex = candidates.length;
   return (
     <div id={id} role="listbox" aria-label="Mention" className={styles.mentionMenu}>
-      <ul role="group" aria-label="Clips, tracks and ranges" className={styles.mentionList}>
+      <OverlayScroll as="ul" role="group" aria-label="Clips, tracks and ranges" className={styles.mentionList}>
         {candidates.length === 0 && <li className={styles.mentionEmpty}>No matching clips, tracks or ranges</li>}
         {candidates.map((m, i) => (
           <li
@@ -398,7 +399,7 @@ function MentionMenu({
             <span className={styles.mentionDetail}>{m.detail}</span>
           </li>
         ))}
-      </ul>
+      </OverlayScroll>
       <div className={styles.mentionRule} aria-hidden />
       <div
       id={`${id}-pick`}
