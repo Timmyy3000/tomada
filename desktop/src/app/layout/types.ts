@@ -50,7 +50,8 @@ export const LIMITS = {
  * keeps it; other splits are even. Heights clamp toward these minimums when space is short.
  */
 export const STACK = {
-  minHeight: { media: 160, properties: 160, agent: 240 } as Record<PanelId, number>,
+  /** Media: its header (92) plus two grid rows (180) and the gap (8), from UX's Media grid frames. */
+  minHeight: { media: 280, properties: 160, agent: 240 } as Record<PanelId, number>,
   /** The divider between two stacks, in CSS px. */
   divider: 8,
   mediaShare: 0.6,

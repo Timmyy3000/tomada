@@ -532,14 +532,22 @@ describe("stack dividers", () => {
       l.movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
       l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
     });
-    // Agent 400 + 8 + Properties 160 + 8 + Media 232 (Media got 60% of Properties' 400, clamped).
+    // Shares 0.5, 0.2, 0.3 of 792 px, clamped: Properties and Media are raised to 160 and 280,
+    // which Agent pays for (352).
+    expect([0, 1, 2].map(height)).toEqual(["352px", "160px", "280px"]);
     const first = screen.getByRole("separator", { name: "Resize Agent and Properties" });
-    expect(first).toHaveAttribute("aria-valuemax", String(808 - 160 - 8 - 160 - 8));
+    const second = screen.getByRole("separator", { name: "Resize Properties and Media" });
+    expect(first).toHaveAttribute("aria-valuemax", String(808 - 160 - 8 - 280 - 8));
+    first.focus();
+    await user.keyboard("{Home}");
+    expect([0, 1, 2].map(height)).toEqual(["240px", "272px", "280px"]);
+    second.focus();
+    await user.keyboard("{Home}");
+    expect([0, 1, 2].map(height)).toEqual(["240px", "160px", "392px"]);
+    // Properties is at its minimum, so growing Agent takes from Media beyond it.
     first.focus();
     await user.keyboard("{End}");
-    expect(height(0)).toBe("472px");
-    expect(height(1)).toBe("160px");
-    expect(height(2)).toBe("160px");
+    expect([0, 1, 2].map(height)).toEqual(["352px", "160px", "280px"]);
   });
 });
 
@@ -553,7 +561,7 @@ describe("a window too short for the minimums", () => {
       l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
     });
     const before = layout().right.stacks.map((s) => s.share);
-    expect([0, 1, 2].map((i) => document.getElementById(`stack-right-${i}`)!.style.height)).toEqual(["240px", "160px", "160px"]);
+    expect([0, 1, 2].map((i) => document.getElementById(`stack-right-${i}`)!.style.height)).toEqual(["240px", "160px", "280px"]);
     expect(document.querySelector('[data-dock-column="right"]')).toHaveAttribute("data-overflow");
     expect(document.querySelector('[data-dock-column="left"]')).not.toHaveAttribute("data-overflow");
     expect(layout().right.stacks.map((s) => s.share)).toEqual(before);
@@ -580,7 +588,7 @@ describe("a window too short for the minimums", () => {
 });
 
 describe("refusing splits without room", () => {
-  // A 500 px column holds Agent (240) and Properties (160) with a divider, but not Media (160) too.
+  // A 500 px column holds Agent (240) and Properties (160) with a divider, but not Media (280) too.
   const two = async (height = 500) => {
     columnHeight = height;
     const ctx = await setup();

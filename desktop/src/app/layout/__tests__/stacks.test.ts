@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fitStackHeights, movePanel, moveStackDivider, stackMinHeight } from "../model";
 import { splitRefusal, NO_ROOM } from "../room";
-import { DEFAULT_LAYOUT, STACK } from "../types";
+import { DEFAULT_LAYOUT, STACK, type Layout } from "../types";
 
 const round = (h: number[]) => h.map((x) => Math.round(x));
 
@@ -45,10 +45,22 @@ describe("splitRefusal", () => {
   const below = { kind: "split", side: "right", stackIndex: 1, edge: "bottom" } as const;
 
   it("refuses only when the column cannot hold every minimum plus the dividers", () => {
-    // Agent 240 + Properties 160 + Media 160 + two dividers = 576.
-    expect(splitRefusal(twoRight, "media", below, () => 576)).toBeNull();
-    expect(splitRefusal(twoRight, "media", below, () => 575)).toBe(NO_ROOM);
-    expect(splitRefusal(twoRight, "media", { kind: "column", side: "right" }, () => 575)).toBe(NO_ROOM);
+    // Agent 240 + Properties 160 + Media 280 + two dividers = 696.
+    expect(splitRefusal(twoRight, "media", below, () => 696)).toBeNull();
+    expect(splitRefusal(twoRight, "media", below, () => 695)).toBe(NO_ROOM);
+    expect(splitRefusal(twoRight, "media", { kind: "column", side: "right" }, () => 695)).toBe(NO_ROOM);
+  });
+
+  it("needs 528 px for Media split with Agent", () => {
+    const agentAlone = {
+      ...DEFAULT_LAYOUT,
+      left: { ...DEFAULT_LAYOUT.left, stacks: [{ tabs: ["media", "properties"], active: "media" }] },
+      right: { ...DEFAULT_LAYOUT.right, stacks: [{ tabs: ["agent"], active: "agent" }] },
+    } satisfies Layout;
+    const split = { kind: "split", side: "right", stackIndex: 0, edge: "bottom" } as const;
+    // Agent 240 + divider 8 + Media 280.
+    expect(splitRefusal(agentAlone, "media", split, () => 528)).toBeNull();
+    expect(splitRefusal(agentAlone, "media", split, () => 527)).toBe(NO_ROOM);
   });
 
   it("never refuses joining a tab group, or a column it cannot measure", () => {
