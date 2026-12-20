@@ -40,6 +40,11 @@ export function probeFile(file: File, fps: number, id: string): Promise<MediaAss
     };
     el.onloadedmetadata = () => {
       const v = el as HTMLVideoElement;
+      if (!Number.isFinite(el.duration) || el.duration <= 0) {
+        done();
+        reject(new Error("Its length can't be read. Try re-saving it from the app that made it."));
+        return;
+      }
       const asset: MediaAsset = {
         ...base,
         kind: kind ?? "video",

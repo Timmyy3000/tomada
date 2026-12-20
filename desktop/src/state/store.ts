@@ -100,8 +100,9 @@ export interface EditorActions {
   importFiles(files: File[]): Promise<ImportResult | null>;
 
   edit(op: EditOp, label: string): Promise<void>;
-  undo(): Promise<void>;
-  redo(): Promise<void>;
+  /** Resolves true when a step was undone. */
+  undo(): Promise<boolean>;
+  redo(): Promise<boolean>;
   dismissToast(): void;
 
   selectClips(ids: Id[], additive?: boolean): void;
@@ -290,10 +291,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       importFiles: async (files) => {
         const p = get().project;
         if (!p) return null;
-        const mine = session;
         const result = await client.importFiles(p.id, files);
-        if (!sameSession(mine, p.id)) return result;
-        set((s) => (s.project ? { project: { ...s.project, media: [...s.project.media, ...result.imported] }, lastImport: result } : {}));
+        // The adapter has added the media to p; merge only if p is still open (even if reopened meanwhile).
+        set((s) => {
+          if (s.project?.id !== p.id) return {};
+          const have = new Set(s.project.media.map((m) => m.id));
+          return { project: { ...s.project, media: [...s.project.media, ...result.imported.filter((m) => !have.has(m.id))] }, lastImport: result };
+        });
         return result;
       },
 
@@ -304,6 +308,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const mine = session;
         const r = await client.applyEdit(p.id, op);
         if (!sameSession(mine, p.id)) return;
+        if (r.changed === false) {
+          set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
+          return;
+        }
         applyResult(r, {
           saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saving" },
           toast: { id: ++toastId, text: label, undoable: true },
@@ -311,27 +319,29 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       undo: async () => {
         const p = get().project;
-        if (!p || get().picking) return;
+        if (!p || get().picking) return false;
         const mine = session;
         const r = await client.undo(p.id);
-        if (!sameSession(mine, p.id)) return;
+        if (!sameSession(mine, p.id)) return false;
         if (!r) {
           set({ canUndo: false });
-          return;
+          return false;
         }
         applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
+        return true;
       },
       redo: async () => {
         const p = get().project;
-        if (!p || get().picking) return;
+        if (!p || get().picking) return false;
         const mine = session;
         const r = await client.redo(p.id);
-        if (!sameSession(mine, p.id)) return;
+        if (!sameSession(mine, p.id)) return false;
         if (!r) {
           set({ canRedo: false });
-          return;
+          return false;
         }
         applyResult(r);
+        return true;
       },
       dismissToast: () => set({ toast: null }),
 

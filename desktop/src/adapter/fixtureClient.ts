@@ -21,6 +21,11 @@ export class FixtureClient implements TomadaClient {
     this.recents = options.empty ? [] : demoRecents();
     const demo = demoProject();
     this.projects.set(demo.id, demo);
+    const teaser = demoProject();
+    teaser.id = "p-launch";
+    teaser.name = "Launch teaser";
+    teaser.path = "~/Tomada/Launch teaser.toma";
+    this.projects.set(teaser.id, teaser);
   }
 
   async listRecents() {
@@ -114,10 +119,13 @@ export class FixtureClient implements TomadaClient {
   async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1]) {
     const project = this.require(projectId);
     const durations = new Map(project.media.map((m) => [m.id, m.duration]));
+    const next = applyEdit(project.sequence, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
+    // An edit that changes nothing (a trim clamped to zero) is not a step to undo.
+    if (JSON.stringify(next) === JSON.stringify(project.sequence)) return { ...this.result(projectId, project.sequence), changed: false };
     const h = this.historyOf(projectId);
     h.past.push(project.sequence);
     h.future = [];
-    project.sequence = applyEdit(project.sequence, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
+    project.sequence = next;
     return this.result(projectId, project.sequence);
   }
 

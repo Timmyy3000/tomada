@@ -24,6 +24,19 @@ export function EditorShell() {
   const toast = useEditor((s) => s.toast);
   const railTool = useEditor((s) => s.railTool);
 
+  // A file dropped outside the Media panel must not navigate the webview away (losing the in-memory project).
+  useEffect(() => {
+    const block = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+
   // App-wide shortcuts. Feature panels handle their own focused keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -146,7 +159,7 @@ export function EditorShell() {
         <div className={styles.toast} role="status" key={toast.id}>
           <span>{toast.text}</span>
           {toast.undoable && (
-            <button type="button" onClick={() => void s.undo().then(s.dismissToast)}>
+            <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
               Undo <span className={styles.kbd}>Ctrl+Z</span>
             </button>
           )}

@@ -11,6 +11,8 @@ export interface EditResult {
   sequence: Sequence;
   canUndo: boolean;
   canRedo: boolean;
+  /** False when the edit changed nothing, so no undo step was recorded. */
+  changed?: boolean;
 }
 
 export interface AgentSendResult {

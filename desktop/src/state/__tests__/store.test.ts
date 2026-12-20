@@ -197,6 +197,43 @@ describe("review fixes: isolation and history", () => {
     expect(store.getState().project!.media.some((m) => m.id === "m-late")).toBe(false);
   });
 
+  it("keeps an import that finishes after the same project is reopened", async () => {
+    const client = new FixtureClient();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = client.importFiles.bind(client);
+    client.importFiles = async (id, files) => {
+      await gate;
+      return {
+        ...(await real(id, files)),
+        imported: [{ id: "m-late", name: "late.mp4", kind: "video", duration: 30, hasAudio: false, status: "ready", addedAt: 0 }],
+      };
+    };
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const pending = store.getState().importFiles([]);
+    await store.getState().openProject("p-walkthrough");
+    release();
+    await pending;
+    expect(store.getState().project!.media.filter((m) => m.id === "m-late")).toHaveLength(1);
+  });
+
+  it("an edit that changes nothing records no undo step", async () => {
+    const store = await opened();
+    const s = store.getState;
+    // product.mp4 already uses its whole source, so +1 at the end clamps to zero.
+    await s().edit({ type: "trim", clipId: "c-product", edge: "end", delta: 1 }, "Extended");
+    expect(s().canUndo).toBe(false);
+    expect(s().toast?.undoable).toBe(false);
+  });
+
+  it("the Launch teaser demo recent opens", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-launch");
+    expect(store.getState().homeError).toBeNull();
+    expect(store.getState().project!.name).toBe("Launch teaser");
+  });
+
   it("a created project doesn't show imported media twice", async () => {
     const client = new FixtureClient();
     const store = createEditorStore(client);
@@ -227,9 +264,20 @@ describe("review fixes: isolation and history", () => {
     const s = store.getState;
     await s().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted");
     s().startPick();
-    await s().undo();
+    expect(await s().undo()).toBe(false);
     s().setPlaying(true);
     expect(s().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
     expect(s().playing).toBe(false);
+  });
+
+  it("picking blocks redo", async () => {
+    const store = await opened();
+    const s = store.getState;
+    await s().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted");
+    expect(await s().undo()).toBe(true);
+    s().startPick();
+    expect(await s().redo()).toBe(false);
+    expect(s().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(true);
+    expect(s().canRedo).toBe(true);
   });
 });

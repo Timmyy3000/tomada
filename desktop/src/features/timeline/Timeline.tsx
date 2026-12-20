@@ -832,7 +832,7 @@ function TimelineBody({ project }: { project: Project }) {
                         : `${t.ref}, ${ROLE_LABEL[t.role]}. Click to change the role or clip color. Drag to the Agent to reference the whole track.`
                     }
                     draggable={!picking}
-                    onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "track", trackId: t.id, label: `${t.ref}, whole track` })}
+                    onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "track", trackId: t.id, label: t.ref })}
                     onClick={() => onRoleClick(t)}
                   >
                     <RoleIcon role={t.role} />

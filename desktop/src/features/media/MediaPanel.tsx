@@ -33,7 +33,11 @@ export function MediaPanel() {
   const [folderId, setFolderId] = useState<Id | null>(null);
   const [menu, setMenu] = useState<"type" | "sort" | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
-  const [result, setResult] = useState<ImportResult | null>(null);
+  // Files rejected while starting a project from Home are shown here on arrival.
+  const [result, setResult] = useState<ImportResult | null>(() => {
+    const last = api.getState().lastImport;
+    return last && last.rejected.length > 0 ? last : null;
+  });
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
