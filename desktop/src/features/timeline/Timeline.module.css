@@ -60,12 +60,17 @@
 .menuHelp { margin: var(--space-4) var(--space-8) var(--space-8); color: var(--color-text-muted); font-size: 12px; line-height: 16px; }
 .kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
 
-/* Scroll area: headers stay put, time scrolls under them. */
-/* Vertical scroll only appears when the shell gives the timeline less height than its tracks. */
-.scroller { position: relative; flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: auto; padding-bottom: var(--space-4); scrollbar-width: thin; }
+/* Scroll area (OverlayScroll): the toolbar sits outside it; inside, the ruler band sticks to the
+   top and the headers stick to the left, so only the track rows scroll vertically and only time
+   scrolls sideways. Vertical scroll only appears when the shell gives the timeline less height
+   than its tracks. */
+.scrollWrap { flex: 1 1 auto; }
+.scroller { position: relative; padding-bottom: var(--space-4); }
 .content { position: relative; }
 
-.rulerCover { position: sticky; left: 0; top: 0; z-index: 4; width: 112px; height: 26px; background: var(--color-hover); }
+/* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+.rulerCover { position: sticky; left: 0; z-index: 4; width: 112px; height: 26px; background: var(--color-hover); }
 .ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
 .major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
 .major { height: 8px; }
