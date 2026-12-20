@@ -52,17 +52,41 @@ describe("engine state -> UI", () => {
     expect(c).toEqual({ id: "v", trackId: "V1", assetId: M, start: 3, sourceIn: 15, duration: 45 });
   });
 
-  it("links only X with X-sound", () => {
+  it("links X with X-sound, and any picture and sound of one file at the same place (clips an agent made)", () => {
     const links = deriveLinks([
       clip("x", "video", 0, "0", "1"),
       clip("x-sound", "audio", 0, "5", "1"), // linked even when moved apart: the ids say so
-      clip("y", "video", 1, "0", "1"),
-      clip("z", "audio", 1, "0", "1"), // same media, start and source_in as y: not linked
+      clip("vA", "video", 1, "3", "6", "1/2"),
+      clip("aA", "audio", 1, "3", "6", "1/2"), // engine ids, same media, start, source in and duration
+      clip("aA2", "audio", 2, "3", "6", "1/2"), // a second copy: one to one, so not linked
+      clip("vB", "video", 2, "9", "1"),
+      clip("aB", "audio", 3, "9", "1", "1/30"), // slipped by a frame: not linked
     ]);
     expect(links.get("x")).toBe("link-x");
     expect(links.get("x-sound")).toBe("link-x");
-    expect(links.has("y")).toBe(false);
-    expect(links.has("z")).toBe(false);
+    expect(links.get("vA")).toBe("link-vA");
+    expect(links.get("aA")).toBe("link-vA");
+    expect(links.has("aA2")).toBe(false);
+    expect(links.has("vB")).toBe(false);
+    expect(links.has("aB")).toBe(false);
+  });
+
+  it("splits an agent's pair together by its link, and the right halves are a pair again", () => {
+    const c = ctx([clip("vA", "video", 0, "0", "2"), clip("aA", "audio", 0, "0", "2")]);
+    const ops = toEngineOps({ type: "split", clipIds: ["vA"], at: 30 }, c);
+    expect(ops).toEqual([
+      { op: "split_clip", id: "vA", frame: 30, new_id: "vA-30" },
+      { op: "split_clip", id: "aA", frame: 30, new_id: "aA-30" },
+    ]);
+    // What the engine then holds: both halves at the same place, so both pairs stay linked.
+    const after = deriveLinks([
+      clip("vA", "video", 0, "0", "1"),
+      clip("aA", "audio", 0, "0", "1"),
+      clip("vA-30", "video", 0, "1", "1", "1"),
+      clip("aA-30", "audio", 0, "1", "1", "1"),
+    ]);
+    expect(after.get("aA")).toBe("link-vA");
+    expect(after.get("aA-30")).toBe("link-vA-30");
   });
 
   it("measures media from source 0 to the shorter stream's end, rounded down", () => {
@@ -254,7 +278,7 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
     const c = ctx([clip("x", "video", 1, "0", "1"), clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
     expect(toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toEqual([{ op: "remove_clip", id: "x" }]);
     // What the engine then holds: the sound stays, no longer linked.
-    expect(deriveLinks([clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
+    expect(deriveLinks([clip("y", "video", 0, "2", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
   });
 
   it("the engine client reports the reason per track, so the menu shows the item as unavailable", () => {

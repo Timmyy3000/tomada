@@ -47,10 +47,12 @@ export const soundIdFor = (videoId: string) => `${videoId}${SOUND_SUFFIX}`;
 
 /**
  * Linked picture and sound. The engine stores no links; picture and sound are
- * separate clips. By convention a video clip X and an audio clip `X-sound` are
- * one linked pair, and that is the only thing that links clips: ids persist in
- * the project, so links survive restarts and other clients can follow them.
- * The UI link id is `link-X`.
+ * separate clips. Two rules link them, so links survive restarts and clips
+ * another client made are linked too:
+ * - the app's own: a video clip X and an audio clip `X-sound`;
+ * - any other video clip and audio clip of the same file at the same place:
+ *   same media, start, source in and duration (an agent's vA and aA), one to one.
+ * The UI link id is `link-X`, X the picture.
  */
 export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
   const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
@@ -59,6 +61,16 @@ export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
     if (c.stream !== "video" || !audio.has(soundIdFor(c.id))) continue;
     links.set(c.id, `link-${c.id}`);
     links.set(soundIdFor(c.id), `link-${c.id}`);
+  }
+  const place = (c: EngineClip) => [c.media, c.start, c.source_in, c.duration].join("|");
+  const free = new Map<string, string[]>();
+  for (const c of clips) if (c.stream === "audio" && !links.has(c.id)) free.set(place(c), [...(free.get(place(c)) ?? []), c.id]);
+  for (const c of clips) {
+    if (c.stream !== "video" || links.has(c.id)) continue;
+    const sound = free.get(place(c))?.shift();
+    if (!sound) continue;
+    links.set(c.id, `link-${c.id}`);
+    links.set(sound, `link-${c.id}`);
   }
   return links;
 }
@@ -354,9 +366,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       // A linked pair always splits together, so neither half loses its link.
       const ids = new Set(op.clipIds);
       for (const id of op.clipIds) {
-        const partner = id.endsWith(SOUND_SUFFIX) ? id.slice(0, -SOUND_SUFFIX.length) : soundIdFor(id);
-        const p = ctx.clips.get(partner);
-        if (p && p.stream !== ctx.clips.get(id)?.stream) ids.add(partner);
+        const link = ctx.seq.clips.find((c) => c.id === id)?.linkId;
+        if (link) for (const c of ctx.seq.clips) if (c.linkId === link) ids.add(c.id);
       }
       const targets = [...ids]
         .map((id) => ({ ui: ctx.seq.clips.find((c) => c.id === id), c: clipOf(ctx, id) }))
@@ -401,7 +412,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "removeTrack": {
       // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
-      // Linked partners elsewhere keep their clips; links are derived from ids, so they unlink on their own.
+      // Linked partners elsewhere keep their clips; links are derived (deriveLinks), so they unlink on their own.
       const why = removeTrackUnsupported(ctx.seq, op.trackId);
       if (why) throw unsupported(why);
       const ref = trackRef(plan, op.trackId)!;
