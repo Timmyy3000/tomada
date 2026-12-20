@@ -35,7 +35,6 @@ import { useEditor, useEditorApi } from "../../state/store";
 import {
   clampTrim,
   formatSeconds,
-  insertOps,
   landingText,
   moveDelta,
   moveLabel,
@@ -646,15 +645,8 @@ function TimelineBody({ project }: { project: Project }) {
     } catch {
       return;
     }
-    const s = api.getState();
-    const p = s.project!;
-    const asset = p.media.find((m) => m.id === assetId);
-    if (!asset) return;
-    // Re-plan against the current sequence: one undoable edit creates any rows and the clips.
-    const result = insertOps(p.sequence, asset, placed.start, 0, placed.duration, placed.target);
-    if (!result.ok) return s.notify(result.reason);
-    await s.edit(result.op, `Added ${asset.name} at ${formatCompact(placed.start, fps)}`);
-    s.selectClips(result.clipIds);
+    // Re-planned against the current sequence by the store: one undoable edit creates any rows and the clips.
+    await api.getState().insertMedia(assetId, { start: placed.start, duration: placed.duration, target: placed.target });
   };
 
   /* Track header actions */

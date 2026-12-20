@@ -118,6 +118,21 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(again.sequence).toEqual(project.sequence);
   });
 
+  it("inserts a linked pair onto new rows (V2, A2) as one edit, still linked, and undoes it whole", async () => {
+    // V1 and A1 are busy at 0:00, so placement adds the next rows, as an add at the playhead does.
+    const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration);
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.placement.created.map((r) => r.track.ref)).toEqual(["V2", "A2"]);
+    const r = await a.applyEdit(project.id, plan.op);
+    const videoId = plan.clipIds[0]!;
+    const v = r.sequence.clips.find((c) => c.id === videoId);
+    const s = r.sequence.clips.find((c) => c.id === `${videoId}-sound`);
+    expect(v).toMatchObject({ trackId: "V2", start: 0 });
+    expect(s).toMatchObject({ trackId: "A2", start: 0, linkId: v!.linkId });
+    const undone = await a.undo(project.id);
+    expect(undone!.sequence).toEqual(project.sequence);
+  });
+
   it("moves a linked pair together", async () => {
     const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
     expect(ids).toHaveLength(2);

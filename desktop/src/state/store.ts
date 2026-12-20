@@ -4,8 +4,9 @@ import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ImportResult } from "../adapter/client";
 import { plainError } from "../adapter/engine/errors";
-import { clampFrame } from "../domain/time";
-import { sequenceDuration, type EditOp } from "../domain/edits";
+import { clampFrame, formatCompact } from "../domain/time";
+import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
+import { insertOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
   Chat,
@@ -39,6 +40,14 @@ export interface Toast {
   detail?: string;
 }
 
+/** Where `insertMedia` puts media. Omitted fields: the whole asset from its start, from V1 / A1. */
+export interface InsertAt {
+  start: Frames;
+  sourceIn?: Frames;
+  duration?: Frames;
+  /** Track to try first, or "new" for a new row (drop on the ghost row). */
+  target?: Id | "new";
+}
 
 export interface EditorState {
   client: TomadaClient;
@@ -113,6 +122,16 @@ export interface EditorActions {
 
   /** Resolves true when the edit was applied. */
   edit(op: EditOp, label: string): Promise<boolean>;
+  /**
+   * Add media to the timeline as one undoable edit and select it (the picture
+   * clip and its linked sound). The single entry point for drop, Add from
+   * Source and double-click / Enter in Media, so the placement rule lives in
+   * one place and can become one engine call. Refusals are shown in the action
+   * status with the placement's reason. Resolves true when it was added.
+   */
+  insertMedia(assetId: Id, at: InsertAt): Promise<boolean>;
+  /** insertMedia at the timeline playhead, then show the timeline. */
+  insertAtPlayhead(assetId: Id): Promise<boolean>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
   unsupported(cap: Capability): string | null;
   /** The same for one specific edit on the open project, when the client's answer depends on its target. */
@@ -392,6 +411,38 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           toast: { id: ++toastId, text: label, undoable: true },
         });
         return true;
+      },
+      insertMedia: async (assetId, at) => {
+        const s = get();
+        const p = s.project;
+        if (!p || s.picking) return false;
+        const asset = p.media.find((m) => m.id === assetId);
+        if (!asset) return false;
+        if (asset.status === "missing" || asset.status === "failed") {
+          s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
+          return false;
+        }
+        const sourceIn = at.sourceIn ?? 0;
+        const duration = at.duration ?? Math.max(1, asset.duration - sourceIn);
+        // The one placement rule (features/timeline/editMath.ts): a free track, new rows as needed,
+        // linked sound only when the media has sound. Any new rows and the clips are one undo step.
+        const result = insertOps(p.sequence, asset, at.start, sourceIn, duration, at.target);
+        if (!result.ok) {
+          s.notify(result.reason);
+          return false;
+        }
+        if (!(await get().edit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`))) return false;
+        // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
+        const seq = get().project?.sequence;
+        const first = result.clipIds[0];
+        if (seq && first && seq.clips.some((c) => c.id === first)) get().selectClips(withLinked(seq, [first]));
+        return true;
+      },
+      insertAtPlayhead: async (assetId) => {
+        const added = await get().insertMedia(assetId, { start: get().frame });
+        // Show the timeline the clip landed on; timeline playback, if running, carries on.
+        if (added && get().playTarget === "source") get().backToTimeline();
+        return added;
       },
       undo: async () => {
         const p = get().project;

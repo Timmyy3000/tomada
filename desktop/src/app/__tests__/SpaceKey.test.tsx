@@ -148,9 +148,10 @@ describe("Space plays and pauses wherever focus is", () => {
     await user.keyboard(" ");
     expect(toggles).toEqual([true]);
     expect(store.getState().playTarget).toBe("timeline");
-    // Enter still previews.
+    // Enter adds the focused item at the playhead; it never plays.
     await user.keyboard("{Enter}");
-    expect(store.getState().playTarget).toBe("source");
+    expect(toggles).toEqual([true]);
+    expect(store.getState().toast?.text).toMatch(/^Added /);
   });
 
   it("with nothing focused, and on the page body", async () => {

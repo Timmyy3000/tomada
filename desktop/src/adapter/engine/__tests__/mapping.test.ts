@@ -1,4 +1,5 @@
 import type { EditOp } from "../../../domain/edits";
+import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toSequence, type EditContext } from "../mapping";
@@ -268,5 +269,31 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
   it("refuses the bottom sound track while the engine holds its settings", () => {
     const c = ctx(clips, { audio_tracks: [{ track: 1, role: "music", muted: false, solo: false }] });
     expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute, solo and role/);
+  });
+});
+
+describe("insert at the playhead through the shared placement rule", () => {
+  const asset = { id: M, name: "clip.mp4", kind: "video" as const, duration: 60, hasAudio: true, status: "ready" as const, addedAt: 0 };
+
+  it("keeps a linked pair linked when both land on rows added in the same edit", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
+    const r = insertOps(c.seq, asset, 0, 0, 30);
+    if (!r.ok) throw new Error(r.reason);
+    const ops = toEngineOps(r.op, c);
+    const pic = r.clipIds[0]!;
+    expect(ops).toEqual([
+      { op: "add_clip", id: pic, media: M, stream: "video", track: 1, start: "0", source_in: "0", duration: "1" },
+      { op: "add_clip", id: `${pic}-sound`, media: M, stream: "audio", track: 1, start: "0", source_in: "0", duration: "1" },
+    ]);
+  });
+
+  it("uses free existing tracks first and adds no row", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1"), clip("y", "video", 1, "2", "1")]);
+    const r = insertOps(c.seq, asset, 0, 0, 30);
+    if (!r.ok) throw new Error(r.reason);
+    expect(toEngineOps(r.op, c).map((o) => (o.op === "add_clip" ? [o.stream, o.track] : o.op))).toEqual([
+      ["video", 1],
+      ["audio", 0],
+    ]);
   });
 });
