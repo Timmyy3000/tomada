@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
@@ -9,6 +9,8 @@ import type { StoreApi } from "zustand";
 import { formatSeconds, insertOps } from "../timeline/editMath";
 import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
 import { usePlayableUrl } from "./playableUrl";
+import { usePlayWatch } from "./usePlayWatch";
+import { errorVerdict, metadataVerdict, reportUnplayable, useUnplayable } from "../../adapter/playability";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -228,6 +230,26 @@ function ViewerBody({ project }: { project: Project }) {
 
   const failedAsset: MediaAsset | undefined = [picture?.asset, sound.extra?.asset].find((a) => a?.url && a.url === failedUrl);
 
+  // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
+  const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
+  const extraSound = sound.extra?.asset;
+  usePlayWatch(pictureRef, pictureVideo, pictureUrl, forward, "picture");
+  usePlayWatch(soundRef, extraSound, soundUrl, forward, "sound");
+  const pictureProblem = useUnplayable(pictureVideo);
+  const soundProblem = useUnplayable(extraSound);
+  const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
+  const cantHear =
+    pictureProblem?.part === "sound" && sound.pictureAudible
+      ? { asset: pictureVideo!, problem: pictureProblem }
+      : soundProblem
+        ? { asset: extraSound!, problem: soundProblem }
+        : null;
+  const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
+    const v = asset && errorVerdict(el.error?.code, element);
+    if (v && asset) reportUnplayable(asset, asset.kind === "audio" ? { ...v, part: "file" } : v);
+    else if (url) setFailedUrl(url);
+  };
+
   // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -319,7 +341,11 @@ function ViewerBody({ project }: { project: Project }) {
             hidden={!pictureUrl}
             playsInline
             preload="auto"
-            onError={() => pictureAssetUrl && setFailedUrl(pictureAssetUrl)}
+            onError={(e) => onElementError(e.currentTarget, pictureVideo, pictureAssetUrl, "picture")}
+            onLoadedMetadata={(e) => {
+              const v = pictureVideo && metadataVerdict(e.currentTarget, pictureVideo);
+              if (v && pictureVideo) reportUnplayable(pictureVideo, v);
+            }}
             onLoadedData={() => failedUrl === pictureAssetUrl && setFailedUrl(null)}
             aria-hidden
           />
@@ -331,13 +357,29 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
           {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
-          {failedAsset && (
+          {failedAsset && !cantShow && (
             <div className={styles.placeholder} role="status">
               {mediaErrorMessage(failedAsset)}
             </div>
           )}
+          {cantShow && (
+            <div className={styles.placeholder} role="status" data-unplayable={cantShow.problem.part}>
+              <MonitorX size={28} aria-hidden />
+              <strong className={styles.cantTitle}>Can't preview this file here</strong>
+              <span>
+                {cantShow.asset.name}: {cantShow.problem.reason}
+              </span>
+              <span>{cantShow.problem.fix}</span>
+            </div>
+          )}
+          {!cantShow && cantHear && (
+            <div className={styles.cantHear} role="status" data-unplayable="sound" title={`${cantHear.problem.reason} ${cantHear.problem.fix}`}>
+              <VolumeX size={14} aria-hidden />
+              <span>No sound in preview: {cantHear.asset.name}. {cantHear.problem.reason}</span>
+            </div>
+          )}
         </div>
-        <audio ref={soundRef} src={soundUrl} preload="auto" onError={() => soundAssetUrl && setFailedUrl(soundAssetUrl)} aria-hidden />
+        <audio ref={soundRef} src={soundUrl} preload="auto" onError={(e) => onElementError(e.currentTarget, extraSound, soundAssetUrl, "sound")} aria-hidden />
       </div>
 
       <div className={styles.strip}>

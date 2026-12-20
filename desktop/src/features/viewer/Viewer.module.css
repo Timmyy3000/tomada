@@ -95,6 +95,22 @@
   font-size: var(--type-meta-size);
   background: var(--color-viewer);
 }
+.cantTitle { color: inherit; font-size: var(--type-ui-size); font-weight: 600; }
+.cantHear {
+  position: absolute;
+  left: var(--space-8);
+  right: var(--space-8);
+  bottom: var(--space-8);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-viewer-black) 80%, transparent);
+  color: var(--color-well-text-muted);
+  font-size: var(--type-meta-size);
+}
+.cantHear span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .strip { display: flex; align-items: center; gap: var(--space-8); height: 48px; padding: 0 var(--space-4); flex: none; }
 .transport { display: flex; align-items: center; gap: 2px; }

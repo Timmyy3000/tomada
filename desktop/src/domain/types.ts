@@ -11,6 +11,12 @@ export type Frames = number;
 export type MediaKind = "video" | "audio" | "image";
 export type MediaStatus = "ready" | "analyzing" | "missing" | "failed";
 
+/** Stream codecs as ffprobe names them ("h264", "hevc", "aac", "eac3"), where known. */
+export interface Codecs {
+  video?: string;
+  audio?: string;
+}
+
 export interface MediaAsset {
   id: Id;
   name: string;
@@ -20,6 +26,8 @@ export interface MediaAsset {
   width?: number;
   height?: number;
   hasAudio: boolean;
+  /** Known only when the container or the engine names them. */
+  codecs?: Codecs;
   /** Playable URL (fixture file or object URL of a user-chosen file). */
   url?: string;
   thumbnailUrl?: string;

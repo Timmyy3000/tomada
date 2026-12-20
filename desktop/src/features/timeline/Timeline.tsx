@@ -76,6 +76,7 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
 import { Waveform } from "./Waveform";
+import { UnplayableMark } from "../media/UnplayableMark";
 
 const RULER_HEIGHT = 26;
 const ROW_GAP = 6;
@@ -1201,6 +1202,7 @@ function ClipView({
           <span className={styles.audioName}>
             {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
             <span className={styles.name}>{name}</span>
+            <UnplayableMark asset={asset} className={styles.unplayable} />
           </span>
           <Waveform asset={asset} sourceIn={clip.sourceIn} width={width} ppf={ppf} fps={fps} />
         </>
@@ -1209,6 +1211,7 @@ function ClipView({
           {!clip.text && width > 64 && <ClipThumb asset={asset} />}
           {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
           <span className={styles.name}>{name}</span>
+          <UnplayableMark asset={asset} className={styles.unplayable} />
         </>
       )}
       {selected && !t.locked && !picking && (

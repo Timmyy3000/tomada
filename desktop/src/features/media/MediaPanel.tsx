@@ -12,6 +12,7 @@ import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
+import { UnplayableMark } from "./UnplayableMark";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -443,6 +444,7 @@ function MediaRow({
         <span className={[styles.rowMeta, problem && styles.rowError].filter(Boolean).join(" ")}>
           {problem && <CircleAlert size={12} aria-hidden />}
           {meta}
+          <UnplayableMark asset={asset} className={styles.unplayable} />
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
       </span>

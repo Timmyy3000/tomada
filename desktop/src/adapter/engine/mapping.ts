@@ -128,6 +128,9 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     duration: Math.max(1, mediaFrames(m, fps)),
     ...(m.video ? { width: m.video.width, height: m.video.height } : {}),
     hasAudio: m.audio !== undefined,
+    ...(m.video?.codec || m.audio?.codec
+      ? { codecs: { ...(m.video?.codec ? { video: m.video.codec } : {}), ...(m.audio?.codec ? { audio: m.audio.codec } : {}) } }
+      : {}),
     ...(url ? { url } : {}),
     status: o.present === false ? "missing" : "ready",
     ...(o.present === false ? { statusDetail: `Not found at ${m.path}. Put it back or import it again from its new place.` } : {}),

@@ -156,6 +156,7 @@
 .rowName { font-size: var(--type-ui-size); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rowMeta { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 .rowError { color: var(--color-error); }
+.unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
 .problem .thumb { opacity: 0.5; }
 .used { display: inline-flex; color: var(--color-text-muted); flex: none; }
 

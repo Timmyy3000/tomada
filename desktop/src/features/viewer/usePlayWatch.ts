@@ -1,0 +1,36 @@
+import { useEffect, type RefObject } from "react";
+import { playVerdict, reportUnplayable, WATCH_SECONDS, type PlaySample } from "../../adapter/playability";
+import type { MediaAsset } from "../../domain/types";
+
+type Counted = HTMLMediaElement & { webkitVideoDecodedByteCount?: number; webkitAudioDecodedByteCount?: number };
+
+const TICK_MS = 500;
+/** Clock moves bigger than this between ticks are seeks, not playback. */
+const MAX_STEP = 2;
+
+/**
+ * Watches an element while it plays `asset`: a clock that doesn't move, or a
+ * picture or sound that never decodes a byte, is reported once per file
+ * (adapter/playability decides what that means). Nothing else changes.
+ */
+export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: MediaAsset | undefined, url: string | undefined, playing: boolean, element: "picture" | "sound") {
+  useEffect(() => {
+    const el = ref.current as Counted | null;
+    if (!el || !asset || !url || !playing) return;
+    let played = 0;
+    let advanced = 0;
+    let last = el.currentTime;
+    const timer = setInterval(() => {
+      if (!el.paused) played += TICK_MS / 1000;
+      const step = el.currentTime - last;
+      last = el.currentTime;
+      if (step > 0 && step < MAX_STEP) advanced += step;
+      if (played < WATCH_SECONDS) return;
+      const sample: PlaySample = { played, advanced, videoBytes: el.webkitVideoDecodedByteCount, audioBytes: el.webkitAudioDecodedByteCount };
+      const v = playVerdict(sample, element, asset);
+      if (v) reportUnplayable(asset, v);
+      clearInterval(timer);
+    }, TICK_MS);
+    return () => clearInterval(timer);
+  }, [ref, asset, url, playing, element]);
+}

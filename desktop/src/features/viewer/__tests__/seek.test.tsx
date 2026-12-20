@@ -99,7 +99,11 @@ describe("Viewer seeking", () => {
         <Viewer />
       </StoreContext.Provider>,
     );
-    return { store, video: document.querySelector("video")! };
+    const video = document.querySelector("video")!;
+    // A decodable file: metadata brings a picture size (jsdom's is 0, which reads as undecodable).
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(video, "videoHeight", { configurable: true, value: 720 });
+    return { store, video };
   }
 
   /** Track writes to currentTime on one element; reads return the last write. */
