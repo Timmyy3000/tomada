@@ -309,6 +309,14 @@ export class EngineClient implements TomadaClient {
     return { ...p.history };
   }
 
+  /** One project_status read compared with the head last handed out; what this client holds is untouched. */
+  async changedElsewhere(projectId: Id): Promise<boolean> {
+    const p = this.open.get(projectId);
+    if (!p) return false;
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel });
+    return status.head_revision !== p.head;
+  }
+
   /* ------------------------------------------------------------ export */
 
   /** Where an export of this project goes by default, relative to the workspace root. */

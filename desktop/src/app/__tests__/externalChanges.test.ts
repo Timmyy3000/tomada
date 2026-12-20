@@ -1,0 +1,118 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import { createEditorStore } from "../../state/store";
+import { EXTERNAL_CHECK_MS, watchExternalChanges } from "../externalChanges";
+
+let visibility: DocumentVisibilityState = "visible";
+const setVisibility = (v: DocumentVisibilityState) => {
+  visibility = v;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  visibility = "visible";
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+  document.documentElement.removeAttribute("data-item-dragging");
+});
+
+describe("watchExternalChanges", () => {
+  it("checks about once a second while visible, at once on focus, never while hidden, and stops on close", async () => {
+    const sync = vi.fn(async () => {});
+    const stop = watchExternalChanges(sync);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 3);
+    expect(sync).toHaveBeenCalledTimes(3);
+
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 5);
+    window.dispatchEvent(new Event("focus"));
+    expect(sync).toHaveBeenCalledTimes(3);
+
+    // Shown again: one check now, then the timer resumes.
+    setVisibility("visible");
+    expect(sync).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(0); // that check settles
+    window.dispatchEvent(new Event("focus"));
+    expect(sync).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS);
+    expect(sync).toHaveBeenCalledTimes(6);
+
+    stop();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 5);
+    window.dispatchEvent(new Event("focus"));
+    expect(sync).toHaveBeenCalledTimes(6);
+  });
+
+  it("waits while something is being dragged, and checks on the first tick after", async () => {
+    const sync = vi.fn(async () => {});
+    const stop = watchExternalChanges(sync);
+    document.documentElement.setAttribute("data-item-dragging", "");
+    const timeline = document.body.appendChild(document.createElement("div"));
+    timeline.setAttribute("data-dragging", "move");
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 3);
+    document.documentElement.removeAttribute("data-item-dragging");
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 2);
+    expect(sync).not.toHaveBeenCalled();
+    timeline.remove();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS);
+    expect(sync).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("never stacks checks: a slow one is not joined by the next tick", async () => {
+    let finish = () => {};
+    const sync = vi.fn(() => new Promise<void>((r) => (finish = r)));
+    const stop = watchExternalChanges(sync);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 4);
+    expect(sync).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS);
+    expect(sync).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});
+
+describe("store.syncExternal", () => {
+  class Watched extends FixtureClient {
+    elsewhere = false;
+    async changedElsewhere() {
+      return this.elsewhere;
+    }
+  }
+
+  it("reloads only when the head moved elsewhere, keeping selection and playhead, and says so", async () => {
+    vi.useRealTimers();
+    const client = new Watched();
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const clip = store.getState().project!.sequence.clips[0]!.id;
+    store.getState().selectClips([clip]);
+    store.getState().seek(40);
+    const reopen = vi.spyOn(client, "openProject");
+
+    expect(await store.getState().syncExternal()).toBe(false);
+    expect(reopen).not.toHaveBeenCalled();
+    expect(store.getState().toast).toBeNull();
+
+    client.elsewhere = true;
+    expect(await store.getState().syncExternal()).toBe(true);
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(store.getState().toast?.text).toBe("Updated from agent");
+    expect(store.getState().selectedClipIds).toEqual([clip]);
+    expect(store.getState().frame).toBe(40);
+  });
+
+  it("does nothing for a client that can't watch (demo mode)", async () => {
+    vi.useRealTimers();
+    const client = new FixtureClient();
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const reopen = vi.spyOn(client, "openProject");
+    expect(await store.getState().syncExternal()).toBe(false);
+    expect(reopen).not.toHaveBeenCalled();
+  });
+});

@@ -148,6 +148,11 @@ export interface EditorActions {
    */
   edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
   /**
+   * Engine mode: if another client (an agent) changed the open project, show its
+   * latest version and say so. Resolves true when it reloaded. See app/externalChanges.ts.
+   */
+  syncExternal(): Promise<boolean>;
+  /**
    * Add media to the timeline as one undoable edit and select it (the picture
    * clip and its linked sound). The single entry point for Add from Source and
    * double-click / Enter in Media, so the placement rule lives in one place.
@@ -282,6 +287,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
     /**
+     * Show the project as the engine has it now: sequence, media and history.
+     * Selection, playhead and panels stay (applyResult keeps what still exists).
+     * False when another project was opened meanwhile.
+     */
+    const reload = async (projectId: Id): Promise<boolean> => {
+      // historyState reads what openProject just fetched, so it must come after it.
+      const fresh = await client.openProject(projectId);
+      const history = await client.historyState(projectId);
+      if (get().project?.id !== projectId) return false;
+      set((s) => ({ project: s.project ? { ...s.project, media: fresh.media } : s.project }));
+      applyResult({ sequence: fresh.sequence, ...history }, {});
+      return true;
+    };
+
+    /**
      * An edit or history step the client refused. A stale revision means the
      * project changed elsewhere (another client, an agent): show the latest
      * version rather than guess. Anything else is said in plain words
@@ -292,12 +312,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
         try {
-          // historyState reads what openProject just fetched, so it must come after it.
-          const fresh = await client.openProject(projectId);
-          const history = await client.historyState(projectId);
-          if (get().project?.id !== projectId) return;
-          set((s) => ({ project: s.project ? { ...s.project, media: fresh.media } : s.project }));
-          applyResult({ sequence: fresh.sequence, ...history }, {});
+          await reload(projectId);
         } catch {
           /* keep what is shown; the message below still applies */
         }
@@ -625,6 +640,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const ids = [...new Set(result.imported.map((a) => a.id))];
         return get().placeAssets(ids, start, target);
       },
+      // In the edit queue, so the app's own edit in flight is never mistaken for someone else's.
+      syncExternal: () =>
+        serial(async () => {
+          const p = get().project;
+          if (!p || !client.changedElsewhere) return false;
+          const mine = session;
+          try {
+            if (!(await client.changedElsewhere(p.id)) || !sameSession(mine, p.id)) return false;
+            if (!(await reload(p.id))) return false;
+          } catch {
+            return false; // the next check tries again
+          }
+          set({ toast: { id: ++toastId, text: "Updated from agent", undoable: false } });
+          return true;
+        }),
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),

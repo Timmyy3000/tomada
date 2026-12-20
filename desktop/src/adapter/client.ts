@@ -95,6 +95,12 @@ export interface TomadaClient {
   redo(projectId: Id): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**
+   * Engine mode: whether the project's head moved past what this client last
+   * handed out, because another client (an agent) edited it. A cheap read that
+   * changes nothing this client holds. Absent: changes elsewhere aren't watched.
+   */
+  changedElsewhere?(projectId: Id): Promise<boolean>;
+  /**
    * Engine mode: render the whole sequence to an MP4 in the workspace's
    * exports folder. Resolves when the file is written. Can't be cancelled.
    */
