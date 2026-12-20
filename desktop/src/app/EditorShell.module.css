@@ -1,19 +1,28 @@
+/*
+ * Gutters are explicit 8 px tracks so the dividers can sit in them without shifting anything.
+ * Panel sizes come from the layout store as --media-width, --dock-width and --timeline-height,
+ * already fitted to the window (EditorShell + layout/fit.ts). Hidden columns are 0 wide.
+ */
 .window {
   display: grid;
-  grid-template-columns: var(--rail-width) var(--media-width) minmax(320px, 1fr) var(--dock-width);
-  grid-template-rows: var(--toolbar-height) minmax(0, 1fr) auto;
+  grid-template-columns:
+    var(--rail-width) var(--space-8) var(--media-width) var(--media-gutter, var(--space-8))
+    minmax(320px, 1fr) var(--space-8) var(--dock-width);
+  grid-template-rows: var(--toolbar-height) var(--space-8) minmax(0, 1fr) var(--space-8) auto;
   grid-template-areas:
-    "top top top top"
-    "rail media viewer dock"
-    "timeline timeline timeline dock";
-  column-gap: var(--space-8);
-  row-gap: var(--space-8);
+    "top      top      top      top      top      top    top"
+    ".        .        .        .        .        .      ."
+    "rail     .        media    lsplit   viewer   rsplit dock"
+    "tsplit   tsplit   tsplit   tsplit   tsplit   rsplit dock"
+    "timeline timeline timeline timeline timeline rsplit dock";
   height: 100%;
   padding: 0 var(--space-8) var(--space-8);
   background: var(--color-panel);
 }
-.dockCollapsed { grid-template-columns: var(--rail-width) var(--media-width) minmax(320px, 1fr) 0; column-gap: var(--space-8); }
-.mediaHidden { grid-template-columns: var(--rail-width) 0 minmax(320px, 1fr) var(--dock-width); }
+
+.splitLeft { grid-area: lsplit; }
+.splitRight { grid-area: rsplit; }
+.splitTimeline { grid-area: tsplit; }
 
 .top {
   grid-area: top;
@@ -41,8 +50,17 @@
 
 .rail { grid-area: rail; min-height: 0; }
 .media { grid-area: media; min-height: 0; min-width: 0; overflow: hidden; }
+.media[hidden] { display: none; }
 .viewer { grid-area: viewer; min-height: 0; min-width: 0; }
-.timeline { grid-area: timeline; min-width: 0; }
+/* Auto height follows the track count; a dragged height is fixed and the tracks scroll inside. */
+.timeline {
+  grid-area: timeline;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: var(--timeline-height, auto);
+  max-height: var(--timeline-max, none);
+}
 
 .dock {
   grid-area: dock;
@@ -54,6 +72,7 @@
   background: var(--color-raised);
   overflow: hidden;
 }
+.dock[hidden] { display: none; }
 .dockHeader {
   display: flex;
   align-items: center;

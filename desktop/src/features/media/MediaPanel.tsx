@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { Check, ChevronDown, CircleAlert, Folder, Music, Search, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { Check, ChevronDown, CircleAlert, Folder, Music, PanelLeftClose, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { DND_ASSET, type AssetDragPayload } from "../../domain/dnd";
@@ -7,6 +7,7 @@ import { formatDuration } from "../../domain/time";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
+import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 
 type TypeFilter = "all" | MediaKind;
@@ -46,6 +47,18 @@ export function MediaPanel() {
   const searchInput = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  // The panel stays mounted while collapsed so search, filters and import results survive.
+  // Chromium drops a scroll offset under display: none, so keep it and put it back on reopen.
+  const open = useMediaOpen();
+  const listScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
+  }, [open]);
+  const collapse = () => {
+    document.getElementById(RAIL_MEDIA_ID)?.focus();
+    setMediaCollapsed(true);
+  };
+
   const media = project?.media ?? [];
   const folders = project?.folders ?? [];
   const visible = useMemo(() => {
@@ -61,12 +74,16 @@ export function MediaPanel() {
     return [...list].sort(cmp[sort]);
   }, [media, folderId, type, query, sort]);
 
-  // Linked selection: a clip picked on the timeline highlights its source here.
+  // Linked selection: a clip picked on the timeline highlights its source here. A pick made
+  // while the panel was hidden is scrolled to on reopen (after the restored offset); an
+  // unchanged selection leaves the restored offset alone.
+  const scrolledTo = useRef<Id | null>(null);
   useEffect(() => {
-    if (!selectedAssetId) return;
+    if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
+    scrolledTo.current = selectedAssetId;
     const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
     row?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedAssetId]);
+  }, [selectedAssetId, open]);
 
   const runImport = useCallback(
     async (files: File[]) => {
@@ -156,9 +173,14 @@ export function MediaPanel() {
     >
       <div className={styles.header}>
         <h2 className={styles.title}>Media</h2>
-        <Button compact onClick={openPicker} disabled={importing !== null}>
-          Import
-        </Button>
+        <div className={styles.headerActions}>
+          <Button compact onClick={openPicker} disabled={importing !== null}>
+            Import
+          </Button>
+          <IconButton id={MEDIA_COLLAPSE_ID} label="Collapse left panel" onClick={collapse}>
+            <PanelLeftClose size={16} />
+          </IconButton>
+        </div>
         <input
           ref={fileInput}
           type="file"
@@ -291,7 +313,16 @@ export function MediaPanel() {
           {media.length === 0 ? "No media yet. Import files or drop them here." : query ? `Nothing matches “${query.trim()}”.` : "Nothing here with these filters."}
         </p>
       ) : (
-        <div ref={listRef} className={styles.list} role="listbox" aria-labelledby="media-list-heading" onKeyDown={onListKey}>
+        <div
+          ref={listRef}
+          className={styles.list}
+          role="listbox"
+          aria-labelledby="media-list-heading"
+          onKeyDown={onListKey}
+          onScroll={(e) => {
+            if (open) listScroll.current = e.currentTarget.scrollTop;
+          }}
+        >
           {visible.map((m, i) => (
             <MediaRow
               key={m.id}

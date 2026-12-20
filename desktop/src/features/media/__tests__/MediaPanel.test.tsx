@@ -131,13 +131,18 @@ describe("MediaPanel", () => {
 });
 
 describe("ToolRail", () => {
-  it("toggles the selected tool", async () => {
+  it("toggles the selected tool; Media is a disclosure for its panel", async () => {
     const user = userEvent.setup();
-    expect(screen.getByRole("button", { name: "Media" })).toHaveAttribute("aria-pressed", "true");
+    const media = screen.getByRole("button", { name: "Media" });
+    expect(media).toHaveAttribute("aria-expanded", "true");
+    expect(media).toHaveAttribute("aria-controls", "media-panel");
+    expect(media).not.toHaveAttribute("aria-pressed");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(store.getState().railTool).toBe("effects");
-    expect(screen.getByRole("button", { name: "Media" })).toHaveAttribute("aria-pressed", "false");
-    await user.click(screen.getByRole("button", { name: "Media" }));
+    expect(screen.getByRole("button", { name: "Effects" })).toHaveAttribute("aria-pressed", "true");
+    expect(media).toHaveAttribute("aria-expanded", "false");
+    await user.click(media);
     expect(store.getState().railTool).toBe("media");
+    expect(media).toHaveAttribute("aria-expanded", "true");
   });
 });

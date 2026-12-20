@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import { App } from "../App";
+import { useLayout } from "../layout/store";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -31,6 +32,19 @@ describe("starting a project from files", () => {
 
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(/wasn't imported/)).not.toBeInTheDocument();
+  });
+  it("reopens a collapsed Media panel to show files rejected on Home", async () => {
+    useLayout.getState().setCollapsed("left", true);
+    render(<App client={clientWithRejection()} />);
+    await screen.findByText("First walkthrough");
+    const files = [new File(["x"], "clip.mp4", { type: "video/mp4" }), new File(["x"], "notes.txt", { type: "text/plain" })];
+    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
+    drop.dataTransfer = { files, types: ["Files"], items: [], getData: () => "" };
+    await act(async () => {
+      window.dispatchEvent(drop);
+    });
+    expect(await screen.findByText(/wasn't imported/)).toBeVisible();
+    expect(screen.getByRole("region", { name: "Media" })).toBeVisible();
   });
   it("refuses a file dropped in the editor outside the Media panel", async () => {
     const client = new FixtureClient();

@@ -5,3 +5,5 @@
   gap: var(--space-4);
   padding-top: var(--space-4);
 }
+/* Media is a disclosure button: it looks selected while its panel is open. */
+.disclosure[aria-expanded="true"] { background: var(--color-selected); }

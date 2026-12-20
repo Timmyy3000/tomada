@@ -3,7 +3,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   border-radius: var(--radius-panel);
   background: var(--color-hover);
   user-select: none;
@@ -59,7 +61,8 @@
 .kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
 
 /* Scroll area: headers stay put, time scrolls under them. */
-.scroller { position: relative; overflow-x: auto; overflow-y: hidden; padding-bottom: var(--space-4); scrollbar-width: thin; }
+/* Vertical scroll only appears when the shell gives the timeline less height than its tracks. */
+.scroller { position: relative; flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: auto; padding-bottom: var(--space-4); scrollbar-width: thin; }
 .content { position: relative; }
 
 .rulerCover { position: sticky; left: 0; top: 0; z-index: 4; width: 112px; height: 26px; background: var(--color-hover); }

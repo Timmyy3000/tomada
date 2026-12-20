@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../state/store";
 import { EditorShell } from "../EditorShell";
+import { useLayout } from "../layout/store";
 
 vi.setConfig({ testTimeout: 30_000 });
 const FPS = 30;
@@ -126,7 +127,7 @@ describe("Space plays and pauses wherever focus is", () => {
 
     screen.getByRole("button", { name: "Collapse right panel" }).focus();
     await user.keyboard(" ");
-    expect(store.getState().dockCollapsed).toBe(false);
+    expect(useLayout.getState().layout.right.collapsed).toBe(false);
 
     expect(toggles).toEqual([true, false, true, false]);
   });
