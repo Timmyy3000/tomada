@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { DND_ASSET, DND_REFERENCE, readReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
+import { useDropZone } from "../../app/dnd/itemDrag";
 import type { ReferenceTarget } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
@@ -215,34 +215,23 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     el?.focus();
   };
 
-  const accepts = (e: DragEvent) => {
-    const types = Array.from(e.dataTransfer.types);
-    return types.includes(DND_REFERENCE) || types.includes(DND_ASSET);
-  };
-  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!accepts(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-    if (!dragging) setDragging(true);
-  };
-  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-  };
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    setDragging(false);
-    if (!accepts(e)) return;
-    e.preventDefault();
-    // Dropping only adds a reference; the cut and the draft text stay as they are.
-    const target = readReferenceDrag(e.dataTransfer);
-    if (target) return addTarget(target);
-    try {
-      const { assetId } = JSON.parse(e.dataTransfer.getData(DND_ASSET)) as AssetDragPayload;
-      const asset = project?.media.find((m) => m.id === assetId);
-      if (asset) addTarget({ kind: "source", assetId, label: asset.name });
-    } catch {
-      /* not a payload we understand */
-    }
-  };
+  // Timeline clips, tracks, ranges and Media items dragged here become references (pointer drags, see app/dnd).
+  useDropZone("composer", {
+    over: (item) => {
+      if (item.kind !== "reference" && item.kind !== "asset") return null;
+      setDragging(true);
+      return { ok: true };
+    },
+    leave: () => setDragging(false),
+    drop: (item) => {
+      setDragging(false);
+      // Dropping only adds a reference; the cut and the draft text stay as they are.
+      if (item.kind === "reference") return addTarget(item.target);
+      if (item.kind !== "asset") return;
+      const asset = project?.media.find((m) => m.id === item.assetId);
+      if (asset) addTarget({ kind: "source", assetId: asset.id, label: asset.name });
+    },
+  });
 
   // Offer the timeline selection without inserting it.
   const selectionTargets = useMemo(() => {
@@ -273,10 +262,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
       )}
       <div
         className={[styles.composer, "wrapped-field", dragging && styles.dropCue].filter(Boolean).join(" ")}
-        onDragOver={onDragOver}
-        onDragEnter={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
+        data-drop-zone="composer"
         data-testid="composer"
       >
         {refs.length > 0 && (

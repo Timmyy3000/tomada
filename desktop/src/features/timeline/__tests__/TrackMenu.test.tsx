@@ -5,7 +5,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { isAudible } from "../../../domain/edits";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
-import { DND_ASSET } from "../../../domain/dnd";
+import { cancelPointer, moveTo, pressItem } from "../../../test/itemDrag";
 import { planInsert } from "../editMath";
 import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
 
@@ -105,9 +105,11 @@ describe("Track role and colour menu", () => {
     expect(sound.ok && sound.rows.sound).toBe("t-a1");
     expect(planInsert(seq, product, 900, 60, "t-a1").ok).toBe(false);
     act(() => store.getState().selectAsset("m-music"));
-    fireEvent.dragOver(row, { clientX: 900, dataTransfer: { types: [DND_ASSET], dropEffect: "none" } });
+    pressItem({ kind: "asset", assetId: "m-music", label: "music" });
+    moveTo(row, 900);
     expect(row).not.toHaveAttribute("data-reject");
     expect(row.querySelector('[class*="slot"]')).not.toBeNull();
+    cancelPointer();
   });
 
   it("arrow keys move through rows and swatches, Enter applies, Esc closes and returns focus", async () => {

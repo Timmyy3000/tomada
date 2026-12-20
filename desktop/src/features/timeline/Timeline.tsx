@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -29,7 +28,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { DND_ASSET, setReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
+import { beginItemDrag, useDropZone, type DragItem, type Verdict } from "../../app/dnd/itemDrag";
 import { clipEnd, isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
@@ -37,7 +36,6 @@ import { useEditor, useEditorApi } from "../../state/store";
 import {
   clampTrim,
   formatSeconds,
-  insertOps,
   landingText,
   moveDelta,
   moveLabel,
@@ -103,8 +101,8 @@ type Drag =
   | { kind: "range"; start: Frames; end: Frames };
 
 interface Slot {
-  /** The hovered row ("new" for a ghost row); the drop re-plans from it. */
-  target: Id | "new";
+  /** The hovered row ("new" for a ghost row, undefined for the default row); the drop re-plans from it. */
+  target: Id | "new" | undefined;
   start: Frames;
   duration: Frames;
   label: string;
@@ -196,8 +194,11 @@ function TimelineBody({ project }: { project: Project }) {
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
   const trackMenuAnchor = useRef<HTMLButtonElement | null>(null);
   const [pickDrag, setPickDrag] = useState<{ start: Frames; end: Frames } | null>(null);
-  const [altHeld, setAltHeld] = useState(false);
-  const dragAsset = useRef<Id | null>(null);
+  /** Files from the OS hovering: where they would go once imported. */
+  const [fileSlot, setFileSlot] = useState<{ start: Frames; rowId: Id | null; label: string } | null>(null);
+  /** Dropped files being imported, shown where they will land. */
+  const [pending, setPending] = useState<{ key: number; start: Frames; rowId: Id | null; label: string }[]>([]);
+  const pendingKey = useRef(0);
 
   const seq = project.sequence;
   const fps = seq.fps;
@@ -260,43 +261,6 @@ function TimelineBody({ project }: { project: Project }) {
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [api]);
-
-  // Remember which asset a media-list drag carries: dragover can't read the payload.
-  useEffect(() => {
-    const onStart = (e: DragEvent) => {
-      try {
-        const raw = e.dataTransfer?.getData(DND_ASSET);
-        dragAsset.current = raw ? (JSON.parse(raw) as AssetDragPayload).assetId : null;
-      } catch {
-        dragAsset.current = null;
-      }
-    };
-    const onEnd = () => {
-      dragAsset.current = null;
-      setSlot(null);
-      setRejectTrack(null);
-    };
-    document.addEventListener("dragstart", onStart);
-    document.addEventListener("dragend", onEnd);
-    return () => {
-      document.removeEventListener("dragstart", onStart);
-      document.removeEventListener("dragend", onEnd);
-    };
-  }, []);
-
-  // Alt arms clips for dragging into the Agent composer as references.
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => setAltHeld(e.altKey);
-    const off = () => setAltHeld(false);
-    window.addEventListener("keydown", on);
-    window.addEventListener("keyup", on);
-    window.addEventListener("blur", off);
-    return () => {
-      window.removeEventListener("keydown", on);
-      window.removeEventListener("keyup", on);
-      window.removeEventListener("blur", off);
-    };
-  }, []);
 
   const ctx = (): DragContext => {
     const s = api.getState();
@@ -492,7 +456,7 @@ function TimelineBody({ project }: { project: Project }) {
       return;
     }
     if (!s.selectedClipIds.includes(clip.id)) s.selectClips(group);
-    if (e.altKey) return; // Alt-drag is a reference drag (native drag and drop).
+    if (e.altKey) return; // Alt-drag is a reference drag (ClipView starts it).
     const trackOf = (id: Id) => p.sequence.tracks.find((t) => t.id === id);
     if (trackOf(clip.trackId)?.locked) return;
     const ids = api.getState().selectedClipIds.filter((id) => {
@@ -573,68 +537,125 @@ function TimelineBody({ project }: { project: Project }) {
     );
   };
 
-  /* Drop from the media list */
+  /* Drops: Media items and files from the OS, as pointer drags (see app/dnd/itemDrag.ts) */
 
-  const onLaneDragOver = (e: ReactDragEvent<HTMLElement>, trackRow: Track, ghost: boolean) => {
-    if (!Array.from(e.dataTransfer.types).includes(DND_ASSET)) return;
+  /** Time and row under a viewport point. Over the ruler or below the rows the row is left to the placement rules. */
+  const dropPoint = (x: number, y: number, kind: RowKind | null) => {
+    const el = document.elementFromPoint?.(x, y)?.closest<HTMLElement>("[data-track-id]") ?? null;
+    const rowId = el?.dataset.trackId ?? null;
+    let target: Id | "new" | undefined;
+    let wrongGhost: RowKind | null = null;
+    if (el?.dataset.ghost !== undefined) {
+      if (kind && el?.dataset.kind === kind) target = "new";
+      else if (kind) wrongGhost = el!.dataset.kind as RowKind;
+    } else if (rowId) target = rowId;
+    return { start: frameAtClient(x), rowId, target, wrongGhost };
+  };
+
+  /** Where a Media item would land at a point: the same rules the drop commits with. Pure: no state is set. */
+  const planAssetAt = (asset: MediaAsset, x: number, y: number) => {
     const s = api.getState();
     const p = s.project!;
-    const asset = p.media.find((m) => m.id === (dragAsset.current ?? s.selectedAssetId));
-    if (!asset) return;
     const dur = Math.max(1, asset.duration);
-    let start = frameAtClient(e.clientX);
+    const kind: RowKind = asset.kind === "audio" ? "sound" : "picture";
+    const pt = dropPoint(x, y, kind);
+    let start = pt.start;
     let snap: SnapTarget | null = null;
     if (s.snapping) {
-      const hit = nearestSnap([start, start + dur], snapTargets(p.sequence, p.media, [], s.frame), snapThresholdFrames(ppf));
+      const hit = nearestSnap([start, start + dur], snapTargets(p.sequence, p.media, [], s.frame), snapThresholdFrames(scaleRef.current.pxPerFrame));
       if (hit && start + hit.offset >= 0) {
         start += hit.offset;
         snap = hit.target;
       }
     }
-    const kind: RowKind = asset.kind === "audio" ? "sound" : "picture";
-    const target: Id | "new" = ghost ? "new" : trackRow.id;
-    const placement = ghost && rowKind(trackRow) !== kind ? null : planInsert(p.sequence, asset, start, dur, target);
-    if (!placement?.ok) {
+    const placement: Placement = pt.wrongGhost
+      ? { ok: false, reason: `That new track is for ${pt.wrongGhost === "picture" ? "video" : "audio"}. Drop ${asset.name} on ${kind === "picture" ? "a video" : "an audio"} track.` }
+      : planInsert(p.sequence, asset, start, dur, pt.target);
+    return { asset, dur, start, snap, target: pt.target, rowId: pt.rowId, placement };
+  };
+
+  const hoverAsset = (asset: MediaAsset, x: number, y: number): Verdict => {
+    const plan = planAssetAt(asset, x, y);
+    const { placement, start, dur, snap, target } = plan;
+    if (!placement.ok) {
       setSlot(null);
-      setRejectTrack(trackRow.id);
-      e.dataTransfer.dropEffect = "none";
-      return;
+      setRejectTrack(plan.rowId);
+      return { ok: false, reason: placement.reason };
     }
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
     setRejectTrack(null);
+    const p = api.getState().project!;
     const where = landingText(placement, { picture: placement.rows.picture, sound: placement.rows.sound });
     const label = `${snap ? snap.label : "Places"} · ${formatShort(start, fps)} – ${formatShort(start + dur, fps)} · ${where.replace(/^Lands on /, "")}`;
     const pictureRow = placement.rows.picture;
     const consequence = pictureRow ? placementConsequence({ ...p.sequence, tracks: placement.tracks }, p.media, pictureRow, start, start + dur) : null;
     const key = (x: Slot | null) => (x ? `${x.target}|${x.start}|${x.label}|${x.placement.tracks.length}` : "");
     const next: Slot = { target, start, duration: dur, label, consequence, placement };
-    if (key(slot) !== key(next)) setSlot(next);
+    setSlot((cur) => (key(cur) === key(next) ? cur : next));
+    return { ok: true };
   };
 
-  const onDrop = async (e: ReactDragEvent<HTMLElement>) => {
-    const raw = e.dataTransfer.getData(DND_ASSET);
-    const placed = slot;
-    setSlot(null);
-    setRejectTrack(null);
-    if (!raw || !placed) return;
-    e.preventDefault();
-    let assetId: Id;
-    try {
-      assetId = (JSON.parse(raw) as AssetDragPayload).assetId;
-    } catch {
-      return;
+  const hoverFiles = (paths: string[], x: number, y: number): Verdict => {
+    const p = api.getState().project!;
+    const pt = dropPoint(x, y, null);
+    const row = pt.rowId ? p.sequence.tracks.find((t) => t.id === pt.rowId) : undefined;
+    if (row?.locked) {
+      setFileSlot(null);
+      setRejectTrack(row.id);
+      return { ok: false, reason: `${row.ref} is locked.` };
     }
-    const s = api.getState();
-    const p = s.project!;
-    const asset = p.media.find((m) => m.id === assetId);
-    if (!asset) return;
-    // Re-plan against the current sequence: one undoable edit creates any rows and the clips.
-    const result = insertOps(p.sequence, asset, placed.start, 0, placed.duration, placed.target);
-    if (!result.ok) return s.notify(result.reason);
-    await s.edit(result.op, `Added ${asset.name} at ${formatCompact(placed.start, fps)}`);
-    s.selectClips(result.clipIds);
+    setRejectTrack(null);
+    const what = paths.length === 1 ? (paths[0]!.split(/[\\/]/).pop() ?? "1 file") : paths.length ? `${paths.length} files` : "the files";
+    const label = `Imports ${what} and places ${paths.length > 1 ? "them" : "it"} at ${formatShort(pt.start, fps)}${row ? ` on ${row.ref}` : ""}`;
+    setFileSlot((cur) => (cur && cur.start === pt.start && cur.rowId === (row?.id ?? null) && cur.label === label ? cur : { start: pt.start, rowId: row?.id ?? null, label }));
+    return { ok: true };
   };
+
+  const clearDropPreview = () => {
+    setSlot(null);
+    setFileSlot(null);
+    setRejectTrack(null);
+  };
+
+  const dropFiles = async (paths: string[], x: number, y: number) => {
+    const pt = dropPoint(x, y, null);
+    const s = api.getState();
+    const row = pt.rowId ? s.project!.sequence.tracks.find((t) => t.id === pt.rowId) : undefined;
+    if (row?.locked) return s.notify(`Nothing placed: ${row.ref} is locked.`);
+    // Shown at once where the files will land, while they import.
+    const key = ++pendingKey.current;
+    const label = `Importing ${paths.length === 1 ? "1 file" : `${paths.length} files`}…`;
+    setPending((cur) => [...cur, { key, start: pt.start, rowId: row?.id ?? null, label }]);
+    try {
+      await s.dropFilesOnTimeline(paths, pt.start, row && !isGhost(row) ? row.id : undefined);
+    } finally {
+      setPending((cur) => cur.filter((x) => x.key !== key));
+    }
+  };
+
+  useDropZone("timeline", {
+    over: (item: DragItem, x, y) => {
+      if (api.getState().picking) return null;
+      if (item.kind === "files") return hoverFiles(item.paths, x, y);
+      if (item.kind !== "asset") return null;
+      const asset = api.getState().project?.media.find((m) => m.id === item.assetId);
+      if (!asset) return { ok: false, reason: "That media item is no longer in this project." };
+      return hoverAsset(asset, x, y);
+    },
+    leave: clearDropPreview,
+    drop: (item: DragItem, x, y) => {
+      clearDropPreview();
+      const s = api.getState();
+      if (s.picking) return;
+      if (item.kind === "files") return void dropFiles(item.paths, x, y);
+      if (item.kind !== "asset") return;
+      const asset = s.project?.media.find((m) => m.id === item.assetId);
+      if (!asset) return s.notify("That media item is no longer in this project.");
+      // Planned again from the release point, never from hover state a render may not have caught up with.
+      const plan = planAssetAt(asset, x, y);
+      if (!plan.placement.ok) return s.notify(plan.placement.reason);
+      void s.placeAssets([asset.id], plan.start, plan.target);
+    },
+  });
 
   /* Track header actions */
 
@@ -822,13 +843,7 @@ function TimelineBody({ project }: { project: Project }) {
       <div
         ref={scrollerRef}
         className={styles.scroller}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setSlot(null);
-            setRejectTrack(null);
-          }
-        }}
-        onDrop={(e) => void onDrop(e)}
+        data-drop-zone="timeline"
       >
         <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }}>
           {/* Ruler */}
@@ -857,12 +872,12 @@ function TimelineBody({ project }: { project: Project }) {
               <span
                 className={styles.range}
                 style={{ left: timeToX(liveRange.start, ppf), width: Math.max(2, timeToX(liveRange.end - liveRange.start, ppf)) }}
-                draggable={drag?.kind !== "range"}
                 title="Drag to the Agent to reference this range"
-                onPointerDown={(e) => e.stopPropagation()}
-                onDragStart={(e) => {
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (e.button !== 0 || drag?.kind === "range") return;
                   const label = `${formatCompact(liveRange.start, fps)}–${formatCompact(liveRange.end, fps)}`;
-                  setReferenceDrag(e.dataTransfer, { kind: "range", start: liveRange.start, end: liveRange.end, label });
+                  beginItemDrag({ kind: "reference", target: { kind: "range", start: liveRange.start, end: liveRange.end, label } }, e);
                 }}
               />
             )}
@@ -889,7 +904,6 @@ function TimelineBody({ project }: { project: Project }) {
                   data-ghost=""
                   data-reject={rejectTrack === t.id || undefined}
                   aria-label={`New track ${t.ref}, added on drop`}
-                  onDragOver={(e) => onLaneDragOver(e, t, true)}
                 >
                   <div className={styles.header} style={{ height: h }}>
                     <span className={styles.ref}>{t.ref}</span>
@@ -912,7 +926,7 @@ function TimelineBody({ project }: { project: Project }) {
                         dimmed={false}
                         silent={false}
                         picking={false}
-                        draggable={false}
+                        referable={false}
                         onPointerDown={() => {}}
                         onTrimPointerDown={() => {}}
                         onSelect={() => {}}
@@ -931,7 +945,6 @@ function TimelineBody({ project }: { project: Project }) {
                 data-kind={rowKind(t)}
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
-                onDragOver={(e) => onLaneDragOver(e, t, false)}
               >
                 <div className={styles.header} style={{ height: h }}>
                   <button
@@ -950,8 +963,10 @@ function TimelineBody({ project }: { project: Project }) {
                         ? `Pick ${t.ref}`
                         : `${t.ref}, ${ROLE_LABEL[t.role]}. Click to change the role or clip color. Drag to the Agent to reference the whole track.`
                     }
-                    draggable={!picking}
-                    onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "track", trackId: t.id, label: t.ref })}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || picking) return;
+                      beginItemDrag({ kind: "reference", target: { kind: "track", trackId: t.id, label: t.ref } }, e);
+                    }}
                     onClick={() => onRoleClick(t)}
                   >
                     <RoleIcon role={t.role} />
@@ -1044,7 +1059,7 @@ function TimelineBody({ project }: { project: Project }) {
                       dimmed={dimmed}
                       silent={silent}
                       picking={!!picking}
-                      draggable={altHeld && !picking}
+                      referable={!picking}
                       onPointerDown={(e) => onClipPointerDown(e, c)}
                       onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
                       onSelect={() => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id])))}
@@ -1102,6 +1117,22 @@ function TimelineBody({ project }: { project: Project }) {
               {moveText}
             </span>
           )}
+          {fileSlot && (
+            <>
+              <span className={styles.dropMarker} style={{ left: X(fileSlot.start) - 1, top: fileSlot.rowId ? rowTop.get(fileSlot.rowId) : RULER_HEIGHT, height: fileSlot.rowId ? rowHeight(tracks.find((x) => x.id === fileSlot.rowId)!) : contentHeight - RULER_HEIGHT }} aria-hidden />
+              <span className={styles.dropReadout} style={{ left: X(fileSlot.start) }} role="status">
+                {fileSlot.label}
+              </span>
+            </>
+          )}
+          {pending.map((m) => (
+            <span key={m.key}>
+              <span className={styles.dropMarker} data-pending="" style={{ left: X(m.start) - 1, top: m.rowId && rowTop.has(m.rowId) ? rowTop.get(m.rowId) : RULER_HEIGHT, height: m.rowId && rowTop.has(m.rowId) ? rowHeight(tracks.find((x) => x.id === m.rowId)!) : contentHeight - RULER_HEIGHT }} aria-hidden />
+              <span className={styles.dropReadout} style={{ left: X(m.start) }} role="status" data-testid="pending-drop">
+                {m.label}
+              </span>
+            </span>
+          ))}
           {slot && (
             <span className={styles.dropReadout} style={{ left: X(slot.start) }} role="status">
               <span>{slot.label}</span>
@@ -1139,7 +1170,7 @@ function ClipView({
   dimmed,
   silent,
   picking,
-  draggable,
+  referable,
   onPointerDown,
   onTrimPointerDown,
   onSelect,
@@ -1156,7 +1187,8 @@ function ClipView({
   dimmed: boolean;
   silent: boolean;
   picking: boolean;
-  draggable: boolean;
+  /** Alt-drag references the clip in the Agent. */
+  referable: boolean;
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
   onSelect: () => void;
@@ -1183,12 +1215,13 @@ function ClipView({
       data-dim={dimmed || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
-      draggable={draggable}
-      onDragStart={(e) => {
-        if (!draggable) return;
-        setReferenceDrag(e.dataTransfer, { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur });
+      data-referable={referable || undefined}
+      onPointerDown={(e) => {
+        if (referable && e.altKey && e.button === 0) {
+          beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
+        }
+        onPointerDown(e);
       }}
-      onPointerDown={onPointerDown}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
