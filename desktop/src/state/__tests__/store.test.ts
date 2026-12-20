@@ -376,6 +376,24 @@ describe("engine honesty: unsupported edits and refusals", () => {
     expect(store.getState().toast?.text).toMatch(/changed elsewhere/);
   });
 
+  it("on a stale revision reads the history flags after the fresh project, not before", async () => {
+    const { store, client } = await withClient(() => {});
+    // The engine client's flags come from its last project read: until openProject resolves they are the old ones.
+    let opened = false;
+    const open = client.openProject.bind(client);
+    client.openProject = async (id) => {
+      await new Promise((r) => setTimeout(r, 5));
+      opened = true;
+      return open(id);
+    };
+    client.historyState = async () => (opened ? { canUndo: true, canRedo: false, undoLabel: "Theirs" } : { canUndo: false, canRedo: false });
+    client.applyEdit = async () => {
+      throw Object.assign(new Error("stale"), { code: "stale_revision" });
+    };
+    await store.getState().edit({ type: "move", clipIds: ["c-beach"], delta: 30 }, "Moved");
+    expect(store.getState()).toMatchObject({ canUndo: true, undoLabel: "Theirs" });
+  });
+
   it("says what the engine said when it refuses an edit", async () => {
     const { store } = await withClient((c) => {
       c.applyEdit = async () => {
