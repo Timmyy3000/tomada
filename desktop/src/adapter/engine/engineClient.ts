@@ -268,7 +268,8 @@ export class EngineClient implements TomadaClient {
       await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_undo") {
-        await this.refresh(projectId, p);
+        // No refresh: that would move the head past a timeline the UI hasn't shown.
+        p.history = { canUndo: false, canRedo: p.history.canRedo };
         return null;
       }
       throw e;
@@ -288,7 +289,7 @@ export class EngineClient implements TomadaClient {
       await this.mcp.callTool("edit_redo", { project: p.rel, expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_redo") {
-        await this.refresh(projectId, p);
+        p.history = { ...p.history, canRedo: false };
         return null;
       }
       throw e;
@@ -297,10 +298,15 @@ export class EngineClient implements TomadaClient {
     return { sequence: structuredClone(p.seq), ...p.history };
   }
 
+  /**
+   * Undo and redo state as of the timeline the client last handed out: taken
+   * from the same project_status read, never a fresh one. A fresh read would
+   * move the cached head past a sequence the UI hasn't shown, and the next
+   * edit would then land on a change the user never saw without stale_revision.
+   */
   async historyState(projectId: Id): Promise<History> {
     const p = await this.require(projectId);
-    await this.refresh(projectId, p);
-    return p.history;
+    return { ...p.history };
   }
 
   /* ------------------------------------------------------------ export */
