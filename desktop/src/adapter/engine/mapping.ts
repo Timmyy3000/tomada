@@ -51,6 +51,7 @@ export const soundIdFor = (videoId: string) => `${videoId}${SOUND_SUFFIX}`;
  * - the app's own: a video clip X and an audio clip `X-sound`;
  * - any other video clip and audio clip of the same file at the same place:
  *   same media, start, source in and duration (an agent's vA and aA), one to one.
+ *   An `X-sound` whose X is gone stays unlinked: it was another clip's sound.
  * The UI link id is `link-X`, X the picture.
  */
 export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
@@ -63,7 +64,8 @@ export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
   }
   const place = (c: EngineClip) => [c.media, c.start, c.source_in, c.duration].join("|");
   const free = new Map<string, string[]>();
-  for (const c of clips) if (c.stream === "audio" && !links.has(c.id)) free.set(place(c), [...(free.get(place(c)) ?? []), c.id]);
+  for (const c of clips)
+    if (c.stream === "audio" && !links.has(c.id) && !c.id.endsWith(SOUND_SUFFIX)) free.set(place(c), [...(free.get(place(c)) ?? []), c.id]);
   for (const c of clips) {
     if (c.stream !== "video" || links.has(c.id)) continue;
     const sound = free.get(place(c))?.shift();
