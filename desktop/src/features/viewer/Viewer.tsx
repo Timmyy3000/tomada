@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { Button, IconButton } from "../../components/Button";
+import { sequenceDuration } from "../../domain/edits";
+import { formatCompact, formatTimecode } from "../../domain/time";
+import type { Frames, MediaAsset, Project } from "../../domain/types";
+import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
+import type { StoreApi } from "zustand";
+import { chooseTrack, formatSeconds, insertOps } from "../timeline/editMath";
+import { mediaErrorMessage, pictureAt, soundAt, sourceRange } from "./playback";
+import styles from "./Viewer.module.css";
+
+const isTyping = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+
+export function Viewer() {
+  const project = useEditor((s) => s.project);
+  if (!project) return null;
+  return <ViewerBody project={project} />;
+}
+
+/**
+ * Drives the playhead from a wall clock while playing. External seeks during
+ * playback rebase the clock; reaching the end stops playback there.
+ */
+function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
+  const playing = useEditor((s) => s.playing);
+  const target = useEditor((s) => s.playTarget);
+  useEffect(() => {
+    if (!playing) return;
+    const read = () => {
+      const s = api.getState();
+      if (s.playTarget === "source" && s.source) {
+        const asset = s.project?.media.find((m) => m.id === s.source?.assetId);
+        return { frame: s.source.frame, max: Math.max(0, (asset?.duration ?? 1) - 1), fps: s.project?.sequence.fps ?? 30 };
+      }
+      const seq = s.project?.sequence;
+      return { frame: s.frame, max: seq ? sequenceDuration(seq) : 0, fps: seq?.fps ?? 30 };
+    };
+    const write = (f: Frames) => {
+      const s = api.getState();
+      if (s.playTarget === "source") s.setSource({ frame: f });
+      else api.setState({ frame: f });
+    };
+    const start = read();
+    if (start.max <= 0) {
+      api.getState().setPlaying(false);
+      return;
+    }
+    // Play from the end starts again from the top.
+    if (direction > 0 && start.frame >= start.max) write(0);
+    if (direction < 0 && start.frame <= 0) {
+      api.getState().setPlaying(false);
+      return;
+    }
+    let base = { t: performance.now(), f: read().frame };
+    let last = base.f;
+    let raf = 0;
+    const tick = (now: number) => {
+      const cur = read();
+      if (cur.frame !== last) base = { t: now, f: cur.frame };
+      const next = base.f + direction * Math.floor(((now - base.t) / 1000) * cur.fps);
+      if (direction > 0 && next >= cur.max) {
+        write(cur.max);
+        api.getState().setPlaying(false);
+        return;
+      }
+      if (direction < 0 && next <= 0) {
+        write(0);
+        api.getState().setPlaying(false);
+        return;
+      }
+      if (next !== cur.frame) write(next);
+      last = next;
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [api, playing, target, direction]);
+}
+
+/** Keeps a media element on the playhead: seeks when paused or drifting, plays when playing. */
+function useMediaSync(ref: RefObject<HTMLMediaElement | null>, url: string | undefined, time: number, playing: boolean, muted: boolean) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !url) return;
+    try {
+      if (!playing || Math.abs(el.currentTime - time) > 0.25) el.currentTime = time;
+    } catch {
+      /* not seekable yet */
+    }
+  }, [ref, url, time, playing]);
+  useEffect(() => {
+    if (ref.current) ref.current.muted = muted;
+  }, [ref, muted, url]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !url) return;
+    if (playing) void el.play()?.catch(() => {});
+    else el.pause();
+  }, [ref, url, playing]);
+}
+
+function ViewerBody({ project }: { project: Project }) {
+  const api = useEditorApi();
+  const playTarget = useEditor((s) => s.playTarget);
+  const frame = useEditor((s) => s.frame);
+  const playing = useEditor((s) => s.playing);
+  const source = useEditor((s) => s.source);
+  const expanded = useEditor((s) => s.expanded);
+  const [reverse, setReverse] = useState(false);
+  const [previewMuted, setPreviewMuted] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const pictureRef = useRef<HTMLVideoElement>(null);
+  const soundRef = useRef<HTMLAudioElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  usePlaybackClock(api, reverse ? -1 : 1);
+  useEffect(() => {
+    if (!playing) setReverse(false);
+  }, [playing]);
+
+  const seq = project.sequence;
+  const fps = seq.fps;
+  const sourceAsset = playTarget === "source" && source ? project.media.find((m) => m.id === source.assetId) : undefined;
+  const isSource = !!sourceAsset && !!source;
+  const total = isSource ? sourceAsset.duration : sequenceDuration(seq);
+  const current = isSource ? source.frame : frame;
+  const forward = playing && !reverse;
+
+  // What to show and hear.
+  const picture = isSource
+    ? sourceAsset.kind === "audio"
+      ? null
+      : { asset: sourceAsset, time: source.frame / fps }
+    : pictureAt(seq, project.media, frame);
+  const sound = isSource
+    ? { pictureAudible: sourceAsset.hasAudio, extra: sourceAsset.kind === "audio" ? { asset: sourceAsset, time: source.frame / fps } : null }
+    : soundAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
+  const pictureUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
+  const soundUrl = sound.extra?.asset.url;
+  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible);
+  useMediaSync(soundRef, soundUrl, sound.extra?.time ?? 0, forward, previewMuted || reverse);
+
+  const failedAsset: MediaAsset | undefined = [picture?.asset, sound.extra?.asset].find((a) => a?.url && a.url === failedUrl);
+
+  // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const s = api.getState();
+      if (!s.project || s.screen !== "editor") return;
+      const k = e.key.toLowerCase();
+      if (k === "f") {
+        e.preventDefault();
+        s.setExpanded(!s.expanded);
+      } else if (k === "k") {
+        s.setPlaying(false);
+      } else if (k === "l") {
+        setReverse(false);
+        s.setPlaying(true);
+      } else if (k === "j") {
+        setReverse(true);
+        s.setPlaying(true);
+      } else if ((k === "i" || k === "o") && s.playTarget === "source" && s.source) {
+        e.preventDefault();
+        markAt(s, k === "i" ? "in" : "out", s.source.frame);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [api]);
+
+  const onRootKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      api.getState().step(e.key === "ArrowLeft" ? -1 : 1);
+    }
+  };
+
+  const seek = (f: Frames) => api.getState().seek(f);
+
+  const add = async () => {
+    const s = api.getState();
+    if (!s.project || !sourceAsset || !source) return;
+    const range = sourceRange(source.markIn, source.markOut, sourceAsset.duration);
+    const duration = range.end - range.start;
+    const at = s.frame;
+    const track = chooseTrack(s.project.sequence, sourceAsset.kind, at, at + duration);
+    if (!track) {
+      setNotice(`No unlocked ${sourceAsset.kind === "audio" ? "audio" : "video"} track can take ${sourceAsset.name}.`);
+      return;
+    }
+    const ops = insertOps(s.project.sequence, sourceAsset, track.id, at, range.start, duration);
+    const label = `Added ${sourceAsset.name} at ${formatCompact(at, fps)}`;
+    for (const op of ops) await s.edit(op, label);
+    s.backToTimeline();
+    s.selectClips(ops.flatMap((op) => (op.type === "insert" ? [op.id] : [])));
+  };
+
+  const empty = !isSource && seq.clips.length === 0;
+  const range = isSource ? sourceRange(source.markIn, source.markOut, sourceAsset.duration) : null;
+
+  return (
+    <div
+      ref={rootRef}
+      className={styles.root}
+      data-expanded={expanded || undefined}
+      tabIndex={0}
+      aria-label={isSource ? `Source viewer, ${sourceAsset.name}` : "Timeline viewer"}
+      aria-keyshortcuts="ArrowLeft ArrowRight J K L F"
+      onKeyDown={onRootKey}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
+      }}
+    >
+      {isSource ? (
+        <div className={styles.sourceHeader}>
+          <span className={styles.tag}>Source</span>
+          <span className={styles.sourceName}>{sourceAsset.name}</span>
+          <span className={styles.flex} />
+          <button type="button" className={styles.back} onClick={() => api.getState().backToTimeline()}>
+            <ArrowLeft size={14} aria-hidden /> Back to timeline · {formatCompact(frame, fps)}
+          </button>
+        </div>
+      ) : null}
+
+      <div className={styles.stage} data-stage="1">
+        {!isSource && <span className={styles.tag + " " + styles.floatTag}>Timeline</span>}
+        <div className={styles.frame} data-gap={!picture || undefined}>
+          <video
+            ref={pictureRef}
+            className={styles.video}
+            src={pictureUrl}
+            hidden={!pictureUrl}
+            playsInline
+            preload="auto"
+            onError={() => pictureUrl && setFailedUrl(pictureUrl)}
+            onLoadedData={() => failedUrl === pictureUrl && setFailedUrl(null)}
+            aria-hidden
+          />
+          {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
+          {isSource && sourceAsset.kind === "audio" && (
+            <div className={styles.placeholder}>
+              <Music size={32} aria-hidden />
+              <span>{sourceAsset.name}</span>
+            </div>
+          )}
+          {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
+          {failedAsset && (
+            <div className={styles.placeholder} role="status">
+              {mediaErrorMessage(failedAsset)}
+            </div>
+          )}
+        </div>
+        <audio ref={soundRef} src={soundUrl} preload="auto" onError={() => soundUrl && setFailedUrl(soundUrl)} aria-hidden />
+      </div>
+
+      <div className={styles.strip}>
+        <div className={styles.transport}>
+          <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" className={styles.wellIcon} onClick={() => api.getState().step(-1)}>
+            <ChevronLeft size={18} />
+          </IconButton>
+          <IconButton
+            label={playing ? "Pause" : "Play"}
+            title={playing ? "Pause  Space" : "Play  Space"}
+            aria-keyshortcuts="Space"
+            className={styles.play}
+            disabled={total <= 0}
+            onClick={() => {
+              setReverse(false);
+              api.getState().togglePlay();
+            }}
+          >
+            {playing ? <Pause size={18} /> : <Play size={18} />}
+          </IconButton>
+          <IconButton label="Next frame" title="Next frame  →" aria-keyshortcuts="ArrowRight" className={styles.wellIcon} onClick={() => api.getState().step(1)}>
+            <ChevronRight size={18} />
+          </IconButton>
+        </div>
+        <span className={styles.time}>
+          {formatCompact(current, fps)} <span className={styles.muted}>/ {formatCompact(total, fps)}</span>
+        </span>
+        <Scrub
+          value={current}
+          max={isSource ? Math.max(0, total - 1) : total}
+          fps={fps}
+          total={total}
+          label={isSource ? "Source position" : "Playhead"}
+          onSeek={seek}
+          {...(isSource
+            ? {
+                marks: {
+                  markIn: source.markIn,
+                  markOut: source.markOut,
+                  onChange: (edge: "in" | "out", f: Frames) => markAt(api.getState(), edge, f),
+                },
+              }
+            : {})}
+        />
+        <IconButton label="Mute preview" aria-pressed={previewMuted} className={styles.wellIcon} onClick={() => setPreviewMuted((m) => !m)}>
+          {previewMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+        </IconButton>
+        <IconButton
+          label="Expand viewer"
+          title={expanded ? "Exit expanded viewer  Esc" : "Expand viewer  F"}
+          aria-pressed={expanded}
+          aria-keyshortcuts="F"
+          className={styles.wellIcon}
+          onClick={() => api.getState().setExpanded(!expanded)}
+        >
+          {expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+        </IconButton>
+      </div>
+
+      {isSource && range && (
+        <div className={styles.readout}>
+          <button type="button" className={styles.mark} aria-keyshortcuts="I" onClick={() => markAt(api.getState(), "in", source.frame)}>
+            Mark start <kbd className={styles.kbd}>I</kbd>
+          </button>
+          <button type="button" className={styles.mark} aria-keyshortcuts="O" onClick={() => markAt(api.getState(), "out", source.frame)}>
+            Mark end <kbd className={styles.kbd}>O</kbd>
+          </button>
+          <span className={styles.rangeText} aria-live="polite">
+            Start {formatCompact(range.start, fps)} · End {formatCompact(range.end, fps)} ·{" "}
+            <span className={styles.strong}>
+              {formatSeconds(range.end - range.start, fps)} selected{source.markIn === null && source.markOut === null ? " (whole file)" : ""}
+            </span>
+          </span>
+          <span className={styles.flex} />
+          {notice && <span className={styles.notice} role="status">{notice}</span>}
+          <Button variant="primary" compact onClick={() => void add()}>
+            Add {formatSeconds(range.end - range.start, fps)} at {formatCompact(frame, fps)}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Set an in or out mark; a mark that would invert the range clears the other one. */
+function markAt(s: EditorStore, edge: "in" | "out", f: Frames) {
+  const src = s.source;
+  if (!src) return;
+  if (edge === "in") s.setSource({ markIn: f, ...(src.markOut !== null && src.markOut <= f ? { markOut: null } : {}) });
+  else s.setSource({ markOut: f, ...(src.markIn !== null && src.markIn >= f ? { markIn: null } : {}) });
+}
+
+function Scrub({
+  value,
+  max,
+  total,
+  fps,
+  label,
+  onSeek,
+  marks,
+}: {
+  value: Frames;
+  max: Frames;
+  total: Frames;
+  fps: number;
+  label: string;
+  onSeek: (f: Frames) => void;
+  marks?: { markIn: Frames | null; markOut: Frames | null; onChange: (edge: "in" | "out", f: Frames) => void };
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<Frames | null>(null);
+  const pct = (f: Frames) => (max > 0 ? (Math.min(Math.max(f, 0), max) / max) * 100 : 0);
+  const frameAt = (clientX: number) => {
+    const r = trackRef.current?.getBoundingClientRect();
+    if (!r || r.width <= 0) return value;
+    return Math.round(Math.min(Math.max((clientX - r.left) / r.width, 0), 1) * max);
+  };
+  const drag = (apply: (f: Frames) => void) => (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    el.setPointerCapture?.(e.pointerId);
+    apply(frameAt(e.clientX));
+    const move = (ev: PointerEvent) => apply(frameAt(ev.clientX));
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step: Record<string, Frames> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -fps, PageUp: fps };
+    let next: Frames | null = null;
+    if (e.key in step) next = value + step[e.key]!;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = max;
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSeek(Math.min(Math.max(next, 0), max));
+  };
+  const range = marks && (marks.markIn !== null || marks.markOut !== null) ? sourceRange(marks.markIn, marks.markOut, max + 1) : null;
+
+  return (
+    <div
+      className={styles.scrub}
+      onPointerMove={(e) => setHover(frameAt(e.clientX))}
+      onPointerLeave={() => setHover(null)}
+    >
+      <div
+        ref={trackRef}
+        className={styles.scrubTrack}
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        aria-valuetext={`${formatCompact(value, fps)} of ${formatCompact(total, fps)}`}
+        onKeyDown={onKey}
+        onPointerDown={drag(onSeek)}
+      >
+        <div className={styles.rail} />
+        <div className={styles.played} style={{ width: `${pct(value)}%` }} />
+        {range && <div className={styles.band} style={{ left: `${pct(range.start)}%`, width: `${pct(range.end) - pct(range.start)}%` }} />}
+        <div className={styles.head} style={{ left: `${pct(value)}%` }} />
+      </div>
+      {marks && marks.markIn !== null && (
+        <span
+          className={styles.handle}
+          style={{ left: `${pct(marks.markIn)}%` }}
+          title="Drag the start mark"
+          aria-hidden
+          onPointerDown={drag((f) => marks.onChange("in", f))}
+        />
+      )}
+      {marks && marks.markOut !== null && (
+        <span
+          className={styles.handle}
+          style={{ left: `${pct(marks.markOut)}%` }}
+          title="Drag the end mark"
+          aria-hidden
+          onPointerDown={drag((f) => marks.onChange("out", f))}
+        />
+      )}
+      {hover !== null && (
+        <span className={styles.hoverTime} style={{ left: `${pct(hover)}%` }} aria-hidden>
+          {formatTimecode(hover, fps)} <span className={styles.muted}>/ {formatTimecode(total, fps)}</span>
+        </span>
+      )}
+    </div>
+  );
+}
