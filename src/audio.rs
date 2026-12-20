@@ -129,8 +129,12 @@ pub fn integrated_lufs(pcm: &[f32], rate: u32) -> Option<f64> {
     (!kept.is_empty()).then(|| lufs(mean(&kept)))
 }
 
-/// Taps on each side of a sample that the peak estimate reads.
-const REACH: usize = 12;
+/// Taps on each side of a point that the peak estimate reads. With the
+/// window below, the estimate is flat to within 0.01 dB up to 0.44 of the
+/// sample rate (21 kHz at 48 kHz).
+const REACH: usize = 24;
+/// Samples whose loudest is found once, to pass over quiet stretches.
+const STRETCH: usize = 64;
 
 /// The three sets of weights that estimate the signal a quarter, a half and
 /// three quarters of the way to the next sample: a sinc under a Kaiser window.
@@ -166,26 +170,39 @@ fn between() -> [[f64; 2 * REACH]; 3] {
 
 /// The highest sample and the highest level between samples, as amplitudes.
 /// Samples before and after the buffer count as silence.
+///
+/// The level between samples is estimated at four times the sample rate, as
+/// ITU-R BS.1770 describes. A stretch is passed over only when no point in
+/// it could reach the peak already found: a point is a weighted sum of the
+/// samples around it, so it is never more than the sum of the weights'
+/// sizes times the loudest of those samples.
 pub fn peaks(pcm: &[f32]) -> (f64, f64) {
     let frames = pcm.len() / 2;
     let weights = between();
+    let most = weights.iter().map(|phase| phase.iter().map(|w| w.abs()).sum::<f64>()).fold(0f64, f64::max);
     let (mut sample, mut truth) = (0f64, 0f64);
-    for channel in 0..2 {
-        let at = |i: isize| if i < 0 || i as usize >= frames { 0.0 } else { pcm[i as usize * 2 + channel] as f64 };
-        for i in 0..frames as isize {
-            let here = at(i).abs();
-            sample = sample.max(here);
-            truth = truth.max(here);
-            // Only a neighbourhood that is already loud can peak higher in between.
-            if here.max(at(i + 1).abs()) * 2.0 < truth {
+    // One channel at a time, with silence on both sides so every point has all its taps.
+    let mut channel = vec![0f64; frames + 2 * REACH];
+    for side in 0..2 {
+        for (i, frame) in pcm.chunks_exact(2).enumerate() {
+            channel[REACH + i] = frame[side] as f64;
+        }
+        let loudest: Vec<f64> = channel[REACH..REACH + frames].chunks(STRETCH).map(|c| c.iter().fold(0f64, |m, v| m.max(v.abs()))).collect();
+        sample = loudest.iter().copied().fold(sample, f64::max);
+        truth = truth.max(sample);
+        for (stretch, here) in loudest.iter().enumerate() {
+            // The taps of a point in this stretch reach no further than the stretches beside it.
+            let around = here.max(if stretch > 0 { loudest[stretch - 1] } else { 0.0 }).max(loudest.get(stretch + 1).copied().unwrap_or(0.0));
+            if around * most <= truth {
                 continue;
             }
-            for phase in &weights {
-                let mut value = 0.0;
-                for (tap, weight) in phase.iter().enumerate() {
-                    value += weight * at(i + tap as isize - (REACH as isize - 1));
+            for i in stretch * STRETCH..((stretch + 1) * STRETCH).min(frames) {
+                // The point after sample i reads samples i - (REACH - 1) ..= i + REACH.
+                let taps = &channel[i + 1..i + 1 + 2 * REACH];
+                for phase in &weights {
+                    let value: f64 = phase.iter().zip(taps).map(|(w, v)| w * v).sum();
+                    truth = truth.max(value.abs());
                 }
-                truth = truth.max(value.abs());
             }
         }
     }
@@ -289,6 +306,43 @@ mod tests {
         let (sample, truth) = peaks(&tone(100.0, 0.25, 0.5, 48000));
         assert!((sample - 0.25).abs() < 1e-4 && (truth - 0.25).abs() < 1e-3, "a slow sine peaks at its samples: {sample} {truth}");
         assert_eq!(peaks(&[]), (0.0, 0.0));
+    }
+
+    /// Every point, with nothing passed over, for comparison.
+    fn every_point(pcm: &[f32]) -> f64 {
+        let (frames, weights, mut truth) = (pcm.len() / 2, between(), 0f64);
+        for side in 0..2 {
+            let at = |i: isize| if i < 0 || i as usize >= frames { 0.0 } else { pcm[i as usize * 2 + side] as f64 };
+            for i in 0..frames as isize {
+                truth = truth.max(at(i).abs());
+                for phase in &weights {
+                    truth = truth.max(phase.iter().enumerate().map(|(tap, w)| w * at(i + tap as isize - (REACH as isize - 1))).sum::<f64>().abs());
+                }
+            }
+        }
+        truth
+    }
+
+    /// Passing over quiet stretches never loses a peak: a burst near half
+    /// the sample rate after a loud low tone, whose crests fall between
+    /// samples that are all small, and noise, read the same as every point.
+    #[test]
+    fn no_peak_is_passed_over() {
+        let pi = std::f64::consts::PI;
+        let mut pcm = tone(100.0, 0.5, 0.05, 48000);
+        pcm.extend((0..2000).flat_map(|n| [(0.9 * (2.0 * pi * 19200.0 * n as f64 / 48000.0 + 0.3).sin() * (pi * n as f64 / 2000.0).sin()) as f32; 2]));
+        pcm.extend(tone(23000.0, 0.8, 0.02, 48000));
+        let mut seed = 7u32;
+        pcm.extend((0..6000).map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1 << 23) as f32 - 1.0
+        }));
+        let (sample, truth) = peaks(&pcm);
+        assert_eq!(truth, every_point(&pcm));
+        assert!(truth > sample);
+        // A tone at 0.41 of the sample rate reads its height to a hundredth of a decibel.
+        let steady: Vec<f32> = (0..9600).flat_map(|n| [(0.5 * (2.0 * pi * 0.41 * n as f64 + 0.1).sin() * (0.5 - 0.5 * (2.0 * pi * (n as f64 + 0.5) / 9600.0).cos())) as f32; 2]).collect();
+        assert!((decibels(peaks(&steady).1).unwrap() - decibels(0.5).unwrap()).abs() < 0.01, "{:?}", peaks(&steady));
     }
 
     #[test]

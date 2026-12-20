@@ -429,6 +429,11 @@ pub struct Clip {
 /// With a `ramp`, the level moves there in a straight line of amplitude over
 /// that long at the start and back over that long at the end; both ramps are
 /// inside the interval, so no sample outside it changes.
+/// The level is held at `gain_db` between the ramps; when the two ramps fill
+/// the interval they meet before reaching it.
+///
+/// A clip that starts between samples plays, at each of its output samples,
+/// the source sample at or before that instant.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Gain {
     pub id: String,
@@ -1426,7 +1431,10 @@ pub struct Levels {
     /// Absent when no block passes the gates, as for less than 400 ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrated_lufs: Option<f64>,
-    /// Highest level between samples, in dBTP, estimated at four times the sample rate.
+    /// Highest level between samples, in dBTP, estimated at four times the
+    /// sample rate as BS.1770 describes. Between those points the signal can
+    /// be a little higher still: at most 0.7 dB for a tone at half the
+    /// sample rate, and a few hundredths for ordinary programme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub true_peak_dbtp: Option<f64>,
     /// Highest sample, in dBFS.
