@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Role, MAX_DUCK_RAMP};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -884,6 +884,80 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             // A move that names no track is stored without one, as it was before a clip could change track.
             let op = |(start, on): (Time, u32)| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None, track: track.map(|_| on) };
+            Ok((op(new), op(old)))
+        }
+        Op::TrimClip { id, edge, to, delta_frames } => {
+            let tl = timeline(state)?;
+            let i = find_clip(tl, id)?;
+            let was = tl.clips[i].clone();
+            let (start, end) = (was.start, was.start.plus(was.duration)?);
+            let old = if *edge == Edge::Start { start } else { end };
+            let new = match (to, delta_frames) {
+                (Some(to), None) => *to,
+                (None, Some(frames)) => old.plus(Time::int(*frames).over(tl.frame_rate)?)?,
+                _ => return Err(invalid("trim_clip needs exactly one of to and delta_frames")),
+            };
+            if new == old {
+                return Err(invalid("trim_clip changes nothing"));
+            }
+            let mut clip = was.clone();
+            match edge {
+                Edge::Start => {
+                    if new >= end {
+                        return Err(invalid(format!("the start of clip {id:?} would be at {new} s, at or after its end at {end} s; nothing of the clip would be left")));
+                    }
+                    if new.is_negative() {
+                        return Err(invalid(format!("clip {id:?} would start at {new} s, before the start of the timeline")));
+                    }
+                    let by = new.minus(start)?;
+                    clip.start = new;
+                    clip.source_in = was.source_in.plus(by)?;
+                    clip.duration = was.duration.minus(by)?;
+                    if clip.source_in.is_negative() {
+                        return Err(invalid(format!(
+                            "clip {id:?} plays its source from {} s, so its start can go back no further than {} s on the timeline; {new} s is before the source begins",
+                            was.source_in,
+                            start.minus(was.source_in)?
+                        )));
+                    }
+                    for g in &mut clip.gains {
+                        g.offset = g.offset.minus(by)?;
+                    }
+                }
+                Edge::End => {
+                    if new <= start {
+                        return Err(invalid(format!("the end of clip {id:?} would be at {new} s, at or before its start at {start} s; nothing of the clip would be left")));
+                    }
+                    clip.duration = new.minus(start)?;
+                }
+            }
+            // Nothing the clip holds is cut or dropped to make the trim fit.
+            for g in &clip.gains {
+                let (from, until) = (clip.start.plus(g.offset)?, clip.start.plus(g.offset)?.plus(g.duration)?);
+                if g.offset.is_negative() || g.offset.plus(g.duration)? > clip.duration {
+                    let limit = if *edge == Edge::Start { from } else { until };
+                    return Err(invalid(format!(
+                        "trimming the {} of clip {id:?} to {new} s would cut into level change {:?}, which covers {from} .. {until} s; trim no further than {limit} s, or change it with set_gain or remove_gain first",
+                        if *edge == Edge::Start { "start" } else { "end" },
+                        g.id
+                    )));
+                }
+            }
+            if clip.fade_in.plus(clip.fade_out)? > clip.duration {
+                return Err(invalid(format!(
+                    "clip {id:?} would be {} s long, less than its fades need ({} s in, {} s out); shorten them with set_fade first",
+                    clip.duration, clip.fade_in, clip.fade_out
+                )));
+            }
+            if let Some(check) = check {
+                check_media(tl, &clip, check)?;
+            }
+            tl.clips.remove(i);
+            if let Err(e) = place_clip(tl, clip) {
+                tl.clips.insert(i, was);
+                return Err(e);
+            }
+            let op = |to| Op::TrimClip { id: id.clone(), edge: *edge, to: Some(to), delta_frames: None };
             Ok((op(new), op(old)))
         }
         Op::SetTrack { track, role, muted, solo } => {

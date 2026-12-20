@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.9.0";
+pub const CONTRACT_VERSION: &str = "0.10.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -484,6 +484,14 @@ pub enum Role {
     Audio,
 }
 
+/// One end of a clip.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    Start,
+    End,
+}
+
 /// What is set on one audio track. A track is a number; it needs no clips to
 /// have settings and keeps them when its clips go.
 ///
@@ -746,6 +754,40 @@ pub enum Op {
         /// track for an audio clip.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         track: Option<u32>,
+    },
+    /// Moves one edge of a clip and leaves the rest where it is: the clip
+    /// gets shorter or longer at that end, and everything it still plays
+    /// stays at the same time on the timeline, from the same place in the
+    /// source. Give `to`, the edge's new time on the timeline, or
+    /// `delta_frames`; the stored form has `to`.
+    ///
+    /// - `start`: the clip's `start` and `source_in` move by the same
+    ///   amount and its duration by the opposite. Its level changes keep
+    ///   their place on the timeline, so their offsets from the clip's
+    ///   start move too.
+    /// - `end`: only the duration changes.
+    ///
+    /// The clip keeps its id, track and fades. A fade belongs to an edge, so
+    /// a fade at the trimmed edge is the same length at the new edge; no
+    /// sample outside the old and the new fade changes.
+    ///
+    /// Refused, with nothing changed, when the trim would leave no clip,
+    /// reach before the start of the timeline or outside the source, overlap
+    /// another clip on the track, cut into a level change, or leave less
+    /// room than the two fades need. Nothing is dropped or shortened to make
+    /// a trim fit: change the level change or the fade first.
+    ///
+    /// To trim a picture with its sound, put one `trim_clip` for each clip in
+    /// the same batch: both happen or neither does, and one undo reverses both.
+    TrimClip {
+        id: String,
+        edge: Edge,
+        /// Where the edge goes, in timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Time>,
+        /// Timeline frames to move the edge by; negative is earlier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
     },
     RemoveClip {
         id: String,
