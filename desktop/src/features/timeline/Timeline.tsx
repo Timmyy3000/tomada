@@ -227,14 +227,15 @@ function TimelineBody({ project }: { project: Project }) {
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
-  // The scroller's width drives the Fit scale. Its scrollbars take no layout space,
-  // so this width never depends on whether the content overflows; floor keeps the
-  // content inside it at fractional widths.
+  // The scroller's inner width drives the Fit scale. Overlay scrollbars take no
+  // layout space, but in forced-colors mode the native bars stay, so a vertical
+  // bar (and any border) is taken off: offsetWidth - clientWidth, both whole
+  // pixels, 0 in jsdom. Flooring the fractional rect keeps the content inside.
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const w = Math.floor(el.getBoundingClientRect().width) - (el.offsetWidth - el.clientWidth);
       if (w > 0) setPanelWidth((prev) => (prev === w ? prev : w));
     };
     measure();
