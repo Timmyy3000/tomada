@@ -193,7 +193,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
         (json!({ "op": "add_clip", "media": screen["hash"], "stream": "video", "track": 1, "start": 2, "duration": 1 }), "overlap"),
         (json!({ "op": "add_clip", "media": "0000", "stream": "video", "start": 9, "duration": 1 }), "media_import"),
         (json!({ "op": "move_clip", "id": "insert", "start": "-1/30" }), "before the start"),
-        (json!({ "op": "move_clip", "id": "insert" }), "exactly one"),
+        (json!({ "op": "move_clip", "id": "insert" }), "needs start or delta_frames"),
     ] {
         let e = mcp.refused("edit_apply", json!({ "project": p, "expected_revision": 1, "ops": [op] }), "invalid_op");
         assert!(e["message"].as_str().unwrap().contains(why), "{e}");
@@ -393,7 +393,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!(sdk.render_range(q, "replayed-2.mkv", Some(2), None, None, false, false).unwrap().file_sha256, r2["file_sha256"].as_str().unwrap());
 
     // Each version keeps living on its own line.
-    let m = sdk.edit_apply(p, 1, &[Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(3) }], None, None).unwrap();
+    let m = sdk.edit_apply(p, 1, &[Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(3), track: None }], None, None).unwrap();
     assert_eq!((m.revision, m.parent), (3, 1));
     let u = sdk.edit_undo_on(p, "earlier", 2).unwrap();
     assert_eq!((u.revision, u.undone_revision, u.state_hash.as_str()), (4, 2, v1["state_hash"].as_str().unwrap()), "undo on a branch undoes that branch's edit");

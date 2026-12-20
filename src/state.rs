@@ -857,26 +857,34 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains };
             Ok((stored, Op::RemoveClip { id }))
         }
-        Op::MoveClip { id, start, delta_frames } => {
+        Op::MoveClip { id, start, delta_frames, track } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
-            let old = tl.clips[i].start;
-            let new = match (start, delta_frames) {
+            let old = (tl.clips[i].start, tl.clips[i].track);
+            let new_start = match (start, delta_frames) {
                 (Some(start), None) => *start,
-                (None, Some(frames)) => old.plus(Time::int(*frames).over(tl.frame_rate)?)?,
-                _ => return Err(invalid("move_clip needs exactly one of start and delta_frames")),
+                (None, Some(frames)) => old.0.plus(Time::int(*frames).over(tl.frame_rate)?)?,
+                (None, None) if track.is_some() => old.0,
+                (None, None) => return Err(invalid("move_clip needs start or delta_frames to move in time, track to change track, or both")),
+                _ => return Err(invalid("move_clip takes start or delta_frames, not both")),
             };
+            let new = (new_start, track.unwrap_or(old.1));
             if new == old {
                 return Err(invalid("move_clip changes nothing"));
             }
-            if new.is_negative() {
-                return Err(invalid(format!("clip {id:?} would start at {new} s, before the start of the timeline")));
+            if new.0.is_negative() {
+                return Err(invalid(format!("clip {id:?} would start at {} s, before the start of the timeline", new.0)));
             }
-            let mut clip = tl.clips.remove(i);
-            clip.start = new;
-            place_clip(tl, clip)?;
-            let moved = |start| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None };
-            Ok((moved(new), moved(old)))
+            // The clip is taken out so that it is not in its own way, and put back if it cannot land.
+            let was = tl.clips.remove(i);
+            let moved = Clip { start: new.0, track: new.1, ..was.clone() };
+            if let Err(e) = place_clip(tl, moved) {
+                tl.clips.insert(i, was);
+                return Err(e);
+            }
+            // A move that names no track is stored without one, as it was before a clip could change track.
+            let op = |(start, on): (Time, u32)| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None, track: track.map(|_| on) };
+            Ok((op(new), op(old)))
         }
         Op::SetTrack { track, role, muted, solo } => {
             let tl = timeline(state)?;
@@ -1207,20 +1215,20 @@ mod tests {
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);
-        let (stored, inverse) = apply(&mut s, &Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(-6) }, 2, 0, None).unwrap();
+        let (stored, inverse) = apply(&mut s, &Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(-6), track: None }, 2, 0, None).unwrap();
         let moved = s.timeline.as_ref().unwrap().clips.iter().find(|c| c.id == "insert").unwrap().clone();
         assert_eq!(moved.start, t(3, 2).minus(t(6 * 1001, 30000)).unwrap());
         assert_eq!((moved.source_in, moved.duration), (t(1, 3), Time::int(1)));
-        assert_eq!(stored, Op::MoveClip { id: "insert".into(), start: Some(moved.start), delta_frames: None }, "the stored form is resolved");
+        assert_eq!(stored, Op::MoveClip { id: "insert".into(), start: Some(moved.start), delta_frames: None, track: None }, "the stored form is resolved");
         apply(&mut s, &inverse, 3, 0, None).unwrap();
         assert_eq!(state_hash(&s), before);
 
         // Same track: touching is fine, overlapping is not, and a refused move leaves a copy untouched.
         apply(&mut s, &clip("next", Stream::Video, 1, t(5, 2), Time::ZERO, Time::int(1)), 4, 0, None).unwrap();
         let mut copy = s.clone();
-        assert!(apply(&mut copy, &Op::MoveClip { id: "next".into(), start: Some(t(12, 5)), delta_frames: None }, 5, 0, None).is_err());
-        assert!(apply(&mut s, &Op::MoveClip { id: "insert".into(), start: Some(t(-1, 2)), delta_frames: None }, 5, 0, None).is_err());
-        assert!(apply(&mut s.clone(), &Op::MoveClip { id: "next".into(), start: None, delta_frames: None }, 5, 0, None).is_err());
+        assert!(apply(&mut copy, &Op::MoveClip { id: "next".into(), start: Some(t(12, 5)), delta_frames: None, track: None }, 5, 0, None).is_err());
+        assert!(apply(&mut s, &Op::MoveClip { id: "insert".into(), start: Some(t(-1, 2)), delta_frames: None, track: None }, 5, 0, None).is_err());
+        assert!(apply(&mut s.clone(), &Op::MoveClip { id: "next".into(), start: None, delta_frames: None, track: None }, 5, 0, None).is_err());
         let mut still = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
         assert!(apply(&mut still, &clip("x", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(1)), 1, 0, None).is_err(), "no timeline, no clips");
     }

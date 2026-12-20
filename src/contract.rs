@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.8.0";
+pub const CONTRACT_VERSION: &str = "0.9.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -721,8 +721,20 @@ pub enum Op {
     RestoreClip {
         clip: Clip,
     },
-    /// Moves a clip on the timeline. Its source in-point and duration do not
-    /// change. Give `start` or `delta_frames`; the stored form has `start`.
+    /// Moves a clip in time, to another track of its own kind, or both at
+    /// once. The clip stays the same clip: its id, source in-point,
+    /// duration, level changes and fades do not change. Give `start` or
+    /// `delta_frames` to move it in time and `track` to change its track; at
+    /// least one of the three. Where it lands must be free on that track, or
+    /// nothing moves.
+    ///
+    /// A track's role, mute, solo and duck belong to the track, not to its
+    /// clips: a clip that changes track is heard, or ducked under, as its
+    /// new track is.
+    ///
+    /// The stored form has the resolved `start`. It has `track` only when
+    /// the request gave one, so a move in time alone is stored as it always
+    /// was.
     MoveClip {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,6 +742,10 @@ pub enum Op {
         /// Timeline frames; negative is earlier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+        /// The track to move to: a video track for a video clip, an audio
+        /// track for an audio clip.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
     },
     RemoveClip {
         id: String,

@@ -131,7 +131,7 @@ fn a_fade_touches_only_its_own_samples() {
     assert!(same(&under[..84000 * 2], &one[..84000 * 2]) && same(&under[90000 * 2..], &one[90000 * 2..]));
 
     // Moving the clip takes its fades along; removing it and undoing puts back the clip with everything it held.
-    let moved = ws.edit_apply(P, both.revision, &[Op::MoveClip { id: "first".into(), start: Some(t(1, 4)), delta_frames: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, both.revision, &[Op::MoveClip { id: "first".into(), start: Some(t(1, 4)), delta_frames: None, track: None }], None, None).unwrap();
     let later = mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..MixOptions::default() }).1;
     assert!(same(&later[12000 * 2..108000 * 2], &under[..96000 * 2]) && later[..12000 * 2].iter().all(|v| *v == 0.0));
     let removed = ws.edit_apply(P, moved.revision, &[Op::RemoveClip { id: "first".into() }], None, None).unwrap();

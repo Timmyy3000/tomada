@@ -215,7 +215,7 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
     let mut head = before_shape.revision;
 
     // The duck follows the voice: move a clip and the dip moves with it.
-    let moved = ws.edit_apply(P, head, &[Op::MoveClip { id: "v3".into(), start: Some(t(5, 1)), delta_frames: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, head, &[Op::MoveClip { id: "v3".into(), start: Some(t(5, 1)), delta_frames: None, track: None }], None, None).unwrap();
     let mut elsewhere = spans.clone();
     elsewhere[3] = (240_000, 264_000);
     assert!(same(&track(&mut ws, MUSIC), &under(&raw[1], |n| down(n, &elsewhere, -12.0, attack, recovery))));
