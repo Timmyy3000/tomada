@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
@@ -544,10 +545,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       createFromPaths: async (paths) => {
-        if (!paths.length) return;
+        // One at a time: a second drop while Home is busy would create a project the first then jumps past, left empty.
+        if (!paths.length || get().busy) return;
         set({ busy: `Importing ${paths.length} ${paths.length === 1 ? "file" : "files"}…`, homeError: null });
         const mine = session;
-        const stem = (paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "").trim() || "Untitled";
+        // Characters a project name can't hold ("a: b?.mov") become "_".
+        const stem = safeFileName((paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "").trim() || "Untitled");
         try {
           // Never replace a project file: take the next free "<name> 2", "<name> 3"…
           let project: Project | null = null;

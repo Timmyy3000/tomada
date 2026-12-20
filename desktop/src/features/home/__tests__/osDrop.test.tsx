@@ -62,6 +62,25 @@ describe("OS file drops on Home (desktop app)", () => {
     await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.assetId === "m-os-0" && c.start === 0)).toBe(true));
   });
 
+  it("a second drop while the first is still creating is ignored: no empty extra project", async () => {
+    const client = new DropClient();
+    const { store, drop } = await renderHome(client);
+    drop(["C:\\clips\\one.mov"]);
+    drop(["C:\\clips\\two.mov"]);
+    await waitFor(() => expect(store.getState().screen).toBe("editor"));
+    await waitFor(() => expect(store.getState().busy).toBeNull());
+    expect(client.names).toEqual(["one"]);
+    expect(store.getState().project!.name).toBe("one");
+  });
+
+  it("characters a project name can't hold are replaced", async () => {
+    const client = new DropClient();
+    const { store, drop } = await renderHome(client);
+    drop(["C:\\clips\\Take 1: what? \"best\".mov"]);
+    await waitFor(() => expect(store.getState().screen).toBe("editor"));
+    expect(client.names).toEqual(['Take 1_ what_ _best_']);
+  });
+
   it("a .toma file opens the matching recent project, and anything else says why", async () => {
     const client = new FixtureClient();
     const { store, drop } = await renderHome(client);
