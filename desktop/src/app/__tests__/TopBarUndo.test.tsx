@@ -20,7 +20,7 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     expect(undo).toHaveAttribute("title", "Undo  Ctrl+Z");
     expect(undo).toBeDisabled();
     // Right after the save status, so the toolbar positions stay fixed.
-    expect(within(top).getByRole("status").nextElementSibling).toBe(undo);
+    expect(within(top).getByText(/Not saved to disk|Saved/).closest("[role=status]")!.nextElementSibling).toBe(undo);
     // The timeline toolbar no longer carries it.
     expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryByRole("button", { name: "Undo" })).toBeNull();
 

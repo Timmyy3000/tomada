@@ -31,7 +31,7 @@ async function setup(client = new FixtureClient()) {
 const status = () => screen.getByTestId("action-status");
 
 describe("Action status (decision 0037)", () => {
-  it("sits in the top bar right after the save state, before the spacer, never at the bottom", async () => {
+  it("sits in the top bar after the save state and Undo, before the spacer, never at the bottom", async () => {
     const { store } = await setup();
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
     const el = status();
@@ -40,7 +40,8 @@ describe("Action status (decision 0037)", () => {
     expect(header).not.toBeNull();
     const kids = Array.from(header.children);
     const save = kids.findIndex((k) => /Not saved to disk|Saved/.test(k.textContent ?? ""));
-    expect(kids.indexOf(el)).toBe(save + 1);
+    // Save state, then the top-bar Undo, then the action status.
+    expect(kids.indexOf(el)).toBe(save + 2);
     // The spacer follows, so the controls on the right keep their places.
     expect(kids[kids.indexOf(el) + 1]!.getAttribute("data-tauri-drag-region")).not.toBeNull();
     // Nothing is shown over the timeline any more.

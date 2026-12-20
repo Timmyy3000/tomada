@@ -25,12 +25,13 @@ function fakeEngine(harborRate = 48000) {
   ];
   const applied: EngineOp[][] = [];
   const status = (): EngineStatus => ({
-    contract: "0.10.0",
+    contract: "0.13.0",
     revision: head,
     head_revision: head,
     state_hash: String(head),
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips } },
     media: [mediaA, harbor(harborRate)],
+    branches: [{ name: "main", tip: head, can_undo: head > 0, can_redo: false }],
   });
   t.responder = (msg) => {
     const id = msg.id!;
@@ -38,7 +39,6 @@ function fakeEngine(harborRate = 48000) {
     const name = msg.params?.name as string;
     const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
     if (name === "project_status") return toolResult(id, status());
-    if (name === "history_list") return toolResult(id, { revisions: [{ revision: 0, parent: null, kind: "create" }], branches: [{ name: "main", tip: head }] });
     if (name === "edit_apply") {
       const ops = args.ops as EngineOp[];
       applied.push(ops);
