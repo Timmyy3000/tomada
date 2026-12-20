@@ -1,4 +1,4 @@
-import { withLinked } from "../../../domain/edits";
+import { sequenceDuration, withLinked } from "../../../domain/edits";
 import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
@@ -261,6 +261,16 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     }
     expect((await a.openProject(project.id)).media[0]!.status).toBe("ready");
   });
+
+  it("exports the timeline to an MP4 in exports/ and never replaces an earlier one", async () => {
+    await fs.mkdir(`${root}/exports`, { recursive: true });
+    const r = await a.exportVideo(project.id);
+    expect(r).toMatchObject({ fileName: "First Cut.mp4", relativePath: "exports/First Cut.mp4", width: 1920, height: 1080, frames: sequenceDuration(project.sequence) });
+    expect(r.seconds).toBeCloseTo(r.frames / 30, 6);
+    expect(await exists(r.path)).toBe(true);
+    expect(r.path).toBe(joinRoot(root, "exports/First Cut.mp4"));
+    await expect(a.exportVideo(project.id)).rejects.toBeInstanceOf(EngineError);
+  }, 120_000);
 
   it("refuses unsafe paths, in the client and in the engine", async () => {
     await expect(a.createProject({ name: "Out", folder: "/tmp" })).rejects.toMatchObject({ code: "unsafe_path" });

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { startClient } from "..";
 import { DesktopEngineClient, startDesktopEngine } from "../desktop";
+import type { ExportResult } from "../client";
+import { EngineClient } from "../engine/engineClient";
 import type { Host } from "../host/host";
 import { FakeTransport, initResult, toolResult } from "../engine/__tests__/fakeTransport";
 
@@ -177,5 +179,16 @@ describe("engine contract", () => {
     const { ENGINE_CONTRACT } = await import("../engine/engineClient");
     const { ENGINE_PIN } = await import("../host/engineVersion");
     expect(ENGINE_CONTRACT).toBe(ENGINE_PIN.contractVersion);
+  });
+});
+
+describe("DesktopEngineClient.exportVideo", () => {
+  it("makes exports/ and picks a free name before rendering, so an earlier export is never replaced", async () => {
+    const os = fakeHost({ prepareExport: vi.fn(async () => "exports/Cut-1.mp4") });
+    const render = vi.spyOn(EngineClient.prototype, "exportVideo").mockResolvedValue({} as ExportResult);
+    await new DesktopEngineClient(engine(), ROOT, os).exportVideo("cuts/Cut.toma");
+    expect(os.prepareExport).toHaveBeenCalledWith(ROOT, "exports", "Cut.mp4");
+    expect(render).toHaveBeenCalledWith("cuts/Cut.toma", "exports/Cut-1.mp4");
+    render.mockRestore();
   });
 });

@@ -1,0 +1,85 @@
+import type { Capability, ExportResult } from "../../adapter/client";
+import { exportFileName } from "../../adapter/engine/engineClient";
+import { EngineError } from "../../adapter/engine/mcp";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import { createEditorStore } from "../store";
+
+/** The fixture client, but able to export the way the engine client does. */
+class ExportingClient extends FixtureClient {
+  render: (id: string) => Promise<ExportResult> = async () => ({
+    path: "C:\\ws\\exports\\Walkthrough.mp4",
+    fileName: "Walkthrough.mp4",
+    relativePath: "exports/Walkthrough.mp4",
+    frames: 300,
+    seconds: 10,
+    width: 1920,
+    height: 1080,
+    elapsedMs: 4000,
+    warnings: [],
+  });
+  override unsupported(cap: Capability) {
+    return cap === "export" ? null : super.unsupported(cap);
+  }
+  exportVideo(id: string) {
+    return this.render(id);
+  }
+}
+
+async function setup(client = new ExportingClient()) {
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  return { store, client };
+}
+
+describe("Export (engine mode)", () => {
+  it("says where the file went, and is busy only while rendering", async () => {
+    const { store } = await setup();
+    const run = store.getState().exportVideo();
+    expect(store.getState().exporting).toBe(true);
+    expect(store.getState().toast?.text).toMatch(/^Exporting .*Edits wait until it's done\.$/);
+    // The progress notice can't be dismissed mid-render.
+    store.getState().dismissToast();
+    expect(store.getState().toast).not.toBeNull();
+    expect(await run).toMatchObject({ fileName: "Walkthrough.mp4" });
+    expect(store.getState().exporting).toBe(false);
+    expect(store.getState().toast).toMatchObject({ text: "Exported Walkthrough.mp4 to the exports folder in your workspace.", detail: expect.stringContaining("1920×1080") });
+  });
+
+  it("starts one export at a time", async () => {
+    const { store, client } = await setup();
+    const render = vi.spyOn(client, "render");
+    const first = store.getState().exportVideo();
+    expect(await store.getState().exportVideo()).toBeNull();
+    await first;
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts a refusal in plain words and frees the button", async () => {
+    const client = new ExportingClient();
+    client.render = async () => {
+      throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    };
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().exporting).toBe(false);
+    expect(store.getState().toast?.text).toBe("Couldn't export. There's nothing on the timeline to export yet.");
+  });
+
+  it("explains why in demo mode instead of exporting", async () => {
+    const { store } = await setup(new FixtureClient() as ExportingClient);
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().toast?.text).toBe("Export needs the engine. Demo mode doesn't export.");
+  });
+});
+
+describe("export file names", () => {
+  it.each([
+    ["First cut.toma", "First cut.mp4"],
+    ["cuts/Launch.TOMA", "Launch.mp4"],
+    ['a:b*c?"d.toma', "a_b_c__d.mp4"],
+    ["con.toma", "_con.mp4"],
+    ["trailing. .toma", "trailing.mp4"],
+    [".toma", "Export.mp4"],
+  ])("%s -> %s", (id, name) => expect(exportFileName(id)).toBe(name));
+});
