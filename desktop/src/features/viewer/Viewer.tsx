@@ -195,7 +195,7 @@ function ViewerBody({ project }: { project: Project }) {
     }
     const ops = insertOps(s.project.sequence, sourceAsset, track.id, at, range.start, duration);
     const label = `Added ${sourceAsset.name} at ${formatCompact(at, fps)}`;
-    for (const op of ops) await s.edit(op, label);
+    await s.edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, label);
     s.backToTimeline();
     s.selectClips(ops.flatMap((op) => (op.type === "insert" ? [op.id] : [])));
   };

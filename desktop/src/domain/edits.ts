@@ -12,7 +12,9 @@ export type EditOp =
   | { type: "split"; clipIds: Id[]; at: Frames }
   | { type: "delete"; clipIds: Id[] }
   | { type: "insert"; clip: Omit<Clip, "id">; id: Id }
-  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked">> };
+  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked">> }
+  /** Several ops committed as one undoable step (e.g. picture + its linked sound). */
+  | { type: "batch"; ops: EditOp[] };
 
 export const clipEnd = (c: Clip): Frames => c.start + c.duration;
 
@@ -85,6 +87,8 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
     }
     case "insert":
       return { ...seq, clips: [...seq.clips, { ...op.clip, id: op.id }] };
+    case "batch":
+      return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
     case "track":
       return { ...seq, tracks: seq.tracks.map((t) => (t.id === op.trackId ? { ...t, ...op.patch } : t)) };
   }

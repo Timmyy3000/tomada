@@ -43,6 +43,7 @@
   --color-viewer-muted: #bfc1c8;
   --color-viewer-focus: #a8beff;
   --color-viewer-playhead: #ff918a;
+  --color-viewer-black: #000000;
 
   /* Editor geometry (11L at 1440 × 900). */
   --toolbar-height: 56px;

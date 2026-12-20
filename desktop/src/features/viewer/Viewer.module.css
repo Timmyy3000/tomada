@@ -68,7 +68,7 @@
   overflow: hidden;
   /* Footage keeps square corners; only the well panel is rounded. */
   border-radius: 0;
-  background: black;
+  background: var(--color-viewer-black);
 }
 .video {
   position: absolute;

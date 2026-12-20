@@ -78,3 +78,23 @@ describe("editor store", () => {
     expect(store.getState().effort).toBeNull();
   });
 });
+
+describe("batch edits", () => {
+  it("undo reverts picture and linked sound together", async () => {
+    const store = await opened();
+    const before = store.getState().project!.sequence.clips.length;
+    await store.getState().edit(
+      {
+        type: "batch",
+        ops: [
+          { type: "insert", id: "x1", clip: { trackId: "t-v1", assetId: "m-harbor", start: 960, sourceIn: 0, duration: 90, linkId: "lx" } },
+          { type: "insert", id: "x2", clip: { trackId: "t-a1", assetId: "m-harbor", start: 960, sourceIn: 0, duration: 90, linkId: "lx" } },
+        ],
+      },
+      "Added harbor.mp4 at 0:32",
+    );
+    expect(store.getState().project!.sequence.clips.length).toBe(before + 2);
+    await store.getState().undo();
+    expect(store.getState().project!.sequence.clips.length).toBe(before);
+  });
+});
