@@ -195,6 +195,19 @@ fn what_a_clip_level_refuses() {
     refused(Op::SetClipGain { clip: "first".into(), gain_db: -121.0 }, "between -120 and 24");
     refused(Op::SetClipGain { clip: "first".into(), gain_db: f64::NAN }, "between -120 and 24");
     refused(Op::SetClipGain { clip: "first".into(), gain_db: 0.0 }, "changes nothing");
+    // A clip put back whole is held to the same rules.
+    let whole = |id: &str, stream: &str, media: &str, gain: f64| op(json!({ "op": "restore_clip", "clip": { "id": id, "media": media, "stream": stream, "track": if id == "y" { 8 } else { 7 }, "start": "0", "source_in": "0", "duration": "1", "gain_db": gain } }));
+    let sound = clip(&mut ws, "first").media;
+    let mut refused = |gain: Op, part: &str| {
+        let e = ws.edit_apply(P, rev, &[gain], None, None).unwrap_err();
+        assert!(e.code == Code::InvalidOp && e.message.contains(part), "{e:?}");
+    };
+    refused(whole("x", "audio", &sound, 1e308), "between -120 and 24");
+    refused(whole("x", "audio", &sound, 25.0), "between -120 and 24");
+    refused(whole("x", "video", &picture, -3.0), "needs an audio clip");
+    let put = ws.edit_apply(P, rev, &[whole("x", "audio", &sound, -4.0), whole("y", "audio", &sound, -0.0)], None, None);
+    assert_eq!(put.map(|_| (clip(&mut ws, "x").gain_db, clip(&mut ws, "y").gain_db.to_bits())).unwrap(), (-4.0, 0f64.to_bits()));
+    let rev = ws.edit_undo(P, rev + 1).unwrap().revision;
     assert!(ws.edit_apply(P, rev, &[Op::SetClipGain { clip: "nobody".into(), gain_db: -3.0 }], None, None).is_err());
     assert_eq!(ws.project_status(P, None).unwrap().revision, rev, "a refusal changes nothing");
 }

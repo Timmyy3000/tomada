@@ -448,6 +448,19 @@ fn valid_transform(clip: &Clip) -> Result<()> {
     within("opacity", t.opacity, 0.0, 1.0)
 }
 
+/// The level of a whole clip: an audio clip's alone, inside [`GAIN_DB`].
+/// Negative zero becomes zero, so one level has one stored form.
+fn valid_clip_gain(clip: &mut Clip) -> Result<()> {
+    if !clip.gain_db.is_finite() || clip.gain_db < GAIN_DB.0 || clip.gain_db > GAIN_DB.1 {
+        return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
+    }
+    clip.gain_db += 0.0;
+    if clip.gain_db != 0.0 && clip.stream != Stream::Audio {
+        return Err(invalid(format!("clip {:?} is a video clip; a level needs an audio clip", clip.id)));
+    }
+    Ok(())
+}
+
 fn valid_fades(clip: &Clip) -> Result<()> {
     if clip.fade_in.is_zero() && clip.fade_out.is_zero() {
         return Ok(());
@@ -1181,6 +1194,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let mut clip = clip.clone();
             place_gains(&mut clip)?;
             valid_fades(&clip)?;
+            valid_clip_gain(&mut clip)?;
             valid_transform(&clip)?;
             if let Some(check) = check {
                 check_media(tl, &mut clip, check)?;
@@ -1193,14 +1207,10 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
-            if c.stream != Stream::Audio {
-                return Err(invalid(format!("clip {clip:?} is a video clip; a level needs an audio clip")));
-            }
-            if !gain_db.is_finite() || *gain_db < GAIN_DB.0 || *gain_db > GAIN_DB.1 {
-                return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
-            }
-            // Negative zero is zero: one stored form for one level.
-            let (before, after) = (c.gain_db, *gain_db + 0.0);
+            let before = c.gain_db;
+            let mut leveled = Clip { gain_db: *gain_db, ..c.clone() };
+            valid_clip_gain(&mut leveled)?;
+            let after = leveled.gain_db;
             if after == before {
                 return Err(invalid("set_clip_gain changes nothing"));
             }
