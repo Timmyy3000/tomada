@@ -33,11 +33,14 @@ export function MediaPanel() {
   const [folderId, setFolderId] = useState<Id | null>(null);
   const [menu, setMenu] = useState<"type" | "sort" | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
-  // Files rejected while starting a project from Home are shown here on arrival.
-  const [result, setResult] = useState<ImportResult | null>(() => {
-    const last = api.getState().lastImport;
-    return last && last.rejected.length > 0 ? last : null;
-  });
+  const [result, setResult] = useState<ImportResult | null>(null);
+  // Files rejected while starting a project from Home show here until dismissed.
+  const lastImport = useEditor((s) => s.lastImport);
+  const shown = result ?? (lastImport && lastImport.rejected.length > 0 ? lastImport : null);
+  const dismiss = () => {
+    setResult(null);
+    api.setState({ lastImport: null });
+  };
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -68,7 +71,7 @@ export function MediaPanel() {
   const runImport = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
-      setResult(null);
+      dismiss();
       setImporting(`Importing ${plural(files.length, "file", "files")}…`);
       try {
         setResult(await api.getState().importFiles(files));
@@ -170,14 +173,14 @@ export function MediaPanel() {
         />
       </div>
 
-      {(importing || result) && (
+      {(importing || shown) && (
         <div className={styles.importStatus} role="status" aria-live="polite">
           {importing}
-          {!importing && result && result.imported.length > 0 && `Imported ${plural(result.imported.length, "file", "files")}.`}
-          {!importing && result && result.rejected.length > 0 && (
+          {!importing && shown && shown.imported.length > 0 && `Imported ${plural(shown.imported.length, "file", "files")}.`}
+          {!importing && shown && shown.rejected.length > 0 && (
             <div className={styles.rejections}>
               <ul>
-                {result.rejected.map((r, i) => (
+                {shown.rejected.map((r, i) => (
                   <li key={`${r.name}-${i}`}>
                     <CircleAlert size={14} aria-hidden className={styles.errorIcon} />
                     <span>
@@ -190,7 +193,7 @@ export function MediaPanel() {
                 <Button compact onClick={openPicker}>
                   Retry
                 </Button>
-                <Button compact variant="quiet" onClick={() => setResult(null)}>
+                <Button compact variant="quiet" onClick={dismiss}>
                   Dismiss
                 </Button>
               </div>

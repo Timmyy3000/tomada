@@ -180,7 +180,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const updateChat = (fn: (c: Chat) => Chat) =>
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
-    const enterProject = async (project: Project) => {
+    const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
       const mine = ++session;
       const [connection, history] = await Promise.all([client.agentConnection(), client.historyState(project.id)]);
       if (mine !== session) return;
@@ -207,6 +207,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         effort: model?.defaultEffort ?? null,
         homeError: null,
         picking: null,
+        // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
+        lastImport,
       });
     };
 
@@ -269,9 +271,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ busy: `Importing ${files.length} ${files.length === 1 ? "file" : "files"}…`, homeError: null });
         try {
           const { project, result } = await client.createProjectFromFiles(files);
-          await enterProject(project);
+          await enterProject(project, result);
           const firstVideo = result.imported.find((a) => a.kind === "video");
-          set({ lastImport: result });
           // Several files: cue the first video as Source and keep the timeline empty.
           if (files.length > 1 && firstVideo) get().previewSource(firstVideo.id);
         } catch (e) {

@@ -27,7 +27,10 @@ export function EditorShell() {
   // A file dropped outside the Media panel must not navigate the webview away (losing the in-memory project).
   useEffect(() => {
     const block = (e: globalThis.DragEvent) => {
-      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+      // The Media panel handles its own file drops first; anywhere else, refuse visibly.
+      if (!e.dataTransfer?.types.includes("Files") || e.defaultPrevented) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
     };
     window.addEventListener("dragover", block);
     window.addEventListener("drop", block);
