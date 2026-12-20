@@ -70,6 +70,7 @@
   font-size: var(--type-meta-size);
   text-align: left;
 }
+.menuRowIcon { justify-content: flex-start; gap: var(--space-8); }
 .menuRow:hover:not(:disabled) { background: var(--color-hover); }
 .menuRow:disabled { opacity: 0.4; cursor: default; }
 .kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
