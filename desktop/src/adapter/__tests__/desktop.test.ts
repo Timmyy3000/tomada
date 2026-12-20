@@ -15,6 +15,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     pickMedia: async () => [],
     listProjects: async () => [],
     ensureInWorkspace: async (_root, abs) => `media/${abs.split("/").pop()}`,
+    prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,

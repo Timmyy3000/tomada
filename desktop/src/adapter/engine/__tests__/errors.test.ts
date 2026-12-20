@@ -47,6 +47,10 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: track must be between 0 and 63${FOOTER}`, "There can be at most 64 tracks of each kind."],
       ["invalid_op", `ops[0]: move_clip changes nothing${FOOTER}`, "Nothing to change there."],
       ["not_found", `the file at "media/clip.mp4" has changed since it was imported (sha256 is now abc); x is needed and a different file is never used in its place`, "clip.mp4 has changed since it was imported. Import it again to use the new version."],
+      ["unsafe_path", `"exports/First cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
+      ["unsafe_path", `the directory of "exports/First cut.mp4" does not exist`, "The exports folder doesn't exist in the workspace."],
+      ["invalid_request", "a render is limited to 216000 frames; choose a shorter range", "The timeline is too long to export in one go. The limit is 216,000 frames."],
+      ["invalid_request", "an .mp4 needs even canvas dimensions; render to .mkv instead", "MP4 needs an even frame width and height, and this project's frame size is odd."],
     ];
     for (const [code, raw, text] of cases) {
       const out = plainEngineError(code, raw);

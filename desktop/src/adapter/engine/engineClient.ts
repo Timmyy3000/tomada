@@ -1,18 +1,30 @@
 import type { EditOp } from "../../domain/edits";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
 import { newPlan, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineStatus, EngineUndo } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineUndo } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
 export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
+
+/** Exports go in this folder of the workspace. */
+export const EXPORTS_DIR = "exports";
+
+/** "cuts/First cut.toma" -> "First cut.mp4", safe on every desktop OS. */
+export function exportFileName(projectId: Id): string {
+  const stem = basename(projectId)
+    .replace(/\.toma$/i, "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/[. ]+$/, "");
+  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? "_" : ""}${stem || "Export"}.mp4`;
+}
 
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
@@ -107,7 +119,7 @@ export class EngineClient implements TomadaClient {
       case "createFromFiles":
         return "Files dropped from the browser can't reach the engine. Choose files with the Import dialog.";
       case "export":
-        return "Export isn't wired to the engine in the app yet.";
+        return null;
       case "importPaths":
       case "redo":
         return null;
@@ -263,6 +275,46 @@ export class EngineClient implements TomadaClient {
     const p = await this.require(projectId);
     await this.refresh(projectId, p);
     return p.history;
+  }
+
+  /* ------------------------------------------------------------ export */
+
+  /** Where an export of this project goes by default, relative to the workspace root. */
+  exportPath(projectId: Id): string {
+    return `${EXPORTS_DIR}/${exportFileName(projectId)}`;
+  }
+
+  /**
+   * Render the whole timeline at the head revision to an MP4 (H.264 and AAC)
+   * with render_range. `output` is relative to the workspace root; its folder
+   * must exist (the engine creates none) and an existing file is refused, not
+   * replaced. The engine reports no progress and has no cancel, and it answers
+   * one call at a time, so other calls wait until the render is done.
+   */
+  async exportVideo(projectId: Id, output = this.exportPath(projectId)): Promise<ExportResult> {
+    const p = await this.require(projectId);
+    if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    const seconds = sequenceDuration(p.seq) / p.seq.fps;
+    const started = this.now();
+    const r = await this.mcp.callTool<EngineRangeRender>(
+      "render_range",
+      { project: p.rel, output, revision: p.head, overwrite: false },
+      // A render can take a while; a timeout here doesn't stop the engine, so be generous.
+      Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000)),
+    );
+    const fps = parseTime(r.frame_rate);
+    const frames = r.end_frame - r.first_frame;
+    return {
+      path: stripVerbatim(r.path),
+      fileName: basename(output),
+      relativePath: output,
+      frames,
+      seconds: (frames * Number(fps.d)) / Number(fps.n),
+      width: r.width,
+      height: r.height,
+      elapsedMs: this.now() - started,
+      warnings: r.warnings ?? [],
+    };
   }
 
   /* ------------------------------------------------------------- agent */

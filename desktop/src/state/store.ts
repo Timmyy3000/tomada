@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ImportResult } from "../adapter/client";
+import type { Capability, EditResult, ExportResult, ImportResult } from "../adapter/client";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
 import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
@@ -36,8 +36,12 @@ export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
-  /** The engine's own words for a refusal, behind a Details disclosure. */
+  /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
   detail?: string;
+  /** What Details shows above `detail`. Default "The engine said:". */
+  detailLabel?: string;
+  /** Work in progress since this time (ms): the status shows elapsed time and stays until replaced. */
+  startedAt?: number;
 }
 
 /** Where `insertMedia` puts media. Omitted fields: the whole asset from its start, from V1 / A1. */
@@ -59,6 +63,8 @@ export interface EditorState {
   homeError: string | null;
   lastImport: ImportResult | null;
   busy: string | null;
+  /** An export is running. Only one at a time. */
+  exporting: boolean;
 
   /* Project */
   project: Project | null;
@@ -140,6 +146,12 @@ export interface EditorActions {
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
   dismissToast(): void;
+  /**
+   * Engine mode: render the whole timeline to an MP4 in the workspace's exports
+   * folder. Progress, the result and any refusal show in the action status.
+   * Resolves the result, or null when it was refused or failed.
+   */
+  exportVideo(): Promise<ExportResult | null>;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
   notify(text: string): void;
 
@@ -186,6 +198,13 @@ const uid = (p: string) => `${p}-${(ids++).toString(36)}-${Date.now().toString(3
 function blankChat(n: number): Chat {
   return { id: uid("chat"), title: n === 1 ? "New chat" : `New chat ${n}`, createdAt: Date.now(), messages: [], draft: "", draftReferences: [] };
 }
+
+/** "4.2 s", "1 min 3 s". */
+const formatSeconds = (sec: number) => {
+  if (sec < 60) return `${Math.round(sec * 10) / 10} s`;
+  const m = Math.floor(sec / 60);
+  return `${m} min ${Math.round(sec - m * 60)} s`;
+};
 
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
   return createStore<EditorStore>()((set, get) => {
@@ -297,6 +316,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       homeError: null,
       lastImport: null,
       busy: null,
+      exporting: false,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
@@ -483,7 +503,47 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         applyResult(r);
         return true;
       },
-      dismissToast: () => set({ toast: null }),
+      // A running export's status stays until the export ends.
+      dismissToast: () => set((s) => (s.toast?.startedAt !== undefined && s.exporting ? {} : { toast: null })),
+      exportVideo: async () => {
+        const s = get();
+        const p = s.project;
+        if (!p || s.exporting) return null;
+        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can't export.");
+        if (why) {
+          s.notify(why);
+          return null;
+        }
+        const mine = session;
+        set({
+          exporting: true,
+          toast: { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() },
+        });
+        try {
+          const r = await client.exportVideo!(p.id);
+          if (mine !== session) return r;
+          const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
+          set({
+            toast: {
+              id: ++toastId,
+              text: `Exported ${r.fileName} to the exports folder in your workspace.`,
+              undoable: false,
+              detail: `${r.path}\n\n${r.width}×${r.height}, ${formatSeconds(r.seconds)}, rendered in ${formatSeconds(r.elapsedMs / 1000)}.${notes}`,
+              detailLabel: "Saved to:",
+            },
+          });
+          return r;
+        } catch (e) {
+          console.warn("Tomada: the export failed", e);
+          if (mine === session) {
+            const plain = plainError(e);
+            set({ toast: { id: ++toastId, text: `Couldn't export. ${plain.text}`, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+          }
+          return null;
+        } finally {
+          set({ exporting: false });
+        }
+      },
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;

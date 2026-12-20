@@ -94,3 +94,19 @@ export type EngineOp =
   | { op: "remove_clip"; id: string }
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole };
+
+/** render_range's answer (the parts this client reads). */
+export interface EngineRangeRender {
+  /** Absolute path of the file written. */
+  path: string;
+  revision: number;
+  format: string;
+  width: number;
+  height: number;
+  frame_rate: Time;
+  first_frame: number;
+  end_frame: number;
+  warnings: string[];
+  reuse?: unknown;
+  adapter?: unknown;
+}

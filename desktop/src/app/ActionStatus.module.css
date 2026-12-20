@@ -47,6 +47,7 @@
 .action:hover { background: var(--color-hover); color: var(--color-text); }
 
 .details { width: min(420px, 70vw); padding: var(--space-8); font-size: var(--type-meta-size); }
+.elapsed { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .plain { margin: 0 0 var(--space-8); color: var(--color-text); }
 .detailsLabel { margin: 0 0 var(--space-4); color: var(--color-text-muted); }
 .raw { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; max-height: 240px; overflow: auto; }

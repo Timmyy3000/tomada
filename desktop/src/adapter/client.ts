@@ -23,6 +23,25 @@ export interface EditResult {
  */
 export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export";
 
+/** A finished export. */
+export interface ExportResult {
+  /** Absolute path of the file written. */
+  path: string;
+  /** Its file name, e.g. "First cut.mp4". */
+  fileName: string;
+  /** Path relative to the workspace root, e.g. "exports/First cut.mp4". */
+  relativePath: string;
+  frames: number;
+  /** Length of the exported video in seconds. */
+  seconds: number;
+  width: number;
+  height: number;
+  /** How long the render took. */
+  elapsedMs: number;
+  /** The engine's notes about the render, as it wrote them. */
+  warnings: string[];
+}
+
 export interface AgentSendResult {
   delivered: boolean;
   /** Shown to the user when not delivered. */
@@ -69,6 +88,11 @@ export interface TomadaClient {
   undo(projectId: Id): Promise<EditResult | null>;
   redo(projectId: Id): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
+  /**
+   * Engine mode: render the whole sequence to an MP4 in the workspace's
+   * exports folder. Resolves when the file is written. Can't be cancelled.
+   */
+  exportVideo?(projectId: Id): Promise<ExportResult>;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;
