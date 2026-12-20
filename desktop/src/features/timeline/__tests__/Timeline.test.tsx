@@ -103,7 +103,7 @@ describe("Timeline", () => {
     const hide = screen.getByRole("button", { name: "Hide V2" });
     expect(hide).toHaveAttribute("aria-pressed", "false");
     await act(async () => fireEvent.click(hide));
-    expect(screen.getByRole("button", { name: "Hide V2" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Show V2" })).toHaveAttribute("aria-pressed", "true");
     expect(clip(/^product\.mp4/)).toHaveAttribute("data-dim");
     expect(store.getState().toast?.text).toBe("Hid V2");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mute A1" })));

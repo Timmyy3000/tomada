@@ -60,6 +60,14 @@
   --color-well-rule: #34363d;
   --color-well-text-muted: #b4b7c2;
 
+  /* Track clip colours: the same in both themes, shown at --tint-opacity over raised clip bodies. */
+  --track-teal: #3fa7a0;
+  --track-blue: #5b8dd9;
+  --track-violet: #8b7fd6;
+  --track-green: #5fa873;
+  --track-amber: #c9973f;
+  --track-rose: #c9708a;
+
   --motion-quick: 140ms;
   color-scheme: light;
 }

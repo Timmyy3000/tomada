@@ -1,0 +1,90 @@
+import { formatCompact } from "../../domain/time";
+import type { Frames, Sequence, Track, TrackColor, TrackRole } from "../../domain/types";
+
+/*
+ * Track roles and clip colours are labels for people and the agent. Changing
+ * either never changes the mix, compositing or the rendered video.
+ */
+
+export const ROLE_LABEL: Record<TrackRole, string> = {
+  video: "Video",
+  broll: "B-roll",
+  overlay: "Inset",
+  image: "Image",
+  title: "Title",
+  audio: "Audio",
+  dialogue: "Dialogue",
+  voiceover: "Voiceover",
+  music: "Music",
+  effects: "Effects",
+};
+
+const PICTURE_ROLES: TrackRole[] = ["video", "broll", "overlay", "image", "title"];
+/** Audio roles are provisional; "audio" is the generic fallback. */
+const AUDIO_ROLES: TrackRole[] = ["audio", "dialogue", "voiceover", "music", "effects"];
+
+export const isAudioRole = (role: TrackRole) => AUDIO_ROLES.includes(role);
+/** A track's kind (sound or picture) is fixed; only its role label changes. */
+export const isAudioTrack = (t: Pick<Track, "role">) => isAudioRole(t.role);
+export const rolesFor = (t: Track): TrackRole[] => (isAudioTrack(t) ? AUDIO_ROLES : PICTURE_ROLES);
+
+export const TRACK_COLORS: TrackColor[] = ["teal", "blue", "violet", "green", "amber", "rose"];
+
+/** Automatic colour per role when the track has no override. */
+export const ROLE_COLOR: Record<TrackRole, TrackColor> = {
+  video: "blue",
+  broll: "blue",
+  overlay: "teal",
+  image: "violet",
+  title: "amber",
+  audio: "green",
+  dialogue: "green",
+  voiceover: "green",
+  music: "green",
+  effects: "green",
+};
+
+export const clipColor = (t: Track): TrackColor => t.color ?? ROLE_COLOR[t.role];
+
+/** CSS custom property holding a swatch (defined in Timeline.module.css). */
+export const colorVar = (c: TrackColor) => `var(--track-${c})`;
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+export const colorName = (c: TrackColor) => `${cap(c)} clip colour`;
+
+/**
+ * The role a track had when it was created. The model doesn't store it, so it
+ * follows the creation rule: sound tracks are Audio (the generic fallback), the bottom picture track
+ * is Video and picture tracks above it are Inset.
+ */
+export function defaultRole(seq: Sequence, t: Track): TrackRole {
+  if (isAudioTrack(t)) return "audio";
+  const pictures = seq.tracks.filter((x) => !isAudioTrack(x));
+  return pictures[pictures.length - 1]?.id === t.id ? "video" : "overlay";
+}
+
+/**
+ * A ruler drag in pick mode becomes a range reference. Returns null for a
+ * plain click (less than one frame or under the pixel threshold).
+ */
+export function rulerPickRange(
+  a: Frames,
+  b: Frames,
+  fps: number,
+  pixels = Infinity,
+  minPixels = 3,
+): { kind: "range"; start: Frames; end: Frames; label: string } | null {
+  const start = Math.max(0, Math.min(a, b));
+  const end = Math.max(a, b);
+  if (end - start < 1 || pixels < minPixels) return null;
+  return { kind: "range", start, end, label: `${formatCompact(start, fps)}–${formatCompact(end, fps)}` };
+}
+
+/** "0:11–0:14 · 3 s" for the range readout while picking. */
+export function rangeReadout(start: Frames, end: Frames, fps: number): string {
+  const lo = Math.min(start, end);
+  const hi = Math.max(start, end);
+  const secs = (hi - lo) / fps;
+  const len = secs >= 10 || Number.isInteger(secs) ? String(Math.round(secs)) : secs.toFixed(1);
+  return `${formatCompact(lo, fps)}–${formatCompact(hi, fps)} · ${len} s`;
+}

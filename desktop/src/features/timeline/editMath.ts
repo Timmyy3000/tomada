@@ -1,6 +1,7 @@
 import { clipEnd, type EditOp } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Sequence, Track } from "../../domain/types";
+import { isAudioTrack } from "./trackStyle";
 
 /*
  * Pure drag and placement math for the timeline. Components keep pointer state;
@@ -131,8 +132,8 @@ export function trimLabel(name: string, edge: "start" | "end", delta: Frames, fp
 
 /* Placement of new clips (drop from media, Add from Source). */
 
-export const isPictureTrack = (t: Track) => t.role !== "audio";
-export const fitsTrack = (t: Track, kind: MediaAsset["kind"]) => (kind === "audio" ? t.role === "audio" : isPictureTrack(t));
+export const isPictureTrack = (t: Track) => !isAudioTrack(t);
+export const fitsTrack = (t: Track, kind: MediaAsset["kind"]) => (kind === "audio" ? isAudioTrack(t) : isPictureTrack(t));
 
 const overlaps = (c: Clip, start: Frames, end: Frames) => c.start < end && clipEnd(c) > start;
 
@@ -195,7 +196,7 @@ export const newClipId = () => `c-${Date.now().toString(36)}-${(seed++).toString
  * sound clip on the first unlocked audio track when a video has audio.
  */
 export function insertOps(seq: Sequence, asset: MediaAsset, trackId: Id, start: Frames, sourceIn: Frames, duration: Frames): EditOp[] {
-  const audioTrack = asset.kind === "video" && asset.hasAudio ? seq.tracks.find((t) => t.role === "audio" && !t.locked) : undefined;
+  const audioTrack = asset.kind === "video" && asset.hasAudio ? seq.tracks.find((t) => isAudioTrack(t) && !t.locked) : undefined;
   const linkId = audioTrack ? `l-${newClipId()}` : undefined;
   const base = { assetId: asset.id, start, sourceIn, duration };
   const ops: EditOp[] = [{ type: "insert", id: newClipId(), clip: { ...base, trackId, ...(linkId ? { linkId } : {}) } }];

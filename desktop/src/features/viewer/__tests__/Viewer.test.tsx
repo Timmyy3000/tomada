@@ -153,6 +153,38 @@ describe("playback model", () => {
     expect(pictureAt({ ...p.sequence, clips: [] }, p.media, 0)).toBeNull();
   });
 
+  it("solo silences other sound tracks; mute wins over solo", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const p = store.getState().project!;
+    // Add a music track A2 with a clip under 13 s.
+    const music = { id: "t-a2", ref: "A2", role: "music" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+    const clipA2 = { id: "c-music", trackId: "t-a2", assetId: "m-interview", start: 0, sourceIn: 0, duration: 30 * FPS };
+    // V2 hidden so the interview picture (linked to A1) is on top.
+    const tracks = p.sequence.tracks.map((t) => (t.ref === "V2" ? { ...t, hidden: true } : t));
+    const seq = { ...p.sequence, tracks: [...tracks, music], clips: [...p.sequence.clips, clipA2] };
+    const at = 13 * FPS;
+    const under = pictureAt(seq, p.media, at)!;
+    const base = soundAt(seq, p.media, at, under);
+    expect(base.pictureAudible).toBe(true);
+    expect(base.extra?.clip.id).toBe("c-music");
+
+    const soloA2 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a2" ? { ...t, soloed: true } : t)) };
+    const s1 = soundAt(soloA2, p.media, at, under);
+    expect(s1.pictureAudible).toBe(false);
+    expect(s1.extra?.clip.id).toBe("c-music");
+
+    const soloA1 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, soloed: true } : t)) };
+    const s2 = soundAt(soloA1, p.media, at, under);
+    expect(s2.pictureAudible).toBe(true);
+    expect(s2.extra).toBeNull();
+
+    const soloMuted = { ...soloA1, tracks: soloA1.tracks.map((t) => (t.id === "t-a1" ? { ...t, muted: true } : t)) };
+    const s3 = soundAt(soloMuted, p.media, at, under);
+    expect(s3.pictureAudible).toBe(false);
+    expect(s3.extra).toBeNull();
+  });
+
   it("uses the whole file when no marks are set", () => {
     expect(sourceRange(null, null, 360)).toEqual({ start: 0, end: 360 });
     expect(sourceRange(30, null, 360)).toEqual({ start: 30, end: 360 });

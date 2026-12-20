@@ -12,17 +12,14 @@ import {
   Ellipsis,
   Eye,
   EyeOff,
-  Film,
   FoldHorizontal,
+  Headphones,
   Link2,
   Lock,
   LockOpen,
   Magnet,
-  Mic,
-  PictureInPicture2,
   Scissors,
   Trash2,
-  Type,
   Undo2,
   Volume2,
   VolumeX,
@@ -32,9 +29,9 @@ import {
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { DND_ASSET, setReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
-import { clipEnd, sequenceDuration, withLinked } from "../../domain/edits";
+import { clipEnd, isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
-import type { Clip, Frames, Id, MediaAsset, Project, Track } from "../../domain/types";
+import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import {
   chooseTrack,
@@ -69,11 +66,13 @@ import {
   xToTime,
   zoomToSlider,
 } from "./timelineMath";
+import { RoleIcon, TrackMenu } from "./TrackMenu";
+import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
 
 const RULER_HEIGHT = 26;
 const ROW_GAP = 6;
-const rowHeight = (t: Track) => (t.role === "audio" ? 36 : 44);
+const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : 44);
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
@@ -83,12 +82,6 @@ const formatShort = (f: Frames, fps: number) => {
   const total = Math.floor(Math.max(0, f) / r);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}:${String(Math.max(0, f) % r).padStart(2, "0")}`;
 };
-
-const roleIcon = (role: Track["role"]) =>
-  role === "overlay" ? <PictureInPicture2 size={16} /> : role === "audio" ? <Mic size={16} /> : role === "title" ? <Type size={16} /> : <Film size={16} />;
-
-const tintOf = (role: Track["role"]) =>
-  role === "overlay" ? "var(--tint-overlay)" : role === "audio" ? "var(--tint-audio)" : role === "title" ? "var(--tint-title)" : "var(--tint-video)";
 
 function namesOf(project: Project, ids: Id[]): string[] {
   const names = new Set<string>();
@@ -153,6 +146,7 @@ function TimelineBody({ project }: { project: Project }) {
   const canUndo = useEditor((s) => s.canUndo);
   const playing = useEditor((s) => s.playing);
   const playTarget = useEditor((s) => s.playTarget);
+  const picking = useEditor((s) => s.picking);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -162,6 +156,10 @@ function TimelineBody({ project }: { project: Project }) {
   const [slot, setSlot] = useState<Slot | null>(null);
   const [rejectTrack, setRejectTrack] = useState<Id | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [trackMenu, setTrackMenu] = useState<Id | null>(null);
+  const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
+  const trackMenuAnchor = useRef<HTMLButtonElement | null>(null);
+  const [pickDrag, setPickDrag] = useState<{ start: Frames; end: Frames } | null>(null);
   const [altHeld, setAltHeld] = useState(false);
   const dragAsset = useRef<Id | null>(null);
 
@@ -301,10 +299,27 @@ function TimelineBody({ project }: { project: Project }) {
     [api],
   );
 
+  // Picking: Esc anywhere cancels, before any other handler can clear the
+  // selection, move the playhead or touch the draft.
+  useEffect(() => {
+    if (!picking) return;
+    setTrackMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      // In a text field (the composer) Esc is the field's own: it cancels picking there.
+      if (e.key !== "Escape" || isTyping(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPickDrag(null);
+      api.getState().cancelPick();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [api, picking]);
+
   // Timeline keys work when focus is in the timeline or nowhere in particular.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target) || e.defaultPrevented) return;
+      if (isTyping(e.target) || e.defaultPrevented || api.getState().picking) return;
       const active = document.activeElement;
       const inside = !!active && !!rootRef.current?.contains(active);
       if (!inside && active && active !== document.body) return;
@@ -352,6 +367,26 @@ function TimelineBody({ project }: { project: Project }) {
     if (e.button !== 0) return;
     e.preventDefault();
     const at = frameAtClient(e.clientX);
+    if (api.getState().picking) {
+      // Picking: a drag across the ruler picks a range; a plain click does nothing.
+      const startX = e.clientX;
+      let end = at;
+      let px = 0;
+      track(
+        (ev) => {
+          end = frameAtClient(ev.clientX);
+          px = Math.abs(ev.clientX - startX);
+          setPickDrag(px >= 3 ? { start: at, end } : null);
+        },
+        () => {
+          setPickDrag(null);
+          const target = rulerPickRange(at, end, fps, px);
+          if (target && api.getState().picking) api.getState().completePick(target);
+        },
+        () => setPickDrag(null),
+      );
+      return;
+    }
     if (e.shiftKey) {
       // Shift-drag marks a range that can be dragged to the Agent composer.
       setRange(null);
@@ -379,14 +414,29 @@ function TimelineBody({ project }: { project: Project }) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    if (api.getState().picking) return;
     if (api.getState().playTarget === "source") api.getState().backToTimeline();
     track((ev) => api.getState().seek(frameAtClient(ev.clientX)), () => {}, () => {});
+  };
+
+  /** Picking a clip adds a reference; it never selects, moves or trims. Locked tracks can be picked. */
+  const pickClip = (clip: Clip) => {
+    const s = api.getState();
+    const p = s.project!;
+    const t = p.sequence.tracks.find((x) => x.id === clip.trackId);
+    const name = p.media.find((m) => m.id === clip.assetId)?.name ?? "clip";
+    s.completePick({ kind: "clip", clipId: clip.id, label: name, trackRef: t?.ref ?? "", start: clip.start, end: clipEnd(clip) });
   };
 
   const onClipPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     const s = api.getState();
+    if (s.picking) {
+      e.preventDefault();
+      pickClip(clip);
+      return;
+    }
     const p = s.project!;
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     // Selecting a linked clip selects its partner; Alt picks the one clip.
@@ -535,11 +585,37 @@ function TimelineBody({ project }: { project: Project }) {
 
   /* Track header actions */
 
-  const toggleTrack = (t: Track, key: "hidden" | "muted" | "locked") => {
+  const toggleTrack = (t: Track, key: "hidden" | "muted" | "locked" | "soloed") => {
     const on = !t[key];
-    const verb = key === "hidden" ? (on ? "Hid" : "Showed") : key === "muted" ? (on ? "Muted" : "Unmuted") : on ? "Locked" : "Unlocked";
+    const verb =
+      key === "hidden" ? (on ? "Hid" : "Showed") : key === "muted" ? (on ? "Muted" : "Unmuted") : key === "soloed" ? (on ? "Soloed" : "Stopped soloing") : on ? "Locked" : "Unlocked";
     void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${verb} ${t.ref}`);
   };
+
+  /*
+   * Role and colour are labels for people and the agent. Changing them never
+   * changes the mix, compositing or the rendered video; only clip tints and the
+   * header icon follow.
+   */
+  const setRole = (t: Track, role: TrackRole) =>
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { role } }, `Set ${t.ref} role to ${ROLE_LABEL[role]}`);
+  const setColor = (t: Track, color: Track["color"]) =>
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { color } }, `Set ${t.ref} colour to ${color ?? "automatic"}`);
+  const resetTrack = (t: Track) => {
+    const role = defaultRole(seq, t);
+    if (t.role === role && t.color === null) return;
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { role, color: null } }, `Reset ${t.ref} to automatic`);
+  };
+
+  const onRoleClick = (t: Track) => {
+    if (api.getState().picking) {
+      api.getState().completePick({ kind: "track", trackId: t.id, label: t.ref });
+      return;
+    }
+    trackMenuAnchor.current = roleButtons.current.get(t.id) ?? null;
+    setTrackMenu((cur) => (cur === t.id ? null : t.id));
+  };
+  const closeTrackMenu = useCallback(() => setTrackMenu(null), []);
 
   /* Geometry with live drag preview */
 
@@ -586,7 +662,15 @@ function TimelineBody({ project }: { project: Project }) {
   const X = (f: Frames) => TRACK_AREA_LEFT + timeToX(f, ppf);
 
   return (
-    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined}>
+    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined}>
+      {picking && (
+        <div className={styles.pickHint} role="status">
+          <span>Pick a clip or drag a range · Esc to cancel</span>
+          <button type="button" className={styles.pickCancel} onClick={() => api.getState().cancelPick()}>
+            Cancel
+          </button>
+        </div>
+      )}
       <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
         <div className={styles.group}>
           <IconButton label="Undo" title="Undo  Ctrl+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
@@ -715,7 +799,10 @@ function TimelineBody({ project }: { project: Project }) {
           {tracks.map((t) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
-            const dimmed = t.hidden || (t.role === "audio" && t.muted);
+            const audio = isAudioTrack(t);
+            // Inaudible covers muted and soloed-out tracks (mute wins over solo).
+            const silent = audio && !isAudible(seq, t.id);
+            const dimmed = t.hidden || silent;
             const rowClips = seq.clips.filter((c) => geom(c).trackId === t.id);
             return (
               <div
@@ -728,34 +815,93 @@ function TimelineBody({ project }: { project: Project }) {
                 onDragOver={(e) => onLaneDragOver(e, t)}
               >
                 <div className={styles.header} style={{ height: h }}>
-                  <span
+                  <button
+                    type="button"
+                    ref={(el) => {
+                      if (el) roleButtons.current.set(t.id, el);
+                      else roleButtons.current.delete(t.id);
+                    }}
                     className={styles.roleBox}
-                    draggable
-                    title={`${t.ref}: drag to the Agent to reference the whole track`}
+                    aria-label={picking ? `Pick track ${t.ref}` : `Track ${t.ref} role and colour`}
+                    aria-haspopup={picking ? undefined : "menu"}
+                    aria-expanded={picking ? undefined : trackMenu === t.id}
+                    data-open={trackMenu === t.id || undefined}
+                    title={
+                      picking
+                        ? `Pick ${t.ref}`
+                        : `${t.ref}, ${ROLE_LABEL[t.role]}. Click to change the role or clip color. Drag to the Agent to reference the whole track.`
+                    }
+                    draggable={!picking}
                     onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "track", trackId: t.id, label: `${t.ref}, whole track` })}
+                    onClick={() => onRoleClick(t)}
                   >
-                    {roleIcon(t.role)}
-                  </span>
+                    <RoleIcon role={t.role} />
+                  </button>
                   <span className={styles.ref}>{t.ref}</span>
                   <span className={styles.flex} />
-                  {t.role === "audio" ? (
-                    <IconButton label={`Mute ${t.ref}`} aria-pressed={t.muted} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "muted")}>
-                      {t.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                    </IconButton>
+                  {audio ? (
+                    <>
+                      <IconButton
+                        label={t.muted ? `Unmute ${t.ref}` : `Mute ${t.ref}`}
+                        aria-pressed={t.muted}
+                        muted
+                        className={styles.trackBtn}
+                        onClick={() => toggleTrack(t, "muted")}
+                      >
+                        {t.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      </IconButton>
+                      <IconButton
+                        label={t.soloed ? `Stop soloing ${t.ref}` : `Solo ${t.ref}`}
+                        title={t.soloed ? `Stop soloing ${t.ref}` : "Hear only this track"}
+                        aria-pressed={t.soloed}
+                        muted
+                        className={styles.trackBtn}
+                        data-solo
+                        onClick={() => toggleTrack(t, "soloed")}
+                      >
+                        <Headphones size={14} strokeWidth={t.soloed ? 2.75 : 2} />
+                        {t.soloed && <span className={styles.soloDot} aria-hidden />}
+                      </IconButton>
+                    </>
                   ) : (
-                    <IconButton label={`Hide ${t.ref}`} title={`Hide ${t.ref}. Eye hides a video track.`} aria-pressed={t.hidden} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "hidden")}>
-                      {t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
-                    </IconButton>
+                    <>
+                      <IconButton
+                        label={t.hidden ? `Show ${t.ref}` : `Hide ${t.ref}`}
+                        aria-pressed={t.hidden}
+                        muted
+                        className={styles.trackBtn}
+                        onClick={() => toggleTrack(t, "hidden")}
+                      >
+                        {t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </IconButton>
+                      <IconButton
+                        label={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref}`}
+                        title={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref} so edits skip it`}
+                        aria-pressed={t.locked}
+                        muted
+                        className={styles.trackBtn}
+                        onClick={() => toggleTrack(t, "locked")}
+                      >
+                        {t.locked ? <Lock size={14} strokeWidth={2.75} /> : <LockOpen size={14} />}
+                      </IconButton>
+                    </>
                   )}
-                  <IconButton label={`Lock ${t.ref}`} title={`Lock ${t.ref} so edits skip it`} aria-pressed={t.locked} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "locked")}>
-                    {t.locked ? <Lock size={14} /> : <LockOpen size={14} />}
-                  </IconButton>
+                  {trackMenu === t.id && !picking && (
+                    <TrackMenu
+                      track={t}
+                      anchorRef={trackMenuAnchor}
+                      onClose={closeTrackMenu}
+                      onRole={(role) => setRole(t, role)}
+                      onColor={(c) => setColor(t, c)}
+                      onReset={() => resetTrack(t)}
+                    />
+                  )}
                 </div>
                 <div
                   className={styles.lane}
                   style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
                   onPointerDown={(e) => {
-                    if (e.target === e.currentTarget && e.button === 0) api.getState().selectClips([]);
+                    if (e.target === e.currentTarget && e.button === 0 && !api.getState().picking) api.getState().selectClips([]);
                   }}
                 >
                   {slot?.trackId === t.id && (
@@ -777,16 +923,34 @@ function TimelineBody({ project }: { project: Project }) {
                       height={h}
                       selected={selected.includes(c.id)}
                       dimmed={dimmed}
-                      draggable={altHeld}
+                      silent={silent}
+                      picking={!!picking}
+                      draggable={altHeld && !picking}
                       onPointerDown={(e) => onClipPointerDown(e, c)}
                       onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
-                      onSelect={() => api.getState().selectClips(withLinked(seq, [c.id]))}
+                      onSelect={() => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id])))}
                     />
                   ))}
                 </div>
               </div>
             );
           })}
+
+          {/* Pick range: accent fill, edge lines across the tracks and a readout. */}
+          {pickDrag && (
+            <>
+              <span
+                className={styles.pickFill}
+                style={{ left: X(Math.min(pickDrag.start, pickDrag.end)), width: timeToX(Math.abs(pickDrag.end - pickDrag.start), ppf), height: contentHeight }}
+                aria-hidden
+              />
+              <span className={styles.pickEdge} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
+              <span className={styles.pickEdge} style={{ left: X(Math.max(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
+              <span className={styles.pickReadout} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) }} role="status">
+                {rangeReadout(pickDrag.start, pickDrag.end, fps)}
+              </span>
+            </>
+          )}
 
           {/* Snap guide, playhead and readouts */}
           {snapLine !== undefined && <span className={styles.snapLine} style={{ left: X(snapLine) - 1, top: RULER_HEIGHT - 4, height: contentHeight - RULER_HEIGHT + 4 }} aria-hidden />}
@@ -844,6 +1008,8 @@ function ClipView({
   height,
   selected,
   dimmed,
+  silent,
+  picking,
   draggable,
   onPointerDown,
   onTrimPointerDown,
@@ -859,6 +1025,8 @@ function ClipView({
   height: number;
   selected: boolean;
   dimmed: boolean;
+  silent: boolean;
+  picking: boolean;
   draggable: boolean;
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
@@ -867,9 +1035,11 @@ function ClipView({
   const [thumbFailed, setThumbFailed] = useState(false);
   const name = asset?.name ?? "Missing media";
   const width = Math.max(2, timeToX(dur, ppf));
-  const audio = t.role === "audio";
-  const style = { left: timeToX(start, ppf), width, height, "--clip-tint": tintOf(t.role) } as CSSProperties;
-  const label = `${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${dimmed ? (audio ? ", muted" : ", hidden") : ""}`;
+  const audio = isAudioTrack(t);
+  // Track colour, or the role's automatic colour. Never changes the video.
+  const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
+  const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
   return (
     <div
       className={styles.clip}
@@ -879,6 +1049,7 @@ function ClipView({
       aria-pressed={selected}
       aria-label={label}
       data-clip-id={clip.id}
+      data-color={clipColor(t)}
       data-selected={selected || undefined}
       data-dim={dimmed || undefined}
       data-locked={t.locked || undefined}
@@ -913,7 +1084,7 @@ function ClipView({
           <span className={styles.name}>{name}</span>
         </>
       )}
-      {selected && !t.locked && (
+      {selected && !t.locked && !picking && (
         <>
           <span className={styles.handle} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
           <span className={styles.handle} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />

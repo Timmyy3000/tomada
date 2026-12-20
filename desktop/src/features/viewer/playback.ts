@@ -1,4 +1,5 @@
-import { clipsAt } from "../../domain/edits";
+import { clipsAt, isAudible } from "../../domain/edits";
+import { isAudioTrack } from "../timeline/trackStyle";
 import type { Clip, Frames, MediaAsset, Sequence } from "../../domain/types";
 
 export interface Layer {
@@ -18,16 +19,17 @@ const layerFor = (clip: Clip, asset: MediaAsset, frame: Frames, fps: number): La
 export function pictureAt(seq: Sequence, media: MediaAsset[], frame: Frames): Layer | null {
   for (const clip of clipsAt(seq, frame)) {
     const track = seq.tracks.find((t) => t.id === clip.trackId);
-    if (!track || track.role === "audio" || track.hidden) continue;
+    if (!track || isAudioTrack(track) || track.hidden) continue;
     const asset = media.find((m) => m.id === clip.assetId);
     if (asset && asset.kind !== "audio") return layerFor(clip, asset, frame, seq.fps);
   }
   return null;
 }
 
-const audible = (seq: Sequence, clip: Clip) => {
+/** A sound clip is heard when its track is audible: not muted, and soloed if any track is soloed. Mute wins over solo. */
+export const audible = (seq: Sequence, clip: Clip) => {
   const t = seq.tracks.find((x) => x.id === clip.trackId);
-  return !!t && t.role === "audio" && !t.muted && !t.hidden;
+  return !!t && isAudioTrack(t) && !t.hidden && isAudible(seq, t.id);
 };
 
 /**
