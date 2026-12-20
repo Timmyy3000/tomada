@@ -297,8 +297,11 @@ function TimelineBody({ project }: { project: Project }) {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       const s = api.getState();
-      zoomPointer.current = e.clientX - el.getBoundingClientRect().left - TRACK_AREA_LEFT;
+      const before = s.zoom;
       s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
+      // Only a wheel that changed the zoom anchors at the pointer. At a limit nothing re-lays out to clear the
+      // anchor, and the next button, slider or Fit zoom would use this stale mouse x (decision 11).
+      if (api.getState().zoom !== before) zoomPointer.current = e.clientX - el.getBoundingClientRect().left - TRACK_AREA_LEFT;
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -989,29 +992,32 @@ function TimelineBody({ project }: { project: Project }) {
               <span className={styles.tracksLabel} aria-hidden>
                 Tracks
               </span>
-              <Popover
-                open={addOpen}
-                onClose={() => setAddOpen(false)}
-                label="Add track"
-                placement="below"
-                trigger={
-                  <IconButton label="Add track" muted className={styles.addTrack} data-popover-trigger aria-expanded={addOpen} onClick={() => setAddOpen((o) => !o)}>
-                    <Plus size={16} />
-                  </IconButton>
-                }
-              >
-                <div className={styles.menu}>
-                  {/* dark-headers.png: the kind's icon before each row. */}
-                  <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("picture")}>
-                    <Film size={16} aria-hidden />
-                    Add video track
-                  </button>
-                  <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("sound")}>
-                    <AudioLines size={16} aria-hidden />
-                    Add audio track
-                  </button>
-                </div>
-              </Popover>
+              {/* Empty: Import media and dropping are the only actions (founder decision); no tracks to add into. */}
+              {!empty && (
+                <Popover
+                  open={addOpen}
+                  onClose={() => setAddOpen(false)}
+                  label="Add track"
+                  placement="below"
+                  trigger={
+                    <IconButton label="Add track" muted className={styles.addTrack} data-popover-trigger aria-expanded={addOpen} onClick={() => setAddOpen((o) => !o)}>
+                      <Plus size={16} />
+                    </IconButton>
+                  }
+                >
+                  <div className={styles.menu}>
+                    {/* dark-headers.png: the kind's icon before each row. */}
+                    <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("picture")}>
+                      <Film size={16} aria-hidden />
+                      Add video track
+                    </button>
+                    <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("sound")}>
+                      <AudioLines size={16} aria-hidden />
+                      Add audio track
+                    </button>
+                  </div>
+                </Popover>
+              )}
             </div>
             <div
               className={styles.ruler}
@@ -1495,7 +1501,8 @@ function ClipView({
       {audio ? (
         <>
           <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} start={waveStart} />
-          <span ref={nameRef} className={styles.name} hidden={nameHidden || undefined}>
+          {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
+          <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
           </span>
         </>

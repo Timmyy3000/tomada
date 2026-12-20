@@ -213,6 +213,23 @@ describe("Timeline", () => {
     expect(store.getState().selectedClipIds).toEqual([]);
   });
 
+  it("a Ctrl+wheel stopped at a zoom limit leaves no pointer anchor behind: the next Zoom in anchors at the playhead", async () => {
+    const store = await setup();
+    act(() => store.getState().seek(10 * FPS));
+    const scroller = screen.getByTestId("timeline-scroller");
+    const zoomIn = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+      return scroller.scrollLeft;
+    };
+    const anchored = zoomIn();
+    fireEvent.keyDown(document.body, { key: "Z", shiftKey: true });
+    expect(store.getState().zoom).toBe(1);
+    // Zooming out past Fit: clamped, nothing changes.
+    fireEvent.wheel(scroller, { ctrlKey: true, deltaY: 400, clientX: 700 });
+    expect(store.getState().zoom).toBe(1);
+    expect(zoomIn()).toBe(anchored);
+  });
+
   it("zoom controls and Shift+Z fit", async () => {
     const store = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
@@ -841,6 +858,9 @@ describe("10D approved changes", () => {
     await act(async () => void (await store.getState().edit({ type: "delete", clipIds: ids }, "Deleted all")));
     const bed = screen.getByTestId("timeline-empty");
     expect(bed).toHaveTextContent("Drag media here to start the cut");
+    // Empty: Import media and dropping are the only actions; no Tracks + to add rows that wouldn't show.
+    expect(screen.queryByRole("button", { name: "Add track" })).toBeNull();
+    expect(document.querySelector("[data-ruler-band]")).toHaveTextContent("Tracks");
     expect(screen.queryByRole("button", { name: /Import media/ })).toBeNull();
     pressItem(asset("m-beach"));
     moveTo(bed, 600);
