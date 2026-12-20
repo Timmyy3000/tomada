@@ -87,6 +87,35 @@ describe("Timeline", () => {
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-product"]);
   });
 
+  it("an edge press on an unselected clip selects it (and its partner) like a body press; Shift adds", async () => {
+    const store = await setup();
+    act(() => store.getState().selectClips([]));
+    const seq = store.getState().project!.sequence;
+    press(clip(/^interview-b\.mp4, V1/).querySelector('[data-edge="start"]')!);
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
+    // A click without movement selects only; nothing is trimmed.
+    await act(async () => {});
+    expect(store.getState().project!.sequence).toBe(seq);
+    press(clip(/^product\.mp4/).querySelector('[data-edge="end"]')!, { shiftKey: true });
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a", "c-product"]);
+  });
+
+  it("a clip 12 px wide or less has no trim zones, so the whole clip selects and moves it", async () => {
+    const store = await setup();
+    // 10 frames at Fit on the 32 s cut is under 12 px wide.
+    await act(async () => void (await store.getState().edit({ type: "trim", clipId: "c-product", edge: "end", delta: 10 - 8 * FPS }, "Trim")));
+    const el = clip(/^product\.mp4/);
+    expect(parseFloat(el.style.width)).toBeLessThanOrEqual(12);
+    expect(el.querySelectorAll("[data-edge]")).toHaveLength(0);
+    act(() => store.getState().selectClips([]));
+    const before = store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.start;
+    fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10 });
+    expect(store.getState().selectedClipIds).toEqual(["c-product"]);
+    fireEvent.pointerMove(window, { clientX: 70, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 70, clientY: 10 });
+    await waitFor(() => expect(store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.start).toBeGreaterThan(before));
+  });
+
   it("Delete removes the selection and Undo restores it", async () => {
     const store = await setup();
     press(clip(/^product\.mp4/));

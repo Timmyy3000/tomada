@@ -23,7 +23,7 @@ import {
   waveform,
   type DragContext,
 } from "../editMath";
-import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft } from "../timelineMath";
+import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft, trimZoneWidth } from "../timelineMath";
 
 const FPS = 30;
 const project = () => demoProject();
@@ -447,5 +447,16 @@ describe("planned moves", () => {
     const once = applyEdit(seq, op, () => 0);
     expect(once.tracks.map((t) => t.ref)).toEqual(["V2", "V1", "A1", "A2"]);
     expect(applyEdit(once, op, () => 0)).toBe(once);
+  });
+});
+
+describe("trimZoneWidth", () => {
+  it("is 6 px, at most a third of the clip, and none under 12 px", () => {
+    expect(trimZoneWidth(200)).toBe(6);
+    expect(trimZoneWidth(18)).toBe(6);
+    expect(trimZoneWidth(15)).toBe(5);
+    expect(trimZoneWidth(12)).toBe(4);
+    expect(trimZoneWidth(11.9)).toBe(0);
+    expect(trimZoneWidth(2)).toBe(0);
   });
 });
