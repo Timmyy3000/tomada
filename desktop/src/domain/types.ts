@@ -135,6 +135,12 @@ export interface Keyframe {
   at: Frames;
   value: number;
   easing: Easing;
+  /**
+   * The part [u0, u1] of the easing curve the incoming segment follows. Set
+   * when a split or trim cuts through a segment, so what remains keeps its
+   * exact shape; absent means the whole curve.
+   */
+  span?: [number, number];
 }
 
 /** Project frame. Demo-only fields where the engine differs: its backdrop is an image, not a colour. */

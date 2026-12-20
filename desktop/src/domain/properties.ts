@@ -70,8 +70,22 @@ export function valueAt(c: Clip, prop: AnimatedProp, frame: Frames): number {
   const i = keys.findIndex((k) => k.at > at);
   const a = keys[i - 1]!;
   const b = keys[i]!;
-  const t = EASE[b.easing]((at - a.at) / (b.at - a.at));
-  return a.value + (b.value - a.value) * t;
+  return a.value + (b.value - a.value) * eased(b, (at - a.at) / (b.at - a.at));
+}
+
+/** Progress 0..1 along a segment ending at `b`, after its easing (and the part of the curve it uses). */
+function eased(b: Keyframe, t: number): number {
+  const ease = EASE[b.easing];
+  const [u0, u1] = b.span ?? [0, 1];
+  const e0 = ease(u0);
+  const e1 = ease(u1);
+  return e1 === e0 ? t : (ease(u0 + (u1 - u0) * t) - e0) / (e1 - e0);
+}
+
+/** Where an offset inside the segment ending at `b` falls on its easing curve. */
+function curvePos(a: Keyframe, b: Keyframe, at: Frames): number {
+  const [u0, u1] = b.span ?? [0, 1];
+  return u0 + ((u1 - u0) * (at - a.at)) / (b.at - a.at);
 }
 
 export const keyframeAt = (c: Clip, prop: AnimatedProp, frame: Frames): Keyframe | undefined =>
@@ -126,11 +140,19 @@ export function resetSection(c: Clip, section: "transform" | "sound" | "text"): 
   return next;
 }
 
+const withoutSpan = ({ span: _span, ...k }: Keyframe): Keyframe => k;
+
 /** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. */
 export function setKeyframe(c: Clip, prop: AnimatedProp, at: Frames, value: number, easing?: Easing): Clip {
-  const keys = keyframesOf(c, prop).filter((k) => k.at !== at);
   const prev = keyframesOf(c, prop).find((k) => k.at === at);
-  keys.push({ at, value: clamp(prop, value), easing: easing ?? prev?.easing ?? "smooth" });
+  // A new key splits a segment, and a new easing replaces the curve: either way the following
+  // key's (or this key's) curve part no longer applies.
+  const keys = keyframesOf(c, prop)
+    .filter((k) => k.at !== at)
+    .map((k) => (!prev && k.at > at && k.span ? withoutSpan(k) : k));
+  const key: Keyframe = { at, value: clamp(prop, value), easing: easing ?? prev?.easing ?? "smooth" };
+  if (prev?.span && (easing === undefined || easing === prev.easing)) key.span = prev.span;
+  keys.push(key);
   keys.sort((a, b) => a.at - b.at);
   return { ...c, keyframes: { ...c.keyframes, [prop]: keys } };
 }
@@ -170,8 +192,9 @@ export function editValue(c: Clip, prop: AnimatedProp, value: number, frame: Fra
 
 /**
  * Keep a clip's animation over the part [from, to) of it (frames from its start)
- * and count keyframes from `from`. Where the animation crosses a new edge a key
- * with the value there is added, so the kept part looks as it did. A negative
+ * and count keyframes from `from`. Where a segment is cut by a new edge, a key
+ * with the value there is added and the segment keeps its exact shape through
+ * `span`, whatever its easing. No key is left outside the kept part. A negative
  * `from` (the start extended earlier) only shifts keys later.
  */
 export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframes"] {
@@ -181,12 +204,31 @@ export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframe
   for (const prop of Object.keys(c.keyframes) as AnimatedProp[]) {
     const keys = keyframesOf(c, prop);
     if (!keys.length) continue;
-    const kept = keys.filter((k) => k.at >= from && k.at < to).map((k) => ({ ...k, at: k.at - from }));
     const valueAtOffset = (at: Frames) => valueAt(c, prop, c.start + at);
-    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from))
-      kept.unshift({ at: 0, value: valueAtOffset(from), easing: "linear" });
-    if (!kept.some((k) => k.at === last) && keys.some((k) => k.at > from + last))
-      kept.push({ at: last, value: valueAtOffset(from + last), easing: keys.find((k) => k.at > from + last)!.easing });
+    /** The segment strictly containing an offset, if any. */
+    const segment = (at: Frames) => {
+      const i = keys.findIndex((k) => k.at > at);
+      return i > 0 && keys[i - 1]!.at < at ? { a: keys[i - 1]!, b: keys[i]! } : null;
+    };
+    const head = segment(from);
+    const tail = segment(from + last);
+    const kept: Keyframe[] = keys
+      .filter((k) => k.at >= from && k.at <= from + last)
+      .map((k) => {
+        const moved: Keyframe = { ...k, at: k.at - from };
+        // The first kept key's incoming segment now starts at the new edge.
+        if (head && k === head.b) moved.span = [curvePos(head.a, head.b, from), head.b.span?.[1] ?? 1];
+        return moved;
+      });
+    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from)) kept.unshift({ at: 0, value: valueAtOffset(from), easing: "linear" });
+    if (!kept.some((k) => k.at === last) && keys.some((k) => k.at > from + last)) {
+      const end: Keyframe = { at: last, value: valueAtOffset(from + last), easing: tail?.b.easing ?? "linear" };
+      if (tail) {
+        const start = head && head.b === tail.b ? curvePos(head.a, head.b, from) : (tail.b.span?.[0] ?? 0);
+        end.span = [start, curvePos(tail.a, tail.b, from + last)];
+      }
+      kept.push(end);
+    }
     out[prop] = kept;
   }
   return Object.keys(out).length ? out : undefined;
