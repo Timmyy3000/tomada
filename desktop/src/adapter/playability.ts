@@ -210,13 +210,17 @@ export function reportUnplayable(asset: MediaAsset, v: Unplayable) {
 }
 
 /**
- * Playback proved the file plays here after all (a codec was installed, or the
- * earlier failure was passing): forget what was remembered. The codec check
- * still applies, since it asks this computer afresh every time.
+ * Playback proved part of the file plays here after all (a codec was installed,
+ * or the earlier failure was passing): forget a remembered finding about that
+ * part. Only `parts` are cleared: clean sound from the same file says nothing
+ * about its picture. The codec check still applies, since it asks this
+ * computer afresh every time.
  */
-export function clearUnplayable(asset: MediaAsset) {
+export function clearUnplayable(asset: MediaAsset, parts: readonly Unplayable["part"][]) {
   load();
-  if (!reported.delete(keyOf(asset))) return;
+  const had = reported.get(keyOf(asset));
+  if (!had || !parts.includes(had.part)) return;
+  reported.delete(keyOf(asset));
   save();
   listeners.forEach((l) => l());
 }

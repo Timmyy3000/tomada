@@ -159,6 +159,46 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(unplayableOf(shown)).toBeNull();
   });
 
+  it("clean sound from another clip of the same file keeps its picture finding", async () => {
+    // HEVC picture that doesn't decode, its sound on a second, slipped clip: the <audio> playing
+    // that sound cleanly must not wipe the picture finding, or the overlay flaps.
+    vi.useFakeTimers();
+    const { store, shown } = await setup();
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        const a3 = { id: "t-a3", ref: "A3", role: "effects" as const, initialRole: "effects" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+        const slipped = { id: "c-slip", trackId: "t-a3", assetId: shown.id, start: 0, sourceIn: 90, duration: 300 };
+        return { project: { ...s.project!, sequence: { ...seq, tracks: [...seq.tracks, a3], clips: [...seq.clips, slipped] } } };
+      }),
+    );
+    act(() => reportUnplayable(shown, { part: "picture", reason: "Its video doesn't decode on this computer: the picture stays black.", fix: "f" }));
+    expect(overlay()).toBeInTheDocument();
+    const audio = [...document.querySelectorAll("audio")].find((a) => a.getAttribute("src") === shown.url)!;
+    expect(audio).toBeDefined();
+    let t = 0;
+    Object.defineProperty(audio, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(audio, "webkitAudioDecodedByteCount", { configurable: true, value: 500 });
+    Object.defineProperty(audio, "currentTime", { configurable: true, get: () => t, set: () => {} });
+    act(() => store.getState().setPlaying(true));
+    for (let i = 0; i < 8; i++) {
+      t += 0.5;
+      await act(async () => vi.advanceTimersByTime(500));
+    }
+    expect(unplayableOf(shown)?.part).toBe("picture");
+    expect(overlay()).toBeInTheDocument();
+    // A sound finding on that file is what the sound element may clear.
+    forgetUnplayable();
+    act(() => reportUnplayable(shown, { part: "sound", reason: "r", fix: "f" }));
+    act(() => store.getState().setPlaying(false));
+    act(() => store.getState().setPlaying(true));
+    for (let i = 0; i < 8; i++) {
+      t += 0.5;
+      await act(async () => vi.advanceTimersByTime(500));
+    }
+    expect(unplayableOf(shown)).toBeNull();
+  });
+
   it("marks the clip and Media item, with the reason as the tooltip", () => {
     const asset: MediaAsset = { id: "m9", name: "e.mkv", kind: "video", duration: 9, hasAudio: true, status: "ready", addedAt: 0 };
     const { container, rerender } = render(<UnplayableMark asset={asset} />);

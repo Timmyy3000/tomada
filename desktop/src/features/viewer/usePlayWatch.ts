@@ -29,8 +29,11 @@ export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: Med
       const sample: PlaySample = { played, advanced, videoBytes: el.webkitVideoDecodedByteCount, audioBytes: el.webkitAudioDecodedByteCount };
       const v = playVerdict(sample, element, asset);
       if (v) reportUnplayable(asset, v);
-      // It played: the clock ran and, for video, a picture with a size decoded. A remembered finding no longer holds.
-      else if (advanced >= 0.1 && (element === "sound" || asset.kind !== "video" || (el instanceof HTMLVideoElement && el.videoWidth > 0))) clearUnplayable(asset);
+      // It played: the clock ran and, for video, a picture with a size decoded. A remembered finding about
+      // what this element plays no longer holds. A sound element clears only sound (the whole file when the
+      // file is only sound): another clip of the same file can play its sound while its picture can't decode.
+      else if (advanced >= 0.1 && (element === "sound" || asset.kind !== "video" || (el instanceof HTMLVideoElement && el.videoWidth > 0)))
+        clearUnplayable(asset, element === "picture" ? ["picture", "file"] : asset.kind === "audio" ? ["sound", "file"] : ["sound"]);
       clearInterval(timer);
     }, TICK_MS);
     return () => clearInterval(timer);
