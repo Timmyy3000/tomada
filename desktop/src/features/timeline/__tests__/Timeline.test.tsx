@@ -50,20 +50,22 @@ describe("Timeline", () => {
     expect(screen.getByText("A1")).toBeInTheDocument();
     expect(clip(/^product\.mp4, V2, 0:12 to 0:20/)).toBeInTheDocument();
     const timecode = document.querySelector('[aria-live="off"]')!;
-    expect(timecode.textContent).toBe("00:00:00:00 / 00:00:32:00");
-    // Each digit sits in a fixed 1ch cell, so the toolbar doesn't shift as the time runs.
-    expect(timecode.querySelectorAll(".digit")).toHaveLength(16);
+    const sizer = timecode.querySelector(".sizer")!;
+    expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("00:00:00:00 / 00:00:32:00");
+    // An invisible all-zero copy holds the width, so the toolbar doesn't shift as the time runs.
+    expect(sizer).toHaveAttribute("aria-hidden");
+    expect(sizer.textContent).toBe("00:00:00:00");
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("calls a text clip Title, and its end can be dragged longer", async () => {
     const store = await setup();
     const title = () => store.getState().project!.sequence.clips.find((c) => c.id === "c-title")!;
-    expect(clip(/^Title, V2, 0:00 to 0:04/)).toBeInTheDocument();
+    expect(clip(/^Title · Meet the walkthrough, V2, 0:00 to 0:04/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Missing media/ })).toBeNull();
-    press(clip(/^Title, V2/));
+    press(clip(/^Title · Meet the walkthrough, V2/));
     const before = title().duration;
-    const handle = clip(/^Title, V2/).querySelector('[data-edge="end"]')!;
+    const handle = clip(/^Title · Meet the walkthrough, V2/).querySelector('[data-edge="end"]')!;
     fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 10 });
     fireEvent.pointerMove(window, { clientX: 400, clientY: 10 });
     fireEvent.pointerUp(window, { clientX: 400, clientY: 10 });
@@ -600,7 +602,7 @@ describe("Timeline split", () => {
     noOverlaps(store);
   });
 
-  it("draws flat track headers in the design's column: icon and reference left, controls right, no rule under the toolbar", async () => {
+  it("draws flat track headers in the 10D column: icon and reference left, controls right, beds behind the clips", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
     // Undo moved to the editor top bar (decision 0037); the toolbar starts with Split.
@@ -611,8 +613,11 @@ describe("Timeline split", () => {
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
     expect(header).toMatch(/background:\s*var\(--color-hover\)/);
     expect(header).not.toMatch(/border-radius/);
-    // No row bands: the empty lane is plain panel too; only clips carry colour.
-    expect(/^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
+    // 10D beds: panel fill, radius 8, no border.
+    const lane = /^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]!;
+    expect(lane).toMatch(/background:\s*var\(--color-panel\)/);
+    expect(lane).toMatch(/border-radius:\s*var\(--radius-small\)/);
+    expect(lane).not.toMatch(/border:/);
     expect(/^\.row\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
     const row = screen.getByText("V1").closest<HTMLElement>("[data-track-id]")!;
     const head = row.querySelector<HTMLElement>(".header")!;
@@ -624,10 +629,10 @@ describe("Timeline split", () => {
     expect(kids.slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Hide V1", "Lock V1"]);
     const sound = screen.getByText("A1").closest<HTMLElement>("[data-track-id]")!;
     expect([...sound.querySelector(".header")!.children].slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Mute A1", "Solo A1"]);
-    // Sound clips: the name top-left, the waveform across the clip at nearly its full height.
+    // Sound clips: the name top-left over the bars, which span the clip's height.
     const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
-    expect(soundClip.firstElementChild).toHaveClass("audioName");
-    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", String(36 - 8));
+    expect(soundClip.lastElementChild).toHaveClass("name");
+    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "36");
   });
 
   it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
@@ -651,7 +656,7 @@ describe("Timeline split", () => {
       expect(row.querySelector(".header")).not.toBeNull();
       expect(row.querySelector(".lane")).not.toBeNull();
     }
-    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*28px;/);
+    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*26px;/);
     expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*0;/);
     // Both axes get overlay thumbs; the vertical one starts below the ruler.
     const wrap = scroller.parentElement!;
@@ -664,7 +669,7 @@ describe("Timeline split", () => {
     expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + RULER_HEIGHT + 44 + 4);
   });
 
-  it("runs the playhead line from under the ruler to the panel's bottom edge, below the last track too", async () => {
+  it("runs the playhead shaft from under the ruler to 2 px past the last row (10D)", async () => {
     await setup();
     const scroller = screen.getByTestId("timeline-scroller");
     const band = scroller.querySelector("[data-ruler-band]")!;
@@ -673,10 +678,10 @@ describe("Timeline split", () => {
     expect(band.querySelector("[data-playhead-head]")).not.toBeNull();
     expect(band.contains(line)).toBe(false);
     expect(line.style.top).toBe(`${RULER_HEIGHT}px`);
-    expect(line.style.bottom).toBe("0px");
-    expect(line.style.height).toBe("");
-    // Its box (the content) is at least as tall as the scroller, so "bottom: 0" is the panel bottom when
-    // the tracks are short, and the content bottom when they scroll.
+    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-track-id]")];
+    const last = rows.at(-1)!;
+    const lastBottom = Number.parseFloat(last.style.top) + Number.parseFloat(last.style.height);
+    expect(Number.parseFloat(line.style.top) + Number.parseFloat(line.style.height)).toBe(lastBottom + 2);
     expect(line.parentElement).toBe(scroller.querySelector("[data-timeline-content]"));
     expect(/\.content\s*{([^}]*)}/.exec(timelineCss)![1]).toMatch(/min-height:\s*100%/);
     // No scroller padding, which would make a filled panel scroll by 4 px.

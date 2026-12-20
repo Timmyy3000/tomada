@@ -15,7 +15,6 @@ import {
   EyeOff,
   FoldHorizontal,
   Headphones,
-  Link2,
   Lock,
   LockOpen,
   Magnet,
@@ -65,6 +64,7 @@ import {
   scrollForZoom,
   sliderToZoom,
   snapThresholdFrames,
+  tickLabelLeft,
   timelineScale,
   timeToX,
   TRACK_AREA_LEFT,
@@ -78,10 +78,12 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 
 const ROW_GAP = 6;
-const CONTENT_BOTTOM = 4;
-/** Top of the playhead line in the ruler band; its cap sits 8 px above, level with the labels. */
-const PLAYHEAD_TOP = 12;
-const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : 44);
+/** Space under the last row (10D bottom inset). */
+const CONTENT_BOTTOM = 12;
+/** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
+const PLAYHEAD_TOP = 10;
+/** Row heights from 10D: title 30, picture 44, sound 36. */
+const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
@@ -171,21 +173,16 @@ function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => voi
 }
 
 /**
- * Timecode with every digit in a 1ch cell. DM Sans has no tabular figures (the
- * font ignores tabular-nums), so without this the toolbar shifted as the time ran.
+ * Proportional digits as designed, in a box sized by an invisible all-zero copy
+ * ("0" is DM Sans's widest digit), so the toolbar never shifts as the time runs.
  */
-function Digits({ text }: { text: string }) {
+function Steady({ text }: { text: string }) {
   return (
-    <span>
-      {[...text].map((c, i) =>
-        c >= "0" && c <= "9" ? (
-          <span key={i} className={styles.digit}>
-            {c}
-          </span>
-        ) : (
-          c
-        ),
-      )}
+    <span className={styles.steady}>
+      <span aria-hidden className={styles.sizer}>
+        {text.replace(/\d/g, "0")}
+      </span>
+      <span>{text}</span>
     </span>
   );
 }
@@ -752,8 +749,8 @@ function TimelineBody({ project }: { project: Project }) {
     rowTop.set(t.id, y);
     y += rowHeight(t) + ROW_GAP;
   }
-  // Rows plus 4 px of breathing room at the bottom (it used to be the scroller's padding).
-  const contentHeight = y + CONTENT_BOTTOM;
+  const lastRowBottom = y - ROW_GAP;
+  const contentHeight = lastRowBottom + CONTENT_BOTTOM;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
   const minorTicks: number[] = [];
@@ -804,7 +801,7 @@ function TimelineBody({ project }: { project: Project }) {
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
-            <Digits text={formatTimecode(frame, fps)} /> <span className={styles.muted}>/ <Digits text={formatTimecode(duration, fps)} /></span>
+            <Steady text={formatTimecode(frame, fps)} /> <span className={styles.muted}>/ {formatTimecode(duration, fps)}</span>
           </span>
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
@@ -896,11 +893,11 @@ function TimelineBody({ project }: { project: Project }) {
               ))}
               {majorTicks.map((sec) => {
                 const x = timeToX(sec * fps, ppf);
-                // Drop a label that would run past the panel edge.
-                const fits = x + 32 <= scale.contentWidth + TRACK_AREA_RIGHT_INSET;
                 return (
                   <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-                    {fits && <span className={styles.tickLabel}>{formatRuler(Math.round(sec * fps), fps)}</span>}
+                    <span className={styles.tickLabel} style={{ left: tickLabelLeft(x, timeToX(frame, ppf), scale.contentWidth) }}>
+                      {formatRuler(Math.round(sec * fps), fps)}
+                    </span>
                   </span>
                 );
               })}
@@ -1168,8 +1165,8 @@ function TimelineBody({ project }: { project: Project }) {
               aria-hidden
             />
           )}
-          {/* The line runs from under the ruler to the panel's bottom edge, even below the last track. */}
-          <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+          {/* The shaft runs from under the ruler to 2 px past the last row (10D). */}
+          <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, height: lastRowBottom + 2 - RULER_HEIGHT }} data-playhead-line aria-hidden />
         </div>
       </OverlayScroll>
     </div>
@@ -1224,9 +1221,24 @@ function ClipView({
   onSelect: () => void;
 }) {
   const [thumbFailed, setThumbFailed] = useState(false);
-  const name = clip.text ? "Title" : (asset?.name ?? "Missing media");
-  const width = Math.max(2, timeToX(dur, ppf));
   const audio = isAudioTrack(t);
+  const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
+  // 10D: a clip is its projected duration less a 2 px trailing gap.
+  const width = Math.max(2, timeToX(dur, ppf) - 2);
+  const keyTimes = audio ? [] : keyframeTimes(clip);
+  // Sound bars start after the name as rendered, re-measured when its size changes (a font swap, a rename).
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const [nameW, setNameW] = useState(() => name.length * 6.5);
+  useLayoutEffect(() => {
+    const el = nameRef.current;
+    if (!el) return;
+    const measure = () => setNameW(el.scrollWidth || name.length * 6.5);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [name]);
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
@@ -1245,6 +1257,7 @@ function ClipView({
       data-dim={dimmed || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
+      data-keyframed={keyTimes.length > 0 || undefined}
       draggable={draggable}
       onDragStart={(e) => {
         if (!draggable) return;
@@ -1260,19 +1273,20 @@ function ClipView({
     >
       {audio ? (
         <>
-          <span className={styles.audioName}>
-            {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
-            <span className={styles.name}>{name}</span>
+          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} nameWidth={nameW} />
+          <span ref={nameRef} className={styles.name}>
+            {name}
           </span>
-          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={Math.max(12, height - 8)} />
         </>
       ) : (
         <>
           {asset?.thumbnailUrl && !thumbFailed && width > 64 && (
             <img className={styles.thumb} src={asset.thumbnailUrl} alt="" draggable={false} onError={() => setThumbFailed(true)} />
           )}
-          {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
           <span className={styles.name}>{name}</span>
+          {keyTimes.map((at) => (
+            <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf), top: "50%" }} aria-hidden />
+          ))}
         </>
       )}
       {selected && !t.locked && !picking && (
@@ -1285,21 +1299,31 @@ function ClipView({
   );
 }
 
-/** Bars across the whole clip, nearly its full height (design 10C / 13); the name masks the bars behind it. */
-function Waveform({ assetId, sourceIn, width, ppf, height }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number }) {
-  const offset = sourceIn * ppf;
-  const first = Math.floor(offset / 3);
-  const count = Math.min(Math.ceil(width / 3) + 1, 4000);
+/** Times (frames from the clip start) that hold a keyframe on any property. */
+function keyframeTimes(clip: Clip): Frames[] {
+  const at = new Set<Frames>();
+  for (const list of Object.values(clip.keyframes ?? {})) for (const k of list ?? []) if (k.at >= 0 && k.at <= clip.duration) at.add(k.at);
+  return [...at].sort((a, b) => a - b);
+}
+
+/**
+ * Bars (10D): they start 12 px after the name, the first 2 px in, every 3 px,
+ * centred vertically, at 70%. When the name leaves no room (a short clip), the
+ * bars run under it from the left edge at 30%.
+ */
+function Waveform({ assetId, sourceIn, width, ppf, height, nameWidth }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number; nameWidth: number }) {
+  let start = Math.round(8 + nameWidth + 12);
+  const under = start + 12 > width;
+  if (under) start = 0;
+  const first = Math.floor((sourceIn * ppf) / 3);
+  const count = Math.max(0, Math.min(Math.floor((width - start - 2) / 3) + 1, 4000));
   const bars = waveform(assetId, first, count);
-  const shift = first * 3 - offset;
   const h = height;
   return (
-    <svg className={styles.wave} width={width} height={h} aria-hidden>
+    <svg className={styles.wave} width={width} height={h} data-under={under || undefined} aria-hidden>
       {bars.map((v, i) => {
-        const x = shift + i * 3 + 1.5;
-        // Keep the clip's left edge (and its selection ring) clear.
-        if (x < 3) return null;
-        const half = Math.max(1, (v * h) / 2 - 1);
+        const x = start + 2 + i * 3;
+        const half = Math.max(1, (v * (h - 8)) / 2);
         return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
       })}
     </svg>

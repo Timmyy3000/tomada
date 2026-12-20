@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { AudioWaveform, Check, Clapperboard, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Trash2, Type } from "lucide-react";
+import { AudioLines, Check, Clapperboard, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Trash2, Type } from "lucide-react";
 import type { Track, TrackRole } from "../../domain/types";
 import { colorName, colorVar, clipColor, ROLE_LABEL, rolesFor, TRACK_COLORS } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -24,7 +24,7 @@ export function RoleIcon({ role, size = 16 }: { role: TrackRole; size?: number }
     case "music":
       return <Music size={size} aria-hidden />;
     case "effects":
-      return <AudioWaveform size={size} aria-hidden />;
+      return <AudioLines size={size} aria-hidden />;
     default:
       return <Film size={size} aria-hidden />;
   }

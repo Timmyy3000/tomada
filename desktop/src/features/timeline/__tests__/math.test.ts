@@ -23,7 +23,7 @@ import {
   waveform,
   type DragContext,
 } from "../editMath";
-import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime } from "../timelineMath";
+import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft } from "../timelineMath";
 
 const FPS = 30;
 const project = () => demoProject();
@@ -45,10 +45,18 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    // 1096 panel − 114 header column − 20 right inset.
-    expect(sc.usable).toBe(962);
+    // 10D: B = 1096 panel − 112 header column − 20 right inset = 964, 30.125 px/s.
+    expect(sc.usable).toBe(964);
+    expect(sc.pxPerFrame * FPS).toBeCloseTo(30.125, 6);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(962, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(964, 6);
+  });
+
+  it("offsets ruler labels like 10D: 4 px in, 10 px past the playhead cap, the last one 34 px before the end", () => {
+    const ps = 30.125;
+    expect(tickLabelLeft(4 * ps, 16 * ps, 964)).toBe(4);
+    expect(tickLabelLeft(16 * ps, 16 * ps, 964)).toBe(10);
+    expect(tickLabelLeft(964, 16 * ps, 964)).toBe(-34);
   });
 
   it("fits in whole pixels: a fractional panel width never makes the content wider than the panel", () => {

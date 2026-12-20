@@ -25,9 +25,13 @@
 }
 .group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
 .toolbar :global(button[aria-pressed="true"]) { background: var(--color-selected); }
-.timecode { margin-left: var(--space-8); font-size: var(--type-meta-size); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* "0" is DM Sans's widest digit, so a 1ch cell fits any digit. */
-.digit { display: inline-block; width: 1ch; text-align: center; }
+/* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
+.timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timecode .muted { font-weight: 400; }
+/* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
+.steady { display: inline-grid; }
+.steady > * { grid-area: 1 / 1; }
+.sizer { visibility: hidden; }
 .muted { color: var(--color-text-muted); }
 .note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
 
@@ -35,8 +39,8 @@
   appearance: none;
   -webkit-appearance: none;
   width: 72px;
-  height: 20px;
-  margin: 0 var(--space-4);
+  height: 16px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
 }
@@ -72,19 +76,19 @@
 .content { position: relative; min-height: 100%; }
 
 /* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
-.rulerBand { position: sticky; top: 0; z-index: 4; height: 28px; background: var(--color-hover); }
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
 /* Width comes from TRACK_AREA_LEFT inline. */
-.rulerCover { position: sticky; left: 0; z-index: 4; height: 28px; background: var(--color-hover); }
-.ruler { position: absolute; top: 0; height: 28px; cursor: pointer; touch-action: none; }
-/* No rule under the toolbar (design 10C / 13): labels 3 px into the band, ticks 15–23, rows from 28. */
-.major, .minor { position: absolute; top: 15px; width: 1px; background: var(--color-control-border); }
+.rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+.ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
+/* 10D: no rule under the toolbar; labels at the band's top, ticks from y 14 (4 px each second, 8 px majors). */
+.major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
 .major { height: 8px; }
-.minor { height: 4px; top: 19px; }
+.minor { height: 4px; }
 .tickLabel {
   position: absolute;
   left: 4px;
-  top: -12px;
-  font-size: 13px;
+  top: -14px;
+  font-size: 12px;
   line-height: 16px;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
@@ -119,10 +123,10 @@
   z-index: 3;
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  padding: 0 var(--space-8);
+  padding: 0 6px;
   background: var(--color-hover);
 }
+/* 10D header: role button at x 6, ID at 32, controls at 66 and 86 with no gap, 6 px before the bed. */
 .roleBox {
   display: inline-flex;
   align-items: center;
@@ -136,9 +140,10 @@
   color: var(--color-text);
   cursor: pointer;
   flex: none;
+  margin-right: var(--space-4);
 }
 .roleBox:hover, .roleBox[data-open] { background: var(--color-selected); }
-.ref { font-size: 14px; line-height: 20px; font-weight: 400; color: var(--color-text-muted); }
+.ref { font-size: 12px; line-height: 14px; font-weight: 500; color: var(--color-text-muted); }
 .flex { flex: 1; }
 .trackBtn { position: relative; width: 20px; height: 22px; border-radius: var(--radius-tag); }
 .trackBtn:hover { background: var(--color-selected); color: var(--color-text); }
@@ -299,8 +304,8 @@
   pointer-events: none;
 }
 
-/* No bed: an empty lane is plain panel; only clips carry colour. Drop, reject and new-row cues draw on it. */
-.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); }
+/* 10D bed: panel fill, radius 8, no border. Clips sit flush with its height. */
+.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); background: var(--color-panel); }
 .row[data-locked] .lane { cursor: not-allowed; }
 
 /* Clips */
@@ -309,7 +314,7 @@
   top: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-8);
   padding-right: var(--space-8);
   overflow: hidden;
   border-radius: var(--radius-small);
@@ -327,46 +332,41 @@
   pointer-events: none;
 }
 .clip > * { position: relative; }
-.clip[data-audio] { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; padding: 3px var(--space-8) 0; }
+.clip[data-audio] { align-items: flex-start; padding: 3px var(--space-8) 0; }
 .clip[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .clip[data-dim] { opacity: 0.45; }
 .clip[data-locked] { cursor: not-allowed; }
 .clip[draggable="true"] { cursor: copy; }
 .thumb { width: 48px; height: 100%; object-fit: cover; flex: none; display: block; }
 .clip:not([data-audio]) > :first-child:not(.thumb) { margin-left: var(--space-8); }
-.name { font-size: var(--type-ui-size); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-/* Name top-left; the waveform runs beside it across the clip (design 10C / 13). The name's box spans the clip
-   height and paints the clip's own fill (raised + tint), so the bars start cleanly after it. */
-.audioName {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-4);
-  flex: 1 1 auto;
-  max-width: 100%;
-  margin: -3px 0 0 -6px;
-  padding: 3px 8px 0 6px;
-  background: var(--color-raised);
-  z-index: 1;
-}
-.audioName::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--clip-tint); opacity: var(--tint-opacity); pointer-events: none; }
-.audioName > * { position: relative; }
-.audioName .name { font-size: 13px; font-weight: 600; line-height: 18px; }
-.link { flex: none; color: var(--color-text-muted); }
-.clip > .wave { position: absolute; left: 0; top: 4px; display: block; }
+.name { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Text clips with keyframes reserve 52 px for the diamonds, then a 6 px gap (10D title). */
+.clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
+/* Sound: name at (8, 3), clipped (no ellipsis), bars to its right (10D). */
+.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; text-overflow: clip; flex: none; max-width: 100%; }
+.clip > .wave { position: absolute; left: 0; top: 0; display: block; }
 .wave line { stroke: var(--color-text-muted); stroke-opacity: 0.7; stroke-width: 1.5; stroke-linecap: round; }
+.wave[data-under] line { stroke-opacity: 0.3; }
+.keyframe {
+  position: absolute !important;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  transform: rotate(45deg);
+  background: var(--color-accent);
+  pointer-events: none;
+}
+/* No persistent trim handles (10D): invisible edge zones with the resize cursor. */
 .handle {
   position: absolute !important;
-  top: 50%;
+  top: 0;
+  bottom: 0;
   width: 6px;
-  height: min(32px, calc(100% - 4px));
-  transform: translateY(-50%);
-  border-radius: 3px;
-  background: var(--color-accent);
   cursor: ew-resize;
   z-index: 1;
 }
-.handle[data-edge="start"] { left: 2px; }
-.handle[data-edge="end"] { right: 2px; }
+.handle[data-edge="start"] { left: 0; }
+.handle[data-edge="end"] { right: 0; }
 
 .slot {
   position: absolute;

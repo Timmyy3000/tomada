@@ -1,14 +1,12 @@
 import type { Frames } from "../../domain/types";
 
 /**
- * Timeline geometry (design 10C / 13). The time area starts after the 114 px
- * header column (icon and reference on the left, controls right-aligned toward
- * the lane) and stops 20 px before the right edge, so in Fit the whole cut ends
- * just inside the panel. 114 px is measured from the design frame.
+ * Timeline geometry (design 10D, redline v2). Headers occupy x 6–106, beds start
+ * at 112 and stop 20 px before the right edge, so the bed width is W − 132.
  */
-export const TRACK_AREA_LEFT = 114;
-/** Ruler band under the toolbar, measured from the design: labels 3 px in, ticks to 23, rows from 28. */
-export const RULER_HEIGHT = 28;
+export const TRACK_AREA_LEFT = 112;
+/** Ruler band under the 37 px toolbar: labels at its top, ticks from y 14, rows from 26. */
+export const RULER_HEIGHT = 26;
 export const TRACK_AREA_RIGHT_INSET = 20;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
@@ -80,4 +78,15 @@ export function scrollForZoom(opts: {
   const keep = offset >= 0 && offset <= viewport ? offset : viewport / 2;
   const max = Math.max(0, contentWidth - viewport);
   return Math.min(Math.max(frame * nextPxPerFrame - keep, 0), max);
+}
+
+/**
+ * Label offset from its tick (10D): 4 px right of the tick, 10 px past the
+ * playhead when the cap would cover it, and the last label starts 34 px before
+ * the end of the time area.
+ */
+export function tickLabelLeft(tickX: number, playheadX: number, end: number): number {
+  let left = Math.abs(playheadX - tickX) < 10 ? playheadX - tickX + 10 : 4;
+  if (tickX + left + 34 > end) left = end - 34 - tickX;
+  return left;
 }

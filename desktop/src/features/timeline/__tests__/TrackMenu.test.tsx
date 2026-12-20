@@ -73,7 +73,7 @@ describe("Track role and colour menu", () => {
     await act(async () => fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Title" })));
     expect(trackOf(store, "t-v1").role).toBe("title");
     expect(store.getState().toast?.text).toBe("Set V1 role to Title");
-    expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "amber");
+    expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "violet");
     await act(async () => fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Rose clip colour" })));
     expect(trackOf(store, "t-v1").color).toBe("rose");
 
