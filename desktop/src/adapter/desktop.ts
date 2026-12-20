@@ -8,6 +8,14 @@ import type { LineTransport } from "./engine/transport";
 const launchWorkspace = (): string | undefined => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || undefined;
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+/** The same folder whatever the separators, a trailing one or, for a Windows drive path, the letter case. */
+const sameFolder = (a: string, b: string) => {
+  const norm = (p: string) => {
+    const s = p.replace(/\\/g, "/").replace(/\/+$/, "");
+    return /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s;
+  };
+  return norm(a) === norm(b);
+};
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -16,6 +24,9 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * outside the workspace into its media folder first.
  */
 export class DesktopEngineClient extends EngineClient {
+  /** Projects removed from Home this session; the workspace scan must not bring them back. */
+  private readonly removed = new Set<string>();
+
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
@@ -39,7 +50,7 @@ export class DesktopEngineClient extends EngineClient {
     }
     const known = new Set(recents.map((r) => r.id));
     const saved = files
-      .filter((rel) => !known.has(rel))
+      .filter((rel) => !known.has(rel) && !this.removed.has(rel))
       .map(
         (rel): RecentProject => ({
           id: rel,
@@ -54,6 +65,19 @@ export class DesktopEngineClient extends EngineClient {
         }),
       );
     return [...recents, ...saved];
+  }
+
+  /** Hides the card for this session; the project file stays in the workspace. */
+  override async removeRecent(id: string): Promise<void> {
+    this.removed.add(id);
+    await super.removeRecent(id);
+  }
+
+  /** Undo of a removal. A project the workspace scan lists anyway is not added a second time. */
+  override async restoreRecent(recent: RecentProject): Promise<void> {
+    this.removed.delete(recent.id);
+    // A card that came from the workspace scan (never opened this session) comes back from the scan.
+    if (recent.openedAt !== 0) await super.restoreRecent(recent);
   }
 
   /** Native Import: null when the dialog was cancelled. */
@@ -75,17 +99,25 @@ export class DesktopEngineClient extends EngineClient {
 }
 
 /**
- * Start the engine for the remembered workspace (or the default one), check
- * its contract, and return the connected client. Throws with a readable
- * message when the engine can't start or doesn't match the pin.
+ * Start the engine for the default workspace, check its contract, and return
+ * the connected client. Throws with a readable message when the engine can't
+ * start or doesn't match the pin.
+ *
+ * Only the default workspace can be opened for now: the host grants file and
+ * media access to that folder alone, so any other one would fail at start. A
+ * different launch or remembered workspace is ignored with a console warning.
  */
 export async function startDesktopEngine(
   os: Host = host,
   spawn: (root: string) => Promise<LineTransport> = spawnEngine,
-  /** A workspace given at launch (windows-test.ps1 -Workspace sets VITE_TOMADA_WORKSPACE); wins over the remembered one. */
+  /** A workspace given at launch (VITE_TOMADA_WORKSPACE); wins over the remembered one. */
   given: string | undefined = launchWorkspace(),
 ): Promise<DesktopEngineClient> {
-  const root = given || os.lastWorkspace() || (await os.defaultWorkspace());
+  const root = await os.defaultWorkspace();
+  const wanted = given || os.lastWorkspace();
+  if (wanted && !sameFolder(wanted, root)) {
+    console.warn(`Tomada: the workspace "${wanted}" can't be opened yet. Only the default workspace is supported for now; using "${root}".`);
+  }
   await os.ensureWorkspace(root);
   os.rememberWorkspace(root);
   const client = new DesktopEngineClient(await spawn(root), root, os);

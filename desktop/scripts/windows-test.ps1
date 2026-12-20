@@ -18,9 +18,9 @@
   sidecar, bun install --frozen-lockfile, then `bun run tauri dev` (or
   `tauri build` with -Build).
 
-  The tester workspace (default Documents\Tomada Test) is created if missing
-  and is never deleted, cleaned or moved. It must not be inside a checkout or
-  build folder; the script refuses one that is.
+  The tester workspace, Documents\Tomada Test, is created if missing and is
+  never deleted, cleaned or moved. It is the only workspace supported for now:
+  the script stops on any other -Workspace.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File desktop\scripts\windows-test.ps1
@@ -33,7 +33,7 @@ param(
   [string]$DesktopRef = '',
   # Commit or tag for the engine. Empty: engineCommit from desktop\engine-pin.json.
   [string]$EngineRef = '',
-  # Tester workspace. Empty: <Documents>\Tomada Test.
+  # Tester workspace. Only <Documents>\Tomada Test (the default) is supported for now.
   [string]$Workspace = '',
   # Where the engine worktree lives.
   [string]$EngineDir = (Join-Path $env:LOCALAPPDATA 'Tomada\engine-build'),
@@ -154,8 +154,13 @@ Info "pin     engine $($pin.engineCommit), contract $($pin.contractVersion)"
 
 # --- workspace (never deleted) ------------------------------------------------
 Step 'Tester workspace'
-if (-not $Workspace) { $Workspace = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tomada Test' }
+$DefaultWorkspace = Full (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tomada Test')
+if (-not $Workspace) { $Workspace = $DefaultWorkspace }
 $Workspace = Full $Workspace
+# The app's file and media access is granted to the default workspace only.
+if ($Workspace.TrimEnd('\', '/') -ine $DefaultWorkspace.TrimEnd('\', '/')) {
+  Fail "Only the default workspace is supported for now: $DefaultWorkspace. The app can't open $Workspace until the desktop host grants access to other folders. Run again without -Workspace."
+}
 if ((IsInside $Workspace $Repo) -or (IsInside $Workspace $EngineDir)) {
   Fail "Workspace $Workspace is inside a checkout or build folder. Choose a folder outside both, e.g. Documents\Tomada Test."
 }
@@ -268,7 +273,7 @@ Info "          desktop: $hostRustc"
 Info "bun       $bunText"
 Info "ffmpeg    $ffmpeg"
 Info "workspace $Workspace"
-# The app reads this at start (VITE_ vars reach the UI build), so -Workspace really picks the folder it opens.
+# The app reads this at start (VITE_ vars reach the UI build). For now it is always the default workspace.
 $env:VITE_TOMADA_WORKSPACE = $Workspace
 if ($NoLaunch) { exit 0 }
 

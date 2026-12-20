@@ -36,26 +36,42 @@ describe("startClient", () => {
 });
 
 describe("startDesktopEngine", () => {
-  it("starts the engine in the remembered workspace and checks its contract", async () => {
-    const os = fakeHost({ lastWorkspace: () => "/data/My Work" });
+  it("starts the engine in the default workspace and checks its contract", async () => {
+    const os = fakeHost();
     const spawn = vi.fn(async () => engine());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const client = await startDesktopEngine(os, spawn, undefined);
     expect(client.mode).toBe("engine");
-    expect(spawn).toHaveBeenCalledWith("/data/My Work");
-    expect(os.ensureWorkspace).toHaveBeenCalledWith("/data/My Work");
-    expect(os.rememberWorkspace).toHaveBeenCalledWith("/data/My Work");
-  });
-
-  it("uses a workspace given at launch over the remembered one", async () => {
-    const spawn = vi.fn(async () => engine());
-    await startDesktopEngine(fakeHost({ lastWorkspace: () => "/data/My Work" }), spawn, "/data/Launch");
-    expect(spawn).toHaveBeenCalledWith("/data/Launch");
-  });
-
-  it("falls back to the default workspace the first time", async () => {
-    const spawn = vi.fn(async () => engine());
-    await startDesktopEngine(fakeHost(), spawn, undefined);
     expect(spawn).toHaveBeenCalledWith(ROOT);
+    expect(os.ensureWorkspace).toHaveBeenCalledWith(ROOT);
+    expect(os.rememberWorkspace).toHaveBeenCalledWith(ROOT);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  // The host grants file access to the default workspace only, so any other folder would fail at start.
+  it.each([
+    ["remembered", "/data/My Work", undefined],
+    ["given at launch", null, "/data/Launch"],
+  ])("ignores a %s workspace other than the default, with a warning", async (_what, last, given) => {
+    const os = fakeHost({ lastWorkspace: () => last });
+    const spawn = vi.fn(async () => engine());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await startDesktopEngine(os, spawn, given);
+    expect(spawn).toHaveBeenCalledWith(ROOT);
+    expect(os.ensureWorkspace).toHaveBeenCalledWith(ROOT);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"${given ?? last}" can't be opened yet`));
+    warn.mockRestore();
+  });
+
+  it("takes the default workspace written another way without a warning", async () => {
+    const os = fakeHost({ defaultWorkspace: async () => "C:\\Users\\ana\\Documents\\Tomada Test" });
+    const spawn = vi.fn(async () => engine());
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await startDesktopEngine(os, spawn, "c:/users/ana/Documents/Tomada Test/");
+    expect(spawn).toHaveBeenCalledWith("C:\\Users\\ana\\Documents\\Tomada Test");
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("stops the engine and explains when its contract doesn't match the pin", async () => {
@@ -103,6 +119,28 @@ describe("DesktopEngineClient", () => {
     const client = new DesktopEngineClient(engine(), ROOT, os);
     const recents = await client.listRecents();
     expect(recents).toEqual([expect.objectContaining({ id: "Launch cut.toma", name: "Launch cut", path: `${ROOT}/Launch cut.toma`, openedAt: 0, fps: 0 })]);
+  });
+
+  it("a removed workspace project stays off the list, and Undo brings back one card", async () => {
+    const os = fakeHost({ listProjects: async () => ["Launch cut.toma", "Teaser.toma"] });
+    const client = new DesktopEngineClient(engine(), ROOT, os);
+    const [launch] = await client.listRecents();
+    await client.removeRecent(launch!.id);
+    expect((await client.listRecents()).map((r) => r.id)).toEqual(["Teaser.toma"]);
+    await client.restoreRecent(launch!);
+    expect((await client.listRecents()).map((r) => r.id).sort()).toEqual(["Launch cut.toma", "Teaser.toma"]);
+  });
+
+  it("a removed project opened this session stays off the list, and Undo brings back one card", async () => {
+    const os = fakeHost({ listProjects: async () => ["Launch cut.toma"] });
+    const client = new DesktopEngineClient(engine(), ROOT, os);
+    const opened = { ...(await client.listRecents())[0]!, openedAt: 1_700_000_000_000 };
+    await client.restoreRecent(opened); // as if opened: it is now one of this session's recents
+    expect(await client.listRecents()).toEqual([opened]);
+    await client.removeRecent(opened.id);
+    expect(await client.listRecents()).toEqual([]);
+    await client.restoreRecent(opened);
+    expect(await client.listRecents()).toEqual([opened]);
   });
 
   it("still lists this session's recents when the workspace can't be read", async () => {
