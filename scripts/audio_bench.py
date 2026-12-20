@@ -28,12 +28,16 @@ Stages, each through MCP and (unless --skip-sdk) through the SDK example:
   5. one new process each for the whole mix, a measurement and a levelled mix,
      to read how much memory each needs (VmHWM of that process, Linux only);
   6. ten more edits after the history has grown to each of --history
-     revisions. Every call rebuilds the state from the first revision, so
-     this is last: nothing above it is slowed by a long history.
+     revisions. This is late so that nothing above it is slowed by a long
+     history;
+  7. stage 4 again on the long history: the first call of a new process
+     rebuilds and checks every revision.
 
 Each stage is timed twice: by the clock (`_ms`), and as processor time of the
 engine's thread (`_cpu_ms`, Linux only), which leaves out waiting for a
-processor or a disk and so is not stretched by a busy machine. The 200 ms
+processor or a disk and so is not stretched by a busy machine. Stages that
+share work between threads also give the processor time of the whole process
+(`_process_cpu_ms`, in steps of 10 ms). The 200 ms
 target is about the clock; quote the processor time beside it when the
 machine was not idle.
 
@@ -83,6 +87,16 @@ def cpu_ms(pid):
         return 0.0
 
 
+def process_cpu_ms(pid):
+    """The same for every thread of the server, in steps of 10 ms: for the stages
+    that share work between threads."""
+    try:
+        fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) * 1000 / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
 def load_average():
     try:
         return os.getloadavg()[0]
@@ -111,18 +125,19 @@ class Bench:
 
     def timed(self, tool, **arguments):
         pid = self.mcp.proc.pid
-        t0, c0 = time.perf_counter(), cpu_ms(pid)
+        t0, c0, p0 = time.perf_counter(), cpu_ms(pid), process_cpu_ms(pid)
         result = self.mcp.call(tool, **arguments)
         ms = (time.perf_counter() - t0) * 1000
-        self.cpu = cpu_ms(pid) - c0  # of the newest call
+        self.cpu, self.process_cpu = cpu_ms(pid) - c0, process_cpu_ms(pid) - p0  # of the newest call
         return result, ms
 
     def repeat(self, reps, tool, **arguments):
-        times, result, self.cpus = [], None, []
+        times, result, self.cpus, self.process_cpus = [], None, [], []
         for _ in range(max(1, reps)):
             result, ms = self.timed(tool, **arguments)
             times.append(ms)
             self.cpus.append(self.cpu)
+            self.process_cpus.append(self.process_cpu)
         return times, result
 
     def next_db(self):
@@ -190,7 +205,7 @@ def run_mcp(args, root):
     cold, cold_ms = b.timed("render_audio", project=P, output="full.wav", overwrite=True)
     after_cold = b.mcp.call("cache_status")
     warm_ms, warm = b.repeat(args.full_reps, "render_audio", project=P, output="full.wav", overwrite=True)
-    warm_cpu = stats(b.cpus)
+    warm_cpu, warm_process = stats(b.cpus), stats(b.process_cpus)
     clean_ms, clean = b.repeat(2, "render_audio", project=P, output="clean.wav", overwrite=True, clean=True)
     assert cold["audio_sha256"] == warm["audio_sha256"] == clean["audio_sha256"], "the cached mix is the mix a clean render makes"
     assert warm["sources"]["decoded"] == 0, warm["sources"]
@@ -200,10 +215,10 @@ def run_mcp(args, root):
 
     # 3. Loudness, on its own.
     measure_ms, measured = b.repeat(args.full_reps, "audio_measure", project=P)
-    measure_cpu = stats(b.cpus)
+    measure_cpu, measure_process = stats(b.cpus), stats(b.process_cpus)
     measure_preview_ms, _ = b.repeat(args.full_reps, "audio_measure", project=P, **preview_range(0))
     normalize_ms, normalized = b.repeat(min(3, args.full_reps), "render_audio", project=P, output="normalized.wav", overwrite=True, loudness_target=-16)
-    normalize_cpu = stats(b.cpus)
+    normalize_cpu, normalize_process = stats(b.cpus), stats(b.process_cpus)
     # A short range at a loudness target still measures the whole programme.
     normalize_preview_ms, _ = b.repeat(min(3, args.full_reps), "render_audio", project=P, output="normalized-preview.wav", overwrite=True, loudness_target=-16, **preview_range(0))
 
@@ -211,20 +226,33 @@ def run_mcp(args, root):
     before_history_rss = b.close()
 
     # 4. A new process: one edit and one preview, first thing. The history is still short.
-    restarts = []
-    for k in range(args.restarts):
-        r = Bench(args.server, root, head, counter)
-        run = r.edit_word(2000 + k)
-        head, counter = r.head, r.counter
-        run.update({"start_ms": r.start_ms, "peak_rss_kb": r.close()})
-        restarts.append(run)
-    restart_revisions = head
+    def restarted(count, first):
+        nonlocal head, counter
+        runs = []
+        for k in range(count):
+            r = Bench(args.server, root, head, counter)
+            run = r.edit_word(first + k)
+            head, counter = r.head, r.counter
+            run.update({"start_ms": r.start_ms, "peak_rss_kb": r.close()})
+            runs.append(run)
+        return {
+            "server_start_and_initialize_ms": stats([r["start_ms"] for r in runs]),
+            "edit_apply_ms": stats([r["edit_ms"] for r in runs]),
+            "render_audio_ms": stats([r["render_ms"] for r in runs]),
+            "total_ms": stats([r["edit_ms"] + r["render_ms"] for r in runs]),
+            "total_cpu_ms": stats([r["edit_cpu"] + r["render_cpu"] for r in runs]),
+            "every_preview_from_cache": all(r["sources"]["decoded"] == 0 for r in runs),
+            "peak_rss_kb_edit_and_preview_only": max((r["peak_rss_kb"] or 0) for r in runs) or None,
+            "revisions": head,
+        }
+
+    after_restart = restarted(args.restarts, 2000)
 
     # 5. A new process for each of the large stages, for its time first thing and its memory.
     def alone(tool, **arguments):
         r = Bench(args.server, root, head, counter)
         result, ms = r.timed(tool, project=P, **arguments)
-        return {"first_call_ms": round(ms, 2), "first_call_cpu_ms": round(r.cpu, 2), "sources": result["sources"], "peak_rss_kb": r.close()}
+        return {"first_call_ms": round(ms, 2), "first_call_cpu_ms": round(r.cpu, 2), "first_call_process_cpu_ms": round(r.process_cpu, 2), "sources": result["sources"], "peak_rss_kb": r.close()}
 
     fresh = {
         "render_audio_whole": alone("render_audio", output="once.wav", overwrite=True),
@@ -247,8 +275,12 @@ def run_mcp(args, root):
         scaling.append(row)
     _, final_ms = b.timed("render_audio", project=P, output="full.wav", overwrite=True)
     cache = b.mcp.call("cache_status")
-    head = b.head
+    head, counter = b.head, b.counter
     b.close()
+
+    # 7. A new process again, now that the history is long: its first call
+    # rebuilds and checks every revision.
+    after_restart_long = restarted(args.restarts, 3000)
     return {
         "form": "mcp",
         "server": server,
@@ -257,30 +289,22 @@ def run_mcp(args, root):
         "full_mix": {
             "empty_cache_ms": round(cold_ms, 2), "empty_cache_sources": cold["sources"],
             "cache_after": {k: after_cold.get(k) for k in ("audio_entries", "audio_bytes")},
-            "warm_ms": stats(warm_ms), "warm_cpu_ms": warm_cpu, "warm_sources": warm["sources"],
+            "warm_ms": stats(warm_ms), "warm_cpu_ms": warm_cpu, "warm_process_cpu_ms": warm_process, "warm_sources": warm["sources"],
             "no_cache_ms": stats(clean_ms), "no_cache_sources": clean["sources"],
         },
         "edit_to_preview": preview,
         "loudness": {
-            "audio_measure_whole_ms": stats(measure_ms), "audio_measure_whole_cpu_ms": measure_cpu, "audio_measure_whole": measured["levels"],
+            "audio_measure_whole_ms": stats(measure_ms), "audio_measure_whole_cpu_ms": measure_cpu, "audio_measure_whole_process_cpu_ms": measure_process, "audio_measure_whole": measured["levels"],
             "audio_measure_preview_range_ms": stats(measure_preview_ms),
-            "render_audio_whole_with_loudness_target_ms": stats(normalize_ms), "render_audio_whole_with_loudness_target_cpu_ms": normalize_cpu, "normalization": normalized.get("normalization"),
+            "render_audio_whole_with_loudness_target_ms": stats(normalize_ms), "render_audio_whole_with_loudness_target_cpu_ms": normalize_cpu, "render_audio_whole_with_loudness_target_process_cpu_ms": normalize_process, "normalization": normalized.get("normalization"),
             "render_audio_preview_range_with_loudness_target_ms": stats(normalize_preview_ms),
         },
         "history": scaling,
         "full_mix_at_end": {"ms": round(final_ms, 2), "revisions": head},
         "cache_at_end": {k: cache.get(k) for k in ("entries", "bytes", "audio_entries", "audio_bytes", "hits", "misses", "stored", "rejected")},
         "peak_rss_kb_stages_1_to_3": before_history_rss,
-        "after_restart": {
-            "server_start_and_initialize_ms": stats([r["start_ms"] for r in restarts]),
-            "edit_apply_ms": stats([r["edit_ms"] for r in restarts]),
-            "render_audio_ms": stats([r["render_ms"] for r in restarts]),
-            "total_ms": stats([r["edit_ms"] + r["render_ms"] for r in restarts]),
-            "total_cpu_ms": stats([r["edit_cpu"] + r["render_cpu"] for r in restarts]),
-            "every_preview_from_cache": all(r["sources"]["decoded"] == 0 for r in restarts),
-            "peak_rss_kb_edit_and_preview_only": max((r["peak_rss_kb"] or 0) for r in restarts) or None,
-            "revisions": restart_revisions,
-        },
+        "after_restart": after_restart,
+        "after_restart_long_history": after_restart_long,
         "new_process": fresh,
     }
 
@@ -292,28 +316,36 @@ def run_sdk(args, root):
     media = ["--media", root.parent / "mcp"] if (root.parent / "mcp" / "voice.wav").is_file() else []
     result = bench("run", root, *media, "--edits", args.edits, "--history", 0, "--full-reps", args.full_reps)
     del result["history"], result["full_mix_at_end"], result["cache_at_end"]
-    head, restarts = result["head"], []
-    for k in range(args.restarts):
-        run = bench("once", root, "--what", "preview", "--expected", head, "--index", 2000 + k)
-        head = run["head"]
-        restarts.append(run)
-    result["after_restart"] = {
-        "workspace_open_ms": stats([r["workspace_open_ms"] for r in restarts]),
-        "edit_apply_ms": stats([r["edit_apply_ms"] for r in restarts]),
-        "render_audio_ms": stats([r["render_audio_ms"] for r in restarts]),
-        "total_ms": stats([r["edit_apply_ms"] + r["render_audio_ms"] for r in restarts]),
-        "total_cpu_ms": stats([r["edit_apply_cpu_ms"] + r["render_audio_cpu_ms"] for r in restarts]),
-        "every_preview_from_cache": all(r["sources"]["decoded"] == 0 for r in restarts),
-        "peak_rss_kb_edit_and_preview_only": max((r["peak_rss_kb"] or 0) for r in restarts) or None,
-        "revisions": head,
-    }
+    head = result["head"]
+
+    def restarted(count, first):
+        nonlocal head
+        runs = []
+        for k in range(count):
+            run = bench("once", root, "--what", "preview", "--expected", head, "--index", first + k)
+            head = run["head"]
+            runs.append(run)
+        return {
+            "workspace_open_ms": stats([r["workspace_open_ms"] for r in runs]),
+            "edit_apply_ms": stats([r["edit_apply_ms"] for r in runs]),
+            "render_audio_ms": stats([r["render_audio_ms"] for r in runs]),
+            "total_ms": stats([r["edit_apply_ms"] + r["render_audio_ms"] for r in runs]),
+            "total_cpu_ms": stats([r["edit_apply_cpu_ms"] + r["render_audio_cpu_ms"] for r in runs]),
+            "every_preview_from_cache": all(r["sources"]["decoded"] == 0 for r in runs),
+            "peak_rss_kb_edit_and_preview_only": max((r["peak_rss_kb"] or 0) for r in runs) or None,
+            "revisions": head,
+        }
+
+    result["after_restart"] = restarted(args.restarts, 2000)
     names = {"full": "render_audio_whole", "measure": "audio_measure_whole", "normalize": "render_audio_whole_with_loudness_target", "normalize_preview": "render_audio_preview_range_with_loudness_target"}
     result["new_process"] = {}
     for what, name in names.items():
         run = bench("once", root, "--what", what, "--expected", head, "--index", 3)
-        result["new_process"][name] = {"first_call_ms": run["total_ms"], "first_call_cpu_ms": run["total_cpu_ms"], "sources": run["sources"], "peak_rss_kb": run["peak_rss_kb"]}
+        result["new_process"][name] = {"first_call_ms": run["total_ms"], "first_call_cpu_ms": run["total_cpu_ms"], "first_call_process_cpu_ms": run["total_process_cpu_ms"], "sources": run["sources"], "peak_rss_kb": run["peak_rss_kb"]}
     grown = bench("history", root, "--expected", head, "--history", ",".join(map(str, args.history)))
-    result["history"], result["head"] = grown["history"], grown["head"]
+    result["history"], head = grown["history"], grown["head"]
+    result["after_restart_long_history"] = restarted(args.restarts, 3000)
+    result["head"] = head
     result["parts"] = bench("micro", root)
     return result
 

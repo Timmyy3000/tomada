@@ -19,7 +19,8 @@
 //!   every stage. `--media` copies the sources `fixture` wrote elsewhere
 //!   instead of making them again. Each time is given twice: by the clock,
 //!   and as processor time of this thread (`cpu`), which a busy machine does
-//!   not stretch. The times are for this machine and this build only.
+//!   not stretch. The stages that share work between threads also give the
+//!   processor time of the whole process (`process_cpu`, in steps of 10 ms). The times are for this machine and this build only.
 //! - `once` does one thing in a process of its own against a root that `run`
 //!   left behind: what a call costs first thing after a restart, with the
 //!   decoded sound already on disk, and how much memory the process needed.
@@ -133,6 +134,17 @@ fn cpu_ms() -> f64 {
     read().map_or(0.0, |ns| ns / 1e6)
 }
 
+/// Milliseconds every thread of this process has run, in steps of 10 ms.
+/// For the stages that share work between threads; too coarse for a preview.
+fn process_cpu_ms() -> f64 {
+    let read = || {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+        Some((fields.next()?.parse::<f64>().ok()? + fields.next()?.parse::<f64>().ok()?) * 10.0)
+    };
+    read().unwrap_or(0.0)
+}
+
 fn load_average() -> Option<f64> {
     std::fs::read_to_string("/proc/loadavg").ok()?.split_whitespace().next()?.parse().ok()
 }
@@ -140,10 +152,16 @@ fn load_average() -> Option<f64> {
 thread_local! {
     /// Processor time of each repetition of the newest `timed` call.
     static LAST_CPU: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The same for every thread of the process.
+    static LAST_PROCESS_CPU: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn last_cpu() -> Value {
     LAST_CPU.with(|c| stats(&c.borrow()))
+}
+
+fn last_process_cpu() -> Value {
+    LAST_PROCESS_CPU.with(|c| stats(&c.borrow()))
 }
 
 fn millis(v: i64) -> Time {
@@ -242,16 +260,18 @@ impl Bench {
 }
 
 fn timed<T>(reps: usize, mut f: impl FnMut() -> Res<T>) -> Res<(Vec<f64>, T)> {
-    let (mut times, mut cpu) = (Vec::new(), Vec::new());
+    let (mut times, mut cpu, mut process) = (Vec::new(), Vec::new(), Vec::new());
     let mut last = None;
     for _ in 0..reps.max(1) {
-        let (t, c) = (Instant::now(), cpu_ms());
+        let (t, c, p) = (Instant::now(), cpu_ms(), process_cpu_ms());
         let value = f()?;
         times.push(ms(t));
         cpu.push(cpu_ms() - c);
+        process.push(process_cpu_ms() - p);
         last = Some(value);
     }
     LAST_CPU.with(|c| *c.borrow_mut() = cpu);
+    LAST_PROCESS_CPU.with(|c| *c.borrow_mut() = process);
     Ok((times, last.unwrap()))
 }
 
@@ -307,7 +327,7 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
     let (cold_ms, cold) = timed(1, || b.ws.render_audio(P, "full.wav", &whole()))?;
     let after_cold = b.ws.cache_status();
     let (warm_ms, warm) = timed(full_reps, || b.ws.render_audio(P, "full.wav", &whole()))?;
-    let warm_cpu = last_cpu();
+    let (warm_cpu, warm_process) = (last_cpu(), last_process_cpu());
     if warm.audio_sha256 != cold.audio_sha256 {
         fail("the warm mix is not the cold mix");
     }
@@ -321,11 +341,11 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
 
     // Loudness, on its own.
     let (measure_ms, measured) = timed(full_reps, || b.ws.audio_measure(P, &MixOptions::default()))?;
-    let measure_cpu = last_cpu();
+    let (measure_cpu, measure_process) = (last_cpu(), last_process_cpu());
     let (measure_preview_ms, _) = timed(full_reps, || b.ws.audio_measure(P, &MixOptions { overwrite: false, ..Bench::preview_options(0) }))?;
     let target = MixOptions { loudness_target: Some(-16.0), ..whole() };
     let (normalize_ms, normalized) = timed(full_reps.min(3), || b.ws.render_audio(P, "normalized.wav", &target))?;
-    let normalize_cpu = last_cpu();
+    let (normalize_cpu, normalize_process) = (last_cpu(), last_process_cpu());
     // A short range at a loudness target still measures the whole programme.
     let short = MixOptions { loudness_target: Some(-16.0), ..Bench::preview_options(0) };
     let (normalize_preview_ms, _) = timed(full_reps.min(3), || b.ws.render_audio(P, "normalized-preview.wav", &short))?;
@@ -347,6 +367,7 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
             "cache_after": { "audio_entries": after_cold.audio_entries, "audio_bytes": after_cold.audio_bytes },
             "warm_ms": stats(&warm_ms),
             "warm_cpu_ms": warm_cpu,
+            "warm_process_cpu_ms": warm_process,
             "warm_sources": warm.sources,
             "no_cache_ms": stats(&clean_ms),
             "no_cache_sources": clean.sources,
@@ -355,10 +376,12 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
         "loudness": {
             "audio_measure_whole_ms": stats(&measure_ms),
             "audio_measure_whole_cpu_ms": measure_cpu,
+            "audio_measure_whole_process_cpu_ms": measure_process,
             "audio_measure_whole": measured.levels,
             "audio_measure_preview_range_ms": stats(&measure_preview_ms),
             "render_audio_whole_with_loudness_target_ms": stats(&normalize_ms),
             "render_audio_whole_with_loudness_target_cpu_ms": normalize_cpu,
+            "render_audio_whole_with_loudness_target_process_cpu_ms": normalize_process,
             "normalization": normalized.normalization,
             "render_audio_preview_range_with_loudness_target_ms": stats(&normalize_preview_ms),
         },
@@ -411,7 +434,7 @@ fn once(root: &Path, what: &str, expected: i64, index: u64) -> Res<Value> {
     let ws = Workspace::new(root)?;
     let open_ms = ms(t);
     let mut b = Bench { ws, head: expected, counter: 700 + index * 7 + std::process::id() as u64 % 5 };
-    let (t, c) = (Instant::now(), cpu_ms());
+    let (t, c, p) = (Instant::now(), cpu_ms(), process_cpu_ms());
     let mut out = match what {
         "preview" => {
             let e = b.edit_word(index)?;
@@ -426,6 +449,7 @@ fn once(root: &Path, what: &str, expected: i64, index: u64) -> Res<Value> {
     out["what"] = json!(what);
     out["total_ms"] = json!(round(ms(t)));
     out["total_cpu_ms"] = json!(round(cpu_ms() - c));
+    out["total_process_cpu_ms"] = json!(round(process_cpu_ms() - p));
     out["workspace_open_ms"] = json!(round(open_ms));
     out["head"] = json!(b.head);
     out["peak_rss_kb"] = json!(peak_rss_kb());
