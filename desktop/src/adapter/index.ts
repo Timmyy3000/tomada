@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { TomadaClient } from "./client";
 import { FixtureClient } from "./fixtureClient";
+import { measure } from "../app/perf";
 
 export type { TomadaClient } from "./client";
 
@@ -15,8 +16,10 @@ export function createClient(): TomadaClient {
  */
 export async function startClient(isDesktop: () => boolean = desktopRuntime): Promise<TomadaClient> {
   if (!isDesktop()) return createClient();
-  const { startDesktopEngine } = await import("./desktop");
-  return startDesktopEngine();
+  return measure("startup.engine", async () => {
+    const { startDesktopEngine } = await import("./desktop");
+    return startDesktopEngine();
+  });
 }
 
 function desktopRuntime(): boolean {

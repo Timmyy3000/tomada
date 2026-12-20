@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import type { Capability, EditResult, ImportResult } from "../adapter/client";
+import { afterPaint, now, record, span } from "../app/perf";
 import { clampFrame } from "../domain/time";
 import { sequenceDuration, type EditOp } from "../domain/edits";
 import { useLayout } from "../app/layout/store";
@@ -169,6 +170,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      */
     let session = 0;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
+    let homeShown = false;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
       set((s) => {
@@ -291,15 +293,25 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       setTheme: (theme) => set({ theme }),
 
-      loadHome: async () => set({ recents: await client.listRecents() }),
+      loadHome: async () => {
+        set({ recents: await client.listRecents() });
+        // Cold start: from page start (time 0) to the first Home with its recents painted.
+        if (!homeShown) {
+          homeShown = true;
+          afterPaint(() => record("startup.home", 0, now(), client.mode));
+        }
+      },
       goHome: () => {
         set({ screen: "home", playing: false });
         void get().loadHome();
       },
       openProject: async (id) => {
         set({ busy: "Opening project…", homeError: null });
+        const done = span("project.open");
         try {
           await enterProject(await client.openProject(id));
+          const p = get().project;
+          afterPaint(() => done(p ? `${p.media.length} media, ${p.sequence.clips.length} clips` : undefined));
         } catch (e) {
           set({ homeError: (e as Error).message });
         } finally {

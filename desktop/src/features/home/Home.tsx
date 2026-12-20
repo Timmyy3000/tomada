@@ -10,6 +10,7 @@ import { useEditor, useEditorApi, type Theme } from "../../state/store";
 import { useSwitchTheme } from "../../app/themeTransition";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
+import { copyReport } from "../../app/perf";
 import styles from "./Home.module.css";
 
 const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
@@ -515,7 +516,11 @@ function SettingsButton() {
   const [open, setOpen] = useState(false);
   const theme = useEditor((s) => s.theme);
   const setTheme = useSwitchTheme();
-  const close = useCallback(() => setOpen(false), []);
+  const [copied, setCopied] = useState<string | null>(null);
+  const close = useCallback(() => {
+    setOpen(false);
+    setCopied(null);
+  }, []);
   const options: { value: Theme; label: string }[] = [
     { value: "light", label: "Light" },
     { value: "dark", label: "Dark" },
@@ -543,6 +548,16 @@ function SettingsButton() {
           </label>
         ))}
       </fieldset>
+      <div className={styles.settingsFooter}>
+        <Button compact variant="quiet" onClick={() => void copyReport().then((ok) => setCopied(ok ? "Copied" : "Couldn't copy"))} aria-keyshortcuts="Control+Alt+Shift+P">
+          Copy performance report
+        </Button>
+        {copied && (
+          <span role="status" className={styles.copied}>
+            {copied}
+          </span>
+        )}
+      </div>
     </Popover>
   );
 }
