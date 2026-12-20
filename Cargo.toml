@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2021"
 publish = false
 rust-version = "1.91"
-description = "Headless editing engine with an MCP service and a typed SDK. M2a: shaped multilingual text and editable SVG paths."
+description = "Headless editing engine with an MCP service and a typed SDK. M2c: incremental rendering with a frame cache, and blur."
 
 [[bin]]
 name = "tomada-mcp"

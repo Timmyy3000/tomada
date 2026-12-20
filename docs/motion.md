@@ -55,6 +55,7 @@ On Mesa llvmpipe the run takes about seven minutes; a frame with moving type cos
 | `tracking` | text | 0 | Pixels added between clusters, on top of the layer's `tracking_px`. A centred line spreads about its middle. |
 | `camera.scale` | text | 1 | Zoom of the whole line about the centre of one cluster's resting ink. |
 | `trim` | vector | 1 | Fraction of each stroked path drawn, from its start, by length. |
+| `blur` | text, vector | 0 | Gaussian blur of the whole layer, standard deviation in pixels, 0 to 64. See [incremental-rendering.md](incremental-rendering.md#blur). |
 
 `projection` defaults to the canvas centre and a focal length of 1000 px.
 
@@ -96,7 +97,7 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | | |
 | --- | --- |
 | Layers | Text and vector layers. Titles (`add_title`), clips and the background do not move. |
-| Channels | Those in the table. No rotation, position, colour or blur channels; no keyframed paths. |
+| Channels | Those in the table. No rotation, position or colour channels; no keyframed paths. |
 | Tracks | Up to 16 per channel. Times within ±86,400 s; values within ±1,000,000. |
 | Depth | Must stay in front of the viewer: `depth > −focal` over the whole motion, checked at commit from the tracks' bounds. |
 | Camera | Scale only, about one cluster; it stays above zero and at most 100,000. One camera per layer, and it moves that layer alone. |
@@ -105,6 +106,6 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | Strokes | Butt caps and mitre joins only; no dashes, no round caps or joins. A stroke under a transform that skews or scales unevenly is refused. |
 | Timeline length | Still the end of the last clip. A motion does not extend it. |
 | Background | No animated crop, pan or scale of a clip. |
-| Speed | Every frame with a moving layer is composited: about 0.23 s per 1920 × 1080 frame on Mesa llvmpipe. |
+| Speed | A frame with a moving layer is composited once, about 0.23 s per 1920 × 1080 frame on Mesa llvmpipe, and then kept in the frame cache. See [incremental-rendering.md](incremental-rendering.md). |
 | Export | `timeline_export` drops motion along with its layer and says so. |
-| Projects | Contract 0.4.0. A project that uses motion or strokes needs this build or later. Earlier projects open unchanged and render the same pixels. |
+| Projects | Contract 0.5.0 (0.4.0 before blur and the cache tools). A project that uses motion or strokes needs M2b or later; one that uses blur needs this build. Earlier projects open unchanged and render the same pixels. |

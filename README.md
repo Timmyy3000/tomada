@@ -1,6 +1,6 @@
 # Tomada
 
-A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. No UI, effects, transitions or plugins yet.
+A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. **M2c, "incremental rendering"**, reuses frames across revisions, ranges and restarts, so an edit redraws only the frames it changed, and adds a blur. No UI, transitions or plugins yet.
 
 What works today:
 
@@ -13,6 +13,8 @@ What works today:
 - text shaped with the font's own rules, in any direction: joining scripts, ligatures, kerning, combining accents and font fallback, with named character ranges that survive edits to the wording
 - SVG layers: filled and stroked paths, each selectable by id and editable on its own
 - motion on text and vector layers, authored as channels of eased tracks and evaluated from the frame's time alone, so a seek, a replay and a restart give the same frame
+- incremental rendering: composited frames are cached by what they show and reused across revisions, branches, undo, ranges, seeks and restarts, within a size limit; any render can be drawn clean, and the engine can check one against the other
+- a Gaussian blur of a text or vector layer, as a motion channel
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
@@ -59,6 +61,14 @@ The SDK tests check combining accents (composed and decomposed spellings give th
 - the two headlines differ only while the headline is on screen, and the sound not at all
 
 The SDK tests work out every channel of every letter at every frame with their own arithmetic, and where depth, squash, tracking and the camera put each letter; check that a stroke grows from its start by the trimmed length; that removing, replacing and undoing a motion restore states and pixels; and every refusal, such as a camera target that no longer exists or depth behind the viewer.
+
+`tests/incremental.rs` covers incremental rendering on a quarter-size canvas: two shots with a headline that lands out of a blur, a drawn rule, a second blurred line and a translucent layer overlapping both. Every incremental render in it is compared frame for frame with a clean one. The test checks that
+
+- an edit to a layer of one shot draws exactly that layer's frames and takes the other shot from the cache, also over MCP and after a restart
+- moving a clip, changing its source in-point and changing the sound never serve a frame or a sample from before the edit
+- ranges, single frames, branches and undo share frames, and a clean render neither reads nor fills the cache
+- the cache stays within its limit while a render runs, and truncated or altered entries are dropped and redrawn
+- a blurred layer is the Gaussian of the sharp one, worked out separately, on black and over a picture, up to the canvas edge
 
 ## Try it
 
@@ -110,11 +120,22 @@ python3 scripts/motion.py --server target/debug/tomada-mcp --make-media target/d
 
 `motion.py` generates a ten-second plate, builds the sequence over MCP, changes the headline from MOTION to MOTIONLAB, renders both to `out/motion`, and checks seeks, a restart and the camera's pass through the O. [docs/motion.md](docs/motion.md) explains channels, tracks, the camera, strokes and the limits.
 
+Incremental rendering:
+
+```
+cargo build --release --examples
+python3 scripts/incremental.py --server target/release/tomada-mcp --make-media target/release/examples/make_media --root out/incremental
+```
+
+`incremental.py` renders a two-shot 1920 × 1080 sequence with an empty cache, a full one and none, edits one shot, and prints the times and what each render reused. [docs/incremental-rendering.md](docs/incremental-rendering.md) explains what is reused, clean renders, the cache, blur, the measurements and the limits. The other stories run with `--no-cache`, so each of their frames is drawn.
+
 To connect an agent, register the server with a workspace directory:
 
 ```json
 { "command": "/path/to/tomada-mcp", "args": ["--root", "/path/to/workspace"] }
 ```
+
+The server keeps composited frames in `.tomada-cache` inside the root, up to 2 GiB. `--cache-dir <dir>` and `--cache-max-bytes <n>` change that; `--no-cache` turns it off.
 
 ## Operations
 
@@ -131,9 +152,12 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
 | `timeline_inspect` | Where each clip lands on the output grid and which source frames and samples each run uses. No rendering. |
-| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. |
-| `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). |
+| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. |
+| `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
+| `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
+| `cache_status` | The frame cache: directory, limit, size and counts since the server started. |
+| `cache_clear` | Delete every cached frame. |
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
@@ -181,6 +205,8 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 - Strokes are outlined (butt caps, mitre joins) and filled like any other path.
 - A layer with a motion is posed for each frame from that frame's time alone and composited on every frame it is on screen.
 - A video frame the size of the canvas with no title over it is passed through unchanged, without the compositor.
+- A blurred layer is drawn alone into a 16-bit float layer, blurred in two passes with a Gaussian reaching three standard deviations, and laid over the picture.
+- A composited frame may come from the frame cache. The cache is keyed by everything that decides the pixels, including the engine build and the adapter, and a cached frame is the frame a clean render draws.
 - Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
 - State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. `TOMADA_ADAPTER=<name substring>` picks one.
 
@@ -188,9 +214,10 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
 - No redo and no merging of versions.
-- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
+- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
 - Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
-- M0, M1 and M2a projects open unchanged and render the same pixels. A project that uses motion or strokes needs this build or a later one: older builds do not know those operations.
+- M0, M1, M2a and M2b projects open unchanged and render the same pixels. A project that uses motion, strokes or blur needs a build that knows them.
+- Reuse is by whole frame, sound is never cached, and cached frames are per adapter. [docs/incremental-rendering.md](docs/incremental-rendering.md) lists every limit.
 - A clip's audio must be mono or stereo at the timeline's sample rate. There is no resampling yet.
 - Decoding starts from the beginning of a file for every run of frames, so a cut deep into a long file is slow to reach. Each render mixes its whole audio range in memory.
 - Media with video timestamps that do not increase is refused.
