@@ -57,6 +57,12 @@ On Windows the window has no system title bar: `src-tauri/tauri.windows.conf.jso
 
 `tauri dev` and `tauri build` need the [Tauri prerequisites](https://tauri.app/start/prerequisites/): Rust **1.92 or newer** (`tauri` 2.13 requires it), a C toolchain, and on Linux `pkg-config` plus the WebKitGTK 4.1, GTK 3, libsoup 3 and librsvg dev packages. On macOS you need the Xcode command-line tools. On Windows you need MSVC build tools and WebView2.
 
+### Drag and drop
+
+`dragDropEnabled` is on, so Tauri hands OS file drops to the app with real paths (`src/adapter/host/fileDrop.ts`, positions converted from physical pixels with `devicePixelRatio`). Files dropped on Media are imported; files dropped on the timeline are imported and then placed at the drop point as one undoable edit, with a pending marker while they import (`DesktopEngineClient.importDroppedPaths`, `store.dropFilesOnTimeline`).
+
+On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and drop inside the page stops working. So every drag inside the app (Media to the timeline or the Agent, and clip, track and range references) is a pointer drag (`src/app/dnd/itemDrag.ts`): it starts after 4 px of movement and plans the drop from the release point. Edits, undo, redo and placements run one at a time in the order asked, so a second drop released before the first one's edit returns never meets a stale revision.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).

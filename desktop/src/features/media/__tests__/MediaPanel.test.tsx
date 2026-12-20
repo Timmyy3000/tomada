@@ -129,7 +129,7 @@ describe("MediaPanel", () => {
     moveTo(null, 12, 11);
     expect(useItemDrag.getState().item).toBeNull();
     moveTo(null, 40, 10);
-    expect(useItemDrag.getState()).toMatchObject({ source: "pointer", item: { kind: "asset", assetId: "m-product", label: "product.mp4", meta: "8 s" } });
+    expect(useItemDrag.getState()).toMatchObject({ source: "pointer", item: { kind: "asset", assetId: "m-product", label: "product.mp4", meta: "8 s · no sound" } });
     cancelPointer();
     expect(useItemDrag.getState().item).toBeNull();
   });
