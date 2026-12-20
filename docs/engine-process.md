@@ -1,0 +1,85 @@
+# Driving the engine from an app
+
+A desktop app, a script or an agent host all use the engine the same way: start one `tomada-mcp` process for a workspace directory and talk to it over its standard input and output. There is no network listener and no second implementation of edits; the process holds the only truth about a project.
+
+`scripts/engine_smoke.py` is a complete client in about 150 lines of standard-library Python. It runs the same on Linux, macOS and Windows and is the quickest way to see whether an engine build works on a machine:
+
+```
+cargo build --release --bin tomada-mcp
+python3 scripts/engine_smoke.py --server target/release/tomada-mcp --root out/smoke
+```
+
+On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root out\smoke`. It makes a three-second MP4 with sound, creates a project, places the picture with its sound, previews a frame, a second of video and half a second of sound, moves and trims both clips, undoes, restarts the server and checks that the project reopens to the same state and the same frame. Pass `--keep` to look at the files afterwards.
+
+## Starting and stopping
+
+```
+tomada-mcp --root <workspace directory> [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+```
+
+- One process serves one workspace directory. Everything it reads and writes stays inside that directory.
+- It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
+- `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render.
+- Composited frames and decoded sound are kept in `.tomada-cache` inside the root, up to 2 GiB, unless the flags say otherwise.
+- To stop it, close its input. It finishes and exits with 0.
+
+## Messages
+
+- Input and output carry one JSON-RPC 2.0 object per line, in UTF-8, ended by a newline. There are no length headers. A carriage return before the newline is accepted.
+- The error stream carries lines for people, each starting with `[tomada]`. Read it so it cannot fill up; do not parse it.
+- One request at a time. Replies come in the order of the requests. A render does not return until its file is written, so a client that wants to stay responsive renders short ranges.
+
+The handshake is two lines:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"my-app","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+```
+
+The reply to `initialize` has `serverInfo.contract`, the version of the operations this build speaks (`CONTRACT_VERSION` in `src/contract.rs`). Check it at startup. `tools/list` returns every operation with a JSON schema of its arguments.
+
+Every operation is a `tools/call`:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_status","arguments":{"project":"demo.toma"}}}
+```
+
+In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
+
+## Paths
+
+- A path argument is relative to the workspace root. An absolute path is accepted only when it lies inside the root; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
+- File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
+
+## Rules a client has to follow
+
+- **Times are exact.** A time is an integer or a fraction of seconds as a string, such as `"7/10"`. A JSON number with a decimal point is refused. A frame is `1/frame_rate` seconds; `delta_frames` takes whole frames where an operation offers it. Results give times as strings.
+- **Every edit names the revision it was made against.** `edit_apply` and `edit_undo` take `expected_revision`, the tip the client last saw. If the project has moved on, the call is refused with `stale_revision` and the current tip. A `batch_id` makes a retry after a lost reply safe: the same id with the same content returns the first result.
+- **A batch is all or nothing.** The `ops` of one `edit_apply` become one revision or none, and one undo reverses them all. This is how a picture and its sound move or trim together: one operation per clip in the same batch. The engine does not store which clips belong together.
+- **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source, a trim that cuts into a level change: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal.
+- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. There is no redo.
+- **Tracks are numbers.** Video and audio tracks are numbered separately from 0; audio goes to 63. A higher video track covers a lower one.
+
+## The operations a timeline needs first
+
+| To do this | Call |
+| --- | --- |
+| Make or open a project | `project_create`, then `project_status` for the state at any time |
+| Bring in a file | `media_import` with a path inside the root; clips refer to the returned `hash` |
+| Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips) |
+| Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |
+| Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
+| Remove it | `remove_clip` |
+| Mute, solo or label a track | `set_track` |
+| Step back | `edit_undo` |
+| Read exact boundaries | `timeline_inspect` |
+| Show a frame | `render_png` with `frame` |
+| Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
+| List what happened | `history_list` |
+
+The README lists every operation. `scripts/engine_smoke.py` shows these in order with real arguments.
+
+## Windows
+
+The engine is built and tested on Linux. It type-checks for Windows, and the smoke test is written to run there, but no Windows run is recorded in this repository yet. Things to watch on a first run: the long `\\?\` form of result paths, which graphics adapter is picked, and FFmpeg being found. The engine starts FFmpeg without a console window, so an app with no console does not flash one.

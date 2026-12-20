@@ -130,6 +130,8 @@ python3 scripts/incremental.py --server target/release/tomada-mcp --make-media t
 
 `incremental.py` renders a two-shot 1920 × 1080 sequence with an empty cache, a full one and none, edits one shot, and prints the times and what each render reused. [docs/incremental-rendering.md](docs/incremental-rendering.md) explains what is reused, clean renders, the cache, blur, the measurements and the limits. The other stories run with `--no-cache`, so each of their frames is drawn.
 
+To drive the engine from an app or a script, see [docs/engine-process.md](docs/engine-process.md) and run `scripts/engine_smoke.py`, a complete client that checks a build end to end on any platform.
+
 To connect an agent, register the server with a workspace directory:
 
 ```json
