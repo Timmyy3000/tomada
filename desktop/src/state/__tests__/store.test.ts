@@ -98,3 +98,39 @@ describe("batch edits", () => {
     expect(store.getState().project!.sequence.clips.length).toBe(before);
   });
 });
+
+describe("pick on timeline", () => {
+  it("adds the picked clip to the chat that started picking and keeps the draft", async () => {
+    const store = await opened();
+    const s = store.getState;
+    s().setDraft("Tighten ");
+    s().seek(90);
+    s().selectClips(["c-street"]);
+    s().startPick();
+    expect(s().picking).not.toBeNull();
+    s().completePick({ kind: "clip", clipId: "c-product", label: "product.mp4", trackRef: "V2", start: 360, end: 600 });
+    const chat = selectActiveChat(s())!;
+    expect(chat.draft).toBe("Tighten ");
+    expect(chat.draftReferences).toHaveLength(1);
+    expect(s().picking).toBeNull();
+    expect(s().selectedClipIds).toEqual(["c-street"]);
+    expect(s().frame).toBe(90);
+  });
+
+  it("Esc cancels without adding anything", async () => {
+    const store = await opened();
+    store.getState().startPick();
+    store.getState().cancelPick();
+    expect(store.getState().picking).toBeNull();
+    expect(selectActiveChat(store.getState())!.draftReferences).toHaveLength(0);
+  });
+
+  it("solo makes other tracks inaudible", async () => {
+    const { isAudible } = await import("../../domain/edits");
+    const store = await opened();
+    await store.getState().edit({ type: "track", trackId: "t-a1", patch: { soloed: true } }, "Soloed A1");
+    const seq = store.getState().project!.sequence;
+    expect(isAudible(seq, "t-a1")).toBe(true);
+    expect(isAudible(seq, "t-v1")).toBe(false);
+  });
+});

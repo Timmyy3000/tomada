@@ -12,7 +12,7 @@ export type EditOp =
   | { type: "split"; clipIds: Id[]; at: Frames }
   | { type: "delete"; clipIds: Id[] }
   | { type: "insert"; clip: Omit<Clip, "id">; id: Id }
-  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked">> }
+  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked" | "soloed" | "role" | "color">> }
   /** Several ops committed as one undoable step (e.g. picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -108,6 +108,14 @@ export function snapFrame(seq: Sequence, frame: Frames, threshold: Frames, exclu
     }
   }
   return bestDist <= threshold ? best : frame;
+}
+
+/** A track is audible unless muted, or another track is soloed and it isn't. */
+export function isAudible(seq: Sequence, trackId: Id): boolean {
+  const t = seq.tracks.find((x) => x.id === trackId);
+  if (!t || t.muted) return false;
+  const anySolo = seq.tracks.some((x) => x.soloed);
+  return !anySolo || t.soloed;
 }
 
 /** Clips under a timeline frame, topmost visible video first. */

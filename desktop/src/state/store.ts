@@ -76,6 +76,11 @@ export interface EditorState {
   activeChatId: Id | null;
   modelId: string | null;
   effort: string | null;
+  /**
+   * "Pick on timeline" in progress for a chat. While set, clicking a clip or
+   * dragging the ruler creates a reference instead of selecting or seeking.
+   */
+  picking: { chatId: Id } | null;
 }
 
 export interface EditorActions {
@@ -122,6 +127,11 @@ export interface EditorActions {
   setModel(id: string): void;
   setEffort(effort: string): void;
   send(): Promise<void>;
+  startPick(): void;
+  /** Esc: leaves selection, transport and the draft untouched. */
+  cancelPick(): void;
+  /** Adds the picked target to the chat that started picking, then ends picking. */
+  completePick(target: ContextReference["target"]): void;
 }
 
 export type EditorStore = EditorState & EditorActions;
@@ -167,6 +177,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         modelId: model?.id ?? null,
         effort: model?.defaultEffort ?? null,
         homeError: null,
+        picking: null,
       });
     };
 
@@ -200,6 +211,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       activeChatId: null,
       modelId: null,
       effort: null,
+      picking: null,
       ...initial,
 
       setTheme: (theme) => set({ theme }),
@@ -331,7 +343,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const chat = blankChat(get().chats.length + 1);
         set((s) => ({ chats: [chat, ...s.chats], activeChatId: chat.id, dockTab: "agent" }));
       },
-      switchChat: (id) => set({ activeChatId: id }),
+      switchChat: (id) => set({ activeChatId: id, picking: null }),
       renameChat: (id, title) => set((s) => ({ chats: s.chats.map((c) => (c.id === id ? { ...c, title } : c)) })),
       setDraft: (text) => updateChat((c) => ({ ...c, draft: text })),
       addReference: (ref) =>
@@ -346,6 +358,22 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ modelId: id, effort: model.efforts.length ? (effort && model.efforts.includes(effort) ? effort : (model.defaultEffort ?? model.efforts[0] ?? null)) : null });
       },
       setEffort: (effort) => set({ effort }),
+      startPick: () => set((s) => (s.activeChatId ? { picking: { chatId: s.activeChatId }, dockTab: "agent", dockCollapsed: false } : {})),
+      cancelPick: () => set({ picking: null }),
+      completePick: (target) =>
+        set((s) => {
+          if (!s.picking) return {};
+          const chatId = s.picking.chatId;
+          const ref: ContextReference = { id: uid("ref"), target };
+          return {
+            picking: null,
+            chats: s.chats.map((c) =>
+              c.id !== chatId || c.draftReferences.some((r) => JSON.stringify(r.target) === JSON.stringify(target))
+                ? c
+                : { ...c, draftReferences: [...c.draftReferences, ref] },
+            ),
+          };
+        }),
       send: async () => {
         const s = get();
         const chat = s.chats.find((c) => c.id === s.activeChatId);

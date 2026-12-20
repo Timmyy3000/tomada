@@ -45,7 +45,14 @@ export interface Track {
   hidden: boolean;
   muted: boolean;
   locked: boolean;
+  /** Hear only soloed tracks when any track is soloed. A label on the mix, not an effect. */
+  soloed: boolean;
+  /** Clip-body tint override; null follows the role's default. Never changes rendered media. */
+  color: TrackColor | null;
 }
+
+/** Named clip tints. The client maps each to a theme-aware swatch. */
+export type TrackColor = "blue" | "teal" | "green" | "amber" | "rose" | "violet" | "slate";
 
 export interface Clip {
   id: Id;
