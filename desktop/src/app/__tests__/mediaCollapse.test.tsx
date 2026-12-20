@@ -24,7 +24,7 @@ beforeEach(async () => {
   );
 });
 
-const panel = () => document.getElementById("media-panel")!;
+const panel = () => document.getElementById("left-panels")!;
 const railMedia = () => screen.getByRole("button", { name: "Media" });
 const collapseButton = () => screen.getByRole("button", { name: "Collapse left panel", hidden: true });
 const search = () => screen.getByRole("searchbox", { name: "Search media", hidden: true });

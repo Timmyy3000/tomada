@@ -6,7 +6,7 @@ import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
 import { resolvesDark, useSwitchTheme } from "./themeTransition";
-import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
+import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
 import styles from "./EditorShell.module.css";
@@ -15,7 +15,8 @@ import { useLayout } from "./layout/store";
 import { LIMITS, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout, SHELL } from "./layout/fit";
 import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
-import { PanelHosts } from "./layout/panels";
+import { PANEL_LABEL, PanelHosts } from "./layout/panels";
+import { COLUMN_ID } from "./layout/ids";
 import { ViewMenu } from "./layout/ViewMenu";
 
 function useWindowSize() {
@@ -145,6 +146,11 @@ export function EditorShell() {
   // A column shows when it is open and has a stack to show (Media alone also needs its rail tool).
   const leftOpen = shownStacks(layout.left, railTool).length > 0;
   const dockOpen = shownStacks(layout.right, railTool).length > 0;
+  // Dividers say what they resize: the one panel a single stack shows, or the column's panels.
+  const dividerLabel = (side: Side) => {
+    const shown = shownStacks(layout[side], railTool);
+    return shown.length === 1 ? `Resize ${PANEL_LABEL[layout[side].stacks[shown[0]!]!.active]} panel` : `Resize ${side} panels`;
+  };
   const fit = fitLayout({ width: win.width, height: win.height, layout: withPreview(layout, live), leftVisible: leftOpen, rightVisible: dockOpen });
   const timelineValue = fit.timelineHeight ?? Math.round(Math.min(timelineAuto || SHELL.timelineFallback, fit.timelineMax));
   const preview = (target: ResizeTarget) => (px: number | null) => setLive(px === null ? null : { target, px });
@@ -205,14 +211,14 @@ export function EditorShell() {
           <ToolRail />
         </nav>
         {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
-        <section id={MEDIA_PANEL_ID} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
+        <section id={COLUMN_ID.left} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
           <DockColumn side="left" railTool={railTool} onCollapse={collapseAndRefocus} />
         </section>
         {leftOpen && (
           <Splitter
             className={styles.splitLeft}
             orientation="vertical"
-            label="Resize Media panel"
+            label={dividerLabel("left")}
             value={fit.left}
             min={LIMITS.left.min}
             max={fit.leftMax}
@@ -245,7 +251,7 @@ export function EditorShell() {
           <Splitter
             className={styles.splitRight}
             orientation="vertical"
-            label="Resize right panel"
+            label={dividerLabel("right")}
             value={fit.right}
             min={LIMITS.right.min}
             max={fit.rightMax}
@@ -257,7 +263,7 @@ export function EditorShell() {
         )}
         {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
         {/* Panels live in stable hosts (PanelHosts), so collapsing or docking never remounts them. */}
-        <aside className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
+        <aside id={COLUMN_ID.right} className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
           <DockColumn side="right" railTool={railTool} onCollapse={collapseAndRefocus} />
         </aside>
         {layout.right.collapsed && layout.right.stacks.length > 0 && (

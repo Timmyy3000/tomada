@@ -30,7 +30,7 @@ async function setup() {
 
 const layout = () => useLayout.getState().layout;
 const sep = (name: string) => screen.getByRole("separator", { name });
-const shellVar = (name: string) => document.getElementById("media-panel")!.parentElement!.style.getPropertyValue(name);
+const shellVar = (name: string) => document.getElementById("left-panels")!.parentElement!.style.getPropertyValue(name);
 
 describe("Panel dividers", () => {
   it("clamp to the room a small window leaves the viewer", async () => {
@@ -56,15 +56,15 @@ describe("Panel dividers", () => {
     expect(shellVar("--media-width")).toBe("256px");
 
     // The dock sits right of its divider: ArrowLeft widens it.
-    sep("Resize right panel").focus();
+    sep("Resize Agent panel").focus();
     await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
     expect(layout().right.width).toBe(384);
-    expect(sep("Resize right panel")).toHaveAttribute("aria-valuenow", "384");
+    expect(sep("Resize Agent panel")).toHaveAttribute("aria-valuenow", "384");
   });
 
   it("previews a drag without writing the store until release", async () => {
     await setup();
-    const s = sep("Resize right panel");
+    const s = sep("Resize Agent panel");
     fireEvent.pointerDown(s, { pointerId: 1, button: 0, clientX: 1000 });
     fireEvent.pointerMove(s, { pointerId: 1, clientX: 960 });
     expect(shellVar("--dock-width")).toBe("360px");
@@ -104,11 +104,11 @@ describe("Panel dividers", () => {
 
   it("collapses the dock from its divider and restores the last width", async () => {
     const { user } = await setup();
-    sep("Resize right panel").focus();
+    sep("Resize Agent panel").focus();
     await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
     await user.keyboard("{Enter}");
     expect(layout().right.collapsed).toBe(true);
-    expect(screen.queryByRole("separator", { name: "Resize right panel" })).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Resize Agent panel" })).toBeNull();
     expect(shellVar("--dock-width")).toBe("0px");
     const open = screen.getByRole("button", { name: "Open right panel" });
     expect(open).toHaveFocus();
@@ -168,14 +168,14 @@ describe("Panel dividers", () => {
     const viewer = screen.getByRole("region", { name: "Viewer" }).firstElementChild;
     const timeline = screen.getByRole("region", { name: "Timeline" }).firstElementChild;
 
-    const right = sep("Resize right panel");
+    const right = sep("Resize Agent panel");
     fireEvent.pointerDown(right, { pointerId: 1, button: 0, clientX: 1000 });
     fireEvent.pointerMove(right, { pointerId: 1, clientX: 940 });
     fireEvent.pointerUp(right, { pointerId: 1, clientX: 940 });
     sep("Resize timeline").focus();
     await user.keyboard("{ArrowUp}");
     // Keyboard-only collapse, so no click lands anywhere that could pause or reselect.
-    sep("Resize right panel").focus();
+    sep("Resize Agent panel").focus();
     await user.keyboard("{Enter}");
     screen.getByRole("button", { name: "Open right panel" }).focus();
     await user.keyboard("{Enter}");

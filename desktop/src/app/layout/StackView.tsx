@@ -9,6 +9,7 @@ import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { useLayout } from "./store";
 import { headerSlotRef } from "./headerSlots";
+import { stackId } from "./ids";
 import type { Layout, PanelId, Side, Stack } from "./types";
 import styles from "./StackView.module.css";
 
@@ -135,7 +136,7 @@ export function StackView({
   };
 
   return (
-    <div className={styles.stack} style={style} data-dock-stack={`${side}:${stackIndex}`}>
+    <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
       <div className={styles.header} data-dock-header>
         <div className={styles.tabs} role="tablist" aria-label={`${names(stack.tabs)} panels`} onKeyDown={onTabKey}>
           {stack.tabs.map((panel) => (

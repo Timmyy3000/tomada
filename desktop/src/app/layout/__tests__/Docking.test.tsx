@@ -316,3 +316,38 @@ describe("Media header actions", () => {
   });
 });
 
+describe("names and references that follow the layout", () => {
+  it("names dividers by what their column holds", async () => {
+    const { user } = await setup();
+    expect(screen.getByRole("separator", { name: "Resize Media panel" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(screen.getByRole("separator", { name: "Resize Properties panel" })).toBeInTheDocument();
+    await menuMove(user, "Properties", "Move to left");
+    expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
+    await menuMove(user, "Agent", "Move to left");
+    await menuMove(user, "Media", "Move to right");
+    expect(screen.getByRole("separator", { name: "Resize Media panel" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();
+    act(() => useLayout.getState().movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "top" }));
+    expect(screen.getByRole("separator", { name: "Resize right panels" })).toBeInTheDocument();
+  });
+
+  it("points the rail's Media button at the stack holding Media", async () => {
+    const { user, store } = await setup();
+    const rail = screen.getByRole("button", { name: "Media" });
+    const controlled = () => document.getElementById(rail.getAttribute("aria-controls")!);
+    expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    await menuMove(user, "Properties", "Move to left");
+    await menuMove(user, "Media", "Split below Agent");
+    expect(rail).toHaveAttribute("aria-controls", "stack-right-1");
+    expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
+    // Not on screen: the column it is docked in.
+    act(() => store.getState().setRailTool("effects"));
+    expect(rail).toHaveAttribute("aria-controls", "right-panels");
+    expect(controlled()).not.toBeNull();
+  });
+});
+

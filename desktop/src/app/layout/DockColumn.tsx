@@ -4,17 +4,11 @@ import { useDockDrag } from "./drag";
 import { PANEL_LABEL } from "./panels";
 import { StackView } from "./StackView";
 import { useLayout } from "./store";
-import type { Column, Side } from "./types";
+import type { Side } from "./types";
+import { shownStacks } from "./model";
 import styles from "./DockColumn.module.css";
 
-/**
- * Stack indices this column shows. A collapsed column shows none. Media alone in a stack also
- * needs its rail tool selected, as before docking existed.
- */
-export function shownStacks(column: Column, railTool: RailTool): number[] {
-  if (column.collapsed) return [];
-  return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" ? [] : [i]));
-}
+export { shownStacks };
 
 /** The stacks of one column, top to bottom, sized by their shares. Fills its grid area. */
 export function DockColumn({ side, railTool, onCollapse }: { side: Side; railTool: RailTool; onCollapse: (side: Side) => void }) {

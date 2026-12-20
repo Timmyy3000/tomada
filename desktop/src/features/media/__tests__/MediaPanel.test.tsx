@@ -135,7 +135,7 @@ describe("ToolRail", () => {
     const user = userEvent.setup();
     const media = screen.getByRole("button", { name: "Media" });
     expect(media).toHaveAttribute("aria-expanded", "true");
-    expect(media).toHaveAttribute("aria-controls", "media-panel");
+    expect(media).toHaveAttribute("aria-controls", "stack-left-0");
     expect(media).not.toHaveAttribute("aria-pressed");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(store.getState().railTool).toBe("effects");
