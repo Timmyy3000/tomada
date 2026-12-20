@@ -1,11 +1,13 @@
 import type { Frames } from "../../domain/types";
 
 /**
- * Timeline geometry. The time area starts after the 6 px inset, the 100 px
- * track header and a 6 px gap, and stops 20 px before the right edge, so in Fit
- * the whole cut ends just inside the panel.
+ * Timeline geometry. The time area starts after the 112 px track header column
+ * and stops 20 px before the right edge, so in Fit the whole cut ends just
+ * inside the panel.
  */
 export const TRACK_AREA_LEFT = 112;
+/** Ruler band under the toolbar, measured from the design: labels 3 px in, ticks to 23, rows from 28. */
+export const RULER_HEIGHT = 28;
 export const TRACK_AREA_RIGHT_INSET = 20;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
