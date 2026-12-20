@@ -1,7 +1,9 @@
 /*
- * Overlay scrollbars (UX spec): a 4px thumb, no arrows, no track, shown only when the
- * area overflows and the panel is hovered, focused or scrolling. 6px under the pointer,
- * 12px hit area. The native bars are hidden, so content width never changes.
+ * Overlay scrollbars (UX spec, timeline decisions 17 and 18): a 4px rounded thumb in muted
+ * text at 70%, no arrows, no track, shown only when the area overflows and the panel is
+ * hovered, focused, scrolling or dragging. 6px under the pointer, 12px hit area, at least
+ * 24px long, 8px in from the right or 4px up from the bottom. They fade over 140ms once
+ * 800ms pass without scrolling. The native bars are hidden, so content width never changes.
  */
 .wrap {
   position: relative;
@@ -39,11 +41,11 @@
 .thumb {
   position: absolute;
   border-radius: 3px;
-  background: var(--color-control-border);
-  opacity: 0.55;
+  background: var(--color-text-muted);
+  opacity: 0.7;
 }
-.track[data-axis="y"] .thumb { top: 0; right: 3px; width: 4px; }
-.track[data-axis="x"] .thumb { left: 0; bottom: 3px; height: 4px; }
+.track[data-axis="y"] .thumb { top: 0; right: 8px; width: 4px; }
+.track[data-axis="x"] .thumb { left: 0; bottom: 4px; height: 4px; }
 
 /* Visible: the area overflows and the panel is hovered, focused within, scrolling or being dragged. */
 .wrap[data-overflow-y]:is(:hover, :focus-within, [data-scrolling], [data-dragging]) > .track[data-axis="y"],
@@ -76,7 +78,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   /* Show at once; fade out gently after the scroll stops or the pointer leaves. */
-  .track { transition: opacity 240ms ease 120ms; }
+  .track { transition: opacity 140ms ease; }
   .wrap[data-overflow-y]:is(:hover, :focus-within, [data-scrolling], [data-dragging]) > .track[data-axis="y"],
   .wrap[data-overflow-x]:is(:hover, :focus-within, [data-scrolling], [data-dragging]) > .track[data-axis="x"] {
     transition-duration: 80ms;

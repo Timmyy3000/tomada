@@ -39,7 +39,8 @@ export type ResizeTarget = "left" | "right" | "timeline";
 export const LIMITS = {
   left: { min: 200, max: 480 },
   right: { min: 280, max: 560 },
-  timeline: { min: 120, max: 640 },
+  // Decision 06: the timeline keeps its chosen height, never under 193 px.
+  timeline: { min: 193, max: 640 },
   /** The viewer keeps at least this much so the picture and transport stay usable. */
   viewer: { minWidth: 320, minHeight: 200 },
 } as const;

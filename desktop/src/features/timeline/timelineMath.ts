@@ -1,15 +1,14 @@
 import type { Frames } from "../../domain/types";
 
 /**
- * Timeline geometry (design 10D, redline v2). Headers occupy x 6–106 and beds
- * start at 112. Beds stop 8 px before the right edge (W − 120): at Fit the cut
- * ends there, leaving a small grab margin after the last clip (feedback item 31;
- * 10D drew 20 px).
+ * Timeline geometry (design 10D, approved desktop changes). Headers are 144 px
+ * and beds start there; beds stop 20 px before the right edge, so the time area
+ * is W − 164 (932 at 1096, Fit across 32 s is 29.125 px/s).
  */
-export const TRACK_AREA_LEFT = 112;
+export const TRACK_AREA_LEFT = 144;
 /** Ruler band under the 37 px toolbar: labels at its top, ticks from y 14, rows from 26. */
 export const RULER_HEIGHT = 26;
-export const TRACK_AREA_RIGHT_INSET = 8;
+export const TRACK_AREA_RIGHT_INSET = 20;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
 export const MIN_ZOOM = 1;
@@ -58,7 +57,8 @@ export function rulerSteps(pxPerSecond: number): { major: number; minor: number 
   // 10 s majors get 5 s minors (10D empty); 4 s majors get 1 s (10D populated).
   const div = major === 4 || major === 60 || major === 120 ? 4 : major === 10 ? 2 : major >= 5 && major % 5 === 0 ? 5 : 2;
   const minor = major / div;
-  return { major, minor: minor * pxPerSecond >= 6 ? minor : major };
+  // Minor ticks hide below 4 px apart (decision 12).
+  return { major, minor: minor * pxPerSecond >= 4 ? minor : major };
 }
 
 /** Zoom slider works in log2 space so each step feels the same. */
@@ -66,8 +66,9 @@ export const zoomToSlider = (zoom: number) => Math.log2(Math.min(Math.max(zoom, 
 export const sliderToZoom = (v: number) => Math.min(Math.max(2 ** v, MIN_ZOOM), MAX_ZOOM);
 
 /**
- * Scroll position that keeps the playhead where it was on screen after a zoom,
- * or centres it when it was out of view.
+ * Scroll after a zoom (decision 11): a pointer zoom keeps the time under the
+ * pointer where it was; otherwise a visible playhead stays put on screen, and
+ * with the playhead out of view the left edge keeps its time.
  */
 export function scrollForZoom(opts: {
   frame: Frames;
@@ -76,12 +77,16 @@ export function scrollForZoom(opts: {
   prevScroll: number;
   viewport: number;
   contentWidth: number;
+  /** Ctrl/Cmd+wheel: the pointer's x inside the visible time area. */
+  pointer?: number | undefined;
 }): number {
-  const { frame, prevPxPerFrame, nextPxPerFrame, prevScroll, viewport, contentWidth } = opts;
-  const offset = frame * prevPxPerFrame - prevScroll;
-  const keep = offset >= 0 && offset <= viewport ? offset : viewport / 2;
+  const { frame, prevPxPerFrame, nextPxPerFrame, prevScroll, viewport, contentWidth, pointer } = opts;
   const max = Math.max(0, contentWidth - viewport);
-  return Math.min(Math.max(frame * nextPxPerFrame - keep, 0), max);
+  const clamp = (v: number) => Math.min(Math.max(v, 0), max);
+  if (pointer !== undefined && pointer >= 0 && pointer <= viewport) return clamp(((prevScroll + pointer) / prevPxPerFrame) * nextPxPerFrame - pointer);
+  const offset = frame * prevPxPerFrame - prevScroll;
+  if (offset >= 0 && offset <= viewport) return clamp(frame * nextPxPerFrame - offset);
+  return clamp((prevScroll / prevPxPerFrame) * nextPxPerFrame);
 }
 
 /**

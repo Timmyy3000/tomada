@@ -119,3 +119,19 @@ describe("OverlayScroll", () => {
     expect(outside).not.toMatch(/transition/);
   });
 });
+
+describe("overlay scrollbar spec (timeline decisions 17 and 18)", async () => {
+  const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
+  const css = readFileSync("src/components/OverlayScroll.module.css", "utf8");
+  it("draws a 4 px muted thumb at 70%, 8 px in from the right or 4 px up from the bottom, and fades over 140 ms after 800 ms idle", async () => {
+    const { MIN_THUMB, SCROLL_IDLE_MS } = await import("../OverlayScroll");
+    const thumb = /\n\.thumb\s*{([^}]*)}/.exec(css)![1]!;
+    expect(thumb).toMatch(/background:\s*var\(--color-text-muted\)/);
+    expect(thumb).toMatch(/opacity:\s*0\.7/);
+    expect(css).toMatch(/\.track\[data-axis="y"\] \.thumb { top: 0; right: 8px; width: 4px; }/);
+    expect(css).toMatch(/\.track\[data-axis="x"\] \.thumb { left: 0; bottom: 4px; height: 4px; }/);
+    expect(css).toMatch(/\.track { transition: opacity 140ms ease; }/);
+    expect(SCROLL_IDLE_MS).toBe(800);
+    expect(MIN_THUMB).toBe(24);
+  });
+});

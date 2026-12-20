@@ -13,10 +13,9 @@ import {
   Eye,
   EyeOff,
   FoldHorizontal,
-  Headphones,
   Lock,
-  LockOpen,
   Magnet,
+  Plus,
   Scissors,
   Trash2,
   Volume2,
@@ -24,9 +23,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { IconButton } from "../../components/Button";
+import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { beginItemDrag, useDropZone, type DragItem, type Verdict } from "../../app/dnd/itemDrag";
+import { beginItemDrag, useDropZone, useItemDrag, type DragItem, type Verdict } from "../../app/dnd/itemDrag";
 import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, withLinked } from "../../domain/edits";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
@@ -36,7 +35,9 @@ import {
   landingText,
   moveDelta,
   moveLabel,
+  MAX_ROWS_PER_KIND,
   nearestSnap,
+  nextRow,
   placementConsequence,
   planInsert,
   planMove,
@@ -76,6 +77,9 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 
 const ROW_GAP = 6;
+/** Toolbar widths (px) below which the zoom slider, then the secondary actions, leave the row (measured: 541 and 465 px needed). */
+export const TOOLBAR_FULL = 560;
+export const TOOLBAR_NO_SLIDER = 480;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
@@ -209,6 +213,9 @@ function TimelineBody({ project }: { project: Project }) {
   const [slot, setSlot] = useState<Slot | null>(null);
   const [rejectTrack, setRejectTrack] = useState<Id | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  /** The sound row whose link to the picture row above shows as a chain (either role icon hovered or focused). */
+  const [linkHover, setLinkHover] = useState<Id | null>(null);
   const [trackMenu, setTrackMenu] = useState<Id | null>(null);
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
   const trackMenuAnchor = useRef<HTMLButtonElement | null>(null);
@@ -223,6 +230,10 @@ function TimelineBody({ project }: { project: Project }) {
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
+  // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Delete, Fit and the zoom
+  // buttons move into More. Split, Snap and the time always stay.
+  const noSlider = panelWidth < TOOLBAR_FULL;
+  const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
   const maxFrame = Math.max(duration, scale.fitFrames) * 4;
   const scaleRef = useRef(scale);
@@ -245,8 +256,9 @@ function TimelineBody({ project }: { project: Project }) {
     return () => ro.disconnect();
   }, []);
 
-  // Zooming keeps the playhead where it was on screen (or centres it).
+  // Zoom anchor (decision 11): under the pointer for Ctrl+wheel, else the visible playhead, else the left time.
   const prevPpf = useRef(ppf);
+  const zoomPointer = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (el && prevPpf.current !== ppf) {
@@ -257,8 +269,10 @@ function TimelineBody({ project }: { project: Project }) {
         prevScroll: el.scrollLeft,
         viewport: scale.usable,
         contentWidth: scale.contentWidth,
+        pointer: zoomPointer.current,
       });
     }
+    zoomPointer.current = undefined;
     prevPpf.current = ppf;
   }, [api, ppf, scale.usable, scale.contentWidth]);
 
@@ -278,6 +292,7 @@ function TimelineBody({ project }: { project: Project }) {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       const s = api.getState();
+      zoomPointer.current = e.clientX - el.getBoundingClientRect().left - TRACK_AREA_LEFT;
       s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -579,7 +594,9 @@ function TimelineBody({ project }: { project: Project }) {
       if (kind && el?.dataset.kind === kind) target = "new";
       else if (kind) wrongGhost = el!.dataset.kind as RowKind;
     } else if (rowId) target = rowId;
-    return { start: frameAtClient(x), rowId, target, wrongGhost };
+    // On the empty timeline (one bed, no rows) everything lands at the start.
+    const start = api.getState().project!.sequence.clips.length === 0 ? 0 : frameAtClient(x);
+    return { start, rowId, target, wrongGhost };
   };
 
   /** Where a Media item would land at a point: the same rules the drop commits with. Pure: no state is set. */
@@ -724,6 +741,19 @@ function TimelineBody({ project }: { project: Project }) {
   };
   const closeTrackMenu = useCallback(() => setTrackMenu(null), []);
 
+  /* Add track (the "Tracks +" corner): an empty row, one edit, one undo. */
+  const addTrack = (kind: RowKind) => {
+    setAddOpen(false);
+    const s = api.getState();
+    if (!s.project) return;
+    const noun = kind === "picture" ? "video" : "audio";
+    if (s.project.sequence.tracks.filter((t) => rowKind(t) === kind).length >= MAX_ROWS_PER_KIND) {
+      return s.notify(`${MAX_ROWS_PER_KIND} ${noun} tracks is the limit.`);
+    }
+    const row = nextRow(s.project.sequence.tracks, kind);
+    void s.edit({ type: "addTrack", track: row.track, index: row.index }, `Added ${noun} track ${row.track.ref}`, `Add ${row.track.ref}`);
+  };
+
   /* Delete track: one edit, one undo. */
   const deleteTrackInfo = (t: Track) => {
     const p = api.getState().project!;
@@ -784,6 +814,17 @@ function TimelineBody({ project }: { project: Project }) {
     y += rowHeight(t) + ROW_GAP;
   }
   const lastRowBottom = y - ROW_GAP;
+  // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
+  const empty = seq.clips.length === 0 && !preview;
+  // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
+  const linkUp = new Map<Id, Id>();
+  tracks.forEach((t, i) => {
+    const up = tracks[i - 1];
+    if (!up || !isAudioTrack(t) || isAudioTrack(up)) return;
+    const pairs = seq.clips.some((c) => c.trackId === up.id && c.linkId && seq.clips.some((d) => d.trackId === t.id && d.linkId === c.linkId));
+    if (pairs) linkUp.set(t.id, up.id);
+  });
+  const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
   const contentHeight = lastRowBottom + CONTENT_BOTTOM;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
@@ -795,6 +836,9 @@ function TimelineBody({ project }: { project: Project }) {
   }
 
   const splitNow = splitPlan(seq, selected, frame);
+  // Delete needs an editable selection: something selected on an unlocked track (decision 15).
+  const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
+  const canDelete = editable && api.getState().unsupported("delete") === null;
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
@@ -822,15 +866,17 @@ function TimelineBody({ project }: { project: Project }) {
           >
             <Scissors size={16} />
           </IconButton>
-          <IconButton
-            label="Delete"
-            title={api.getState().unsupported("delete") ?? "Delete  Del"}
-            aria-keyshortcuts="Delete"
-            disabled={selected.length === 0 || api.getState().unsupported("delete") !== null}
-            onClick={() => void remove()}
-          >
-            <Trash2 size={16} />
-          </IconButton>
+          {!compactTools && (
+            <IconButton
+              label="Delete"
+              title={api.getState().unsupported("delete") ?? "Delete  Del"}
+              aria-keyshortcuts="Delete"
+              disabled={!canDelete}
+              onClick={() => void remove()}
+            >
+              <Trash2 size={16} />
+            </IconButton>
+          )}
           <IconButton label="Snap to edges and playhead" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
             <Magnet size={16} />
           </IconButton>
@@ -840,12 +886,17 @@ function TimelineBody({ project }: { project: Project }) {
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
         <div className={styles.group}>
-          <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
-            <FoldHorizontal size={16} />
-          </IconButton>
-          <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
-            <ZoomOut size={16} />
-          </IconButton>
+          {!compactTools && (
+            <>
+              <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
+                <FoldHorizontal size={16} />
+              </IconButton>
+              <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+                <ZoomOut size={16} />
+              </IconButton>
+            </>
+          )}
+          {!noSlider && (
           <input
             className={styles.zoom}
             type="range"
@@ -858,9 +909,12 @@ function TimelineBody({ project }: { project: Project }) {
             aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
             onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
           />
-          <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
-            <ZoomIn size={16} />
-          </IconButton>
+          )}
+          {!compactTools && (
+            <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+              <ZoomIn size={16} />
+            </IconButton>
+          )}
           <Popover
             open={menuOpen}
             onClose={() => setMenuOpen(false)}
@@ -874,6 +928,27 @@ function TimelineBody({ project }: { project: Project }) {
             }
           >
             <div className={styles.menu}>
+              {compactTools && (
+                <>
+                  <button
+                    type="button"
+                    className={styles.menuRow}
+                    disabled={!canDelete}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void remove();
+                    }}
+                  >
+                    Delete <kbd className={styles.kbd}>Del</kbd>
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+                    Zoom in
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+                    Zoom out
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className={styles.menuRow}
@@ -905,7 +980,31 @@ function TimelineBody({ project }: { project: Project }) {
           {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
               It spans the full content width, so it still scrolls sideways with the lanes. */}
           <div className={styles.rulerBand} data-ruler-band>
-            <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }} aria-hidden />
+            <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }}>
+              <span className={styles.tracksLabel} aria-hidden>
+                Tracks
+              </span>
+              <Popover
+                open={addOpen}
+                onClose={() => setAddOpen(false)}
+                label="Add track"
+                placement="below"
+                trigger={
+                  <IconButton label="Add track" muted className={styles.addTrack} data-popover-trigger aria-expanded={addOpen} onClick={() => setAddOpen((o) => !o)}>
+                    <Plus size={16} />
+                  </IconButton>
+                }
+              >
+                <div className={styles.menu}>
+                  <button type="button" className={styles.menuRow} onClick={() => addTrack("picture")}>
+                    Add video track
+                  </button>
+                  <button type="button" className={styles.menuRow} onClick={() => addTrack("sound")}>
+                    Add audio track
+                  </button>
+                </div>
+              </Popover>
+            </div>
             <div
               className={styles.ruler}
               data-time-area
@@ -941,9 +1040,11 @@ function TimelineBody({ project }: { project: Project }) {
               )}
             </div>
             {/* The playhead's head and the live readouts ride with the ruler. */}
-            <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
-              <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
-            </div>
+            {!empty && (
+              <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
+                <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
+              </div>
+            )}
             {pickDrag && (
               <span className={styles.pickReadout} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) }} role="status">
                 {rangeReadout(pickDrag.start, pickDrag.end, fps)}
@@ -986,7 +1087,14 @@ function TimelineBody({ project }: { project: Project }) {
           </div>
 
           {/* Tracks */}
-          {tracks.map((t) => {
+          {empty && (
+            <EmptyBed
+              left={TRACK_AREA_LEFT}
+              width={scale.contentWidth}
+              hasMedia={project.media.length > 0}
+            />
+          )}
+          {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
             const audio = isAudioTrack(t);
@@ -1057,6 +1165,7 @@ function TimelineBody({ project }: { project: Project }) {
                     }}
                     className={styles.roleBox}
                     aria-label={picking ? `Pick track ${t.ref}` : `Track ${t.ref} role and colour`}
+                    data-name={`${t.ref} · ${ROLE_LABEL[t.role]}`}
                     aria-haspopup={picking ? undefined : "menu"}
                     aria-expanded={picking ? undefined : trackMenu === t.id}
                     data-open={trackMenu === t.id || undefined}
@@ -1069,59 +1178,65 @@ function TimelineBody({ project }: { project: Project }) {
                       if (e.button !== 0 || picking) return;
                       beginItemDrag({ kind: "reference", target: { kind: "track", trackId: t.id, label: t.ref } }, e);
                     }}
+                    onPointerEnter={() => setLinkHover(linkKey(t.id))}
+                    onPointerLeave={() => setLinkHover(null)}
+                    onFocus={() => setLinkHover(linkKey(t.id))}
+                    onBlur={() => setLinkHover(null)}
                     onClick={() => onRoleClick(t)}
                   >
                     <RoleIcon role={t.role} />
                   </button>
-                  <span className={styles.ref}>{t.ref}</span>
-                  <span className={styles.flex} />
-                  {audio ? (
-                    <>
-                      <IconButton
-                        label={t.muted ? `Unmute ${t.ref}` : `Mute ${t.ref}`}
-                        aria-pressed={t.muted}
-                        muted
-                        className={styles.trackBtn}
-                        onClick={() => toggleTrack(t, "muted")}
-                      >
-                        {t.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                      </IconButton>
-                      <IconButton
-                        label={t.soloed ? `Stop soloing ${t.ref}` : `Solo ${t.ref}`}
-                        title={t.soloed ? `Stop soloing ${t.ref}` : "Hear only this track"}
-                        aria-pressed={t.soloed}
-                        muted
-                        className={styles.trackBtn}
-                        data-solo
-                        onClick={() => toggleTrack(t, "soloed")}
-                      >
-                        <Headphones size={14} strokeWidth={t.soloed ? 2.75 : 2} />
-                        {t.soloed && <span className={styles.soloDot} aria-hidden />}
-                      </IconButton>
-                    </>
-                  ) : (
-                    <>
-                      <IconButton
-                        label={t.hidden ? `Show ${t.ref}` : `Hide ${t.ref}`}
-                        aria-pressed={t.hidden}
-                        muted
-                        className={styles.trackBtn}
-                        onClick={() => toggleTrack(t, "hidden")}
-                      >
-                        {t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
-                      </IconButton>
-                      <IconButton
-                        label={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref}`}
-                        title={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref} so edits skip it`}
-                        aria-pressed={t.locked}
-                        muted
-                        className={styles.trackBtn}
-                        onClick={() => toggleTrack(t, "locked")}
-                      >
-                        {t.locked ? <Lock size={14} strokeWidth={2.75} /> : <LockOpen size={14} />}
-                      </IconButton>
-                    </>
+                  {linkUp.has(t.id) && (
+                    <span
+                      className={styles.link}
+                      data-active={linkHover === t.id || undefined}
+                      // Centred between the two role icons, in the gap above this row.
+                      style={{ top: (h / 2 - ROW_GAP - rowHeight(tracks[i - 1]!) / 2) / 2 - 14 }}
+                      aria-hidden
+                    >
+                      {linkHover === t.id && (
+                        <svg width="12" height="16" viewBox="0 0 12 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M3.5 6.5V4a2.5 2.5 0 0 1 5 0v2.5M3.5 9.5V12a2.5 2.5 0 0 0 5 0V9.5M6 5.5v5" />
+                        </svg>
+                      )}
+                    </span>
                   )}
+                  {/* Icon-only (decision 09): visibility or volume at x 91, lock at x 116 on every row. */}
+                  {audio ? (
+                    <IconButton
+                      label={t.muted ? `Unmute ${t.ref}` : `Mute ${t.ref}`}
+                      aria-pressed={t.muted}
+                      muted
+                      className={styles.trackBtn}
+                      data-slot="state"
+                      onClick={() => toggleTrack(t, "muted")}
+                    >
+                      {t.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                      {t.soloed && <span className={styles.soloDot} title={`${t.ref} is soloed`} aria-hidden />}
+                    </IconButton>
+                  ) : (
+                    <IconButton
+                      label={t.hidden ? `Show ${t.ref}` : `Hide ${t.ref}`}
+                      aria-pressed={t.hidden}
+                      muted
+                      className={styles.trackBtn}
+                      data-slot="state"
+                      onClick={() => toggleTrack(t, "hidden")}
+                    >
+                      {t.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </IconButton>
+                  )}
+                  <IconButton
+                    label={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref}`}
+                    title={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref} so edits skip it`}
+                    aria-pressed={t.locked}
+                    muted
+                    className={styles.trackBtn}
+                    data-slot="lock"
+                    onClick={() => toggleTrack(t, "locked")}
+                  >
+                    <Lock size={15} strokeWidth={t.locked ? 2.75 : 2} />
+                  </IconButton>
                   {trackMenu === t.id && !picking && (
                     <TrackMenu
                       track={t}
@@ -1133,6 +1248,7 @@ function TimelineBody({ project }: { project: Project }) {
                       deleteLabel={deleteTrackInfo(t).label}
                       deleteReason={deleteTrackInfo(t).reason}
                       onDelete={() => void deleteTrack(t)}
+                      {...(audio ? { onSolo: () => toggleTrack(t, "soloed") } : {})}
                     />
                   )}
                 </div>
@@ -1208,10 +1324,55 @@ function TimelineBody({ project }: { project: Project }) {
           {pending.map((m) => (
             <span key={m.key} className={styles.dropMarker} data-pending="" style={{ left: X(m.start) - 1, top: m.rowId && rowTop.has(m.rowId) ? rowTop.get(m.rowId) : RULER_HEIGHT, height: m.rowId && rowTop.has(m.rowId) ? rowHeight(tracks.find((x) => x.id === m.rowId)!) : lastRowBottom - RULER_HEIGHT }} aria-hidden />
           ))}
-          {/* The shaft runs from under the ruler to 2 px past the last row (10D). */}
-          <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, height: lastRowBottom + 2 - RULER_HEIGHT }} data-playhead-line aria-hidden />
+          {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
+          {!empty && (
+            <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+          )}
         </div>
       </OverlayScroll>
+    </div>
+  );
+}
+
+/**
+ * The empty timeline's one bed: Import media (no media yet) or a hint to drag some in. It sits inside the
+ * timeline's drop zone, which takes Media items and OS files and places them at the start.
+ */
+function EmptyBed({ left, width, hasMedia }: { left: number; width: number; hasMedia: boolean }) {
+  const api = useEditorApi();
+  const input = useRef<HTMLInputElement>(null);
+  const over = useItemDrag((d) => d.zone === "timeline" && d.verdict?.ok === true);
+  // One file goes on the timeline at 0; several are imported for the Media panel (as on Home).
+  const placeOne = (r: { imported: { id: Id }[] } | null) => (r?.imported.length === 1 ? api.getState().insertMedia(r.imported[0]!.id, { start: 0 }) : undefined);
+  const openPicker = () => {
+    if (!api.getState().nativeImport()) return input.current?.click();
+    void api.getState().pickAndImport().then(placeOne);
+  };
+  return (
+    <div className={styles.emptyBed} style={{ left, width, top: RULER_HEIGHT }} data-over={over || undefined} data-testid="timeline-empty">
+      {hasMedia ? (
+        <span className={styles.emptyHint}>Drag media here to start the cut</span>
+      ) : (
+        <>
+          <Button variant="primary" className={styles.importBtn} onClick={openPicker}>
+            <Plus size={16} aria-hidden />
+            Import media
+          </Button>
+          <span className={styles.emptyHint}>or drop files here</span>
+        </>
+      )}
+      <input
+        ref={input}
+        type="file"
+        multiple
+        accept="video/*,audio/*,image/*"
+        hidden
+        onChange={(e) => {
+          const files = Array.from(e.currentTarget.files ?? []);
+          e.currentTarget.value = "";
+          if (files.length) void api.getState().importFiles(files).then(placeOne);
+        }}
+      />
     </div>
   );
 }
@@ -1284,6 +1445,11 @@ function ClipView({
     ro.observe(el);
     return () => ro.disconnect();
   }, [name]);
+  // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
+  // waveform shows, across the clip, and the name stays in the clip's label and title.
+  const room = width - 16;
+  const nameHidden = audio && room < (nameW / Math.max(1, name.length)) * 3 + 8;
+  const waveStart = nameHidden ? 4 : Math.round(8 + Math.min(nameW, room) + 12);
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
@@ -1296,6 +1462,7 @@ function ClipView({
       tabIndex={0}
       aria-pressed={selected}
       aria-label={label}
+      title={nameHidden ? name : undefined}
       data-clip-id={clip.id}
       data-color={clipColor(t)}
       data-selected={selected || undefined}
@@ -1319,8 +1486,8 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} nameWidth={nameW} />
-          <span ref={nameRef} className={styles.name}>
+          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} start={waveStart} />
+          <span ref={nameRef} className={styles.name} hidden={nameHidden || undefined}>
             {name}
           </span>
         </>
@@ -1354,25 +1521,44 @@ function keyframeTimes(clip: Clip): Frames[] {
 }
 
 /**
- * Bars (10D): they start 12 px after the name, the first 2 px in, every 3 px,
- * centred vertically, at 70%. When the name leaves no room (a short clip), the
- * bars run under it from the left edge at 30%.
+ * Smooth filled envelope (decision 02): mirrored about the centre, 4 px in
+ * from the top and bottom, through one peak every 3 px, starting 12 px after
+ * the name. With no name (a short clip, decision 04) it spans the clip, 4 px in
+ * from each end. Peaks are synthetic until the engine reports real ones.
  */
-function Waveform({ assetId, sourceIn, width, ppf, height, nameWidth }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number; nameWidth: number }) {
-  let start = Math.round(8 + nameWidth + 12);
-  const under = start + 12 > width;
-  if (under) start = 0;
+function Waveform({ assetId, sourceIn, width, ppf, height, start }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number; start: number }) {
+  const end = width - 4;
   const first = Math.floor((sourceIn * ppf) / 3);
-  const count = Math.max(0, Math.min(Math.floor((width - start - 2) / 3) + 1, 4000));
-  const bars = waveform(assetId, first, count);
-  const h = height;
+  const count = Math.max(0, Math.min(Math.floor((end - start) / 3) + 1, 4000));
+  if (count < 2) return null;
+  const peaks = waveform(assetId, first, count);
+  const mid = height / 2;
+  const xs = peaks.map((_, i) => Math.min(end, start + i * 3));
+  // Lobes with pinches between them, as in 10D (the synthetic peaks alone read as one smooth blob).
+  const lobe = (i: number) => 0.25 + 0.75 * Math.abs(Math.sin((first + i) * 1.05));
+  const half = peaks.map((v, i) => (i === 0 || i === count - 1 ? 0 : Math.max(0.5, (Math.min(1, v * 1.3) ** 1.2 * lobe(i) * (height - 8)) / 2)));
   return (
-    <svg className={styles.wave} width={width} height={h} data-under={under || undefined} aria-hidden>
-      {bars.map((v, i) => {
-        const x = start + 2 + i * 3;
-        const half = Math.max(1, (v * (h - 8)) / 2);
-        return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
-      })}
+    <svg className={styles.wave} width={width} height={height} aria-hidden>
+      <path d={envelopePath(xs, half, mid)} />
     </svg>
   );
+}
+
+/** A closed path through (x, mid − h) left to right and back along (x, mid + h), smoothed with midpoint curves. */
+export function envelopePath(xs: number[], half: number[], mid: number): string {
+  const r = (v: number) => Math.round(v * 100) / 100;
+  const side = (sign: 1 | -1, order: number[]) => {
+    let d = "";
+    for (let k = 1; k < order.length; k++) {
+      const a = order[k - 1]!;
+      const b = order[k]!;
+      const mx = (xs[a]! + xs[b]!) / 2;
+      const my = (mid + sign * half[a]! + mid + sign * half[b]!) / 2;
+      d += ` Q${r(xs[a]!)} ${r(mid + sign * half[a]!)} ${r(mx)} ${r(my)}`;
+    }
+    const last = order[order.length - 1]!;
+    return `${d} L${r(xs[last]!)} ${r(mid + sign * half[last]!)}`;
+  };
+  const idx = xs.map((_, i) => i);
+  return `M${r(xs[0]!)} ${r(mid)}${side(-1, idx)}${side(1, [...idx].reverse())} Z`;
 }

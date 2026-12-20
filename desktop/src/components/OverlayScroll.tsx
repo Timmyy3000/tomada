@@ -15,7 +15,7 @@ type Axis = "x" | "y";
 /** Thumbs never get shorter than this, so they stay easy to grab. */
 export const MIN_THUMB = 24;
 /** How long after the last scroll event the thumb starts to fade. */
-export const SCROLL_IDLE_MS = 700;
+export const SCROLL_IDLE_MS = 800;
 /** Gap between a thumb track and the panel's rounded corners. */
 export const CORNER_INSET = 6;
 

@@ -45,10 +45,11 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    // B = 1096 panel − 112 header column − 8 px grab margin (item 31) = 976.
-    expect(sc.usable).toBe(976);
+    // B = 1096 panel − 144 header − 20 px right inset = 932: 29.125 px/s.
+    expect(sc.usable).toBe(932);
+    expect(sc.pxPerFrame * FPS).toBe(29.125);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(976, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(932, 6);
   });
 
   it("fits a short cut to the full width, and an empty timeline to 60 s", () => {
@@ -99,6 +100,24 @@ describe("ruler math", () => {
     const after = timelineScale(1096, 960, 2, FPS);
     const scroll = scrollForZoom({ frame: 360, prevPxPerFrame: before.pxPerFrame, nextPxPerFrame: after.pxPerFrame, prevScroll: 0, viewport: 964, contentWidth: after.contentWidth });
     expect(360 * after.pxPerFrame - scroll).toBeCloseTo(360 * before.pxPerFrame, 6);
+  });
+
+  it("zoom anchors (decision 11): under the pointer, else the visible playhead, else the left time", () => {
+    const base = { prevPxPerFrame: 1, nextPxPerFrame: 2, viewport: 900, contentWidth: 4000 };
+    // Pointer at 300 px over frame 500 (scrolled 200): frame 500 stays under it.
+    expect(scrollForZoom({ ...base, frame: 0, prevScroll: 200, pointer: 300 })).toBe(500 * 2 - 300);
+    // Playhead (frame 600) on screen at 400 px: stays at 400 px.
+    expect(scrollForZoom({ ...base, frame: 600, prevScroll: 200 })).toBe(600 * 2 - 400);
+    // Playhead out of view (frame 2000): the left edge keeps frame 200.
+    expect(scrollForZoom({ ...base, frame: 2000, prevScroll: 200 })).toBe(200 * 2);
+  });
+
+  it("hides minor ticks below 4 px apart (decision 12) and keeps labelled ticks at least 100 px apart", () => {
+    for (const pps of [0.5, 3, 10, 29.125, 80, 400]) {
+      const { major, minor } = rulerSteps(pps);
+      expect(major * pps).toBeGreaterThanOrEqual(100);
+      expect(minor === major || minor * pps >= 4).toBe(true);
+    }
   });
 });
 
