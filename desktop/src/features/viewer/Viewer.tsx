@@ -125,7 +125,7 @@ function useMediaSync(
     // the file every frame. Leave it; the metadata handler below covers the not-yet-loaded case.
     if (el.readyState >= HAVE_METADATA && el.seekable.length === 0) return;
     try {
-      if (shouldSeek(cut, playing, el.currentTime, time)) el.currentTime = time;
+      if (shouldSeek(cut, playing, el.currentTime, time, el.seeking)) el.currentTime = time;
     } catch {
       /* not seekable yet */
     }

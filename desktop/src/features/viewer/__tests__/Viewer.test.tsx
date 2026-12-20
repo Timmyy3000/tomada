@@ -200,10 +200,15 @@ describe("review fix: playback across cuts", () => {
     expect(isCut(a, { assetId: "m", start: 270, sourceIn: 391, duration: 90 })).toBe(true); // one frame removed
     expect(isCut(a, { assetId: "n", start: 270, sourceIn: 390, duration: 90 })).toBe(true); // another file
     expect(isCut(a, { ...a })).toBe(false); // same clip, new object
-    // While playing, a cut always seeks; otherwise drift under 0.25 s is tolerated.
+    // While playing, a cut always seeks; otherwise drift up to 1 s is tolerated.
     expect(shouldSeek(true, true, 13.0, 13.01)).toBe(true);
     expect(shouldSeek(false, true, 10.0, 10.17)).toBe(false);
+    expect(shouldSeek(false, true, 5.0, 5.4)).toBe(false);
+    expect(shouldSeek(false, true, 5.0, 6.2)).toBe(true);
     expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
+    // A seek still decoding is never restarted by drift (sparse keyframes: MCP Test 0:24 stayed black).
+    expect(shouldSeek(false, true, 5.0, 8.0, true)).toBe(false);
+    expect(shouldSeek(true, true, 5.0, 8.0, true)).toBe(true);
   });
 
   async function playAcross(gapFrames: number) {
