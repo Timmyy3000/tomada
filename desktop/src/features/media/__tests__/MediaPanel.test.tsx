@@ -27,7 +27,7 @@ const row = (name: string) => screen.getByRole("option", { name: new RegExp(name
 
 describe("MediaPanel", () => {
   it("lists project media with durations", () => {
-    expect(options()).toHaveLength(6);
+    expect(options()).toHaveLength(7);
     expect(within(row("product.mp4")).getByText("8 s")).toBeInTheDocument();
     expect(within(row("interview-b.mp4")).getByText("1 min 12 s")).toBeInTheDocument();
   });
@@ -41,7 +41,7 @@ describe("MediaPanel", () => {
     expect(screen.getByRole("button", { name: "Clear search" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(search).toHaveValue("");
-    expect(options()).toHaveLength(6);
+    expect(options()).toHaveLength(7);
     expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
   });
 
@@ -66,8 +66,8 @@ describe("MediaPanel", () => {
   });
 
   it("marks media used on the timeline", () => {
-    for (const name of ["street.mov", "interview-b.mp4", "product.mp4", "beach-01.mov"]) expect(within(row(name)).getByText("On timeline")).toBeInTheDocument();
-    for (const name of ["harbor.mp4", "warm-loop.m4a"]) expect(within(row(name)).queryByText("On timeline")).not.toBeInTheDocument();
+    for (const name of ["street.mov", "interview-b.mp4", "product.mp4", "beach-01.mov", "product-still.jpg", "warm-loop.m4a"]) expect(within(row(name)).getByText("On timeline")).toBeInTheDocument();
+    for (const name of ["harbor.mp4"]) expect(within(row(name)).queryByText("On timeline")).not.toBeInTheDocument();
   });
 
   it("highlights the asset of a clip selected on the timeline", () => {

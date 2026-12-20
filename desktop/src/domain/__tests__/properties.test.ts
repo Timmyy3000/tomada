@@ -3,7 +3,7 @@ import { demoProject } from "../../adapter/fixtures";
 import { duckingAt, duckUnavailable } from "../ducking";
 import { applyEdit } from "../edits";
 import { boxSize, keyframeAt, transformOf, valueAt } from "../properties";
-import type { Clip, Sequence } from "../types";
+import type { Sequence } from "../types";
 
 const seq = () => demoProject().sequence;
 const clip = (s: Sequence, id: string) => s.clips.find((c) => c.id === id)!;
@@ -12,16 +12,16 @@ const run = (s: Sequence, op: Parameters<typeof applyEdit>[1]) => applyEdit(s, o
 describe("clip properties", () => {
   it("reads defaults until a value is set, and patches merge", () => {
     let s = seq();
-    expect(transformOf(clip(s, "c-product"))).toEqual({ x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 });
-    s = run(s, { type: "props", clipIds: ["c-product"], patch: { transform: { x: 520, scale: 38 } } });
-    s = run(s, { type: "props", clipIds: ["c-product"], patch: { transform: { y: -10 } } });
-    expect(transformOf(clip(s, "c-product"))).toMatchObject({ x: 520, y: -10, scale: 38 });
+    expect(transformOf(clip(s, "c-street"))).toEqual({ x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 });
+    s = run(s, { type: "props", clipIds: ["c-street"], patch: { transform: { x: 520, scale: 38 } } });
+    s = run(s, { type: "props", clipIds: ["c-street"], patch: { transform: { y: -10 } } });
+    expect(transformOf(clip(s, "c-street"))).toMatchObject({ x: 520, y: -10, scale: 38 });
   });
 
   it("skips clips on locked tracks", () => {
     let s = run(seq(), { type: "track", trackId: "t-v2", patch: { locked: true } });
     s = run(s, { type: "props", clipIds: ["c-product"], patch: { transform: { x: 5 } } });
-    expect(transformOf(clip(s, "c-product")).x).toBe(0);
+    expect(transformOf(clip(s, "c-product")).x).toBe(520);
   });
 
   it("interpolates keyframes with incoming easing and holds outside them", () => {
@@ -76,20 +76,11 @@ describe("clip properties", () => {
 });
 
 describe("lower music during this clip", () => {
-  const withMusic = (): Sequence => {
-    const s = seq();
-    return {
-      ...s,
-      tracks: [...s.tracks, { id: "t-a2", ref: "A2", role: "music", initialRole: "music", hidden: false, muted: false, locked: false, soloed: false, color: null }],
-      clips: [
-        ...s.clips.map((c): Clip => (c.id === "c-interview-a" ? { ...c, sound: { duck: { on: true, depthDb: -12 } } } : c)),
-        { id: "c-music", trackId: "t-a2", assetId: "m-music", start: 0, sourceIn: 0, duration: 900 },
-      ],
-    };
-  };
+  // The demo: the interview's sound lowers A2 (Music, 0:00–0:30) by 12 dB.
+  const withMusic = (): Sequence => seq();
 
   it("is unavailable, with a reason, when no other track is set to Music", () => {
-    const s = seq();
+    const s = run(seq(), { type: "track", trackId: "t-a2", patch: { role: "effects" } });
     expect(duckUnavailable(s, clip(s, "c-interview-a"))).toMatch(/No other track is set to Music/);
     expect(duckUnavailable(withMusic(), clip(withMusic(), "c-interview-a"))).toBeNull();
   });

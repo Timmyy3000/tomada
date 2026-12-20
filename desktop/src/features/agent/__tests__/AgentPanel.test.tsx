@@ -94,7 +94,7 @@ describe("Agent panel", () => {
 
   it("filters clips with @, adds a chip on Enter, and closes on Escape", async () => {
     const { store, user, draft } = await setup();
-    await user.type(draft(), "Match @prod");
+    await user.type(draft(), "Match @product.");
     const options = mentionOptions();
     expect(options).toHaveLength(1);
     expect(options[0]).toHaveTextContent("product.mp4");

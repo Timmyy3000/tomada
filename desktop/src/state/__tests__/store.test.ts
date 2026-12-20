@@ -47,7 +47,7 @@ describe("editor store", () => {
     expect(store.getState().source?.frame).toBe(60);
     store.getState().backToTimeline();
     expect(store.getState().frame).toBe(360);
-    expect(store.getState().project!.sequence.clips).toHaveLength(5);
+    expect(store.getState().project!.sequence.clips).toHaveLength(8);
   });
 
   it("keeps a draft per chat and freezes references on send", async () => {

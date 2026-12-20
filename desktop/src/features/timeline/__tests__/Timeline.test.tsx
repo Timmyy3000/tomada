@@ -84,8 +84,8 @@ describe("Timeline", () => {
     const el = clip(/^interview-b\.mp4, V1/);
     el.focus();
     await act(async () => fireEvent.keyDown(el, { key: "s" }));
-    // Nothing selected: everything under the playhead (interview picture + sound) splits.
-    await waitFor(() => expect(store.getState().project!.sequence.clips.length).toBe(before + 2));
+    // Nothing selected: everything under the playhead (interview picture + sound, music) splits.
+    await waitFor(() => expect(store.getState().project!.sequence.clips.length).toBe(before + 3));
   });
 
   it("Alt+arrow nudges the selection one frame, ignoring snapping", async () => {

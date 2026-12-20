@@ -1,4 +1,4 @@
-import { DEFAULT_FRAME } from "../domain/properties";
+import { DEFAULT_FRAME, DEFAULT_TEXT } from "../domain/properties";
 import type { AgentConnection, MediaAsset, Project, RecentProject } from "../domain/types";
 
 /**
@@ -46,6 +46,19 @@ export function demoProject(): Project {
       addedAt: BASE_TIME,
       folderId: "f-sound",
     },
+    {
+      id: "m-still",
+      name: "product-still.jpg",
+      kind: "image",
+      duration: s(5),
+      width: 1280,
+      height: 720,
+      hasAudio: false,
+      url: `${DEMO_MEDIA_DIR}/product.jpg`,
+      thumbnailUrl: `${DEMO_MEDIA_DIR}/product.jpg`,
+      status: "ready",
+      addedAt: BASE_TIME,
+    },
   ];
   return {
     id: "p-walkthrough",
@@ -61,13 +74,35 @@ export function demoProject(): Project {
         { id: "t-v2", ref: "V2", role: "overlay", initialRole: "overlay", hidden: false, muted: false, locked: false, soloed: false, color: null },
         { id: "t-v1", ref: "V1", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null },
         { id: "t-a1", ref: "A1", role: "audio", initialRole: "audio", hidden: false, muted: false, locked: false, soloed: false, color: null },
+        { id: "t-a2", ref: "A2", role: "music", initialRole: "music", hidden: false, muted: false, locked: false, soloed: false, color: null },
       ],
       clips: [
         { id: "c-street", trackId: "t-v1", assetId: "m-street", start: 0, sourceIn: 0, duration: s(6) },
         { id: "c-interview", trackId: "t-v1", assetId: "m-interview", start: s(6), sourceIn: s(10), duration: s(18), linkId: "l-int" },
-        { id: "c-interview-a", trackId: "t-a1", assetId: "m-interview", start: s(6), sourceIn: s(10), duration: s(18), linkId: "l-int" },
+        {
+          id: "c-interview-a",
+          trackId: "t-a1",
+          assetId: "m-interview",
+          start: s(6),
+          sourceIn: s(10),
+          duration: s(18),
+          linkId: "l-int",
+          sound: { fadeIn: 15, fadeOut: 30, duck: { on: true, depthDb: -12 } },
+        },
         { id: "c-beach", trackId: "t-v1", assetId: "m-beach", start: s(24), sourceIn: s(2), duration: s(8) },
-        { id: "c-product", trackId: "t-v2", assetId: "m-product", start: s(12), sourceIn: 0, duration: s(8) },
+        // A small picture over the interview, right of centre.
+        { id: "c-product", trackId: "t-v2", assetId: "m-product", start: s(12), sourceIn: 0, duration: s(8), transform: { x: 520, scale: 38 } },
+        {
+          id: "c-title",
+          trackId: "t-v2",
+          assetId: "",
+          start: 0,
+          sourceIn: 0,
+          duration: s(4),
+          text: { ...DEFAULT_TEXT, words: "Meet the walkthrough" },
+        },
+        { id: "c-still", trackId: "t-v2", assetId: "m-still", start: s(26), sourceIn: 0, duration: s(4), framing: "fill" },
+        { id: "c-music", trackId: "t-a2", assetId: "m-music", start: 0, sourceIn: 0, duration: s(30), sound: { volumeDb: -8 } },
       ],
     },
   };

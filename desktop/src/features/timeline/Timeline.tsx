@@ -1,3 +1,4 @@
+import { clipName } from "../../domain/clips";
 import {
   useCallback,
   useEffect,
@@ -85,7 +86,7 @@ const formatShort = (f: Frames, fps: number) => {
 
 function namesOf(project: Project, ids: Id[]): string[] {
   const names = new Set<string>();
-  for (const c of project.sequence.clips) if (ids.includes(c.id)) names.add(project.media.find((m) => m.id === c.assetId)?.name ?? "clip");
+  for (const c of project.sequence.clips) if (ids.includes(c.id)) names.add(clipName(project.media, c));
   return [...names];
 }
 const who = (names: string[]) => (names.length === 1 ? names[0]! : `${names.length} clips`);
@@ -424,7 +425,7 @@ function TimelineBody({ project }: { project: Project }) {
     const s = api.getState();
     const p = s.project!;
     const t = p.sequence.tracks.find((x) => x.id === clip.trackId);
-    const name = p.media.find((m) => m.id === clip.assetId)?.name ?? "clip";
+    const name = clipName(p.media, clip);
     s.completePick({ kind: "clip", clipId: clip.id, label: name, trackRef: t?.ref ?? "", start: clip.start, end: clipEnd(clip) });
   };
 

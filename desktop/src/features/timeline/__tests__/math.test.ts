@@ -92,7 +92,7 @@ describe("drag math", () => {
   it("splits the selection plus its link partner, else everything under the playhead", () => {
     const seq = project().sequence;
     expect(splitTargets(seq, ["c-interview"], 10 * FPS).sort()).toEqual(["c-interview", "c-interview-a"]);
-    expect(splitTargets(seq, [], 13 * FPS).sort()).toEqual(["c-interview", "c-interview-a", "c-product"]);
+    expect(splitTargets(seq, [], 13 * FPS).sort()).toEqual(["c-interview", "c-interview-a", "c-music", "c-product"]);
   });
 
   it("waveform is deterministic per asset", () => {
@@ -105,7 +105,7 @@ describe("drag math", () => {
 describe("placement", () => {
   it("lifts new picture to the first free video track above an occupied V1", () => {
     const p = project();
-    const t = chooseTrack(p.sequence, "video", 2 * FPS, 4 * FPS, "t-v1");
+    const t = chooseTrack(p.sequence, "video", 4 * FPS, 5 * FPS, "t-v1");
     expect(t?.ref).toBe("V2");
     // V2 is busy at 13 s, nothing above it: stays on the hovered track.
     expect(chooseTrack(p.sequence, "video", 13 * FPS, 14 * FPS, "t-v1")?.ref).toBe("V1");
@@ -116,7 +116,8 @@ describe("placement", () => {
   it("explains what a drop covers", () => {
     const p = project();
     expect(placementConsequence(p.sequence, p.media, "t-v2", 8 * FPS, 10 * FPS)).toBe("Shows over interview-b.mp4. Its sound keeps playing.");
-    expect(placementConsequence(p.sequence, p.media, "t-v2", 0, 2 * FPS)).toBe("Shows over street.mov.");
+    expect(placementConsequence(p.sequence, p.media, "t-v2", 4 * FPS, 5 * FPS)).toBe("Shows over street.mov.");
+    expect(placementConsequence(p.sequence, p.media, "t-v2", 0, 2 * FPS)).toBe("Covers part of Title on V2.");
   });
 
   it("inserts a linked sound clip for video with audio", () => {

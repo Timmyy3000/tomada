@@ -48,7 +48,7 @@ describe("edits", () => {
   });
 
   it("orders clips under the playhead top track first", () => {
-    expect(clipsAt(seq(), 12 * 30).map((c) => c.id)).toEqual(["c-product", "c-interview", "c-interview-a"]);
+    expect(clipsAt(seq(), 12 * 30).map((c) => c.id)).toEqual(["c-product", "c-interview", "c-interview-a", "c-music"]);
   });
 });
 

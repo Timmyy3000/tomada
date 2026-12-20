@@ -1,3 +1,4 @@
+import { clipName } from "../../domain/clips";
 import { clipEnd, type EditOp } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Sequence, Track } from "../../domain/types";
@@ -14,7 +15,7 @@ export interface SnapTarget {
   label: string;
 }
 
-const nameOf = (media: MediaAsset[], assetId: Id) => media.find((m) => m.id === assetId)?.name ?? "clip";
+const nameOf = (media: MediaAsset[], clip: Clip) => clipName(media, clip);
 
 /** Snap targets: cut start, playhead and the edges of every clip not being dragged. */
 export function snapTargets(seq: Sequence, media: MediaAsset[], exclude: Id[], playhead: Frames): SnapTarget[] {
@@ -24,7 +25,7 @@ export function snapTargets(seq: Sequence, media: MediaAsset[], exclude: Id[], p
   ];
   for (const c of seq.clips) {
     if (exclude.includes(c.id)) continue;
-    const n = nameOf(media, c.assetId);
+    const n = nameOf(media, c);
     out.push({ frame: c.start, label: `Snaps to start of ${n}` }, { frame: clipEnd(c), label: `Snaps to end of ${n}` });
   }
   return out;
@@ -173,13 +174,13 @@ export function placementConsequence(seq: Sequence, media: MediaAsset[], trackId
   const track = seq.tracks[idx];
   if (!track) return null;
   const same = seq.clips.find((c) => c.trackId === trackId && overlaps(c, start, end));
-  if (same) return `Covers part of ${nameOf(media, same.assetId)} on ${track.ref}.`;
+  if (same) return `Covers part of ${nameOf(media, same)} on ${track.ref}.`;
   if (!isPictureTrack(track)) return null;
   for (const t of seq.tracks.slice(idx + 1)) {
     if (!isPictureTrack(t) || t.hidden) continue;
     const under = seq.clips.find((c) => c.trackId === t.id && overlaps(c, start, end));
     if (!under) continue;
-    const name = nameOf(media, under.assetId);
+    const name = nameOf(media, under);
     const sound = seq.clips.some(
       (c) => c.id !== under.id && c.linkId && c.linkId === under.linkId && !seq.tracks.find((x) => x.id === c.trackId)?.muted,
     );
