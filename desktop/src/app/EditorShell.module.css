@@ -101,23 +101,3 @@
 
 .reopen { position: fixed; right: var(--space-8); top: calc(var(--toolbar-height) + var(--space-8)); z-index: 5; background: var(--color-raised); border-radius: var(--radius-control); }
 
-.toast {
-  position: fixed;
-  left: 50%;
-  bottom: var(--space-24);
-  transform: translateX(-50%);
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  min-height: 40px;
-  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-16);
-  border-radius: var(--radius-control);
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: var(--type-meta-size);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
-}
-.toast button { color: var(--color-canvas); background: transparent; border: 0; border-radius: var(--radius-small); height: 32px; padding: 0 var(--space-12); font-weight: 600; }
-.toast button:hover { background: rgb(255 255 255 / 0.14); }
-.kbd { opacity: 0.7; font-size: 12px; }

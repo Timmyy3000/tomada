@@ -5,6 +5,7 @@ import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
+import { ActionStatus } from "./ActionStatus";
 import { resolvesDark, useSwitchTheme } from "./themeTransition";
 import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail, useMediaOpen } from "../features/media/ToolRail";
 import { MediaPanel } from "../features/media/MediaPanel";
@@ -45,7 +46,6 @@ export function EditorShell() {
   const mode = useEditor((s) => s.client.mode);
   const dockTab = useEditor((s) => s.dockTab);
   const theme = useEditor((s) => s.theme);
-  const toast = useEditor((s) => s.toast);
   const mediaOpen = useMediaOpen();
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
@@ -135,12 +135,6 @@ export function EditorShell() {
     };
   }, [api]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => api.getState().dismissToast(), 5000);
-    return () => clearTimeout(t);
-  }, [toast, api]);
-
   if (!project) return null;
   const s = api.getState();
   const dockOpen = !layout.right.collapsed;
@@ -185,6 +179,8 @@ export function EditorShell() {
             </>
           )}
         </span>
+        {/* History (0035) goes here; the action status follows it (0037). */}
+        <ActionStatus />
         <span className={styles.spacer} data-tauri-drag-region />
         {mode === "demo" && (
           <DemoBadge />
@@ -282,17 +278,6 @@ export function EditorShell() {
         <IconButton className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
           <PanelRightOpen size={16} />
         </IconButton>
-      )}
-
-      {toast && (
-        <div className={styles.toast} role="status" key={toast.id}>
-          <span>{toast.text}</span>
-          {toast.undoable && (
-            <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
-              Undo <span className={styles.kbd}>Ctrl+Z</span>
-            </button>
-          )}
-        </div>
       )}
     </div>
   );
