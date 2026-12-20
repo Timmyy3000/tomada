@@ -271,8 +271,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       createFromFiles: async (files) => {
         set({ busy: `Importing ${files.length} ${files.length === 1 ? "file" : "files"}…`, homeError: null });
+        const mine = session;
         try {
           const { project, result } = await client.createProjectFromFiles(files);
+          // Another project was opened while these files were importing: keep it, don't jump away.
+          // The new project stays in Recent for later.
+          if (mine !== session) return;
           await enterProject(project, result);
           const firstVideo = result.imported.find((a) => a.kind === "video");
           // Several files: cue the first video as Source and keep the timeline empty.

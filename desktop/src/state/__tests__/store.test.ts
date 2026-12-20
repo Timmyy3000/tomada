@@ -258,6 +258,24 @@ describe("review fixes: isolation and history", () => {
     expect(store.getState().lastImport).toBeNull();
   });
 
+  it("a slow start from files does not replace a project opened meanwhile", async () => {
+    const client = new FixtureClient();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = client.createProjectFromFiles.bind(client);
+    client.createProjectFromFiles = async (files) => {
+      await gate;
+      return real(files);
+    };
+    const store = createEditorStore(client);
+    const pending = store.getState().createFromFiles([new File(["x"], "clip.png", { type: "image/png" })]);
+    await store.getState().openProject("p-walkthrough");
+    release();
+    await pending;
+    expect(store.getState().project!.name).toBe("First walkthrough");
+    expect(store.getState().busy).toBeNull();
+  });
+
   it("shows the Media panel when arriving with rejections", async () => {
     const store = createEditorStore(rejectingClient(), { railTool: "effects" });
     await store.getState().createFromFiles([new File(["x"], "clip.mp4", { type: "video/mp4" })]);
