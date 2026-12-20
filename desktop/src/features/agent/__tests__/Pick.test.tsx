@@ -133,3 +133,66 @@ describe("Pick on timeline (composer)", () => {
     expect(atButton()).toHaveAttribute("aria-pressed", "false");
   });
 });
+
+describe("Pick on timeline: duplicates and edits during a pick", () => {
+  const arm = async (user: ReturnType<typeof userEvent.setup>, draft: () => HTMLTextAreaElement, text: string) => {
+    await user.type(draft(), text);
+    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+  };
+
+  it("says when the picked target is already attached, instead of 'cancelled'", async () => {
+    const { store, user, draft } = await setup();
+    act(() => store.getState().addReference({ id: "r0", target: productClip }));
+    await arm(user, draft, "Tighten @");
+    act(() => store.getState().completePick(productClip));
+
+    expect(selectActiveChat(store.getState())!.draftReferences).toHaveLength(1);
+    expect(store.getState().lastPick?.outcome).toBe("duplicate");
+    expect(screen.getByTestId("pick-status")).toHaveTextContent("Already attached: product.mp4 · 0:12–0:20");
+    expect(screen.getByTestId("pick-status")).not.toHaveTextContent(/cancelled/i);
+    // The existing chip stands in for the @, so no orphan is left behind.
+    expect(draft().value).toBe("Tighten ");
+    expect(draft()).toHaveFocus();
+  });
+
+  it("editing before the @ mid-pick shifts it; completion removes only that @", async () => {
+    const { store, user, draft } = await setup();
+    await arm(user, draft, "the pause @");
+    // Move the caret to the start and type before the @.
+    draft().setSelectionRange(0, 0);
+    await user.type(draft(), "Cut ", { initialSelectionStart: 0, initialSelectionEnd: 0 });
+    expect(draft().value).toBe("Cut the pause @");
+    draft().blur();
+    act(() => store.getState().completePick(productClip));
+
+    expect(draft().value).toBe("Cut the pause ");
+    expect(draft().value).not.toContain("@");
+    expect(selectActiveChat(store.getState())!.draftReferences.map((r) => r.target)).toEqual([productClip]);
+    expect(draft()).toHaveFocus();
+  });
+
+  it("if the user deletes the @ mid-pick, completion removes nothing else", async () => {
+    const { store, user, draft } = await setup();
+    await arm(user, draft, "Fade out @");
+    await user.keyboard("{Backspace}");
+    await user.type(draft(), "this @me");
+    expect(draft().value).toBe("Fade out this @me");
+    draft().blur();
+    act(() => store.getState().completePick(productClip));
+
+    // The typed "@me" isn't the arming @, so it stays exactly as typed.
+    expect(draft().value).toBe("Fade out this @me");
+    expect(selectActiveChat(store.getState())!.draftReferences).toHaveLength(1);
+  });
+
+  it("Esc after editing before the @ keeps every typed character", async () => {
+    const { store, user, draft } = await setup();
+    await arm(user, draft, "pause @");
+    await user.type(draft(), "Cut the ", { initialSelectionStart: 0, initialSelectionEnd: 0 });
+    await user.keyboard("{Escape}");
+    expect(store.getState().picking).toBeNull();
+    expect(draft().value).toBe("Cut the pause @");
+    expect(draft()).toHaveFocus();
+    expect(screen.getByTestId("pick-status")).toHaveTextContent("Picking cancelled");
+  });
+});

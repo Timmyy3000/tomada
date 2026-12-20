@@ -5,7 +5,7 @@ import { Popover } from "../../components/Popover";
 import { DND_ASSET, DND_REFERENCE, readReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
 import type { ReferenceTarget } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
-import { clipTarget, describeTarget, mentionCandidates, mentionToken, toReference, type Mention } from "./references";
+import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { focusMenu, onMenuKeyDown, RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
 
@@ -28,8 +28,18 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
   const pendingCaret = useRef<number | null>(null);
   const menuId = useId();
   const picking = useEditor((s) => s.picking !== null && s.picking.chatId === chat?.id);
-  // What the draft looked like when picking started, so the result can be reported and the bare "@" consumed.
-  const pickStart = useRef<{ refIds: Set<string>; at: number | null } | null>(null);
+  /**
+   * The pick in progress: where its arming "@" is, kept up to date as the draft
+   * changes (null once the user deletes it), and the draft it was last seen in.
+   */
+  const pickStart = useRef<{ at: number | null; seen: string } | null>(null);
+  // Follow edits made while picking so the "@" can be found again, wherever it moved.
+  useEffect(() => {
+    const p = pickStart.current;
+    if (!p || p.seen === draft) return;
+    p.at = p.at === null ? null : shiftAnchor(p.seen, draft, p.at);
+    p.seen = draft;
+  }, [draft]);
 
   const token = mentionToken(draft, caret);
   const tokenKey = token ? `${chat?.id}:${token.start}:${token.query}` : null;
@@ -84,7 +94,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
       pendingCaret.current = token.start + 1;
       api.getState().setDraft(next);
     }
-    pickStart.current = { refIds: new Set(refs.map((r) => r.id)), at: token.start };
+    pickStart.current = { at: token.start, seen: next };
     setHighlight(0);
     setAnnouncement("Picking on the timeline. Click a clip or drag a range. Esc to cancel.");
     api.getState().startPick();
@@ -97,25 +107,28 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     if (wasPicking.current === picking) return;
     wasPicking.current = picking;
     if (picking) {
-      pickStart.current ??= { refIds: new Set(refs.map((r) => r.id)), at: null };
+      pickStart.current ??= { at: null, seen: draft };
       return;
     }
     const start = pickStart.current;
     pickStart.current = null;
-    const c = selectActiveChat(api.getState());
+    const st = api.getState();
+    const c = selectActiveChat(st);
     const el = draftRef.current;
     if (!c || !el) return;
-    const added = c.draftReferences.find((r) => !start?.refIds.has(r.id));
+    // Bring the anchor up to date with any edit not yet seen by the tracking effect.
+    const i = start && start.at !== null ? shiftAnchor(start.seen, c.draft, start.at) : null;
+    const result = st.lastPick?.chatId === c.id ? st.lastPick : null;
     let at = el.selectionStart;
-    if (added) {
-      setAnnouncement(`Added ${describeTarget(added.target, fps)}`);
-      // The chip takes the place of the bare "@" that armed the pick, if it's still there.
-      const i = start?.at ?? null;
+    if (result && result.outcome !== "cancelled" && result.target) {
+      const what = describeTarget(result.target, fps);
+      setAnnouncement(result.outcome === "added" ? `Added ${what}` : `Already attached: ${what}`);
+      // The chip (new or existing) stands in for the "@" that armed the pick, if it's still there.
       if (i !== null && c.draft[i] === "@") {
         if (at > i) at -= 1;
         // The layout effect places the caret once the shorter draft renders.
         pendingCaret.current = at;
-        api.getState().setDraft(c.draft.slice(0, i) + c.draft.slice(i + 1));
+        st.setDraft(c.draft.slice(0, i) + c.draft.slice(i + 1));
       }
     } else {
       setAnnouncement("Picking cancelled");

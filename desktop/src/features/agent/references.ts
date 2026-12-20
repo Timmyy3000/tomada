@@ -91,3 +91,21 @@ export function mentionCandidates(project: Project, query: string): Mention[] {
   }
   return out;
 }
+
+/**
+ * Keep track of a character position (the "@" that armed a pick) across an
+ * edit from `prev` to `next`. Edits after it leave it alone, edits before it
+ * shift it, and an edit that removes or replaces it returns null.
+ */
+export function shiftAnchor(prev: string, next: string, at: number): number | null {
+  if (prev === next) return at;
+  let p = 0;
+  const max = Math.min(prev.length, next.length);
+  while (p < max && prev[p] === next[p]) p++;
+  let s = 0;
+  while (s < max - p && prev[prev.length - 1 - s] === next[next.length - 1 - s]) s++;
+  // Changed span: prev[p, prev.length - s) became next[p, next.length - s).
+  if (at < p) return at;
+  if (at >= prev.length - s) return at + (next.length - prev.length);
+  return null;
+}
