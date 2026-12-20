@@ -45,3 +45,14 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     expect(within(screen.getByRole("banner")).getByRole("button", { name: "Undo" })).toHaveAttribute("title", "Undo Delete beach-01.mov  Ctrl+Z");
   });
 });
+
+describe("edit labels", () => {
+  it("passes the notice's label to the client, which gives it to the engine as the undo label", async () => {
+    const client = new FixtureClient();
+    const apply = vi.spyOn(client, "applyEdit");
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    await store.getState().edit({ type: "delete", clipIds: ["c-beach"] }, "Deleted beach.mov");
+    expect(apply).toHaveBeenCalledWith("p-walkthrough", { type: "delete", clipIds: ["c-beach"] }, "Deleted beach.mov");
+  });
+});

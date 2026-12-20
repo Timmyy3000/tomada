@@ -133,11 +133,13 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(undone!.sequence).toEqual(project.sequence);
   });
 
-  it("moves a linked pair together", async () => {
+  it("moves a linked pair together, and Undo names the move by its label", async () => {
     const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
     expect(ids).toHaveLength(2);
-    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 });
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 }, "Moved clip.mp4");
     expect(r.sequence.clips.map((c) => c.start)).toEqual([15, 15]);
+    expect(r.undoLabel).toBe("Moved clip.mp4");
+    expect(await a.historyState(project.id)).toMatchObject({ undoLabel: "Moved clip.mp4" });
     project = { ...project, sequence: r.sequence };
   });
 

@@ -415,7 +415,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const mine = session;
         let r: EditResult;
         try {
-          r = await client.applyEdit(p.id, op);
+          r = await client.applyEdit(p.id, op, label);
         } catch (e) {
           if (sameSession(mine, p.id)) await failed(p.id, e);
           return false;

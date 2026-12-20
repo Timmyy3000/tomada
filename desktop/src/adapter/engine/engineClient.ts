@@ -216,7 +216,7 @@ export class EngineClient implements TomadaClient {
 
   /* ------------------------------------------------------------- edits */
 
-  async applyEdit(projectId: Id, op: EditOp): Promise<EditResult> {
+  async applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
     const ops = toEngineOps(op, p, plan);
@@ -233,6 +233,7 @@ export class EngineClient implements TomadaClient {
       expected_revision: p.head,
       batch_id: this.newId(),
       ops,
+      ...(label ? { label } : {}),
     });
     this.setLocal(projectId, plan.local);
     await this.refresh(projectId, p);
