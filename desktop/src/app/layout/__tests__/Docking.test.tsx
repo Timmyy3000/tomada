@@ -135,6 +135,15 @@ describe("panel menu", () => {
     const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
     expect(items).toEqual(["Move to right", "Group with Agent and Properties", "Split above Agent and Properties", "Split below Agent and Properties", "Hide Media"]);
   });
+
+  it("does not offer a move to the column the panel is already in", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Agent panel options" }));
+    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
+    expect(items).toContain("Move to left");
+    expect(items).not.toContain("Move to right");
+    expect(items).toContain("Split below Properties");
+  });
 });
 
 describe("keeping panels mounted", () => {
@@ -198,6 +207,19 @@ describe("keeping panels mounted", () => {
     // And it stays at the top when Properties is shown again.
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     expect(props.scrollTop).toBe(0);
+  });
+
+  it("Reset layout keeps the Agent thread at its newest message", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().setDraft("trim the intro"));
+    await act(async () => void (await store.getState().send()));
+    const thread = document.querySelector<HTMLElement>('[data-panel-host="agent"] [data-scroll-end]')!;
+    Object.defineProperty(thread, "scrollHeight", { configurable: true, value: 900 });
+    thread.scrollTop = 40;
+    fireEvent.scroll(thread);
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
+    expect(thread.scrollTop).toBe(900);
   });
 });
 
@@ -445,6 +467,42 @@ describe("stack dividers", () => {
     expect(height(0)).toBe("472px");
     expect(height(1)).toBe("160px");
     expect(height(2)).toBe("160px");
+  });
+});
+
+describe("a window too short for the minimums", () => {
+  it("keeps every stack at its minimum and scrolls the column", async () => {
+    columnHeight = 300;
+    await setup();
+    act(() => {
+      const l = useLayout.getState();
+      l.movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
+      l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
+    });
+    const before = layout().right.stacks.map((s) => s.share);
+    expect([0, 1, 2].map((i) => document.getElementById(`stack-right-${i}`)!.style.height)).toEqual(["240px", "160px", "160px"]);
+    expect(document.querySelector('[data-dock-column="right"]')).toHaveAttribute("data-overflow");
+    expect(document.querySelector('[data-dock-column="left"]')).not.toHaveAttribute("data-overflow");
+    expect(layout().right.stacks.map((s) => s.share)).toEqual(before);
+  });
+
+  it("opens a stack menu outside the scrolling column, and it still works", async () => {
+    columnHeight = 300;
+    const { user } = await setup();
+    act(() => {
+      const l = useLayout.getState();
+      l.movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
+      l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
+    });
+    const column = document.querySelector('[data-dock-column="right"]')!;
+    expect(column).toHaveAttribute("data-overflow");
+    await user.click(screen.getByRole("button", { name: "Media panel options" }));
+    const menu = screen.getByRole("dialog", { name: "Media panel options" });
+    expect(column.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    await user.click(screen.getByRole("menuitem", { name: "Move to left" }));
+    expect(shape()).toEqual({ left: ["media"], right: ["agent", "properties"] });
+    expect(screen.queryByRole("dialog", { name: "Media panel options" })).not.toBeInTheDocument();
   });
 });
 

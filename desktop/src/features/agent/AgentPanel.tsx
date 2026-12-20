@@ -276,7 +276,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
   }
 
   return (
-    <div className={styles.thread} ref={scrollRef}>
+    <div className={styles.thread} ref={scrollRef} data-scroll-end>
       {lead}
       <div className={styles.log} role="log" aria-label="Conversation">
       {messages.map((m) => {

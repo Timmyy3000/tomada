@@ -23,9 +23,9 @@ describe("fitStackHeights", () => {
     expect(round(fitStackHeights([0.5, 0.05, 0.45], [240, 160, 160], 816))).toEqual([347, 160, 293]);
   });
 
-  it("clamps as the window shrinks and scales the minimums when even they do not fit", () => {
+  it("clamps as the window shrinks, and keeps every minimum when even they do not fit", () => {
     expect(round(fitStackHeights([0.5, 0.5], [240, 160], 448))).toEqual([240, 200]);
-    expect(round(fitStackHeights([0.5, 0.5], [240, 160], 208))).toEqual([120, 80]);
+    expect(round(fitStackHeights([0.5, 0.5], [240, 160], 208))).toEqual([240, 160]);
   });
 });
 

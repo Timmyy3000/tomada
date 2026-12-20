@@ -41,6 +41,7 @@ export function DockColumn({ side, railTool, onCollapse }: { side: Side; railToo
   const shares = stacks.map((s) => s.share ?? 1);
   const mins = stacks.map(stackMinHeight);
   const heights = fitStackHeights(shares, mins, height);
+  const overflows = height > 0 && mins.reduce((a, b) => a + b, 0) + STACK.divider * (mins.length - 1) > height;
   const rendered = live ? moveStackDivider(heights, mins, live.n, live.px) : heights;
   /** Height of stacks 0..n with the dividers between them: a divider's position. */
   const topOf = (h: number[], n: number) => h.slice(0, n + 1).reduce((a, b) => a + b, 0) + STACK.divider * n;
@@ -55,7 +56,7 @@ export function DockColumn({ side, railTool, onCollapse }: { side: Side; railToo
   };
 
   return (
-    <div ref={ref} className={styles.column} data-dock-column={side}>
+    <div ref={ref} className={styles.column} data-dock-column={side} data-overflow={overflows || undefined}>
       {shown.map((i, n) => {
         const stack = column.stacks[i]!;
         const below = n + 1 < stacks.length ? stacks[n + 1]! : null;

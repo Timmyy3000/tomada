@@ -5,6 +5,10 @@
   min-height: 0;
   min-width: 0;
 }
+/* A window too short for every stack's minimum scrolls the column instead of clipping a stack.
+   Menus render at the body (Popover), so the scrolling column cannot clip them. Scrolling only
+   when needed avoids a stray scrollbar from sub-pixel rounding. */
+.column[data-overflow] { overflow-y: auto; }
 
 /* Stack dividers sit in the 8 px gap between stacks (STACK.divider). */
 .divider { flex: none; height: 8px; }

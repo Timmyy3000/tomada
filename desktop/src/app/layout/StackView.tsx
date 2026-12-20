@@ -4,7 +4,7 @@ import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
 import { focusMenu, onMenuKeyDown } from "../../features/agent/shared";
-import { movePanel, SIDES, type DockDest } from "./model";
+import { locate, movePanel, SIDES, type DockDest } from "./model";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { useLayout } from "./store";
@@ -24,7 +24,10 @@ const names = (tabs: PanelId[]) => tabs.map((t) => PANEL_LABEL[t]).join(" and ")
 /** Every place the panel menu can send a panel, minus the ones that would change nothing. */
 export function menuDestinations(layout: Layout, panel: PanelId): { label: string; dest: DockDest }[] {
   const out: { label: string; dest: DockDest }[] = [];
-  for (const side of SIDES) out.push({ label: `Move to ${side}`, dest: { kind: "column", side } });
+  // A new stack at the bottom of the panel's own column is the same as "Split below" the last
+  // stack, so only the other column is offered here.
+  const own = locate(layout, panel)?.side;
+  for (const side of SIDES) if (side !== own) out.push({ label: `Move to ${side}`, dest: { kind: "column", side } });
   for (const side of SIDES) {
     layout[side].stacks.forEach((stack, stackIndex) => {
       const others = stack.tabs.filter((t) => t !== panel);

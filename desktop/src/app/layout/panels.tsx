@@ -59,15 +59,18 @@ export function PanelHosts({ children }: { children: ReactNode }) {
     },
     [hosts, parking],
   );
-  // Reset layout scrolls every panel back to the top; plain moves keep their scroll. This runs
-  // after the panels' own layout effects, so it also wins over offsets they restore themselves.
+  // Reset layout scrolls every panel back to the top, except areas marked data-scroll-end (the
+  // Agent thread), which go to their newest content as chat apps do. Plain moves keep their
+  // scroll. This runs after the panels' own layout effects, so it also wins over offsets they
+  // restore themselves.
   const resets = useLayout((s) => s.resets);
   useLayoutEffect(() => {
     if (resets === 0) return;
     for (const p of PANELS) {
       const host = hosts[p];
       for (const el of [...host.scroll.keys(), ...host.el.querySelectorAll("*")]) {
-        if (el.scrollTop) el.scrollTop = 0;
+        if (el instanceof HTMLElement && el.hasAttribute("data-scroll-end")) el.scrollTop = el.scrollHeight;
+        else if (el.scrollTop) el.scrollTop = 0;
         if (el.scrollLeft) el.scrollLeft = 0;
       }
       host.scroll.clear();

@@ -335,14 +335,14 @@ export const stackMinHeight = (stack: Stack) => Math.max(...stack.tabs.map((t) =
  * Rendered heights for stacks with these shares and minimums in a column of this height (dividers
  * included). Shares are kept; only the rendering clamps: a stack below its minimum is raised to it
  * and the others give up their slack above their own minimums, in proportion. When even the
- * minimums do not fit, they are scaled down together.
+ * minimums do not fit, every stack gets its minimum and the column scrolls.
  */
 export function fitStackHeights(shares: number[], mins: number[], columnHeight: number): number[] {
   const n = shares.length;
   if (n === 0) return [];
   const room = Math.max(0, columnHeight - STACK.divider * (n - 1));
   const minTotal = mins.reduce((a, b) => a + b, 0);
-  if (minTotal >= room) return mins.map((m) => (minTotal > 0 ? (room * m) / minTotal : room / n));
+  if (minTotal >= room) return [...mins];
   const total = shares.reduce((a, b) => a + b, 0) || 1;
   let heights = shares.map((s) => (room * s) / total);
   // Raise short stacks to their minimum, taking the difference from the others' slack; repeat

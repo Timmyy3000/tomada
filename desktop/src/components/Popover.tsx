@@ -1,9 +1,12 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import styles from "./Popover.module.css";
 
 /**
  * A popover attached to the control that opens it. Escape or an outside click
- * closes it and returns focus to the trigger.
+ * closes it and returns focus to the trigger. It renders at the body with fixed positioning,
+ * opens on its preferred side, flips to the other side when that has more room, and shifts to
+ * stay inside the window.
  */
 export function Popover({
   open,
@@ -23,10 +26,42 @@ export function Popover({
   label: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = popRef.current;
+    if (!open || !el) return;
+    const place = () => {
+      const anchor = ref.current!.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      const below = anchor.bottom + GAP;
+      const above = anchor.top - GAP - h;
+      const roomBelow = vh - anchor.bottom;
+      const roomAbove = anchor.top;
+      const flip = placement === "below" ? below + h > vh - EDGE && roomAbove > roomBelow : above < EDGE && roomBelow > roomAbove;
+      const top = (placement === "below") !== flip ? below : above;
+      const left = align === "end" ? anchor.right - w : anchor.left;
+      el.style.left = `${left + shift(left, left + w, vw)}px`;
+      el.style.top = `${top + shift(top, top + h, vh)}px`;
+      if (flip) el.dataset.flipped = "";
+      else delete el.dataset.flipped;
+    };
+    place();
+    // Fixed to the window: follow the trigger when anything scrolls or the window resizes.
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, placement, align]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node;
+      if (ref.current && !ref.current.contains(target) && !popRef.current?.contains(target)) onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -45,11 +80,26 @@ export function Popover({
   return (
     <div className={styles.anchor} ref={ref}>
       {trigger}
-      {open && (
-        <div role="dialog" aria-label={label} className={[styles.popover, styles[placement], align === "end" && styles.alignEnd].filter(Boolean).join(" ")}>
-          {children}
-        </div>
-      )}
+      {/* In a portal with fixed positioning, so no scrolling or clipping container can cut it off. */}
+      {open &&
+        createPortal(
+          <div ref={popRef} role="dialog" aria-label={label} className={styles.popover} data-placement={placement}>
+            {children}
+          </div>,
+          document.body,
+        )}
     </div>
   );
+}
+
+/** Distance kept from the window edges. */
+const EDGE = 8;
+/** Space between the trigger and the popover (--space-4). */
+const GAP = 4;
+
+/** How far to move a span [start, end] so it fits inside [EDGE, size - EDGE]; the start wins when it cannot fit. */
+function shift(start: number, end: number, size: number): number {
+  if (start < EDGE) return EDGE - start;
+  if (end > size - EDGE) return Math.max(EDGE - start, size - EDGE - end);
+  return 0;
 }
