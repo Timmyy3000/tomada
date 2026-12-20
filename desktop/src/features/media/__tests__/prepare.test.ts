@@ -58,6 +58,23 @@ describe("prepare functions for the import queue", () => {
     expect(await timed.load("a")).toEqual({ state: "ready", value: "a" });
     expect(work).toHaveBeenCalledTimes(2);
 
+    // A file that never works: each failure in a row doubles the wait (10 s, 20 s, 40 s), so it isn't redone every 10 s.
+    back = false;
+    now.mockReturnValue(0);
+    expect(await timed.load("c")).toMatchObject({ state: "failed" }); // 1st failure at 0
+    now.mockReturnValue(10_000);
+    expect(await timed.load("c")).toMatchObject({ state: "failed" }); // 2nd at 10 s
+    now.mockReturnValue(29_999);
+    expect(timed.get("c")).toMatchObject({ state: "failed" }); // waits 20 s now
+    now.mockReturnValue(30_000);
+    expect(await timed.load("c")).toMatchObject({ state: "failed" }); // 3rd at 30 s
+    now.mockReturnValue(69_999);
+    expect(timed.get("c")).toMatchObject({ state: "failed" }); // then 40 s
+    expect(work.mock.calls.filter(([k]) => k === "c")).toHaveLength(3);
+    back = true;
+    timed.retry("c"); // a moved file put back: at once, and the count starts over
+    expect(await timed.load("c")).toEqual({ state: "ready", value: "c" });
+
     back = false;
     const manual = asyncCache(work, 1);
     expect(await manual.load("b")).toMatchObject({ state: "failed" });

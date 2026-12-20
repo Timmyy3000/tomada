@@ -95,6 +95,14 @@ describe("a file this computer can't decode is said, never a silent black viewer
     for (const r of retries) expect(r).toHaveBeenCalledWith(shown.url);
   });
 
+  it("a file that plays doesn't redo its failed waveform at every cut onto it (too long, can't decode)", async () => {
+    const { video } = await setup();
+    const retries = [vi.spyOn(posterCache, "retry"), vi.spyOn(peaksCache, "retry")];
+    fireEvent.loadedData(video);
+    fireEvent.loadedData(video);
+    for (const r of retries) expect(r).not.toHaveBeenCalled();
+  });
+
   it("when metadata loads with no picture size", async () => {
     const { video } = await setup();
     fireEvent.loadedMetadata(video); // jsdom: videoWidth 0

@@ -193,6 +193,8 @@ function ViewerBody({ project }: { project: Project }) {
   const [reverse, setReverse] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
+  const errored = useRef(new Set<string>());
   const pictureRef = useRef<HTMLVideoElement>(null);
   const soundRef = useRef<HTMLAudioElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -253,6 +255,7 @@ function ViewerBody({ project }: { project: Project }) {
         ? { asset: extraSound!, problem: soundProblem }
         : null;
   const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
+    if (url) errored.current.add(url);
     const code = el.error?.code;
     const v = asset && errorVerdict(code, element);
     if (!v || !asset) return void (url && setFailedUrl(url));
@@ -263,9 +266,13 @@ function ViewerBody({ project }: { project: Project }) {
     void reachable(url).then((ok) => (ok ? report() : setFailedUrl(url)));
   };
 
-  /** The file plays here: forget a failure for it, and let its poster and waveform try again (a moved file put back). */
+  /**
+   * A file that errored plays here now: forget the failure, and let its poster and waveform try again (a moved
+   * file put back). Only after an element error: a waveform that failed for its own reason (too long, can't
+   * decode) isn't redone at every cut onto a file that plays.
+   */
   const loaded = (url: string | undefined) => {
-    if (!url) return;
+    if (!url || !errored.current.delete(url)) return;
     if (failedUrl === url) setFailedUrl(null);
     posterCache.retry(url);
     peaksCache.retry(url);
