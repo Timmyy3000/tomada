@@ -5,7 +5,9 @@ process on stdio, a disposable workspace, synthetic media.
     python3 scripts/engine_smoke.py --server target/release/tomada-mcp --root out/smoke
     py scripts\\engine_smoke.py --server target\\release\\tomada-mcp.exe --root out\\smoke
 
-Standard library only; runs the same on Linux, macOS and Windows. The root
+Standard library only, and written to run on Linux, macOS and Windows; only
+Linux runs are recorded so far, so a failure elsewhere may be this script's
+fault. The root
 must not exist yet. FFmpeg must be on PATH, or named by TOMADA_FFMPEG and
 TOMADA_FFPROBE (the engine reads the same two variables).
 

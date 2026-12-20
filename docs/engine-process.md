@@ -2,7 +2,7 @@
 
 A desktop app, a script or an agent host all use the engine the same way: start one `tomada-mcp` process for a workspace directory and talk to it over its standard input and output. There is no network listener and no second implementation of edits; the process holds the only truth about a project.
 
-`scripts/engine_smoke.py` is a complete client in about 150 lines of standard-library Python. It runs the same on Linux, macOS and Windows and is the quickest way to see whether an engine build works on a machine:
+`scripts/engine_smoke.py` is a complete client in about 150 lines of standard-library Python. It is written to run on Linux, macOS and Windows, though only Linux runs are recorded so far, and is the quickest way to see whether an engine build works on a machine:
 
 ```
 cargo build --release --bin tomada-mcp
@@ -17,10 +17,10 @@ On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe -
 tomada-mcp --root <workspace directory> [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 ```
 
-- One process serves one workspace directory. Everything it reads and writes stays inside that directory.
+- One process serves one workspace directory. Projects, media and outputs stay inside that directory. The cache is in `.tomada-cache` inside it unless `--cache-dir` names another place, which may be anywhere.
 - It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
 - `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render.
-- Composited frames and decoded sound are kept in `.tomada-cache` inside the root, up to 2 GiB, unless the flags say otherwise.
+- Composited frames and decoded sound are kept in the cache, up to 2 GiB unless `--cache-max-bytes` says otherwise; `--no-cache` turns it off.
 - To stop it, close its input. It finishes and exits with 0.
 
 ## Messages
