@@ -164,12 +164,18 @@ def main():
     check("a second undo restores the state before the move", undo_move["state_hash"] == added["state_hash"], undo_move)
     again = engine.call("render_png", project=P, output="frame-again.png", frame=15)
     check("the same state draws the same frame", sha256(again["path"]) == first_frame_hash)
-    # A cut through the picture and its sound changes no frame; one undo heals both.
+    # A cut through the picture and its sound changes no frame and no sample; one undo heals both.
+    def seam(tag):
+        frames = [sha256(engine.call("render_png", project=P, output=f"seam-{tag}-{k}.png", frame=k)["path"]) for k in (29, 30)]
+        sound = engine.call("render_audio", project=P, output=f"seam-{tag}.wav", start="9/10", end="11/10")
+        return frames, sha256(sound["path"])
+    seam_before = seam("before")
     cut = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=[{"op": "split_clip", "id": "shot", "frame": 30, "new_id": "shot-b"}, {"op": "split_clip", "id": "shot-sound", "frame": 30, "new_id": "shot-sound-b"}], label="Cut the shot at one second")
     halves = clips(engine.call("project_status", project=P))
     check("the cut makes four clips, the second pair from 3/2 s of the source", len(halves) == 4 and [halves[c]["source_in"] for c in ("shot-b", "shot-sound-b")] == ["3/2", "3/2"], halves)
-    across = engine.call("render_png", project=P, output="frame-cut.png", frame=15)
-    check("the cut changes no frame", sha256(across["path"]) == first_frame_hash)
+    seam_after = seam("after")
+    check("the frames either side of the cut are the frames they were", seam_after[0] == seam_before[0] and seam_before[0][0] != seam_before[0][1], (seam_before[0], seam_after[0]))
+    check("the sound across the cut is the sound it was", seam_after[1] == seam_before[1])
     undo_move = engine.call("edit_undo", project=P, expected_revision=cut["revision"])
     check("one undo heals both cuts", undo_move["state_hash"] == added["state_hash"], undo_move)
 
