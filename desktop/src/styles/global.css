@@ -46,6 +46,23 @@ button:disabled {
   box-shadow: 0 0 0 var(--space-focus-offset) var(--color-canvas);
 }
 
+/*
+ * A text field drawn inside a styled wrapper (search pills, the composer) shows one
+ * ring on the wrapper, following its radius, and none on the field itself.
+ * Text fields match :focus-visible on mouse focus too, so clicking in still shows it;
+ * a focused button inside the wrapper keeps only its own ring.
+ * A wrapper in a clipping container can set a negative --field-ring-offset to draw it inside.
+ */
+.wrapped-field:has(:is(input, textarea):focus-visible) {
+  outline: var(--stroke-focus) solid var(--color-focus);
+  outline-offset: var(--field-ring-offset, var(--space-focus-offset));
+  box-shadow: 0 0 0 var(--field-ring-offset, var(--space-focus-offset)) var(--color-canvas);
+}
+.wrapped-field :is(input, textarea):focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -69,7 +86,8 @@ button:disabled {
 }
 
 @media (forced-colors: active) {
-  :focus-visible {
+  :focus-visible,
+  .wrapped-field:has(:is(input, textarea):focus-visible) {
     outline-color: Highlight;
     box-shadow: none;
   }

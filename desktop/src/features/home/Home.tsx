@@ -164,7 +164,7 @@ export function Home() {
           <span>tomada</span>
         </div>
         <div className={styles.topRight}>
-          <div className={styles.search}>
+          <div className={`${styles.search} wrapped-field`}>
             <Search size={16} aria-hidden className={styles.muted} />
             <input
               ref={searchInput}

@@ -15,8 +15,7 @@
   border-radius: var(--radius-control);
   background: var(--color-hover);
 }
-.search:focus-within { outline: var(--stroke-focus) solid var(--color-focus); }
-.search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font-size: var(--type-ui-size); }
+.search input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: var(--type-ui-size); }
 .search input::placeholder { color: var(--color-text-muted); }
 .search input::-webkit-search-cancel-button { display: none; }
 .clear { width: 28px; height: 28px; color: var(--color-text-muted); }
