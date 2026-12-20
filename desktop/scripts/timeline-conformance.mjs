@@ -90,20 +90,23 @@ let failed = false;
 if (redline) {
   const ref = join(redline, "native", "populated@1x.png");
   const mine = join(out, "populated-dark@1x.png");
-  // App rows stop after V1 (no CC row yet), so the sound rows are compared 32 px lower in the redline.
+  // 10D has a captions row between V2 and V1; the app has no captions model yet, so from V1 down
+  // the app's rows are compared 32 px (26 + the 6 px gap) lower in the redline.
+  const H_COL = 144;
   const regions = [
     { name: "toolbar", x: 0, y: 0, w: W, h: 37 },
     { name: "ruler", x: 0, y: 37, w: W, h: 26 },
-    { name: "headers V3–V1", x: 0, y: 63, w: 112, h: 130 },
+    { name: "headers V3–V2", x: 0, y: 63, w: H_COL, h: 80 },
     {
-      name: "lanes V3–V1 (thumbs masked)",
-      x: 112, y: 63, w: W - 112, h: 130,
+      name: "lanes V3–V2 (thumb masked)",
+      x: H_COL, y: 63, w: W - H_COL, h: 80,
       // Thumbnails: the app fixture uses flat grey frames, the redline real footage.
-      // The app's bed ends 8 px from the edge (item 31), 10D's 20 px, so later clips sit a little right of 10D's.
-      mask: [{ x: 112, y: 149, w: 48, h: 44 }, { x: 353, y: 149, w: 52, h: 44 }, { x: 895, y: 149, w: 60, h: 44 }, { x: 473, y: 99, w: 54, h: 44 }],
+      mask: [{ x: 493, y: 99, w: 50, h: 44 }],
     },
-    { name: "headers A1–A3", x: 0, y: 199, w: 112, h: 120, dy: 32 },
-    { name: "lanes A1–A3", x: 112, y: 199, w: W - 112, h: 120, dy: 32 },
+    { name: "header V1 (link line)", x: 0, y: 149, w: H_COL, h: 50, dy: 32 },
+    { name: "lanes V1 (thumbs masked)", x: H_COL, y: 149, w: W - H_COL, h: 44, dy: 32, mask: [{ x: 144, y: 149, w: 50, h: 44 }, { x: 376, y: 149, w: 50, h: 44 }, { x: 900, y: 149, w: 50, h: 44 }] },
+    { name: "headers A1–A3", x: 0, y: 199, w: H_COL, h: 120, dy: 32 },
+    { name: "lanes A1–A3", x: H_COL, y: 199, w: W - H_COL, h: 120, dy: 32 },
   ];
   const result = await diff(mine, ref, regions, join(out, "diff-10d.png"));
   console.log("Against redline 10D (share of pixels off by more than 24/255):");
@@ -115,7 +118,7 @@ if (redline) {
 <style>body{background:#111;color:#ddd;font:13px system-ui;margin:16px}img{display:block;image-rendering:pixelated}.o{position:relative;width:${W}px;height:${H}px}.o img{position:absolute;inset:0}.o img+img{opacity:.5}table{border-collapse:collapse}td{padding:2px 12px}</style>
 <h3>Redline 10D</h3><img src="${img(ref)}"><h3>App</h3><img src="${img(mine)}">
 <h3>Overlay (app at 50%) <input type=range min=0 max=100 value=50 oninput="document.getElementById('ov').style.opacity=this.value/100"></h3><div class=o><img src="${img(ref)}"><img id=ov src="${img(mine)}"></div>
-<h3>Diff (red: off by more than 24/255; sound rows compared 32 px lower)</h3><img src="${img(join(out, "diff-10d.png"))}">
+<h3>Diff (red: off by more than 24/255; rows from V1 down compared 32 px lower: no captions row yet)</h3><img src="${img(join(out, "diff-10d.png"))}">
 <table>${result.map((r) => `<tr><td>${r.name}</td><td>${(r.ratio * 100).toFixed(2)}%</td></tr>`).join("")}</table>`,
   );
   console.log(`Comparison page: ${join(out, "compare.html")}`);

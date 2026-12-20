@@ -24,7 +24,13 @@
   flex: none;
 }
 .group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
-.toolbar :global(button[aria-pressed="true"]) { background: var(--color-selected); }
+/* Pointer states (decision 13): raised on hover, pressed while down, selected for active toggles.
+   Unavailable (decision 15): in place at 40% with no hover feedback. */
+:is(.toolbar, .header, .rulerCover) :global(button):hover:not(:disabled) { background: var(--color-raised); }
+:is(.toolbar, .header, .rulerCover) :global(button):active:not(:disabled) { background: var(--color-pressed); }
+/* Same weight as the hover rule and later, so an active toggle stays selected under the pointer. */
+:is(.toolbar, .header) :global(button[aria-pressed="true"]):not(:active) { background: var(--color-selected); }
+.toolbar :global(button):disabled { opacity: 0.4; }
 /* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
 .timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .timecode .muted { font-weight: 400; }
@@ -62,7 +68,8 @@
   font-size: var(--type-meta-size);
   text-align: left;
 }
-.menuRow:hover { background: var(--color-hover); }
+.menuRow:hover:not(:disabled) { background: var(--color-hover); }
+.menuRow:disabled { opacity: 0.4; cursor: default; }
 .kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
 
 /* Scroll area (OverlayScroll): the toolbar sits outside it; inside, the ruler band sticks to the
@@ -144,7 +151,8 @@
   color: var(--color-text-muted);
   cursor: pointer;
 }
-.roleBox:hover, .roleBox[data-open] { background: var(--color-selected); color: var(--color-text); }
+.roleBox:hover, .roleBox[data-open] { color: var(--color-text); }
+.roleBox[data-open] { background: var(--color-selected); }
 /* Names on hover (title) and keyboard focus (this label; clip-path rounds it, so it isn't mistaken for a focus ring). */
 :global(html[data-input="keyboard"]) .roleBox:focus-visible::after {
   content: attr(data-name);
@@ -181,7 +189,7 @@
 .trackBtn { width: 24px; height: 24px; border-radius: var(--radius-tag); }
 .trackBtn[data-slot="state"] { left: 87px; }
 .trackBtn[data-slot="lock"] { left: 112px; }
-.trackBtn:hover { background: var(--color-selected); color: var(--color-text); }
+.trackBtn:hover { color: var(--color-text); }
 /* ON states: a fill plus an icon change (eye-off, volume-x, bold lock); a soloed track adds a dot to its volume. */
 .trackBtn[aria-pressed="true"] { background: var(--color-selected); color: var(--color-text); }
 .soloDot {

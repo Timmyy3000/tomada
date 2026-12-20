@@ -251,6 +251,30 @@ describe("Timeline layout stability", () => {
     delete (HTMLElement.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   });
 
+  it.each([
+    [600, ["Split at playhead", "Delete", "Snap to edges and playhead", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
+    [520, ["Split at playhead", "Delete", "Snap to edges and playhead", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
+    [440, ["Split at playhead", "Snap to edges and playhead", "More timeline options"]],
+  ] as const)("keeps one toolbar row at %i px: the slider goes first, then the secondary actions move to More (decision 10)", async (width, names) => {
+    const real = Element.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.dataset.testid === "timeline-scroller" ? DOMRect.fromRect({ width, height: 240 }) : real.call(this);
+    };
+    const store = await setup();
+    const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
+    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label"))).toEqual([...names]);
+    // The time always stays.
+    expect(tools).toHaveTextContent("00:00:00:00");
+    if (width === 440) {
+      act(() => store.getState().selectClips(["c-beach"]));
+      fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+      expect(screen.getByRole("button", { name: /^Zoom in/ })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /^Zoom out/ })).toBeDisabled();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Delete/ })));
+      await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
+    }
+  });
+
   it("fits to the scroller's width rounded down, so a fractional width never overflows", async () => {
     // A 125%-scaled window: the scroller is 1095.6 px wide.
     const real = Element.prototype.getBoundingClientRect;
@@ -830,5 +854,14 @@ describe("10D approved changes", () => {
     await act(async () => fireEvent.drop(bed, { dataTransfer: data }));
     await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.assetId === "m-beach" && c.start === 0)).toBe(true));
     expect(screen.queryByTestId("timeline-empty")).toBeNull();
+  });
+
+  it("states (decisions 13 and 15): raised on hover, pressed while down, selected toggles stay selected, unavailable at 40%", () => {
+    const css = timelineCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):hover:not\(:disabled\) { background: var\(--color-raised\); }/);
+    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):active:not\(:disabled\) { background: var\(--color-pressed\); }/);
+    expect(css).toMatch(/:global\(button\[aria-pressed="true"\]\):not\(:active\) { background: var\(--color-selected\); }/);
+    expect(css.indexOf('aria-pressed="true"]):not(:active)')).toBeGreaterThan(css.indexOf(":hover:not(:disabled) { background: var(--color-raised)"));
+    expect(css).toMatch(/\.toolbar :global\(button\):disabled { opacity: 0\.4; }/);
   });
 });

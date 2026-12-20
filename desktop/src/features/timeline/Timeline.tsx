@@ -79,6 +79,9 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 
 const ROW_GAP = 6;
+/** Toolbar widths (px) below which the zoom slider, then the secondary actions, leave the row (measured: 541 and 465 px needed). */
+export const TOOLBAR_FULL = 560;
+export const TOOLBAR_NO_SLIDER = 480;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
@@ -226,6 +229,10 @@ function TimelineBody({ project }: { project: Project }) {
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
+  // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Delete, Fit and the zoom
+  // buttons move into More. Split, Snap and the time always stay.
+  const noSlider = panelWidth < TOOLBAR_FULL;
+  const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
   const maxFrame = Math.max(duration, scale.fitFrames) * 4;
   const scaleRef = useRef(scale);
@@ -248,8 +255,9 @@ function TimelineBody({ project }: { project: Project }) {
     return () => ro.disconnect();
   }, []);
 
-  // Zooming keeps the playhead where it was on screen (or centres it).
+  // Zoom anchor (decision 11): under the pointer for Ctrl+wheel, else the visible playhead, else the left time.
   const prevPpf = useRef(ppf);
+  const zoomPointer = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (el && prevPpf.current !== ppf) {
@@ -260,8 +268,10 @@ function TimelineBody({ project }: { project: Project }) {
         prevScroll: el.scrollLeft,
         viewport: scale.usable,
         contentWidth: scale.contentWidth,
+        pointer: zoomPointer.current,
       });
     }
+    zoomPointer.current = undefined;
     prevPpf.current = ppf;
   }, [api, ppf, scale.usable, scale.contentWidth]);
 
@@ -281,6 +291,7 @@ function TimelineBody({ project }: { project: Project }) {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       const s = api.getState();
+      zoomPointer.current = e.clientX - el.getBoundingClientRect().left - TRACK_AREA_LEFT;
       s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -796,6 +807,9 @@ function TimelineBody({ project }: { project: Project }) {
   }
 
   const splitNow = splitPlan(seq, selected, frame);
+  // Delete needs an editable selection: something selected on an unlocked track (decision 15).
+  const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
+  const canDelete = editable && api.getState().unsupported("delete") === null;
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
@@ -823,15 +837,17 @@ function TimelineBody({ project }: { project: Project }) {
           >
             <Scissors size={16} />
           </IconButton>
-          <IconButton
-            label="Delete"
-            title={api.getState().unsupported("delete") ?? "Delete  Del"}
-            aria-keyshortcuts="Delete"
-            disabled={selected.length === 0 || api.getState().unsupported("delete") !== null}
-            onClick={() => void remove()}
-          >
-            <Trash2 size={16} />
-          </IconButton>
+          {!compactTools && (
+            <IconButton
+              label="Delete"
+              title={api.getState().unsupported("delete") ?? "Delete  Del"}
+              aria-keyshortcuts="Delete"
+              disabled={!canDelete}
+              onClick={() => void remove()}
+            >
+              <Trash2 size={16} />
+            </IconButton>
+          )}
           <IconButton label="Snap to edges and playhead" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
             <Magnet size={16} />
           </IconButton>
@@ -841,12 +857,17 @@ function TimelineBody({ project }: { project: Project }) {
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
         <div className={styles.group}>
-          <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
-            <FoldHorizontal size={16} />
-          </IconButton>
-          <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
-            <ZoomOut size={16} />
-          </IconButton>
+          {!compactTools && (
+            <>
+              <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
+                <FoldHorizontal size={16} />
+              </IconButton>
+              <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+                <ZoomOut size={16} />
+              </IconButton>
+            </>
+          )}
+          {!noSlider && (
           <input
             className={styles.zoom}
             type="range"
@@ -859,9 +880,12 @@ function TimelineBody({ project }: { project: Project }) {
             aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
             onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
           />
-          <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
-            <ZoomIn size={16} />
-          </IconButton>
+          )}
+          {!compactTools && (
+            <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+              <ZoomIn size={16} />
+            </IconButton>
+          )}
           <Popover
             open={menuOpen}
             onClose={() => setMenuOpen(false)}
@@ -875,6 +899,27 @@ function TimelineBody({ project }: { project: Project }) {
             }
           >
             <div className={styles.menu}>
+              {compactTools && (
+                <>
+                  <button
+                    type="button"
+                    className={styles.menuRow}
+                    disabled={!canDelete}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void remove();
+                    }}
+                  >
+                    Delete <kbd className={styles.kbd}>Del</kbd>
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+                    Zoom in
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+                    Zoom out
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className={styles.menuRow}
