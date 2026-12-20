@@ -1,0 +1,49 @@
+import type { LineTransport } from "../transport";
+
+type Msg = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
+
+/** In-memory transport: records what the client sends and lets a test answer. */
+export class FakeTransport implements LineTransport {
+  sent: Msg[] = [];
+  closed = false;
+  private lineCb: (line: string) => void = () => {};
+  private exitCb: (code: number | null, tail: string) => void = () => {};
+  /** Answer each request as it arrives; return undefined to stay silent. */
+  responder: ((msg: Msg) => unknown) | null = null;
+
+  send(line: string) {
+    const msg = JSON.parse(line) as Msg;
+    this.sent.push(msg);
+    if (msg.id !== undefined && this.responder) {
+      const out = this.responder(msg);
+      if (out !== undefined) queueMicrotask(() => this.emit(out));
+    }
+  }
+  onLine(cb: (line: string) => void) {
+    this.lineCb = cb;
+  }
+  onExit(cb: (code: number | null, tail: string) => void) {
+    this.exitCb = cb;
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(msg: unknown) {
+    this.lineCb(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+  exit(code: number | null, tail = "") {
+    this.exitCb(code, tail);
+  }
+}
+
+export const toolResult = (id: number, body: unknown, isError = false) => ({
+  jsonrpc: "2.0",
+  id,
+  result: { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError },
+});
+
+export const initResult = (id: number, contract = "0.10.0") => ({
+  jsonrpc: "2.0",
+  id,
+  result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "0.0.1", contract } },
+});

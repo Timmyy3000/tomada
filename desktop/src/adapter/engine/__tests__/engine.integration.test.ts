@@ -1,0 +1,270 @@
+import { withLinked } from "../../../domain/edits";
+import type { Project } from "../../../domain/types";
+import { insertOps } from "../../../features/timeline/editMath";
+import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
+import { EngineError, McpClient } from "../mcp";
+import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
+
+/*
+ * Runs the real engine. Set TOMADA_MCP to a tomada-mcp binary, for example:
+ *   TOMADA_MCP=/path/to/app/target/debug/tomada-mcp bunx vitest run src/adapter/engine
+ * ffmpeg must be on PATH to make the test clip.
+ */
+const BIN = env("TOMADA_MCP");
+if (!BIN) console.warn("Engine integration tests skipped: set TOMADA_MCP to the tomada-mcp binary to run them.");
+
+interface Fs {
+  mkdtemp(prefix: string): Promise<string>;
+  mkdir(p: string, o?: { recursive: boolean }): Promise<unknown>;
+  writeFile(p: string, data: string): Promise<void>;
+  rename(a: string, b: string): Promise<void>;
+  rm(p: string, o: { recursive: boolean; force: boolean }): Promise<void>;
+  realpath(p: string): Promise<string>;
+  access(p: string): Promise<void>;
+}
+
+// Engine calls probe media with ffprobe: allow for a loaded machine.
+describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { timeout: 30_000 }, () => {
+  let fs: Fs;
+  let root: string;
+  const procs: NodeTransport[] = [];
+  const exists = (p: string) => fs.access(p).then(() => true, () => false);
+
+  async function start(): Promise<{ client: EngineClient; t: NodeTransport }> {
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    let tick = 1_000;
+    const client = new EngineClient(t, root, { mediaPresent: exists, now: () => tick++ });
+    await client.connect();
+    return { client, t };
+  }
+
+  let a: EngineClient;
+  let project: Project;
+  const clip = () => project.media[0]!;
+
+  beforeAll(async () => {
+    fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-engine-`));
+    await fs.mkdir(`${root}/media`);
+    await makeClip(`${root}/media/clip.mp4`);
+    await fs.writeFile(`${root}/media/bad.mp4`, "not a video");
+    ({ client: a } = await start());
+  }, 60_000);
+
+  afterAll(async () => {
+    for (const t of procs) t.close();
+    await Promise.all(procs.map((t) => t.exited));
+    if (root) await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("connects and reports the contract", () => {
+    expect(a.serverInfo?.contract).toBe(ENGINE_CONTRACT);
+    expect(a.mode).toBe("engine");
+  });
+
+  it("creates a project at 1920x1080, 30 fps", async () => {
+    project = await a.createProject({ name: "First Cut", folder: root });
+    expect(project.id).toBe("First Cut.toma");
+    expect(project.path).toBe(`${root}/First Cut.toma`);
+    expect(project.sequence).toMatchObject({ fps: 30, frame: { width: 1920, height: 1080 }, clips: [] });
+    expect(project.sequence.tracks.map((t) => t.id)).toEqual(["V1", "A1"]);
+    expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
+    expect((await a.listRecents()).map((r) => r.id)).toEqual(["First Cut.toma"]);
+    await expect(a.createProject({ name: "First Cut", folder: root })).rejects.toMatchObject({ code: "unsafe_path", message: expect.stringContaining("already exists") });
+  });
+
+  it("imports media inside the root and rejects the rest with reasons", async () => {
+    const r = await a.importPaths(project.id, [
+      `${root}/media/clip.mp4`,
+      `${root}/media/clip.mp4`, // same bytes again: one asset
+      "/somewhere/else/clip.mp4",
+      `${root}/media/../../escape.mp4`,
+      `${root}/media/absent.mp4`,
+      `${root}/media/bad.mp4`,
+    ]);
+    expect(r.imported).toHaveLength(1);
+    expect(r.imported[0]).toMatchObject({ name: "clip.mp4", kind: "video", duration: 60, width: 320, height: 240, hasAudio: true, status: "ready" });
+    expect(r.rejected.map((x) => x.name)).toEqual(["clip.mp4", "escape.mp4", "absent.mp4", "bad.mp4"]);
+    expect(r.rejected[0]!.reason).toMatch(/outside the project workspace/);
+    expect(r.rejected[1]!.reason).toMatch(/outside the project workspace/);
+    expect(r.rejected[2]!.reason).toMatch(/does not exist/);
+    expect(r.rejected[3]!.reason).toMatch(/ffprobe/);
+    project = await a.openProject(project.id);
+    expect(project.media.map((m) => m.id)).toEqual([r.imported[0]!.id]);
+  });
+
+  it("inserts linked picture and sound as one undoable edit", async () => {
+    const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration, "V1");
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.clipIds).toHaveLength(2);
+    const r = await a.applyEdit(project.id, plan.op);
+    const [v, s] = r.sequence.clips;
+    const videoId = plan.clipIds[0]!;
+    expect(v).toMatchObject({ id: videoId, trackId: "V1", start: 0, sourceIn: 0, duration: 60 });
+    expect(s).toMatchObject({ id: `${videoId}-sound`, trackId: "A1", start: 0, duration: 60, linkId: v!.linkId });
+    expect(v!.linkId).toBeTruthy();
+    expect(r).toMatchObject({ canUndo: true, canRedo: false });
+    project = { ...project, sequence: r.sequence };
+  });
+
+  it("reads the same timeline back", async () => {
+    const again = await a.openProject(project.id);
+    expect(again.sequence).toEqual(project.sequence);
+  });
+
+  it("moves a linked pair together", async () => {
+    const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
+    expect(ids).toHaveLength(2);
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 });
+    expect(r.sequence.clips.map((c) => c.start)).toEqual([15, 15]);
+    project = { ...project, sequence: r.sequence };
+  });
+
+  it("trims both ends of a pair in one batch, and passes refusals through verbatim", async () => {
+    const ids = project.sequence.clips.map((c) => c.id);
+    const r = await a.applyEdit(project.id, { type: "batch", ops: ids.map((id) => ({ type: "trim" as const, clipId: id, edge: "end" as const, delta: -10 })) });
+    expect(r.sequence.clips.map((c) => c.duration)).toEqual([50, 50]);
+    project = { ...project, sequence: r.sequence };
+
+    const err = await a.applyEdit(project.id, { type: "trim", clipId: ids[0]!, edge: "end", delta: 500 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EngineError);
+    expect(err).toMatchObject({ code: "invalid_op", message: expect.stringMatching(/ends at 2 s.*Nothing was committed/) });
+    expect((await a.openProject(project.id)).sequence).toEqual(project.sequence);
+  });
+
+  it("splits a linked pair into two linked pairs", async () => {
+    const ids = project.sequence.clips.map((c) => c.id);
+    const r = await a.applyEdit(project.id, { type: "split", clipIds: ids, at: 30 });
+    expect(r.sequence.clips).toHaveLength(4);
+    const links = new Set(r.sequence.clips.map((c) => c.linkId));
+    expect(links.size).toBe(2);
+    expect(r.sequence.clips.map((c) => [c.start, c.sourceIn, c.duration]).sort((x, y) => x[0]! - y[0]!)).toEqual([
+      [15, 0, 15],
+      [15, 0, 15],
+      [30, 15, 35],
+      [30, 15, 35],
+    ]);
+  });
+
+  it("undoes the newest edit, whole batch at once", async () => {
+    const r = await a.undo(project.id);
+    expect(r!.sequence).toEqual(project.sequence);
+    expect(r).toMatchObject({ canUndo: true, canRedo: false });
+    expect(a.unsupported("redo")).toMatch(/no redo/);
+    expect(await a.redo()).toBeNull();
+  });
+
+  it("mutes an audio track in the engine and keeps lock and colour for the session", async () => {
+    let r = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { muted: true } });
+    expect(r.sequence.tracks.find((t) => t.id === "A1")!.muted).toBe(true);
+    r = await a.applyEdit(project.id, { type: "track", trackId: "V1", patch: { locked: true, color: "teal" } });
+    expect(r.sequence.tracks.find((t) => t.id === "V1")).toMatchObject({ locked: true, color: "teal" });
+    await expect(a.applyEdit(project.id, { type: "track", trackId: "V1", patch: { hidden: true, muted: true } })).rejects.toMatchObject({ code: "unsupported" });
+    await expect(a.applyEdit(project.id, { type: "props", clipIds: [r.sequence.clips[0]!.id], patch: {} })).rejects.toMatchObject({ code: "unsupported" });
+    project = { ...project, sequence: r.sequence };
+  });
+
+  it("refuses an edit planned against an old head, without retrying", async () => {
+    const { client: b } = await start();
+    const theirs = await b.openProject(project.id);
+    await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [theirs.sequence.clips[0]!.id]), delta: 3 });
+
+    const err = (await a.applyEdit(project.id, { type: "move", clipIds: [project.sequence.clips[0]!.id], delta: 1 }).catch((e: unknown) => e)) as EngineError;
+    expect(err).toBeInstanceOf(EngineError);
+    expect(err.code).toBe("stale_revision");
+    expect(typeof err.headRevision).toBe("number");
+
+    // What the store does next: reload, then edits plan against the new head.
+    project = await a.openProject(project.id);
+    expect(project.sequence.clips.map((c) => c.start)).toEqual([18, 18]);
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -18 });
+    expect(r.sequence.clips.map((c) => c.start)).toEqual([0, 0]);
+    project = { ...project, sequence: r.sequence };
+    b.close();
+  });
+
+  it("reopens the same timeline and history after a restart", async () => {
+    const history = await a.historyState(project.id);
+    a.close();
+    await procs[0]!.exited;
+    ({ client: a } = await start());
+    const reopened = await a.openProject(project.id);
+    expect(reopened.sequence.clips).toEqual(project.sequence.clips);
+    expect(await a.historyState(project.id)).toEqual(history);
+    // Session-held track settings don't survive; the engine's do.
+    expect(reopened.sequence.tracks.find((x) => x.id === "V1")).toMatchObject({ locked: false, color: null });
+    expect(reopened.sequence.tracks.find((x) => x.id === "A1")!.muted).toBe(true);
+    project = reopened;
+  });
+
+  it("keeps a split's source alignment and links after a restart, and undoes it whole", async () => {
+    const [first] = project.sequence.clips;
+    const at = first!.start + Math.floor(first!.duration / 2);
+    const split = await a.applyEdit(project.id, { type: "split", clipIds: [first!.id], at });
+    expect(split.sequence.clips).toHaveLength(4);
+    a.close();
+    await procs.at(-1)!.exited;
+    ({ client: a } = await start());
+    const reopened = await a.openProject(project.id);
+    const shape = (p: Project) =>
+      p.sequence.clips.map((c) => ({ id: c.id, trackId: c.trackId, start: c.start, sourceIn: c.sourceIn, duration: c.duration, linkId: c.linkId })).sort((x, y) => (x.id < y.id ? -1 : 1));
+    expect(shape(reopened)).toEqual(shape({ ...project, sequence: split.sequence }));
+    // Each half pairs a picture and its sound with the same times and source.
+    const byLink = new Map<string, typeof reopened.sequence.clips>();
+    for (const c of reopened.sequence.clips) byLink.set(c.linkId!, [...(byLink.get(c.linkId!) ?? []), c]);
+    expect(byLink.size).toBe(2);
+    for (const pair of byLink.values()) {
+      expect(pair).toHaveLength(2);
+      expect(pair[0]).toMatchObject({ start: pair[1]!.start, sourceIn: pair[1]!.sourceIn, duration: pair[1]!.duration });
+    }
+    const right = reopened.sequence.clips.find((c) => c.start === at)!;
+    expect(right.sourceIn).toBe(first!.sourceIn + (at - first!.start));
+    const undone = await a.undo(project.id);
+    expect(undone!.sequence.clips).toEqual(project.sequence.clips);
+    project = { ...project, sequence: undone!.sequence };
+  });
+
+  it("shows media as missing when its file is gone", async () => {
+    await fs.rename(`${root}/media/clip.mp4`, `${root}/media/moved.mp4`);
+    try {
+      const p = await a.openProject(project.id);
+      expect(p.media[0]).toMatchObject({ status: "missing", statusDetail: expect.stringContaining("media/clip.mp4") });
+    } finally {
+      await fs.rename(`${root}/media/moved.mp4`, `${root}/media/clip.mp4`);
+    }
+    expect((await a.openProject(project.id)).media[0]!.status).toBe("ready");
+  });
+
+  it("refuses unsafe paths, in the client and in the engine", async () => {
+    await expect(a.createProject({ name: "Out", folder: "/tmp" })).rejects.toMatchObject({ code: "unsafe_path" });
+    await expect(a.createProject({ name: "Out", folder: "../x" })).rejects.toMatchObject({ code: "unsafe_path" });
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    await expect(mcp.callTool("project_create", { project: "../escape.toma", width: 64, height: 64, frame_rate: 30 })).rejects.toMatchObject({
+      code: "unsafe_path",
+      message: expect.stringContaining("outside the workspace root"),
+    });
+    await expect(mcp.callTool("media_import", { project: project.id, path: "/etc/hostname.mp4" })).rejects.toMatchObject({ code: "unsafe_path" });
+    mcp.close();
+  });
+
+  it("undoes until there is nothing left", async () => {
+    let steps = 0;
+    while (await a.undo(project.id)) steps++;
+    expect(steps).toBeGreaterThan(0);
+    expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
+    expect((await a.openProject(project.id)).sequence.clips).toEqual([]);
+  });
+
+  it("fails cleanly with the engine's last output when it dies mid-session", async () => {
+    const { client, t } = await start();
+    t.kill();
+    const err = (await client.openProject(project.id).catch((e: unknown) => e)) as EngineError;
+    expect(err.code).toBe("engine_exited");
+    expect(err.message).toContain("[tomada]");
+  });
+});

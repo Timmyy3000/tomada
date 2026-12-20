@@ -1,0 +1,137 @@
+# Engine client
+
+`EngineClient` implements `TomadaClient` against the local Tomada engine. The
+engine runs as `tomada-mcp --root <workspace>`, a child process that speaks MCP
+over stdio. The engine owns the project, its history and every check. This
+client translates between the engine and the UI. It never edits anything
+itself, never retries an edit, and never reports success for something the
+engine didn't do.
+
+| File | What it does |
+| --- | --- |
+| `transport.ts` | `LineTransport`: one JSON message per line. The host implements it over its child process. |
+| `mcp.ts` | `McpClient`: runs `initialize` and `tools/call` one call at a time, with timeouts, and maps errors to `EngineError`. |
+| `time.ts` | Converts between exact engine times and UI frames. |
+| `mapping.ts` | Maps engine state to UI types, and UI edits to engine ops. Pure functions. |
+| `paths.ts` | Handles workspace-relative paths and strips the Windows `\\?\` prefix. |
+| `engineClient.ts` | The client itself. |
+
+## Connecting
+
+```ts
+const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.10.0)
+```
+
+`serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version
+is ignored. `close()` ends the engine by closing its stdin, and the engine
+exits with code 0. Run one engine process per workspace.
+
+Errors are `EngineError { code, message, headRevision? }`. When the engine
+refuses something, the error carries the engine's code (`stale_revision`,
+`invalid_op`, `not_found`, `unsafe_path`, `media`, `unsupported`, and so on)
+and its message word for word, because the UI shows that message. The client
+adds three codes of its own: `timeout`, `engine_exited` (the message carries
+the end of the engine's stderr) and `protocol`.
+
+## Mapping rules
+
+**Projects.** A project's id is its `.toma` path relative to the workspace
+root. New projects are 1920×1080 at 30 fps (`NEW_PROJECT`). A project must sit
+inside the root, and the engine creates no folders. If a project has no
+timeline (it was created without a frame rate), the client refuses to open it.
+
+**Time.** The engine stores exact rational seconds such as `"3/2"`. The UI
+uses integer frames at the sequence rate.
+- Frames to seconds is `frames / frame_rate`, which is exact.
+- Seconds to frames uses the engine's own grid rule: a time lands on frame
+  `ceil(t × fps)`, the first frame at or after it. A clip's duration is
+  `ceil(end × fps) − ceil(start × fps)`, so the UI shows a clip exactly where
+  the engine renders it. Every time the UI sends lies on the grid, so the round
+  trip is exact. Only times another client placed off the grid get rounded.
+- Source length is measured from source time 0 to the end of the shorter
+  stream (picture or sound) and rounded **down**. The UI then never offers
+  source material the engine would refuse.
+
+**Tracks.** Engine video track `k` becomes `V{k+1}` and audio track `k`
+becomes `A{k+1}`. A track's id and its ref are the same. The tracks shown are
+V1 up to the highest video track in use, then A1 up to the highest audio track
+in use or configured, ordered Vn…V1 then A1…An. Audio mute, solo and role come
+from the engine.
+
+**Links.** The engine stores no links. Instead, clips follow a naming
+convention: a video clip with id `X` and an audio clip with id `X-sound` form
+one linked pair, shown as link `link-X`. Nothing else links clips, not even
+matching media or times. Because clip ids persist in the project, links
+survive a restart and other clients can follow them. When the UI inserts
+linked picture and sound, the sound is stored as `X-sound`.
+
+**Edits.** Each UI edit becomes one `edit_apply` call. The call carries
+`expected_revision` (the head this client last read) and a fresh `batch_id`.
+The engine commits all of it or none of it, and one undo reverses it.
+
+| UI edit | Engine ops |
+| --- | --- |
+| `insert` | `add_clip`. A linked pair arrives as a `batch`, which is still one edit. |
+| `move` | `move_clip` with `delta_frames` for each clip. Clips are ordered so that none lands on a clip that hasn't moved yet. `track` is set when a single clip changes track. |
+| `trim` | `trim_clip` with `edge` and `delta_frames`. |
+| `delete` | `remove_clip`. |
+| `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
+| `track` | `set_track` for audio mute, solo and role. |
+| `batch` | All of the ops above, flattened into one `edit_apply`. |
+
+The engine refuses edits rather than clamping them. For example, it refuses
+overlaps, trims past the source or before 0, and cuts into a level change.
+The client passes the engine's message through.
+
+**Stale head.** If someone else edited the project first, the engine answers
+`stale_revision` with the new head. The client throws that error, and the
+store reloads the project and tells the user. The client never retries an
+edit on its own.
+
+**Undo.** `edit_undo` undoes the newest edit that hasn't been undone yet,
+whoever made it, and records the undo as a new revision. `canUndo` comes from
+`history_list`: the client walks the main branch from its tip and checks for
+an edit that no undo has reversed.
+
+**Media.** `importPaths` takes absolute paths inside the workspace root, by
+convention under `media/`. The host copies files in. The client refuses paths
+outside the root and lets the engine check the rest. Importing the same bytes
+twice yields the same asset. An asset's id is the media hash. The engine
+doesn't report whether a linked file is still on disk, so the host can pass
+`mediaPresent` to check, and missing files then show as `missing`. Without it,
+the client doesn't check. The host also passes `mediaUrl` to turn a file into
+something the webview can play.
+
+## Held by the client for the session only
+
+The engine has no track lock, no hidden picture track and no track colour.
+The client keeps those settings in memory: they apply in the UI and are never
+sent to the engine. **They are lost when the app restarts**, and changing them
+records no undo step. The recent-projects list is also kept in memory, because
+the engine has no project list; a host-side listing will replace it.
+
+## Not supported, and why
+
+| Capability | Reason |
+| --- | --- |
+| `redo` | The engine has no redo, and none is planned. Undo is a new revision. |
+| `props`, `value`, `keyframe`, `reset` | The engine has no clip transform, opacity, per-clip sound settings or clip keyframes. |
+| `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
+| `split` of sound with fades or level changes | The right part would need `set_fade`/`set_gain` copied across. The client refuses for now. |
+| `track` mute/solo/role on picture tracks | The engine has these for audio tracks only. |
+| Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |
+| Text clips | Engine text layers aren't wired to the timeline UI. |
+| `importFiles`, `createFromFiles` | Browser `File` objects can't reach the engine. Use file paths instead. |
+| `export` | The engine can render, but export isn't wired into the app yet. |
+| Agent | The in-app agent isn't connected. Agents edit over MCP, and the app shows their changes after a reload. |
+
+## Tests
+
+Unit tests use an in-memory transport (`__tests__/fakeTransport.ts`). The
+integration tests run the real engine, and are skipped unless `TOMADA_MCP`
+points at the binary. They also need `ffmpeg` on `PATH`.
+
+```sh
+TOMADA_MCP=/path/to/target/debug/tomada-mcp bunx vitest run src/adapter/engine
+```

@@ -1,7 +1,7 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
-import type { AgentSendResult, EditResult, ImportResult, TomadaClient } from "./client";
+import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "./client";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
 
@@ -14,6 +14,12 @@ const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(coun
  */
 export class FixtureClient implements TomadaClient {
   readonly mode = "demo" as const;
+
+  unsupported(cap: Capability): string | null {
+    if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
+    if (cap === "export") return "Export needs the engine. Demo mode doesn't export.";
+    return null;
+  }
   private recents: RecentProject[];
   private projects = new Map<Id, Project>();
   private history = new Map<Id, { past: Project["sequence"][]; future: Project["sequence"][] }>();

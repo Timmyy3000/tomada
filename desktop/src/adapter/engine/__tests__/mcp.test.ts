@@ -1,0 +1,103 @@
+import { EngineError, McpClient } from "../mcp";
+import { FakeTransport, initResult, toolResult } from "./fakeTransport";
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+describe("McpClient", () => {
+  it("initializes, then sends the initialized notification, and exposes serverInfo", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : undefined);
+    const mcp = new McpClient(t);
+    const info = await mcp.initialize();
+    expect(info).toEqual({ name: "tomada", version: "0.0.1", contract: "0.10.0" });
+    expect(mcp.serverInfo?.contract).toBe("0.10.0");
+    expect(mcp.protocolVersion).toBe("2025-06-18");
+    expect(t.sent.map((m) => m.method)).toEqual(["initialize", "notifications/initialized"]);
+    expect(t.sent[1]!.id).toBeUndefined();
+  });
+
+  it("returns structuredContent of a tool call", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => toolResult(m.id!, { revision: 3 });
+    const mcp = new McpClient(t);
+    await expect(mcp.callTool("edit_apply", { x: 1 })).resolves.toEqual({ revision: 3 });
+    expect(t.sent[0]).toMatchObject({ method: "tools/call", params: { name: "edit_apply", arguments: { x: 1 } } });
+  });
+
+  it("falls back to the text content and tolerates a trailing CR", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: '{"ok":true}' }], isError: false } }) + "\r";
+    await expect(new McpClient(t).callTool("x", {})).resolves.toEqual({ ok: true });
+  });
+
+  it("maps a tool refusal to EngineError with the engine's code, message and head", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => toolResult(m.id!, { error: { code: "stale_revision", message: "expected_revision 0 is not the tip", head_revision: 4 } }, true);
+    const err = await new McpClient(t).callTool("edit_apply", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EngineError);
+    expect(err).toMatchObject({ code: "stale_revision", message: "expected_revision 0 is not the tip", headRevision: 4 });
+  });
+
+  it("passes unknown codes through and maps JSON-RPC errors to protocol", async () => {
+    const t = new FakeTransport();
+    let n = 0;
+    t.responder = (m) =>
+      n++ === 0 ? toolResult(m.id!, { error: { code: "brand_new", message: "m" } }, true) : { jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "unknown tool" } };
+    const mcp = new McpClient(t);
+    await expect(mcp.callTool("a", {})).rejects.toMatchObject({ code: "brand_new", message: "m" });
+    await expect(mcp.callTool("b", {})).rejects.toMatchObject({ code: "protocol", message: "unknown tool" });
+  });
+
+  it("sends one call at a time and matches replies by id", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    const a = mcp.callTool("a", {});
+    const b = mcp.callTool("b", {});
+    await flush();
+    expect(t.sent).toHaveLength(1); // b waits for a
+    t.emit(toolResult(t.sent[0]!.id!, "A"));
+    await flush();
+    expect(t.sent).toHaveLength(2);
+    t.emit(toolResult(999, "stray")); // ignored
+    t.emit("not json");
+    t.emit(toolResult(t.sent[1]!.id!, "B"));
+    await expect(a).resolves.toBe("A");
+    await expect(b).resolves.toBe("B");
+  });
+
+  it("times out a call and then carries on", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = new FakeTransport();
+      const mcp = new McpClient(t, { timeoutMs: 1000 });
+      const a = mcp.callTool("slow", {}).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(await a).toMatchObject({ code: "timeout" });
+      t.responder = (m) => toolResult(m.id!, "next");
+      const b = mcp.callTool("next", {});
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(b).resolves.toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails pending and later calls cleanly when the process exits, with the stderr tail", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    const a = mcp.callTool("a", {}).catch((e: unknown) => e);
+    await flush();
+    t.exit(101, "[tomada] panicked at state.rs\n");
+    const err = (await a) as EngineError;
+    expect(err.code).toBe("engine_exited");
+    expect(err.message).toContain("exit code 101");
+    expect(err.message).toContain("panicked at state.rs");
+    await expect(mcp.callTool("b", {})).rejects.toMatchObject({ code: "engine_exited" });
+  });
+
+  it("rejects a reply that isn't MCP", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => ({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "x" } });
+    await expect(new McpClient(t).initialize()).rejects.toMatchObject({ code: "protocol" });
+  });
+});

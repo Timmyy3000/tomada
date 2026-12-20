@@ -1,0 +1,373 @@
+import type { EditOp } from "../../domain/edits";
+import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole } from "../../domain/types";
+import { EngineError } from "./mcp";
+import { add, formatTime, frameAt, framesIn, framesToTime, frameTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
+import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
+
+/*
+ * Engine state <-> UI types. Pure functions; the engine stays the authority.
+ *
+ * Tracks: engine video track k is UI "V{k+1}", audio track k is "A{k+1}"; the
+ * track id and its ref are the same string. Video tracks run V1..Vn where n is
+ * the highest used (at least 1), audio A1..An likewise. Display order is
+ * Vn..V1 then A1..An, so the top picture is on top, as the engine paints it.
+ */
+
+/** The engine's backdrop is an image, not a colour; with none it shows black. */
+const BACKDROP = "#000000";
+
+export interface TrackRef {
+  stream: "video" | "audio";
+  /** Engine track number. */
+  track: number;
+}
+
+export function trackId(stream: "video" | "audio", track: number): Id {
+  return `${stream === "video" ? "V" : "A"}${track + 1}`;
+}
+
+export function parseTrackId(id: Id): TrackRef | null {
+  const m = /^([VA])([1-9]\d*)$/.exec(id);
+  if (!m) return null;
+  const track = Number(m[2]) - 1;
+  if (track > 63) return null;
+  return { stream: m[1] === "V" ? "video" : "audio", track };
+}
+
+const AUDIO_ROLES: readonly AudioRole[] = ["dialogue", "voiceover", "music", "effects", "audio"];
+
+function track(id: Id, role: TrackRole, initialRole: TrackRole, muted: boolean, soloed: boolean): Track {
+  return { id, ref: id, role, initialRole, hidden: false, muted, locked: false, soloed, color: null };
+}
+
+/** Suffix of the sound clip linked to picture clip X: its id is `X-sound`. */
+export const SOUND_SUFFIX = "-sound";
+export const soundIdFor = (videoId: string) => `${videoId}${SOUND_SUFFIX}`;
+
+/**
+ * Linked picture and sound. The engine stores no links; picture and sound are
+ * separate clips. By convention a video clip X and an audio clip `X-sound` are
+ * one linked pair, and that is the only thing that links clips: ids persist in
+ * the project, so links survive restarts and other clients can follow them.
+ * The UI link id is `link-X`.
+ */
+export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
+  const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
+  const links = new Map<string, Id>();
+  for (const c of clips) {
+    if (c.stream !== "video" || !audio.has(soundIdFor(c.id))) continue;
+    links.set(c.id, `link-${c.id}`);
+    links.set(soundIdFor(c.id), `link-${c.id}`);
+  }
+  return links;
+}
+
+export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational): Sequence {
+  let maxVideo = 0;
+  let maxAudio = 0;
+  for (const c of timeline.clips) {
+    if (c.stream === "video") maxVideo = Math.max(maxVideo, c.track);
+    else maxAudio = Math.max(maxAudio, c.track);
+  }
+  const settings = new Map((timeline.audio_tracks ?? []).map((t) => [t.track, t]));
+  for (const t of settings.keys()) maxAudio = Math.max(maxAudio, t);
+
+  const tracks: Track[] = [];
+  for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
+  for (let k = 0; k <= maxAudio; k++) {
+    const s = settings.get(k);
+    tracks.push(track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false));
+  }
+
+  const links = deriveLinks(timeline.clips);
+  const clips: Clip[] = timeline.clips.map((c) => {
+    const span = spanFrames(parseTime(c.start), parseTime(c.duration), fps);
+    const link = links.get(c.id);
+    return {
+      id: c.id,
+      trackId: trackId(c.stream, c.track),
+      assetId: c.media,
+      start: span.start,
+      sourceIn: frameAt(parseTime(c.source_in), fps),
+      duration: span.duration,
+      ...(link ? { linkId: link } : {}),
+    };
+  });
+  const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
+  return { fps: toNumber(fps), frame, tracks, clips };
+}
+
+/**
+ * Usable source length in sequence frames, from source time 0 (the file's own
+ * clock, as source_in counts it). A video with sound uses the shorter of the
+ * two, so a linked insert of the whole asset fits both streams. Rounded down.
+ */
+export function mediaFrames(m: EngineMedia, fps: Rational): number {
+  const ends = [m.video?.end, m.audio?.end].filter((e): e is string => e !== undefined).map(parseTime);
+  if (ends.length === 0) return 0;
+  const shortest = ends.reduce((a, b) => (sub(a, b).n < 0n ? a : b));
+  return framesIn(shortest, fps);
+}
+
+export interface MediaOptions {
+  /** Playable URL for an absolute path, from the host. */
+  mediaUrl?: (absolutePath: string) => string | undefined;
+  /** False when the host knows the file is gone. Undefined: not checked. */
+  present?: boolean;
+  addedAt: number;
+  root: string;
+}
+
+export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
+  const abs = `${o.root.replace(/[\\/]+$/, "")}/${m.path}`;
+  const url = o.mediaUrl?.(abs);
+  return {
+    id: m.hash,
+    name: m.name,
+    kind: m.video ? "video" : "audio",
+    duration: Math.max(1, mediaFrames(m, fps)),
+    ...(m.video ? { width: m.video.width, height: m.video.height } : {}),
+    hasAudio: m.audio !== undefined,
+    ...(url ? { url } : {}),
+    status: o.present === false ? "missing" : "ready",
+    ...(o.present === false ? { statusDetail: `Not found at ${m.path}. Put it back or import it again from its new place.` } : {}),
+    addedAt: o.addedAt,
+  };
+}
+
+/* ------------------------------------------------------------------ edits */
+
+/** Reasons shown for edits the engine can't do. */
+export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
+  props: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
+  value: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
+  keyframe: "The engine has no clip keyframes yet.",
+  reset: "The engine has no clip properties to reset yet.",
+  frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
+};
+
+export interface EditContext {
+  seq: Sequence;
+  clips: Map<string, EngineClip>;
+  media: Map<string, EngineMedia>;
+  fps: Rational;
+}
+
+/** Track settings the engine doesn't store: kept by the client for the session only. */
+export type LocalTrack = Partial<Pick<Track, "hidden" | "locked" | "color">>;
+
+/** What one UI edit becomes: engine ops for one edit_apply, plus session-only track settings. */
+export interface EditPlan {
+  /** Clip ids in use, so new ids (from a split) don't collide. */
+  taken: Set<string>;
+  local: Map<Id, LocalTrack>;
+  /** UI link id -> engine id of the picture clip inserted with it in this edit. */
+  pictureFor: Map<Id, string>;
+  /** Rows added earlier in this edit: the client's track id -> its engine track id ("V3"). */
+  rows: Map<Id, string>;
+}
+
+export const newPlan = (ctx: EditContext): EditPlan => ({ taken: new Set(ctx.clips.keys()), local: new Map(), pictureFor: new Map(), rows: new Map() });
+
+/** A track id from the UI, resolving rows added earlier in the same edit. */
+const trackRef = (plan: EditPlan, id: Id): TrackRef | null => parseTrackId(plan.rows.get(id) ?? id);
+
+/** Overlay session-only track settings on a sequence read from the engine. */
+export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined): Sequence {
+  if (!local || local.size === 0) return seq;
+  return { ...seq, tracks: seq.tracks.map((t) => ({ ...t, ...local.get(t.id) })) };
+}
+
+const ENGINE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+const unsupported = (message: string) => new EngineError("unsupported", message);
+const invalid = (message: string) => new EngineError("invalid_op", message);
+
+function clipOf(ctx: EditContext, id: Id): EngineClip {
+  const c = ctx.clips.get(id);
+  if (!c) throw new EngineError("not_found", "That clip isn't in the project any more.");
+  return c;
+}
+
+/**
+ * Translate one UI edit into engine ops for a single edit_apply. Throws an
+ * EngineError (unsupported or invalid_op) instead of approximating. A batch
+ * is flattened into one list: the engine applies it all or nothing.
+ */
+export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPlan(ctx)): EngineOp[] {
+  const taken = plan.taken;
+  const reason = UNSUPPORTED_EDITS[op.type];
+  if (reason) throw unsupported(reason);
+  const at = (frames: number) => framesToTime(frames, ctx.fps);
+
+  switch (op.type) {
+    case "batch":
+      // Picture first, so linked sound can take the `X-sound` id whatever the order.
+      for (const o of op.ops) {
+        if (o.type === "insert" && o.clip.linkId && parseTrackId(o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
+      }
+      return op.ops.flatMap((o) => toEngineOps(o, ctx, plan));
+
+    case "insert": {
+      const c = op.clip;
+      if (!c.assetId) throw unsupported("Text clips aren't wired to the engine yet.");
+      const ref = trackRef(plan, c.trackId);
+      if (!ref) throw invalid(`There's no track ${c.trackId}.`);
+      const m = ctx.media.get(c.assetId);
+      if (!m) throw invalid("That media isn't in this project.");
+      if (ref.stream === "video" && !m.video) throw invalid(`${m.name} has no picture to put on ${c.trackId}.`);
+      if (ref.stream === "audio" && !m.audio) throw invalid(`${m.name} has no sound to put on ${c.trackId}.`);
+      // Linked sound inserted with its picture X is stored as `X-sound`.
+      const picture = c.linkId && ref.stream === "audio" ? plan.pictureFor.get(c.linkId) : undefined;
+      const id = picture ? soundIdFor(picture) : op.id;
+      if (!ENGINE_ID.test(id) || (ref.stream === "video" && c.linkId && !ENGINE_ID.test(soundIdFor(id)))) {
+        throw invalid(`Clip id ${JSON.stringify(op.id)} isn't valid for the engine.`);
+      }
+      if (taken.has(id)) throw invalid(`There's already a clip ${id}.`);
+      taken.add(id);
+      return [
+        {
+          op: "add_clip",
+          id,
+          media: m.hash,
+          stream: ref.stream,
+          track: ref.track,
+          start: at(c.start),
+          source_in: at(c.sourceIn),
+          duration: at(c.duration),
+        },
+      ];
+    }
+
+    case "move": {
+      const dest = new Map<string, TrackRef>();
+      for (const [id, trackId] of Object.entries(op.tracks ?? {})) {
+        const to = trackRef(plan, trackId);
+        if (!to) throw invalid(`There's no track ${trackId}.`);
+        const c = clipOf(ctx, id);
+        if (to.stream !== c.stream) throw invalid(`A ${c.stream} clip can't go on ${trackId}.`);
+        dest.set(id, to);
+      }
+      // The engine checks each move in order, so clips moving the same way
+      // go front first: later ones never land on ones still to move.
+      const order = op.clipIds.map((id) => clipOf(ctx, id)).sort((a, b) => {
+        const d = sub(parseTime(a.start), parseTime(b.start)).n;
+        const s = d < 0n ? -1 : d > 0n ? 1 : 0;
+        return op.delta > 0 ? -s : s;
+      });
+      return order.flatMap((c): EngineOp[] => {
+        const to = dest.get(c.id);
+        const track = to && to.track !== c.track ? to.track : undefined;
+        if (op.delta === 0 && track === undefined) return [];
+        return [{ op: "move_clip", id: c.id, ...(op.delta !== 0 ? { delta_frames: op.delta } : {}), ...(track !== undefined ? { track } : {}) }];
+      });
+    }
+
+    case "addTrack": {
+      // Engine tracks are numbered and exist once a clip is on them, so a new row
+      // is only remembered here for the ops that follow. Only the next row up
+      // (pictures) or down (sound) can be added: the engine can't renumber tracks.
+      const ref = parseTrackId(op.track.ref);
+      if (!ref) throw invalid(`There's no track ${op.track.ref}.`);
+      const existing = ctx.seq.tracks.filter((t) => parseTrackId(t.id)?.stream === ref.stream).length;
+      const added = [...plan.rows.values()].filter((r) => parseTrackId(r)?.stream === ref.stream).length;
+      if (ref.track !== existing + added) throw unsupported("The engine can only add a track above the top picture track or below the last sound track.");
+      plan.rows.set(op.track.id, op.track.ref);
+      return [];
+    }
+
+    case "trim":
+      clipOf(ctx, op.clipId);
+      return op.delta === 0 ? [] : [{ op: "trim_clip", id: op.clipId, edge: op.edge, delta_frames: op.delta }];
+
+    case "delete":
+      return op.clipIds.map((id) => ({ op: "remove_clip" as const, id: clipOf(ctx, id).id }));
+
+    case "split": {
+      // A split is the clip trimmed to `at` plus a new clip for the rest, from
+      // the exact engine times. Sound carrying level changes or fades is
+      // refused rather than split without them.
+      const cut = frameTime(op.at, ctx.fps);
+      const ops: EngineOp[] = [];
+      // A linked pair always splits together, so neither half loses its link.
+      const ids = new Set(op.clipIds);
+      for (const id of op.clipIds) {
+        const partner = id.endsWith(SOUND_SUFFIX) ? id.slice(0, -SOUND_SUFFIX.length) : soundIdFor(id);
+        const p = ctx.clips.get(partner);
+        if (p && p.stream !== ctx.clips.get(id)?.stream) ids.add(partner);
+      }
+      const targets = [...ids]
+        .map((id) => ({ ui: ctx.seq.clips.find((c) => c.id === id), c: clipOf(ctx, id) }))
+        .filter(({ ui }) => ui && op.at > ui.start && op.at < ui.start + ui.duration)
+        .map(({ c }) => c)
+        // Pictures first, so a split pair's right halves stay a pair (Y, Y-sound).
+        .sort((a, b) => (a.stream === b.stream ? 0 : a.stream === "video" ? -1 : 1));
+      const rightOf = new Map<string, string>();
+      for (const c of targets) {
+        if ((c.gains?.length ?? 0) > 0 || (c.fade_in && c.fade_in !== "0") || (c.fade_out && c.fade_out !== "0")) {
+          throw unsupported("Sound with level changes or fades can't be split yet. Remove them first.");
+        }
+        const start = parseTime(c.start);
+        const end = add(start, parseTime(c.duration));
+        const into = sub(cut, start);
+        const partner = c.stream === "audio" && c.id.endsWith(SOUND_SUFFIX) ? rightOf.get(c.id.slice(0, -SOUND_SUFFIX.length)) : undefined;
+        let newId: string;
+        if (partner && !taken.has(soundIdFor(partner))) {
+          newId = soundIdFor(partner);
+          taken.add(newId);
+        } else {
+          newId = freshId(`${c.id.endsWith(SOUND_SUFFIX) ? c.id.slice(0, -SOUND_SUFFIX.length) : c.id}-${op.at}`, taken, c.stream === "video");
+        }
+        rightOf.set(c.id, newId);
+        ops.push({ op: "trim_clip", id: c.id, edge: "end", to: formatTime(cut) });
+        ops.push({
+          op: "add_clip",
+          id: newId,
+          media: c.media,
+          stream: c.stream,
+          track: c.track,
+          start: formatTime(cut),
+          source_in: formatTime(add(parseTime(c.source_in), into)),
+          duration: formatTime(sub(end, cut)),
+        });
+      }
+      return ops;
+    }
+
+    case "track": {
+      const ref = parseTrackId(op.trackId);
+      const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
+      if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
+      const out: { muted?: boolean; solo?: boolean; role?: AudioRole } = {};
+      for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
+        if (value === current[key]) continue; // already so; nothing to ask for
+        if (key === "hidden" || key === "locked" || key === "color") {
+          // Held by this client for the session; the engine doesn't store them.
+          const local = plan.local.get(op.trackId) ?? {};
+          plan.local.set(op.trackId, { ...local, [key]: value } as LocalTrack);
+        } else if (ref.stream === "audio" && key === "muted" && typeof value === "boolean") out.muted = value;
+        else if (ref.stream === "audio" && key === "soloed" && typeof value === "boolean") out.solo = value;
+        else if (ref.stream === "audio" && key === "role" && AUDIO_ROLES.includes(value as AudioRole)) out.role = value as AudioRole;
+        else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
+      }
+      return Object.keys(out).length ? [{ op: "set_track", track: ref.track, ...out }] : [];
+    }
+
+    case "props":
+    case "value":
+    case "keyframe":
+    case "reset":
+    case "frame":
+      throw unsupported(reason ?? "Not supported by the engine.");
+  }
+}
+
+/** An unused engine id from `base`; for a picture, its `-sound` partner id must be free too. */
+function freshId(base: string, taken: Set<string>, picture: boolean): string {
+  const clean = base.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+  const free = (id: string) => !taken.has(id) && (!picture || !taken.has(soundIdFor(id)));
+  let id = clean;
+  for (let n = 2; !free(id); n++) id = `${clean}-${n}`;
+  taken.add(id);
+  return id;
+}

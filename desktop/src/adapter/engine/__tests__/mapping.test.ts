@@ -1,0 +1,239 @@
+import type { EditOp } from "../../../domain/edits";
+import { canUndoFrom } from "../engineClient";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, toEngineOps, toSequence, type EditContext } from "../mapping";
+import { normalize, relativeTo, stripVerbatim } from "../paths";
+import { parseTime } from "../time";
+import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
+
+const fps = parseTime("30");
+const M = "a".repeat(64);
+const media: EngineMedia = {
+  hash: M,
+  name: "clip.mp4",
+  path: "media/clip.mp4",
+  bytes: 1,
+  video: { width: 320, height: 240, frame_rate: "30", frames: 60, start: "0", end: "2", codec: "h264" },
+  audio: { sample_rate: 48000, channels: 1, samples: 96256, start: "0", end: "752/375", codec: "aac" },
+};
+const clip = (id: string, stream: "video" | "audio", track: number, start: string, duration: string, source_in = "0"): EngineClip => ({
+  id,
+  media: M,
+  stream,
+  track,
+  start,
+  duration,
+  source_in,
+});
+
+function ctx(clips: EngineClip[], timeline: Partial<EngineTimeline> = {}): EditContext {
+  const tl: EngineTimeline = { frame_rate: "30", audio_rate: 48000, clips, ...timeline };
+  return { seq: toSequence(tl, { width: 1920, height: 1080 }, fps), clips: new Map(clips.map((c) => [c.id, c])), media: new Map([[M, media]]), fps };
+}
+
+describe("engine state -> UI", () => {
+  it("maps tracks top to bottom: Vn..V1 then A1..An, ids equal refs, with audio settings", () => {
+    const seq = ctx([clip("v", "video", 2, "0", "1"), clip("a", "audio", 0, "0", "1")], {
+      audio_tracks: [{ track: 1, role: "music", muted: true, solo: false }],
+    }).seq;
+    expect(seq.tracks.map((t) => t.id)).toEqual(["V3", "V2", "V1", "A1", "A2"]);
+    expect(seq.tracks.find((t) => t.id === "A2")).toMatchObject({ ref: "A2", role: "music", muted: true, initialRole: "audio" });
+    expect(seq.fps).toBe(30);
+    expect(seq.frame).toEqual({ width: 1920, height: 1080, backdrop: "#000000" });
+  });
+
+  it("always shows V1 and A1", () => {
+    expect(ctx([]).seq.tracks.map((t) => t.id)).toEqual(["V1", "A1"]);
+  });
+
+  it("maps clips to frames", () => {
+    const [c] = ctx([clip("v", "video", 0, "1/10", "3/2", "1/2")]).seq.clips;
+    expect(c).toEqual({ id: "v", trackId: "V1", assetId: M, start: 3, sourceIn: 15, duration: 45 });
+  });
+
+  it("links only X with X-sound", () => {
+    const links = deriveLinks([
+      clip("x", "video", 0, "0", "1"),
+      clip("x-sound", "audio", 0, "5", "1"), // linked even when moved apart: the ids say so
+      clip("y", "video", 1, "0", "1"),
+      clip("z", "audio", 1, "0", "1"), // same media, start and source_in as y: not linked
+    ]);
+    expect(links.get("x")).toBe("link-x");
+    expect(links.get("x-sound")).toBe("link-x");
+    expect(links.has("y")).toBe(false);
+    expect(links.has("z")).toBe(false);
+  });
+
+  it("measures media from source 0 to the shorter stream's end, rounded down", () => {
+    expect(mediaFrames(media, fps)).toBe(60);
+    const { audio: _audio, ...pictureOnly } = media;
+    expect(mediaFrames({ ...pictureOnly, video: { ...media.video!, end: "2001/1000" } }, fps)).toBe(60);
+  });
+
+  it("parses track ids", () => {
+    expect(parseTrackId("V2")).toEqual({ stream: "video", track: 1 });
+    expect(parseTrackId("A64")).toEqual({ stream: "audio", track: 63 });
+    expect(parseTrackId("A65")).toBeNull();
+    expect(parseTrackId("t-v1")).toBeNull();
+  });
+});
+
+describe("UI edits -> engine ops", () => {
+  it("inserts a linked pair as X and X-sound in one batch", () => {
+    const base = { assetId: M, start: 30, sourceIn: 0, duration: 45, linkId: "l-1" };
+    const ops = toEngineOps(
+      {
+        type: "batch",
+        ops: [
+          { type: "insert", id: "a1", clip: { ...base, trackId: "A1" } },
+          { type: "insert", id: "c-1", clip: { ...base, trackId: "V1" } },
+        ],
+      },
+      ctx([]),
+    );
+    expect(ops).toEqual([
+      { op: "add_clip", id: "c-1-sound", media: M, stream: "audio", track: 0, start: "1", source_in: "0", duration: "3/2" },
+      { op: "add_clip", id: "c-1", media: M, stream: "video", track: 0, start: "1", source_in: "0", duration: "3/2" },
+    ]);
+  });
+
+  it("refuses inserts the engine can't hold", () => {
+    const c = ctx([]);
+    const clip = { assetId: M, start: 0, sourceIn: 0, duration: 1, trackId: "V1" };
+    expect(() => toEngineOps({ type: "insert", id: "bad.id", clip }, c)).toThrow(/isn't valid/);
+    expect(() => toEngineOps({ type: "insert", id: "t", clip: { ...clip, assetId: "" } }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
+    expect(() => toEngineOps({ type: "insert", id: "t", clip: { ...clip, trackId: "t-v1" } }, c)).toThrow(/no track/);
+  });
+
+  it("moves each clip by whole frames, front clip first, and changes track for one clip", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1"), clip("y", "video", 0, "1", "1")]);
+    expect(toEngineOps({ type: "move", clipIds: ["x", "y"], delta: 6 }, c)).toEqual([
+      { op: "move_clip", id: "y", delta_frames: 6 },
+      { op: "move_clip", id: "x", delta_frames: 6 },
+    ]);
+    expect(toEngineOps({ type: "move", clipIds: ["x", "y"], delta: -6 }, c).map((o) => (o as { id: string }).id)).toEqual(["x", "y"]);
+    expect(toEngineOps({ type: "move", clipIds: ["x"], delta: 0, tracks: { x: "V2" } }, c)).toEqual([{ op: "move_clip", id: "x", track: 1 }]);
+    expect(() => toEngineOps({ type: "move", clipIds: ["x"], delta: 0, tracks: { x: "A1" } }, c)).toThrow(/can't go on A1/);
+    // Each clip can change row on its own; unlisted clips keep theirs.
+    expect(toEngineOps({ type: "move", clipIds: ["x", "y"], delta: 6, tracks: { y: "V2" } }, c)).toEqual([
+      { op: "move_clip", id: "y", delta_frames: 6, track: 1 },
+      { op: "move_clip", id: "x", delta_frames: 6 },
+    ]);
+    expect(toEngineOps({ type: "move", clipIds: ["x"], delta: 0 }, c)).toEqual([]);
+  });
+
+  it("trims and deletes", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1")]);
+    expect(toEngineOps({ type: "trim", clipId: "x", edge: "start", delta: 3 }, c)).toEqual([{ op: "trim_clip", id: "x", edge: "start", delta_frames: 3 }]);
+    expect(toEngineOps({ type: "delete", clipIds: ["x"] }, c)).toEqual([{ op: "remove_clip", id: "x" }]);
+    expect(() => toEngineOps({ type: "delete", clipIds: ["gone"] }, c)).toThrow(expect.objectContaining({ code: "not_found" }));
+  });
+
+  it("splits a linked pair into trim + add with exact times, keeping the pair", () => {
+    const c = ctx([clip("x", "video", 0, "1/60", "2", "1/3"), clip("x-sound", "audio", 0, "1/60", "2", "1/3")]);
+    const ops = toEngineOps({ type: "split", clipIds: ["x-sound", "x"], at: 30 }, c);
+    expect(ops).toEqual([
+      { op: "trim_clip", id: "x", edge: "end", to: "1" },
+      { op: "add_clip", id: "x-30", media: M, stream: "video", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
+      { op: "trim_clip", id: "x-sound", edge: "end", to: "1" },
+      { op: "add_clip", id: "x-30-sound", media: M, stream: "audio", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
+    ]);
+  });
+
+  it("refuses to split sound with fades or level changes", () => {
+    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2" }]);
+    expect(() => toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
+  });
+
+  it("refuses the whole linked split when one member has fades, with no ops sent", () => {
+    const c = ctx([clip("x", "video", 0, "0", "2"), { ...clip("x-sound", "audio", 0, "0", "2"), gains: [{}] }]);
+    for (const ids of [["x", "x-sound"], ["x"]]) {
+      expect(() => toEngineOps({ type: "split", clipIds: ids, at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
+    }
+  });
+
+  it("splits the linked partner too when only one half is asked for", () => {
+    const c = ctx([clip("x", "video", 0, "0", "2"), clip("x-sound", "audio", 0, "0", "2")]);
+    for (const ids of [["x"], ["x-sound"]]) {
+      const ops = toEngineOps({ type: "split", clipIds: ids, at: 30 }, c);
+      expect(ops.filter((o) => o.op === "add_clip").map((o) => (o as { id: string }).id)).toEqual(["x-30", "x-30-sound"]);
+    }
+  });
+
+  it("sends audio mute/solo/role to set_track and holds hidden/locked/colour locally", () => {
+    const c = ctx([]);
+    const plan = newPlan(c);
+    expect(toEngineOps({ type: "track", trackId: "A1", patch: { muted: true, soloed: true, role: "music", color: "teal", locked: true } }, c, plan)).toEqual([
+      { op: "set_track", track: 0, muted: true, solo: true, role: "music" },
+    ]);
+    expect(plan.local.get("A1")).toEqual({ color: "teal", locked: true });
+    expect(() => toEngineOps({ type: "track", trackId: "V1", patch: { muted: true } }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
+    // Values already in place ask for nothing (Reset to automatic on V1).
+    expect(toEngineOps({ type: "track", trackId: "V1", patch: { role: "video", color: null } }, c)).toEqual([]);
+  });
+
+  it("refuses property edits", () => {
+    const ops: EditOp[] = [
+      { type: "props", clipIds: ["x"], patch: {} },
+      { type: "frame", patch: { width: 10 } },
+      { type: "keyframe", clipId: "x", prop: "x", at: 0 },
+    ];
+    for (const op of ops) {
+      expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported" }));
+    }
+  });
+});
+
+describe("history", () => {
+  const rev = (revision: number, parent: number | null, kind: "create" | "edit" | "undo", undoes?: number) => ({
+    revision,
+    parent,
+    kind,
+    ...(undoes === undefined ? {} : { undoes }),
+  });
+  it("can undo while an edit on main's line is not undone", () => {
+    const branches = (tip: number) => [{ name: "main", tip }];
+    expect(canUndoFrom({ revisions: [rev(0, null, "create")], branches: branches(0) })).toBe(false);
+    const h = [rev(0, null, "create"), rev(1, 0, "edit"), rev(2, 1, "edit"), rev(3, 2, "undo", 2)];
+    expect(canUndoFrom({ revisions: h, branches: branches(3) })).toBe(true);
+    expect(canUndoFrom({ revisions: [...h, rev(4, 3, "undo", 1)], branches: branches(4) })).toBe(false);
+  });
+});
+
+describe("paths", () => {
+  it("strips the Windows verbatim prefix and normalizes", () => {
+    expect(stripVerbatim("\\\\?\\C:\\Work\\a.mp4")).toBe("C:\\Work\\a.mp4");
+    expect(stripVerbatim("\\\\?\\UNC\\host\\share\\a")).toBe("\\\\host\\share\\a");
+    expect(normalize("/w/./x/../a.mp4")).toBe("/w/a.mp4");
+  });
+  it("finds paths inside the root only", () => {
+    expect(relativeTo("/w/root", "/w/root/media/a.mp4")).toBe("media/a.mp4");
+    expect(relativeTo("/w/root/", "/w/root/media/../a.mp4")).toBe("a.mp4");
+    expect(relativeTo("/w/root", "/w/root/../etc/passwd")).toBeNull();
+    expect(relativeTo("/w/root", "/w/rootless/a.mp4")).toBeNull();
+    expect(relativeTo("\\\\?\\C:\\Work", "c:\\work\\media\\a.mp4")).toBe("media/a.mp4");
+  });
+});
+
+describe("new rows from placement", () => {
+  const row = (id: string, ref: string) => ({ id, ref, role: ref[0] === "V" ? "video" : "audio", initialRole: ref[0] === "V" ? "video" : "audio", hidden: false, muted: false, locked: false, soloed: false, color: null }) as const;
+
+  it("adds the next row with no engine op and resolves it for the ops that follow", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1")]);
+    const ops = toEngineOps(
+      {
+        type: "batch",
+        ops: [
+          { type: "addTrack", track: row("t-v2", "V2"), index: 0 },
+          { type: "move", clipIds: ["x"], delta: 0, tracks: { x: "t-v2" } },
+        ],
+      },
+      c,
+    );
+    expect(ops).toEqual([{ op: "move_clip", id: "x", track: 1 }]);
+  });
+
+  it("refuses a row the engine can't number", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1")]);
+    expect(() => toEngineOps({ type: "addTrack", track: row("t-v5", "V5"), index: 0 }, c)).toThrow(/only add a track/);
+  });
+});

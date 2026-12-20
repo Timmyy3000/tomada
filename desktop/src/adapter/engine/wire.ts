@@ -1,0 +1,95 @@
+/**
+ * The slice of the engine contract this client reads and writes. Times are
+ * exact seconds as strings ("3/2"); see time.ts. Fields the client ignores are
+ * left out; unknown fields are tolerated.
+ */
+
+export type Time = string;
+
+export interface EngineClip {
+  id: string;
+  /** Media hash. */
+  media: string;
+  stream: "video" | "audio";
+  track: number;
+  start: Time;
+  source_in: Time;
+  duration: Time;
+  /** Audio only: level changes and fades, present when set. */
+  gains?: unknown[];
+  fade_in?: Time;
+  fade_out?: Time;
+}
+
+export type AudioRole = "dialogue" | "voiceover" | "music" | "effects" | "audio";
+
+export interface EngineAudioTrack {
+  track: number;
+  role: AudioRole;
+  muted: boolean;
+  solo: boolean;
+}
+
+export interface EngineTimeline {
+  frame_rate: string;
+  audio_rate: number;
+  clips: EngineClip[];
+  audio_tracks?: EngineAudioTrack[];
+}
+
+export interface EngineMedia {
+  hash: string;
+  name: string;
+  /** Relative to the workspace root. */
+  path: string;
+  bytes: number;
+  video?: { width: number; height: number; frame_rate: string; frames: number; start: Time; end: Time; codec: string };
+  audio?: { sample_rate: number; channels: number; samples: number; start: Time; end: Time; codec: string };
+  warnings?: string[];
+}
+
+export interface EngineStatus {
+  contract: string;
+  revision: number;
+  head_revision: number;
+  state_hash: string;
+  state: {
+    canvas: { width: number; height: number };
+    /** Absent on projects created without a frame rate (stills and motion only). */
+    timeline?: EngineTimeline;
+  };
+  media: EngineMedia[];
+}
+
+export interface EngineCommit {
+  revision: number;
+  parent: number;
+  state_hash: string;
+  retried: boolean;
+}
+
+export interface EngineUndo {
+  revision: number;
+  undone_revision: number;
+  state_hash: string;
+}
+
+export interface EngineRevision {
+  revision: number;
+  parent: number | null;
+  kind: "create" | "edit" | "undo";
+  undoes?: number;
+}
+
+export interface EngineHistory {
+  revisions: EngineRevision[];
+  branches: { name: string; tip: number }[];
+}
+
+/** Engine edit ops this client emits. */
+export type EngineOp =
+  | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
+  | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
+  | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
+  | { op: "remove_clip"; id: string }
+  | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole };

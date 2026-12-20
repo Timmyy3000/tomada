@@ -15,6 +15,12 @@ export interface EditResult {
   changed?: boolean;
 }
 
+/**
+ * Things a client may or may not do. Edit ops are named by their type. The UI
+ * keeps unsupported ones visible but unavailable, with the client's reason.
+ */
+export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export";
+
 export interface AgentSendResult {
   delivered: boolean;
   /** Shown to the user when not delivered. */
@@ -32,6 +38,9 @@ export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
 
+  /** Null when supported; otherwise a short reason shown with the unavailable control. */
+  unsupported(cap: Capability): string | null;
+
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;
@@ -42,6 +51,8 @@ export interface TomadaClient {
   createProjectFromFiles(files: File[]): Promise<{ project: Project; result: ImportResult }>;
 
   importFiles(projectId: Id, files: File[]): Promise<ImportResult>;
+  /** Engine mode: import files by native absolute path (from the OS file dialog). */
+  importPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
   applyEdit(projectId: Id, op: EditOp): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;

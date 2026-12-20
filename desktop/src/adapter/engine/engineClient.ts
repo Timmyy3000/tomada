@@ -1,0 +1,373 @@
+import type { EditOp } from "../../domain/edits";
+import { sequenceDuration } from "../../domain/edits";
+import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
+import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "../client";
+import { newPlan, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { EngineError, McpClient, type ServerInfo } from "./mcp";
+import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVerbatim } from "./paths";
+import { parseTime, type Rational } from "./time";
+import type { LineTransport } from "./transport";
+import type { EngineClip, EngineCommit, EngineHistory, EngineMedia, EngineStatus, EngineUndo } from "./wire";
+
+/** The only engine contract this client speaks. */
+export const ENGINE_CONTRACT = "0.10.0";
+
+/** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
+export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
+
+export interface EngineClientOptions {
+  /** Milliseconds; injectable for tests. */
+  now?: () => number;
+  /** Unique ids for edit batch_ids. */
+  newId?: () => string;
+  /** Host check that a linked media file is still on disk (absolute path). Without it, media isn't checked. */
+  mediaPresent?: (absolutePath: string) => Promise<boolean>;
+  /** Host mapping from an absolute media path to a URL the webview can play. */
+  mediaUrl?: (absolutePath: string) => string | undefined;
+  timeoutMs?: number;
+}
+
+interface Open {
+  rel: string;
+  head: number;
+  fps: Rational;
+  seq: Sequence;
+  clips: Map<string, EngineClip>;
+  media: Map<string, EngineMedia>;
+  canUndo: boolean;
+}
+
+let counter = 0;
+const defaultId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `b-${Date.now().toString(36)}-${(counter++).toString(36)}`;
+
+/**
+ * TomadaClient backed by the local engine over MCP. The engine owns the
+ * project, its history and every check; this client translates and never
+ * edits on its own. See README.md for the mapping rules.
+ */
+export class EngineClient implements TomadaClient {
+  readonly mode = "engine" as const;
+
+  private readonly mcp: McpClient;
+  private readonly root: string;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private ready: Promise<ServerInfo> | null = null;
+  private open = new Map<Id, Open>();
+  private recents: RecentProject[] = [];
+  /** Session-only track settings (hidden, locked, colour) per project. */
+  private localTracks = new Map<Id, Map<Id, LocalTrack>>();
+  private addedAt = new Map<string, number>();
+
+  constructor(
+    transport: LineTransport,
+    root: string,
+    private readonly options: EngineClientOptions = {},
+  ) {
+    if (!isAbsolute(root)) throw new Error("The workspace root must be an absolute path.");
+    this.root = stripVerbatim(root);
+    this.mcp = new McpClient(transport, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
+    this.now = options.now ?? Date.now;
+    this.newId = options.newId ?? defaultId;
+  }
+
+  /** Initialize and check the contract. Every call waits for this; call it early to fail fast. */
+  connect(): Promise<ServerInfo> {
+    this.ready ??= this.mcp.initialize().then((info) => {
+      if (info.contract !== ENGINE_CONTRACT) {
+        this.mcp.close();
+        throw new EngineError(
+          "unsupported",
+          `This app needs engine contract ${ENGINE_CONTRACT}, but the engine reports ${info.contract ?? "no contract"}. Update the app and the engine together.`,
+        );
+      }
+      return info;
+    });
+    return this.ready;
+  }
+
+  get serverInfo(): ServerInfo | null {
+    return this.mcp.serverInfo;
+  }
+
+  /** Stop the engine (closes its stdin; it exits 0). */
+  close(): void {
+    this.mcp.close();
+  }
+
+  unsupported(cap: Capability): string | null {
+    switch (cap) {
+      case "redo":
+        return "The engine has no redo. Undo is saved as a new step, so redoing means making the edit again.";
+      case "importFiles":
+      case "createFromFiles":
+        return "Files dropped from the browser can't reach the engine. Choose files with the Import dialog.";
+      case "export":
+        return "Export isn't wired to the engine in the app yet.";
+      case "importPaths":
+        return null;
+      default:
+        return UNSUPPORTED_EDITS[cap] ?? null;
+    }
+  }
+
+  /* ---------------------------------------------------------- projects */
+
+  /** Recents are kept for this session only; the engine has no list of projects. */
+  async listRecents(): Promise<RecentProject[]> {
+    return [...this.recents].sort((a, b) => b.openedAt - a.openedAt);
+  }
+
+  async removeRecent(id: Id): Promise<void> {
+    this.recents = this.recents.filter((r) => r.id !== id);
+  }
+
+  async restoreRecent(recent: RecentProject): Promise<void> {
+    if (!this.recents.some((r) => r.id === recent.id)) this.recents.push(recent);
+  }
+
+  async createProject({ name, folder }: { name: string; folder: string }): Promise<Project> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new EngineError("invalid_request", "Enter a project name.");
+    if (/[\\/:*?"<>|]/.test(trimmed)) throw new EngineError("invalid_request", "Names can't contain \\ / : * ? \" < > |");
+    const dir = this.folderInRoot(folder);
+    const rel = dir ? `${dir}/${trimmed}.toma` : `${trimmed}.toma`;
+    await this.connect();
+    const status = await this.mcp.callTool<EngineStatus>("project_create", {
+      project: rel,
+      width: NEW_PROJECT.width,
+      height: NEW_PROJECT.height,
+      frame_rate: NEW_PROJECT.frameRate,
+    });
+    const project = await this.load(rel, status);
+    this.remember(project);
+    return project;
+  }
+
+  /** The id is the .toma path relative to the workspace root. */
+  async openProject(id: Id): Promise<Project> {
+    await this.connect();
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
+    const history = await this.mcp.callTool<EngineHistory>("history_list", { project: id });
+    const project = await this.load(id, status, canUndoFrom(history));
+    this.remember(project);
+    return project;
+  }
+
+  async createProjectFromFiles(): Promise<{ project: Project; result: ImportResult }> {
+    throw new EngineError("unsupported", this.unsupported("createFromFiles")!);
+  }
+
+  /* ------------------------------------------------------------- media */
+
+  async importFiles(): Promise<ImportResult> {
+    throw new EngineError("unsupported", this.unsupported("importFiles")!);
+  }
+
+  /**
+   * Link files already inside the workspace root. A file outside it is
+   * rejected: copying it in is the host's job. Importing the same bytes again
+   * returns the asset already there.
+   */
+  async importPaths(projectId: Id, paths: string[]): Promise<ImportResult> {
+    const p = await this.require(projectId);
+    const imported: MediaAsset[] = [];
+    const rejected: ImportResult["rejected"] = [];
+    for (const path of paths) {
+      const name = basename(path);
+      const rel = isAbsolute(path) ? relativeTo(this.root, path) : null;
+      if (!rel) {
+        rejected.push({ name, reason: `It's outside the project workspace (${this.root}). Copy it into the workspace first.` });
+        continue;
+      }
+      try {
+        const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+        p.media.set(m.hash, m);
+        if (imported.some((a) => a.id === m.hash)) continue;
+        imported.push(await this.asset(m, p.fps));
+      } catch (e) {
+        rejected.push({ name, reason: (e as Error).message });
+      }
+    }
+    return { imported, rejected };
+  }
+
+  /* ------------------------------------------------------------- edits */
+
+  async applyEdit(projectId: Id, op: EditOp): Promise<EditResult> {
+    const p = await this.require(projectId);
+    const plan = newPlan(p);
+    const ops = toEngineOps(op, p, plan);
+    if (ops.length === 0) {
+      if (plan.local.size === 0) return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false, changed: false };
+      // Only session-held track settings changed: no engine revision, no undo step.
+      this.setLocal(projectId, plan.local);
+      p.seq = withLocalTracks(p.seq, plan.local);
+      return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false };
+    }
+    // Never retried here: a stale head is thrown for the UI to reload.
+    await this.mcp.callTool<EngineCommit>("edit_apply", {
+      project: p.rel,
+      expected_revision: p.head,
+      batch_id: this.newId(),
+      ops,
+    });
+    this.setLocal(projectId, plan.local);
+    p.canUndo = true;
+    await this.refresh(projectId, p);
+    return { sequence: structuredClone(p.seq), canUndo: true, canRedo: false };
+  }
+
+  /** Undoes the newest edit not yet undone, whoever made it, as a new revision. */
+  async undo(projectId: Id): Promise<EditResult | null> {
+    const p = await this.require(projectId);
+    try {
+      await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
+    } catch (e) {
+      if (e instanceof EngineError && e.code === "nothing_to_undo") {
+        p.canUndo = false;
+        return null;
+      }
+      throw e;
+    }
+    await this.refresh(projectId, p);
+    p.canUndo = canUndoFrom(await this.mcp.callTool<EngineHistory>("history_list", { project: p.rel }));
+    return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false };
+  }
+
+  async redo(): Promise<EditResult | null> {
+    return null;
+  }
+
+  async historyState(projectId: Id): Promise<{ canUndo: boolean; canRedo: boolean }> {
+    const p = await this.require(projectId);
+    p.canUndo = canUndoFrom(await this.mcp.callTool<EngineHistory>("history_list", { project: p.rel }));
+    return { canUndo: p.canUndo, canRedo: false };
+  }
+
+  /* ------------------------------------------------------------- agent */
+
+  async agentConnection(): Promise<AgentConnection> {
+    return { status: "disconnected", models: [] };
+  }
+
+  async sendAgentMessage(): Promise<AgentSendResult> {
+    return {
+      delivered: false,
+      reason: "Not sent. The in-app agent isn't connected to the engine yet. Agents can edit this project over MCP; the app shows their changes.",
+    };
+  }
+
+  /* ----------------------------------------------------------- private */
+
+  private folderInRoot(folder: string): string {
+    const f = folder.trim();
+    if (!f || f === ".") return "";
+    if (!isAbsolute(f)) {
+      const rel = normalize(f);
+      if (rel.split("/").includes("..")) throw new EngineError("unsafe_path", `Choose a folder inside the workspace (${this.root}).`);
+      return rel;
+    }
+    const rel = relativeTo(this.root, f);
+    if (rel === null) throw new EngineError("unsafe_path", `Projects live inside the workspace (${this.root}). Choose a folder there.`);
+    return rel;
+  }
+
+  private async require(projectId: Id): Promise<Open> {
+    const p = this.open.get(projectId);
+    if (p) return p;
+    await this.openProject(projectId);
+    return this.open.get(projectId)!;
+  }
+
+  private async refresh(projectId: Id, p: Open) {
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel });
+    this.apply(projectId, p, status);
+  }
+
+  private apply(projectId: Id, p: Open, status: EngineStatus) {
+    const timeline = status.state.timeline!;
+    p.head = status.head_revision;
+    p.clips = new Map(timeline.clips.map((c) => [c.id, c]));
+    p.media = new Map(status.media.map((m) => [m.hash, m]));
+    p.seq = withLocalTracks(toSequence(timeline, status.state.canvas, p.fps), this.localTracks.get(projectId));
+  }
+
+  private async load(rel: string, status: EngineStatus, canUndo = false): Promise<Project> {
+    const timeline = status.state.timeline;
+    if (!timeline) {
+      throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
+    }
+    const fps = parseTime(timeline.frame_rate);
+    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), canUndo };
+    this.apply(rel, p, status);
+    this.open.set(rel, p);
+    const media = await Promise.all(status.media.map((m) => this.asset(m, fps)));
+    return {
+      id: rel,
+      name: basename(rel).replace(/\.toma$/i, ""),
+      path: joinRoot(this.root, rel),
+      // The engine reports no file times; this is when the app read it.
+      modifiedAt: this.now(),
+      media,
+      folders: [],
+      sequence: structuredClone(p.seq),
+    };
+  }
+
+  private async asset(m: EngineMedia, fps: Rational): Promise<MediaAsset> {
+    let addedAt = this.addedAt.get(m.hash);
+    if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
+    const abs = joinRoot(this.root, m.path);
+    const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
+    return toMediaAsset(m, fps, {
+      root: this.root,
+      addedAt,
+      ...(present === undefined ? {} : { present }),
+      ...(this.options.mediaUrl ? { mediaUrl: this.options.mediaUrl } : {}),
+    });
+  }
+
+  private setLocal(projectId: Id, patch: Map<Id, LocalTrack>) {
+    if (patch.size === 0) return;
+    let local = this.localTracks.get(projectId);
+    if (!local) this.localTracks.set(projectId, (local = new Map()));
+    for (const [id, v] of patch) local.set(id, { ...local.get(id), ...v });
+  }
+
+  private remember(project: Project) {
+    const now = this.now();
+    const rel = project.id;
+    const existing = this.recents.find((r) => r.id === rel);
+    const entry: RecentProject = {
+      id: rel,
+      name: project.name,
+      folder: joinRoot(this.root, dirname(rel)),
+      path: project.path,
+      modifiedAt: project.modifiedAt,
+      openedAt: now,
+      duration: sequenceDuration(project.sequence),
+      fps: project.sequence.fps,
+      missing: false,
+    };
+    this.recents = [...this.recents.filter((r) => r !== existing), entry];
+  }
+}
+
+/**
+ * Whether main has an edit left to undo: walk main's line from its tip and
+ * look for an edit revision that no undo revision on that line undid.
+ */
+export function canUndoFrom(history: EngineHistory): boolean {
+  const tip = history.branches.find((b) => b.name === "main")?.tip;
+  if (tip === undefined) return false;
+  const byRev = new Map(history.revisions.map((r) => [r.revision, r]));
+  const undone = new Set<number>();
+  const edits: number[] = [];
+  for (let r = byRev.get(tip); r; r = r.parent === null ? undefined : byRev.get(r.parent)) {
+    if (r.kind === "undo" && r.undoes !== undefined) undone.add(r.undoes);
+    if (r.kind === "edit") edits.push(r.revision);
+  }
+  return edits.some((e) => !undone.has(e));
+}
