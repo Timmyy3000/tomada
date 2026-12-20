@@ -236,6 +236,42 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     b.close();
   });
 
+  it("shows another client's commit within about 1.5 s with no user action, and never reloads when nothing changed", async () => {
+    const store = createEditorStore(a);
+    await store.getState().openProject(project.id);
+    const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
+    const { client: b } = await start();
+    try {
+      const first = project.sequence.clips[0]!.id;
+      act(() => {
+        store.getState().selectClips([first]);
+        store.getState().seek(12);
+      });
+      // A quiet project: the checks run, but nothing is reloaded.
+      const reopen = vi.spyOn(a, "openProject");
+      await new Promise((r) => setTimeout(r, 1300));
+      expect(reopen).not.toHaveBeenCalled();
+
+      // An agent moves the pair 3 frames on its own connection.
+      const theirs = await b.openProject(project.id);
+      await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [first]), delta: 3 }, "Move clip.mp4");
+      await waitFor(() => expect(store.getState().project!.sequence.clips.map((c) => c.start)).toEqual([3, 3]), { timeout: 1500 });
+      expect(store.getState().toast?.text).toBe("Updated from agent");
+      // Selection and playhead stay; the agent's edit is the one Undo would take back.
+      expect(store.getState().selectedClipIds).toEqual([first]);
+      expect(store.getState().frame).toBe(12);
+      expect(store.getState().undoLabel).toBe("Move clip.mp4");
+      reopen.mockRestore();
+    } finally {
+      view.unmount();
+      b.close();
+    }
+    // Back where the next tests expect it.
+    project = await a.openProject(project.id);
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -3 });
+    project = { ...project, sequence: r.sequence };
+  });
+
   it("reopens the same timeline and history after a restart", async () => {
     const history = await a.historyState(project.id);
     a.close();

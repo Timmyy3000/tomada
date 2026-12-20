@@ -65,6 +65,8 @@ On Home, Home listens for the same OS drops itself, because the editor's listene
 
 On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and drop inside the page stops working. So every drag inside the app (Media to the timeline or the Agent, and clip, track and range references) is a pointer drag (`src/app/dnd/itemDrag.ts`): it starts after 4 px of movement and plans the drop from the release point. Edits, undo, redo and placements run one at a time in the order asked, so a second drop released before the first one's edit returns never meets a stale revision.
 
+Edits an agent makes to the open project over its own MCP connection appear in the app on their own (`src/app/externalChanges.ts`). For now this is a check of the engine's head about once a second while the window is visible, and at once when it regains focus. A change reloads the timeline and history through the same path as a stale-revision recovery: selection and playhead stay, and "Updated from agent" shows briefly. Checks wait while something is being dragged, and run in the edit queue so the app's own edits are never mistaken for someone else's. When the engine's change notification ships, it replaces the timer in that one module.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).
