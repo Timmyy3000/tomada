@@ -81,6 +81,11 @@ export interface EditorState {
    * dragging the ruler creates a reference instead of selecting or seeking.
    */
   picking: { chatId: Id } | null;
+  /**
+   * How the last pick ended, so the composer can say so. "duplicate" means the
+   * target was already attached and nothing was added. `n` increases per pick.
+   */
+  lastPick: { n: number; chatId: Id; outcome: "added" | "duplicate" | "cancelled"; target?: ContextReference["target"] } | null;
 }
 
 export interface EditorActions {
@@ -212,6 +217,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       modelId: null,
       effort: null,
       picking: null,
+      lastPick: null,
       ...initial,
 
       setTheme: (theme) => set({ theme }),
@@ -363,19 +369,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setEffort: (effort) => set({ effort }),
       startPick: () =>
         set((s) => (s.activeChatId ? { picking: { chatId: s.activeChatId }, playing: false, dockTab: "agent", dockCollapsed: false } : {})),
-      cancelPick: () => set({ picking: null }),
+      cancelPick: () =>
+        set((s) =>
+          s.picking ? { picking: null, lastPick: { n: (s.lastPick?.n ?? 0) + 1, chatId: s.picking.chatId, outcome: "cancelled" } } : {},
+        ),
       completePick: (target) =>
         set((s) => {
           if (!s.picking) return {};
           const chatId = s.picking.chatId;
+          const chat = s.chats.find((c) => c.id === chatId);
+          const duplicate = chat?.draftReferences.some((r) => JSON.stringify(r.target) === JSON.stringify(target)) ?? false;
           const ref: ContextReference = { id: uid("ref"), target };
           return {
             picking: null,
-            chats: s.chats.map((c) =>
-              c.id !== chatId || c.draftReferences.some((r) => JSON.stringify(r.target) === JSON.stringify(target))
-                ? c
-                : { ...c, draftReferences: [...c.draftReferences, ref] },
-            ),
+            lastPick: { n: (s.lastPick?.n ?? 0) + 1, chatId, outcome: duplicate ? "duplicate" : "added", target },
+            chats: duplicate ? s.chats : s.chats.map((c) => (c.id === chatId ? { ...c, draftReferences: [...c.draftReferences, ref] } : c)),
           };
         }),
       send: async () => {

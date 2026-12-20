@@ -155,3 +155,21 @@ describe("pick mode guards", () => {
     expect(s().frame).toBe(500);
   });
 });
+
+describe("pick outcomes", () => {
+  it("records added, duplicate and cancelled", async () => {
+    const store = await opened();
+    const s = store.getState;
+    const target = { kind: "range" as const, start: 330, end: 420, label: "0:11–0:14" };
+    s().startPick();
+    s().completePick(target);
+    expect(s().lastPick).toMatchObject({ outcome: "added", n: 1 });
+    s().startPick();
+    s().completePick(target);
+    expect(s().lastPick).toMatchObject({ outcome: "duplicate", n: 2 });
+    expect(selectActiveChat(s())!.draftReferences).toHaveLength(1);
+    s().startPick();
+    s().cancelPick();
+    expect(s().lastPick).toMatchObject({ outcome: "cancelled", n: 3 });
+  });
+});
