@@ -508,6 +508,11 @@ pub const MAX_DUCK_RAMP: i64 = 10;
 
 /// Makes a track quieter while other tracks play: music under a voice.
 ///
+/// A duck is a rule for a whole track. It answers to every clip on tracks
+/// with the roles it names, including clips added later, and cannot be
+/// pointed at one clip; a level change on the ducking track's own clip
+/// ([`Op::SetGain`]) is the way to go down under a single chosen clip.
+///
 /// The track ducks under every clip on another audio track whose role is in
 /// `by`, if that track is heard. It is placement that counts, not what the
 /// clip sounds like: a silent stretch inside such a clip still holds the

@@ -65,6 +65,8 @@ What does not change: every sample of that clip outside the interval, and every 
 
 A ducking track goes quieter while other tracks play. Give the tracks roles with `set_track` first: the duck names roles, not track numbers.
 
+**A duck is a rule for a whole track, not a mark on one clip.** It answers to every clip on every heard track with a named role, now and after later edits: add a voice clip and the music dips under it with no further step. It cannot be pointed at one chosen clip. To take the music down under a single clip and no other, do not use a duck: put a level change on the music with `set_gain` over that clip's interval, with a ramp. To leave one voice clip out of a duck, move it to a track with a role the duck does not name.
+
 - The track ducks under every clip on another audio track whose role is in `by`, as long as that track is heard. Mute the voice, or solo other tracks, and the duck ends with it.
 - **It is where those clips sit that counts, not what they sound like.** The engine does not listen to the voice. A pause inside a voice clip still holds the music down; cut the pause out and the music comes up in the gap.
 - For each such clip the track falls over the `attack` before the clip's first sample, so it is already down when the voice starts. It stays `depth_db` down while the clip lasts, and comes back over the `recovery` after its last sample. `attack` defaults to 1/5 s and `recovery` to 1/2 s; 0 is a step. Each is at most 10 s.
