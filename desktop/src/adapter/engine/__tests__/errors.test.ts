@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { cleanEngineMessage, kHz, plainEngineError, plainError } from "../errors";
+import { cleanEngineMessage, plainEngineError, plainError } from "../errors";
 import { EngineError, type EngineErrorCode } from "../mcp";
 
 const FOOTER = `. Nothing was committed; branch "main" is still at revision 0`;
-const RAW_96K = `ops[1]: "DocsydeRelaunch.mp4" has 96000 Hz audio and the timeline is 48000 Hz; resampling is not supported yet${FOOTER}`;
+const RAW_6CH = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mono and stereo can be placed; there is no downmix, so make a stereo copy of the file and import that${FOOTER}`;
 
 /** No op index, branch name or revision number may reach people. */
 const noInternals = (text: string) => {
@@ -13,17 +13,11 @@ const noInternals = (text: string) => {
 };
 
 describe("engine errors in plain words", () => {
-  it("says the founder's 96 kHz refusal plainly and keeps the engine's words as detail", () => {
-    const out = plainEngineError("invalid_op", RAW_96K);
-    expect(out.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound is 96 kHz and this project is 48 kHz.");
-    expect(out.detail).toBe(RAW_96K);
+  it("says a refusal plainly and keeps the engine's words as detail", () => {
+    const out = plainEngineError("invalid_op", RAW_6CH);
+    expect(out.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
+    expect(out.detail).toBe(RAW_6CH);
     noInternals(out.text);
-  });
-
-  it("formats sample rates", () => {
-    expect(kHz(48000)).toBe("48 kHz");
-    expect(kHz(44100)).toBe("44.1 kHz");
-    expect(kHz(22050)).toBe("22.1 kHz");
   });
 
   it("strips the op index and the not-committed footer", () => {
@@ -105,7 +99,7 @@ describe("engine errors in plain words", () => {
     expect(plainEngineError("invalid_op", "").text).toBe("That didn't work.");
     expect(plainEngineError("brand_new", `ops[0]: ${FOOTER.slice(2)}`).text).toBe("That didn't work.");
     // A name that breaks the pattern falls back to the cleaned text, not to nothing.
-    expect(plainEngineError("invalid_op", `ops[1]: "" has 96000 Hz audio and the timeline is 48000 Hz${FOOTER}`).text).toBe(`"" has 96000 Hz audio and the timeline is 48000 Hz.`);
+    expect(plainEngineError("invalid_op", `ops[1]: "" has 6 audio channels${FOOTER}`).text).toBe(`"" has 6 audio channels.`);
   });
 
   it("leaves the client's own plain messages alone, with no detail", () => {

@@ -31,12 +31,6 @@ export function cleanEngineMessage(message: string): string {
   return /[.!?…]$/.test(m) ? m : `${m}.`;
 }
 
-/** 48000 -> "48 kHz", 44100 -> "44.1 kHz". */
-export function kHz(hz: number): string {
-  const k = Math.round(hz / 100) / 10;
-  return `${Number.isInteger(k) ? k : k.toFixed(1)} kHz`;
-}
-
 /** Engine track numbers are 0-based; people see V1, A1. */
 const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A" : "V"}${Number(n) + 1}`;
 
@@ -46,11 +40,6 @@ const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A
  * pattern names its own groups; anything that doesn't match falls through.
  */
 const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
-  {
-    // "x.mp4" has 96000 Hz audio and the timeline is 48000 Hz; resampling is not supported yet
-    re: /^"(.+)" has (\d+) Hz audio and the timeline is (\d+) Hz/i,
-    say: ([name, src, tl]) => `${name} can't be added yet: its sound is ${kHz(Number(src))} and this project is ${kHz(Number(tl))}.`,
-  },
   {
     re: /^"(.+)" has (\d+) audio channels/i,
     say: ([name, n]) => `${name} can't be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,

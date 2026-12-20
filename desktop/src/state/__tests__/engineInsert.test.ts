@@ -12,11 +12,11 @@ import { createEditorStore } from "../store";
 const A = "a".repeat(64);
 const H = "b".repeat(64);
 const stream = { frame_rate: "30", frames: 120, start: "0", end: "4", codec: "h264" };
-const sound = (rate: number) => ({ sample_rate: rate, channels: 2, samples: rate * 4, start: "0", end: "4", codec: "aac" });
-const mediaA: EngineMedia = { hash: A, name: "street.mov", path: "media/street.mov", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound(48000) };
-const harbor = (rate: number): EngineMedia => ({ hash: H, name: "DocsydeRelaunch.mp4", path: "media/harbor.mp4", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound(rate) });
+const sound = (channels = 2) => ({ sample_rate: 48000, channels, samples: 48000 * 4, start: "0", end: "4", codec: "aac" });
+const mediaA: EngineMedia = { hash: A, name: "street.mov", path: "media/street.mov", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound() };
+const harbor = (channels: number): EngineMedia => ({ hash: H, name: "DocsydeRelaunch.mp4", path: "media/harbor.mp4", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound(channels) });
 
-function fakeEngine(harborRate = 48000) {
+function fakeEngine(harborChannels = 2) {
   const t = new FakeTransport();
   let head = 0;
   let clips: EngineClip[] = [
@@ -30,7 +30,7 @@ function fakeEngine(harborRate = 48000) {
     head_revision: head,
     state_hash: String(head),
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips } },
-    media: [mediaA, harbor(harborRate)],
+    media: [mediaA, harbor(harborChannels)],
     branches: [{ name: "main", tip: head, can_undo: head > 0, can_redo: false }],
   });
   t.responder = (msg) => {
@@ -42,14 +42,14 @@ function fakeEngine(harborRate = 48000) {
     if (name === "edit_apply") {
       const ops = args.ops as EngineOp[];
       applied.push(ops);
-      const bad = ops.findIndex((o) => o.op === "add_clip" && o.media === H && o.stream === "audio" && harborRate !== 48000);
+      const bad = ops.findIndex((o) => o.op === "add_clip" && o.media === H && o.stream === "audio" && harborChannels > 2);
       if (bad >= 0) {
         return toolResult(
           id,
           {
             error: {
               code: "invalid_op",
-              message: `ops[${bad}]: "DocsydeRelaunch.mp4" has ${harborRate} Hz audio and the timeline is 48000 Hz; resampling is not supported yet. Nothing was committed; branch "main" is still at revision ${head}`,
+              message: `ops[${bad}]: "DocsydeRelaunch.mp4" has ${harborChannels} audio channels and only mono and stereo can be placed; there is no downmix, so make a stereo copy of the file and import that. Nothing was committed; branch "main" is still at revision ${head}`,
             },
           },
           true,
@@ -64,8 +64,8 @@ function fakeEngine(harborRate = 48000) {
   return { t, applied };
 }
 
-async function opened(harborRate?: number) {
-  const engine = fakeEngine(harborRate);
+async function opened(harborChannels?: number) {
+  const engine = fakeEngine(harborChannels);
   const client = new EngineClient(engine.t, "/work");
   const store = createEditorStore(client);
   await store.getState().openProject("cut.toma");
@@ -92,7 +92,7 @@ describe("add at the playhead, engine mode", () => {
   });
 
   it("shows the engine's refusal in plain words, with the engine's text as detail, and changes nothing", async () => {
-    const { store, applied } = await opened(96000);
+    const { store, applied } = await opened(6);
     const before = store.getState().project!.sequence.clips.length;
     const warn = console.warn;
     const warned: unknown[][] = [];
@@ -106,9 +106,9 @@ describe("add at the playhead, engine mode", () => {
     expect(store.getState().project!.sequence.clips.length).toBe(before);
     expect(store.getState().selectedClipIds).toEqual([]);
     const toast = store.getState().toast!;
-    expect(toast.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound is 96 kHz and this project is 48 kHz.");
+    expect(toast.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(toast.undoable).toBe(false);
-    expect(toast.detail).toMatch(/^ops\[1\]: "DocsydeRelaunch\.mp4" has 96000 Hz audio.*revision 0$/);
-    expect(warned.some((w) => w.join(" ").includes("96000 Hz"))).toBe(true);
+    expect(toast.detail).toMatch(/^ops\[1\]: "DocsydeRelaunch\.mp4" has 6 audio channels.*revision 0$/);
+    expect(warned.some((w) => w.join(" ").includes("6 audio channels"))).toBe(true);
   });
 });

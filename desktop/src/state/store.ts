@@ -526,7 +526,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           set({
             toast: {
               id: ++toastId,
-              text: `Exported ${r.fileName} to the exports folder in your workspace.`,
+              text: `Exported ${r.fileName}.`,
               undoable: false,
               detail: `${r.path}\n\n${r.width}×${r.height}, ${formatSeconds(r.seconds)}, rendered in ${formatSeconds(r.elapsedMs / 1000)}.${notes}`,
               detailLabel: "Saved to:",
