@@ -363,14 +363,38 @@ export function placementConsequence(seq: Sequence, media: MediaAsset[], trackId
   return null;
 }
 
-/** Clips a split at `at` affects: the selection if any of it spans the playhead, else everything under it. */
-export function splitTargets(seq: Sequence, selected: Id[], at: Frames): Id[] {
-  const spans = (c: Clip) => at > c.start && at < clipEnd(c) && !isLocked(seq, c.trackId);
-  const sel = seq.clips.filter((c) => selected.includes(c.id) && spans(c));
-  const base = sel.length ? sel : seq.clips.filter(spans);
-  const links = new Set(base.map((c) => c.linkId).filter(Boolean));
-  return seq.clips.filter((c) => spans(c) && (base.includes(c) || (c.linkId && links.has(c.linkId)))).map((c) => c.id);
+export interface SplitPlan {
+  /** Clips to cut at the playhead. */
+  ids: Id[];
+  /** Locked tracks holding clips that would otherwise have been cut. */
+  skipped: Track[];
+  /** Why nothing is cut, when `ids` is empty. */
+  reason: string | null;
 }
+
+/**
+ * What a split at `at` cuts: the selected clips under the playhead plus their
+ * linked partners. A selection that is not under the playhead cuts nothing;
+ * it never falls back to other clips. With nothing selected, every clip under
+ * the playhead is cut. Clips on locked tracks are skipped and reported.
+ */
+export function splitPlan(seq: Sequence, selected: Id[], at: Frames): SplitPlan {
+  const inside = (c: Clip) => at > c.start && at < clipEnd(c);
+  const base = selected.length ? seq.clips.filter((c) => selected.includes(c.id) && inside(c)) : seq.clips.filter(inside);
+  if (base.length === 0) {
+    return { ids: [], skipped: [], reason: selected.length ? "Nothing selected is under the playhead." : "Nothing is under the playhead." };
+  }
+  const links = new Set(base.map((c) => c.linkId).filter(Boolean));
+  const cut = seq.clips.filter((c) => inside(c) && (base.includes(c) || (c.linkId && links.has(c.linkId))));
+  const ids = cut.filter((c) => !isLocked(seq, c.trackId)).map((c) => c.id);
+  const skipped = seq.tracks.filter((t) => t.locked && cut.some((c) => c.trackId === t.id));
+  const refs = skipped.map((t) => t.ref).join(" and ");
+  const reason = ids.length ? null : `${refs} ${skipped.length === 1 ? "is" : "are"} locked.`;
+  return { ids, skipped, reason };
+}
+
+/** Clip ids a split at `at` cuts (see splitPlan). */
+export const splitTargets = (seq: Sequence, selected: Id[], at: Frames): Id[] => splitPlan(seq, selected, at).ids;
 
 /** Deterministic pseudo-waveform heights (0..1) for an audio clip, seeded by asset id. */
 export function waveform(assetId: Id, firstBar: number, count: number): number[] {

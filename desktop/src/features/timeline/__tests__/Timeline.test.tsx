@@ -334,3 +334,122 @@ describe("Timeline placement", () => {
     expect(store.getState().project!.sequence.clips.find((c) => c.assetId === "m-music" && c.id !== "c-music")!.trackId).toBe("t-a3");
   });
 });
+
+describe("Timeline split", () => {
+  afterEach(() => {
+    delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+  });
+  const ppf = () => timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
+  const noOverlaps = (store: Awaited<ReturnType<typeof setup>>) => {
+    const { clips } = store.getState().project!.sequence;
+    for (const a of clips)
+      for (const b of clips)
+        if (a !== b && a.trackId === b.trackId) expect(a.start >= b.start + b.duration || b.start >= a.start + a.duration, `${a.id} overlaps ${b.id}`).toBe(true);
+  };
+
+  it("splits the selected linked clip at the playhead; moving the right half leaves the left; undo and redo", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().seek(13 * FPS);
+    });
+    press(clip(/^interview-b\.mp4, V1/));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    expect(store.getState().toast?.text).toBe("Split interview-b.mp4 at 0:13");
+    const after = store.getState().project!.sequence;
+    const halves = after.clips.filter((c) => c.assetId === "m-interview");
+    expect(halves).toHaveLength(4);
+    expect(after.clips.find((c) => c.id === "c-product")).toMatchObject({ start: 12 * FPS, duration: 8 * FPS });
+    const right = halves.find((c) => c.trackId === "t-v1" && c.start === 13 * FPS)!;
+    // Drag the right half 1 s later (horizontal only): the left half stays put.
+    hover("t-v1");
+    const el = document.querySelector(`[data-clip-id="${right.id}"]`)!;
+    fireEvent.pointerDown(el, { button: 0, clientX: 300, clientY: 100 });
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 300 + timeToX(FPS, ppf()), clientY: 100 });
+    });
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 300 + timeToX(FPS, ppf()), clientY: 100 }));
+    await waitFor(() => expect(clipById(store, right.id).start).toBe(14 * FPS));
+    expect(clipById(store, "c-interview")).toMatchObject({ start: 6 * FPS, duration: 7 * FPS, trackId: "t-v1" });
+    expect(clipById(store, "c-interview-a")).toMatchObject({ start: 6 * FPS, duration: 7 * FPS, trackId: "t-a1" });
+    noOverlaps(store);
+    // Undo the move, then the split: one interview clip again.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    const restored = store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-interview");
+    expect(restored.map((c) => [c.id, c.start, c.duration])).toEqual([
+      ["c-interview", 6 * FPS, 18 * FPS],
+      ["c-interview-a", 6 * FPS, 18 * FPS],
+    ]);
+    // Redo (demo mode) re-applies the split exactly.
+    await act(async () => {
+      await store.getState().redo();
+    });
+    expect(store.getState().project!.sequence).toEqual(after);
+  });
+
+  it("a selection not under the playhead splits nothing and says so", async () => {
+    const store = await setup();
+    act(() => store.getState().seek(13 * FPS));
+    press(clip(/^street\.mov/));
+    expect(screen.getByRole("button", { name: "Split at playhead" })).toBeDisabled();
+    const before = store.getState().project!.sequence;
+    const el = clip(/^street\.mov/);
+    el.focus();
+    await act(async () => fireEvent.keyDown(el, { key: "s" }));
+    expect(store.getState().project!.sequence).toBe(before);
+    expect(store.getState().toast?.text).toBe("Nothing selected is under the playhead.");
+  });
+
+  it("skips locked tracks with a message", async () => {
+    const store = await setup();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    act(() => store.getState().seek(13 * FPS));
+    press(clip(/^product\.mp4/));
+    const el = clip(/^product\.mp4/);
+    el.focus();
+    await act(async () => fireEvent.keyDown(el, { key: "s" }));
+    expect(store.getState().toast?.text).toBe("V2 is locked.");
+    expect(store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-product")).toHaveLength(1);
+    // A linked partner on a locked track: the picture splits, the sound is skipped and named.
+    await act(async () => store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1"));
+    press(clip(/^interview-b\.mp4, V1/));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    expect(store.getState().toast?.text).toBe("Split interview-b.mp4 at 0:13 · skipped locked A1");
+    const seq = store.getState().project!.sequence;
+    expect(seq.clips.filter((c) => c.trackId === "t-v1" && c.assetId === "m-interview")).toHaveLength(2);
+    expect(seq.clips.filter((c) => c.trackId === "t-a1" && c.assetId === "m-interview")).toHaveLength(1);
+  });
+
+  it("founder's sequence: beach dropped at 0:03 over product, split at 0:17 — nothing overlaps, product is intact", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().selectAsset("m-beach");
+    });
+    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-beach" }) };
+    dragOverAt(row("t-v2"), timeToX(3 * FPS, ppf()), data);
+    await act(async () => {
+      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
+    });
+    await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
+    noOverlaps(store);
+    act(() => store.getState().seek(17 * FPS));
+    // The drop selected the new picture and its sound.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    expect(store.getState().toast?.text).toBe("Split beach-01.mov at 0:17");
+    noOverlaps(store);
+    const seq = store.getState().project!.sequence;
+    const cut = (trackId: string) => seq.clips.filter((c) => c.trackId === trackId).map((c) => [c.start / FPS, (c.start + c.duration) / FPS]);
+    expect(cut("t-v3")).toEqual([
+      [3, 17],
+      [17, 23],
+    ]);
+    expect(cut("t-a3")).toEqual([
+      [3, 17],
+      [17, 23],
+    ]);
+    expect(seq.clips.find((c) => c.id === "c-product")).toMatchObject({ trackId: "t-v2", start: 12 * FPS, duration: 8 * FPS });
+    expect(seq.clips.find((c) => c.id === "c-interview")).toMatchObject({ start: 6 * FPS, duration: 18 * FPS });
+  });
+});

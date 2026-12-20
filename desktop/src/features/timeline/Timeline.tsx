@@ -47,7 +47,7 @@ import {
   planMove,
   rowKind,
   snapTargets,
-  splitTargets,
+  splitPlan,
   trimDelta,
   trimLabel,
   trimReadout,
@@ -308,9 +308,13 @@ function TimelineBody({ project }: { project: Project }) {
   const split = useCallback(async () => {
     const s = api.getState();
     if (!s.project) return;
-    const ids = splitTargets(s.project.sequence, s.selectedClipIds, s.frame);
-    if (ids.length === 0) return;
-    await s.edit({ type: "split", clipIds: ids, at: s.frame }, `Split ${who(namesOf(s.project, ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}`);
+    const plan = splitPlan(s.project.sequence, s.selectedClipIds, s.frame);
+    if (plan.ids.length === 0) return s.notify(plan.reason ?? "Nothing to split.");
+    const skipped = plan.skipped.length ? ` · skipped locked ${plan.skipped.map((t) => t.ref).join(" and ")}` : "";
+    await s.edit(
+      { type: "split", clipIds: plan.ids, at: s.frame },
+      `Split ${who(namesOf(s.project, plan.ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}${skipped}`,
+    );
   }, [api]);
 
   const remove = useCallback(async () => {
@@ -710,7 +714,7 @@ function TimelineBody({ project }: { project: Project }) {
     (isMajor ? majorTicks : minorTicks).push(sec);
   }
 
-  const splitIds = splitTargets(seq, selected, frame);
+  const splitNow = splitPlan(seq, selected, frame);
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
@@ -732,7 +736,13 @@ function TimelineBody({ project }: { project: Project }) {
           <IconButton label="Undo" title="Undo  Ctrl+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
             <Undo2 size={16} />
           </IconButton>
-          <IconButton label="Split at playhead" title="Split at playhead  S" aria-keyshortcuts="S" disabled={splitIds.length === 0} onClick={() => void split()}>
+          <IconButton
+            label="Split at playhead"
+            title={splitNow.reason ?? "Split at playhead  S"}
+            aria-keyshortcuts="S"
+            disabled={splitNow.ids.length === 0}
+            onClick={() => void split()}
+          >
             <Scissors size={16} />
           </IconButton>
           <IconButton label="Delete" title="Delete  Del" aria-keyshortcuts="Delete" disabled={selected.length === 0} onClick={() => void remove()}>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../../adapter/fixtures";
 import { applyEdit } from "../../../domain/edits";
-import type { Sequence } from "../../../domain/types";
+import type { Clip, Sequence } from "../../../domain/types";
 import {
   describeShift,
   insertOps,
@@ -16,6 +16,7 @@ import {
   moveDelta,
   moveLabel,
   placementConsequence,
+  splitPlan,
   splitTargets,
   trimDelta,
   trimReadout,
@@ -111,6 +112,49 @@ describe("drag math", () => {
     const seq = project().sequence;
     expect(splitTargets(seq, ["c-interview"], 10 * FPS).sort()).toEqual(["c-interview", "c-interview-a"]);
     expect(splitTargets(seq, [], 13 * FPS).sort()).toEqual(["c-interview", "c-interview-a", "c-music", "c-product"]);
+  });
+
+  it("split cuts exactly the selection plus linked partners, into adjacent halves with continuous source", () => {
+    const seq = project().sequence;
+    const at = 13 * FPS;
+    const plan = splitPlan(seq, ["c-interview"], at);
+    expect(plan).toEqual({ ids: ["c-interview", "c-interview-a"], skipped: [], reason: null });
+    const after = applyEdit(seq, { type: "split", clipIds: plan.ids, at }, () => 72 * FPS);
+    // Product is under the playhead too but was not selected: untouched.
+    expect(after.clips.filter((c) => c.assetId === "m-product")).toEqual(seq.clips.filter((c) => c.assetId === "m-product"));
+    for (const [trackId, id] of [["t-v1", "c-interview"], ["t-a1", "c-interview-a"]] as const) {
+      const halves = after.clips.filter((c) => c.trackId === trackId && c.assetId === "m-interview");
+      expect(halves).toHaveLength(2); // no hidden original left behind
+      const [left, right] = halves as [Clip, Clip];
+      expect(left).toMatchObject({ id, start: 6 * FPS, duration: 7 * FPS, sourceIn: 10 * FPS });
+      expect(right.start).toBe(at);
+      expect(right.start).toBe(left.start + left.duration);
+      expect(right.sourceIn).toBe(left.sourceIn + left.duration);
+      expect(right.duration).toBe(11 * FPS);
+    }
+    // The right halves are linked to each other, not to the left halves.
+    const rights = after.clips.filter((c) => c.start === at && c.assetId === "m-interview");
+    expect(rights[0]!.linkId).toBe(rights[1]!.linkId);
+    expect(rights[0]!.linkId).not.toBe("l-int");
+  });
+
+  it("a selection not under the playhead splits nothing, and never falls back to other clips", () => {
+    const seq = project().sequence;
+    // Street (0–6 s) is selected; the playhead at 13 s is over interview and product.
+    expect(splitPlan(seq, ["c-street"], 13 * FPS)).toEqual({ ids: [], skipped: [], reason: "Nothing selected is under the playhead." });
+    expect(splitPlan(seq, [], 40 * FPS).reason).toBe("Nothing is under the playhead.");
+    // A cut exactly on an edge is not inside the clip.
+    expect(splitPlan(seq, ["c-interview"], 6 * FPS).ids).toEqual([]);
+  });
+
+  it("split skips locked tracks and says which", () => {
+    const seq = project().sequence;
+    const lockA1 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, locked: true } : t)) };
+    const plan = splitPlan(lockA1, ["c-interview"], 13 * FPS);
+    expect(plan.ids).toEqual(["c-interview"]);
+    expect(plan.skipped.map((t) => t.ref)).toEqual(["A1"]);
+    const lockV2 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-v2" ? { ...t, locked: true } : t)) };
+    expect(splitPlan(lockV2, ["c-product"], 13 * FPS)).toMatchObject({ ids: [], reason: "V2 is locked." });
   });
 
   it("waveform is deterministic per asset", () => {
