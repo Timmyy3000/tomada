@@ -5,6 +5,7 @@ import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
+import { ActionStatus } from "./ActionStatus";
 import { resolvesDark, useSwitchTheme } from "./themeTransition";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
@@ -48,7 +49,6 @@ export function EditorShell() {
   const saveState = useEditor((s) => s.saveState);
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
-  const toast = useEditor((s) => s.toast);
   const railTool = useEditor((s) => s.railTool);
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
@@ -142,12 +142,6 @@ export function EditorShell() {
     };
   }, [api]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => api.getState().dismissToast(), 5000);
-    return () => clearTimeout(t);
-  }, [toast, api]);
-
   if (!project) return null;
   const s = api.getState();
   // A column shows when it is open and has a stack to show (Media alone also needs its rail tool).
@@ -200,6 +194,8 @@ export function EditorShell() {
               </>
             )}
           </span>
+          {/* History (0035) goes here; the action status follows it (0037). */}
+          <ActionStatus />
           <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
             <DemoBadge />
@@ -286,16 +282,6 @@ export function EditorShell() {
 
         <DockDragLayer railTool={railTool} />
 
-        {toast && (
-          <div className={styles.toast} role="status" key={toast.id}>
-            <span>{toast.text}</span>
-            {toast.undoable && (
-              <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
-                Undo <span className={styles.kbd}>Ctrl+Z</span>
-              </button>
-            )}
-          </div>
-        )}
       </div>
     </PanelHosts>
   );
