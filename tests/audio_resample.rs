@@ -328,3 +328,33 @@ fn resampling_through_the_mcp_server() {
     assert!(same(&pcm, &expected(root.path(), 48_000, Some(0))));
     let _ = child.kill();
 }
+
+#[test]
+fn one_cache_keeps_each_rate_of_a_file_apart() {
+    let root = Root::new("shared");
+    let cache = CacheConfig { dir: Some(root.path().join("cache")), ..CacheConfig::default() };
+    let mut ws = Workspace::with_cache(root.path(), cache).unwrap();
+    // The same file on three timelines: a copy at 44.1 kHz, resampled at 48 and at 96 kHz.
+    let mix = |ws: &mut Workspace, rate: u32| {
+        let project = format!("at-{rate}.toma");
+        if ws.project_status(&project, None).is_err() {
+            ws.project_create_timeline(&project, 320, 180, Time::int(30), Some(rate)).unwrap();
+            let hash = ws.media_import(&project, "cd.wav").unwrap().hash;
+            ws.edit_apply(&project, 0, &[add("cd", &hash, 0, Time::ZERO, Time::ZERO, Time::int(SECONDS))], None, None).unwrap();
+        }
+        let made = ws.render_audio(&project, "shared.wav", &MixOptions { overwrite: true, ..MixOptions::default() }).unwrap();
+        (made.sources.decoded, samples(&made.path))
+    };
+    let source = decode(&root.path().join("cd.wav"), 2);
+    let want = |rate: u32| if rate == 44_100 { source.clone() } else { Resampler::new(44_100, rate).run(&source, 0, 0, SECONDS * rate as i64) };
+    for rate in [44_100, 48_000, 96_000] {
+        let (decoded, pcm) = mix(&mut ws, rate);
+        assert_eq!(decoded, 1, "{rate} Hz is not read from what another rate left in the cache");
+        assert!(same(&pcm, &want(rate)), "{rate} Hz");
+    }
+    for rate in [44_100, 48_000, 96_000] {
+        let (decoded, pcm) = mix(&mut ws, rate);
+        assert_eq!(decoded, 0, "{rate} Hz is read back from the cache");
+        assert!(same(&pcm, &want(rate)), "{rate} Hz from the cache");
+    }
+}
