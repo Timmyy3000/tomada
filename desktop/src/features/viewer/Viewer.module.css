@@ -10,6 +10,7 @@
   background: var(--color-viewer);
   color: var(--color-viewer-label);
   outline: none;
+  container: viewer / inline-size;
 }
 .root:focus-visible { outline: var(--stroke-focus) solid var(--color-focus); outline-offset: var(--space-focus-offset); }
 .root[data-expanded] {
@@ -113,6 +114,12 @@
 
 .scrub { position: relative; flex: 1; min-width: 60px; height: 20px; display: flex; align-items: center; }
 .scrubTrack { position: relative; width: 100%; height: 20px; cursor: pointer; touch-action: none; border-radius: 2px; }
+/* At the narrowest viewer (LIMITS.viewer.minWidth) every transport control must still fit inside the well. */
+@container viewer (max-width: 360px) {
+  .strip { gap: var(--space-4); }
+  .scrub { min-width: 32px; }
+  .time .muted { display: none; }
+}
 .scrubTrack:focus-visible { outline: var(--stroke-focus) solid var(--color-viewer-focus); box-shadow: none; }
 .rail, .played { position: absolute; top: 8px; left: 0; height: 4px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-well-rule); }
