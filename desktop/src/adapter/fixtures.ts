@@ -56,9 +56,9 @@ export function demoProject(): Project {
     sequence: {
       fps: FPS,
       tracks: [
-        { id: "t-v2", ref: "V2", role: "overlay", hidden: false, muted: false, locked: false, soloed: false, color: null },
-        { id: "t-v1", ref: "V1", role: "video", hidden: false, muted: false, locked: false, soloed: false, color: null },
-        { id: "t-a1", ref: "A1", role: "audio", hidden: false, muted: false, locked: false, soloed: false, color: null },
+        { id: "t-v2", ref: "V2", role: "overlay", initialRole: "overlay", hidden: false, muted: false, locked: false, soloed: false, color: null },
+        { id: "t-v1", ref: "V1", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null },
+        { id: "t-a1", ref: "A1", role: "audio", initialRole: "audio", hidden: false, muted: false, locked: false, soloed: false, color: null },
       ],
       clips: [
         { id: "c-street", trackId: "t-v1", assetId: "m-street", start: 0, sourceIn: 0, duration: s(6) },

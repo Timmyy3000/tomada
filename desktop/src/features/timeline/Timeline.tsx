@@ -602,7 +602,7 @@ function TimelineBody({ project }: { project: Project }) {
   const setColor = (t: Track, color: Track["color"]) =>
     void api.getState().edit({ type: "track", trackId: t.id, patch: { color } }, `Set ${t.ref} colour to ${color ?? "automatic"}`);
   const resetTrack = (t: Track) => {
-    const role = defaultRole(seq, t);
+    const role = defaultRole(t);
     if (t.role === role && t.color === null) return;
     void api.getState().edit({ type: "track", trackId: t.id, patch: { role, color: null } }, `Reset ${t.ref} to automatic`);
   };

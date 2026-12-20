@@ -1,5 +1,5 @@
 import { formatCompact } from "../../domain/time";
-import type { Frames, Sequence, Track, TrackColor, TrackRole } from "../../domain/types";
+import type { Frames, Track, TrackColor, TrackRole } from "../../domain/types";
 
 /*
  * Track roles and clip colours are labels for people and the agent. Changing
@@ -52,16 +52,8 @@ export const colorVar = (c: TrackColor) => `var(--track-${c})`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const colorName = (c: TrackColor) => `${cap(c)} clip colour`;
 
-/**
- * The role a track had when it was created. The model doesn't store it, so it
- * follows the creation rule: sound tracks are Audio (the generic fallback), the bottom picture track
- * is Video and picture tracks above it are Inset.
- */
-export function defaultRole(seq: Sequence, t: Track): TrackRole {
-  if (isAudioTrack(t)) return "audio";
-  const pictures = seq.tracks.filter((x) => !isAudioTrack(x));
-  return pictures[pictures.length - 1]?.id === t.id ? "video" : "overlay";
-}
+/** The role a track was created with; stored on the track so reordering can't change it. */
+export const defaultRole = (t: Track): TrackRole => t.initialRole;
 
 /**
  * A ruler drag in pick mode becomes a range reference. Returns null for a

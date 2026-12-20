@@ -54,6 +54,8 @@ export interface Track {
   /** Stable short reference shown in the header, e.g. "V1", "A1". */
   ref: string;
   role: TrackRole;
+  /** The role the track was created with. "Reset to automatic" restores it, whatever the track's position. */
+  initialRole: TrackRole;
   hidden: boolean;
   muted: boolean;
   locked: boolean;

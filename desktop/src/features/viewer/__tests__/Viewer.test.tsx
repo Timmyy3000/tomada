@@ -158,7 +158,7 @@ describe("playback model", () => {
     await store.getState().openProject("p-walkthrough");
     const p = store.getState().project!;
     // Add a music track A2 with a clip under 13 s.
-    const music = { id: "t-a2", ref: "A2", role: "music" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+    const music = { id: "t-a2", ref: "A2", role: "music" as const, initialRole: "music" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
     const clipA2 = { id: "c-music", trackId: "t-a2", assetId: "m-interview", start: 0, sourceIn: 0, duration: 30 * FPS };
     // V2 hidden so the interview picture (linked to A1) is on top.
     const tracks = p.sequence.tracks.map((t) => (t.ref === "V2" ? { ...t, hidden: true } : t));

@@ -134,12 +134,29 @@ describe("Track role and colour menu", () => {
     expect(store.getState().selectedClipIds).toBe(selectedBefore);
   });
 
-  it("creation default: bottom picture track is Video, ones above are Inset, sound is Audio", async () => {
+  it("creation default comes from the track, not its position", async () => {
     const store = await setup();
-    const seq = store.getState().project!.sequence;
-    expect(defaultRole(seq, trackOf(store, "t-v1"))).toBe("video");
-    expect(defaultRole(seq, trackOf(store, "t-v2"))).toBe("overlay");
-    expect(defaultRole(seq, { ...trackOf(store, "t-a1"), role: "music" })).toBe("audio");
+    expect(defaultRole(trackOf(store, "t-v1"))).toBe("video");
+    expect(defaultRole(trackOf(store, "t-v2"))).toBe("overlay");
+    expect(defaultRole({ ...trackOf(store, "t-a1"), role: "music" })).toBe("audio");
+  });
+
+  it("Reset to automatic restores the creation role even after the tracks are rearranged", async () => {
+    const store = await setup();
+    // Rearrange: move V2 below V1, then change V2's role and colour.
+    act(() =>
+      store.setState((st) => {
+        const seq = st.project!.sequence;
+        const [v2, v1, a1] = [seq.tracks[0]!, seq.tracks[1]!, seq.tracks[2]!];
+        return { project: { ...st.project!, sequence: { ...seq, tracks: [v1, v2, a1] } } };
+      }),
+    );
+    await act(async () => store.getState().edit({ type: "track", trackId: "t-v2", patch: { role: "title", color: "rose" } }, "Changed V2"));
+    fireEvent.click(screen.getByRole("button", { name: "Track V2 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByText("Reset to automatic")));
+    // V2 is now the bottom picture track, but it was created as Inset, so it returns to Inset.
+    expect(trackOf(store, "t-v2").role).toBe("overlay");
+    expect(trackOf(store, "t-v2").color).toBeNull();
   });
 });
 
