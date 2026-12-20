@@ -181,6 +181,8 @@
 .tools { display: flex; align-items: center; gap: 2px; }
 .tool { width: 28px; height: 28px; border-radius: var(--radius-small); }
 .tool[aria-pressed="true"] { color: var(--color-accent); }
+/* Picking on the timeline: the @ button is the only indicator in the composer. */
+.toolActive, .toolActive:hover { background: var(--color-selected); color: var(--color-accent); }
 .textTool {
   height: 28px;
   max-width: 120px;
@@ -273,15 +275,14 @@
   align-items: center;
   gap: var(--space-8);
   height: 36px;
-  padding: 0 var(--space-8);
-  border: 0;
+  padding: 0 6px;
   border-radius: var(--radius-small);
-  background: transparent;
+  cursor: pointer;
   font-size: var(--type-meta-size);
   font-weight: 500;
-  text-align: left;
 }
-.pickRow:disabled { color: var(--color-text-muted); }
+.pickRow[aria-selected="true"] { background: var(--color-selected); }
+.pickIcon { width: 36px; height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 
 /* History */
 .history { width: 280px; display: flex; flex-direction: column; gap: var(--space-4); }

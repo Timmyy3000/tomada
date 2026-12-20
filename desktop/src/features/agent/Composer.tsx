@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
 import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
@@ -24,14 +24,21 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [highlight, setHighlight] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
   const pendingCaret = useRef<number | null>(null);
   const menuId = useId();
+  const picking = useEditor((s) => s.picking !== null && s.picking.chatId === chat?.id);
+  // What the draft looked like when picking started, so the result can be reported and the bare "@" consumed.
+  const pickStart = useRef<{ refIds: Set<string>; at: number | null } | null>(null);
 
   const token = mentionToken(draft, caret);
   const tokenKey = token ? `${chat?.id}:${token.start}:${token.query}` : null;
   const candidates = useMemo(() => (token && project ? mentionCandidates(project, token.query) : []), [token?.query, project]);
-  const menuOpen = token !== null && tokenKey !== dismissed;
-  const active = Math.min(highlight, Math.max(0, candidates.length - 1));
+  const menuOpen = token !== null && tokenKey !== dismissed && !picking;
+  // The last highlightable row is "Pick on timeline".
+  const rowCount = candidates.length + 1;
+  const active = Math.min(highlight, rowCount - 1);
+  const pickActive = active === candidates.length;
 
   // Auto-grow the draft and restore the caret after programmatic edits.
   useLayoutEffect(() => {
@@ -64,24 +71,101 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     draftRef.current?.focus();
   };
 
+  /**
+   * Arm picking from the @ list. The "@query" text typed after the "@" is removed but the
+   * bare "@" stays, as in the design ("Cut the pause in @"). A completed pick replaces that
+   * "@" with the chip; a cancelled pick leaves it as typed.
+   */
+  const startPick = () => {
+    if (!token || !chat) return;
+    const before = draft.slice(0, token.start + 1);
+    const next = before + draft.slice(caret);
+    if (next !== draft) {
+      pendingCaret.current = token.start + 1;
+      api.getState().setDraft(next);
+    }
+    pickStart.current = { refIds: new Set(refs.map((r) => r.id)), at: token.start };
+    setHighlight(0);
+    setAnnouncement("Picking on the timeline. Click a clip or drag a range. Esc to cancel.");
+    api.getState().startPick();
+    draftRef.current?.focus();
+  };
+
+  // When picking ends (completed on the timeline, or cancelled), report it and return to the draft.
+  const wasPicking = useRef(picking);
+  useEffect(() => {
+    if (wasPicking.current === picking) return;
+    wasPicking.current = picking;
+    if (picking) {
+      pickStart.current ??= { refIds: new Set(refs.map((r) => r.id)), at: null };
+      return;
+    }
+    const start = pickStart.current;
+    pickStart.current = null;
+    const c = selectActiveChat(api.getState());
+    const el = draftRef.current;
+    if (!c || !el) return;
+    const added = c.draftReferences.find((r) => !start?.refIds.has(r.id));
+    let at = el.selectionStart;
+    if (added) {
+      setAnnouncement(`Added ${describeTarget(added.target, fps)}`);
+      // The chip takes the place of the bare "@" that armed the pick, if it's still there.
+      const i = start?.at ?? null;
+      if (i !== null && c.draft[i] === "@") {
+        if (at > i) at -= 1;
+        // The layout effect places the caret once the shorter draft renders.
+        pendingCaret.current = at;
+        api.getState().setDraft(c.draft.slice(0, i) + c.draft.slice(i + 1));
+      }
+    } else {
+      setAnnouncement("Picking cancelled");
+      // Leave the "@" as typed, but don't reopen the list under the caret.
+      const t = mentionToken(c.draft, at);
+      if (t) setDismissed(`${c.id}:${t.start}:${t.query}`);
+    }
+    el.focus();
+    el.setSelectionRange(at, at);
+    setCaret(at);
+  }, [picking, api, draftRef, fps, refs]);
+
+  // This composer belongs to one chat. If it goes away mid-pick (new chat, switch), end the pick.
+  const pickingNow = useRef(picking);
+  pickingNow.current = picking;
+  useEffect(
+    () => () => {
+      if (pickingNow.current) api.getState().cancelPick();
+    },
+    [api],
+  );
+
+  // Sending while picking cancels the pick first, so a late pick can't land in the next draft.
   const send = () => {
     const c = selectActiveChat(api.getState());
     if (!c || (!c.draft.trim() && c.draftReferences.length === 0)) return;
+    if (picking) api.getState().cancelPick();
     setDismissed(null);
     void api.getState().send();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (picking && e.key === "Escape") {
+      // Esc ends picking before anything else (menu, expanded viewer).
+      e.preventDefault();
+      e.stopPropagation();
+      api.getState().cancelPick();
+      return;
+    }
     if (menuOpen) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        if (candidates.length) setHighlight((active + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length);
+        setHighlight((active + (e.key === "ArrowDown" ? 1 : -1) + rowCount) % rowCount);
         return;
       }
-      if ((e.key === "Enter" || e.key === "Tab") && candidates[active]) {
+      if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
-        choose(candidates[active]);
+        if (pickActive) startPick();
+        else if (candidates[active]) choose(candidates[active]);
         return;
       }
       if (e.key === "Escape") {
@@ -100,6 +184,10 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
 
   const toggleMention = () => {
     const el = draftRef.current;
+    if (picking) {
+      api.getState().cancelPick();
+      return;
+    }
     if (menuOpen) {
       setDismissed(tokenKey);
       el?.focus();
@@ -202,6 +290,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
             active={active}
             onHover={setHighlight}
             onChoose={choose}
+            onPick={startPick}
           />
         )}
 
@@ -214,7 +303,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
           value={draft}
           aria-autocomplete="list"
           aria-controls={menuOpen ? menuId : undefined}
-          aria-activedescendant={menuOpen && candidates[active] ? `${menuId}-${active}` : undefined}
+          aria-activedescendant={menuOpen ? (pickActive ? `${menuId}-pick` : `${menuId}-${active}`) : undefined}
           onChange={(e) => {
             api.getState().setDraft(e.target.value);
             setCaret(e.target.selectionStart);
@@ -232,7 +321,12 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
           <IconButton className={styles.tool} label="Attaching files isn't available yet" disabled>
             <Paperclip size={16} />
           </IconButton>
-          <IconButton className={styles.tool} label="Mention a clip, track or range" aria-pressed={menuOpen} onClick={toggleMention}>
+          <IconButton
+            className={[styles.tool, picking && styles.toolActive].filter(Boolean).join(" ")}
+            label={picking ? "Picking on the timeline. Press to cancel" : "Point at a clip or range"}
+            aria-pressed={menuOpen || picking}
+            onClick={toggleMention}
+          >
             <AtSign size={16} />
           </IconButton>
           <ModelPicker />
@@ -241,6 +335,9 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
             <ArrowUp size={16} aria-hidden />
           </button>
         </div>
+      </div>
+      <div role="status" aria-live="polite" className="visually-hidden" data-testid="pick-status">
+        {announcement}
       </div>
     </div>
   );
@@ -252,16 +349,19 @@ function MentionMenu({
   active,
   onHover,
   onChoose,
+  onPick,
 }: {
   id: string;
   candidates: Mention[];
   active: number;
   onHover: (i: number) => void;
   onChoose: (m: Mention) => void;
+  onPick: () => void;
 }) {
+  const pickIndex = candidates.length;
   return (
-    <div className={styles.mentionMenu}>
-      <ul id={id} role="listbox" aria-label="Mention" className={styles.mentionList}>
+    <div id={id} role="listbox" aria-label="Mention" className={styles.mentionMenu}>
+      <ul role="group" aria-label="Clips, tracks and ranges" className={styles.mentionList}>
         {candidates.length === 0 && <li className={styles.mentionEmpty}>No matching clips, tracks or ranges</li>}
         {candidates.map((m, i) => (
           <li
@@ -286,11 +386,21 @@ function MentionMenu({
           </li>
         ))}
       </ul>
-      <div className={styles.mentionRule} />
-      <button type="button" className={styles.pickRow} disabled title="Coming soon" onMouseDown={(e) => e.preventDefault()}>
-        <MousePointerClick size={16} aria-hidden />
-        Pick on timeline
-      </button>
+      <div className={styles.mentionRule} aria-hidden />
+      <div
+      id={`${id}-pick`}
+      role="option"
+      aria-selected={active === pickIndex}
+      className={styles.pickRow}
+      onMouseDown={(e) => e.preventDefault()}
+      onMouseEnter={() => onHover(pickIndex)}
+      onClick={onPick}
+    >
+      <span className={styles.pickIcon} aria-hidden>
+        <MousePointerClick size={16} />
+      </span>
+      Pick on timeline
+      </div>
     </div>
   );
 }

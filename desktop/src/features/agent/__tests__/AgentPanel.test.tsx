@@ -18,6 +18,9 @@ async function setup() {
   return { store, user, draft: () => screen.getByRole("textbox", { name: "Request" }) as HTMLTextAreaElement };
 }
 
+/** Clip, track and range rows of the @ list, without the "Pick on timeline" row. */
+const mentionOptions = () => within(screen.getByRole("group", { name: "Clips, tracks and ranges" })).getAllByRole("option");
+
 // Shared checkout runs several suites at once; keep slow machines from timing out.
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -92,8 +95,7 @@ describe("Agent panel", () => {
   it("filters clips with @, adds a chip on Enter, and closes on Escape", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Match @prod");
-    const menu = screen.getByRole("listbox", { name: "Mention" });
-    const options = within(menu).getAllByRole("option");
+    const options = mentionOptions();
     expect(options).toHaveLength(1);
     expect(options[0]).toHaveTextContent("product.mp4");
     expect(options[0]).toHaveTextContent("0:12–0:20");
@@ -108,7 +110,7 @@ describe("Agent panel", () => {
 
     const frameBefore = store.getState().frame;
     await user.type(draft(), "@inter");
-    expect(within(screen.getByRole("listbox", { name: "Mention" })).getAllByRole("option")).toHaveLength(2); // V1 and A1 occurrences
+    expect(mentionOptions()).toHaveLength(2); // V1 and A1 occurrences
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox", { name: "Mention" })).not.toBeInTheDocument();
     expect(draft().value).toBe("Match @inter");
@@ -119,7 +121,7 @@ describe("Agent panel", () => {
   it("turns a typed @0:11-0:14 into a range reference", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Cut the pause in @0:11-0:14");
-    const option = within(screen.getByRole("listbox", { name: "Mention" })).getByRole("option");
+    const [option] = mentionOptions();
     expect(option).toHaveTextContent("Range, 3 s");
     expect(option).toHaveTextContent("0:11–0:14");
     await user.keyboard("{Tab}");

@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from "react";
-import { Clock, Film, Mic, Music, PictureInPicture2, Type } from "lucide-react";
+import { AudioWaveform, Clapperboard, Clock, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Type, type LucideIcon } from "lucide-react";
 import type { Project, ReferenceTarget, TrackRole } from "../../domain/types";
 
 const ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)';
@@ -23,11 +23,22 @@ export function focusMenu(el: HTMLElement | null) {
   target?.focus();
 }
 
+const ROLE_ICONS: Record<TrackRole, LucideIcon> = {
+  video: Film,
+  broll: Clapperboard,
+  overlay: PictureInPicture2,
+  image: Image,
+  title: Type,
+  audio: Mic,
+  dialogue: MessageSquare,
+  voiceover: MicVocal,
+  music: Music,
+  effects: AudioWaveform,
+};
+
 export function RoleIcon({ role, size = 14 }: { role: TrackRole | undefined; size?: number }) {
-  if (role === "overlay") return <PictureInPicture2 size={size} aria-hidden />;
-  if (role === "audio") return <Mic size={size} aria-hidden />;
-  if (role === "title") return <Type size={size} aria-hidden />;
-  return <Film size={size} aria-hidden />;
+  const Icon = role ? ROLE_ICONS[role] : Film;
+  return <Icon size={size} aria-hidden />;
 }
 
 export function TargetIcon({ target, project, size = 14 }: { target: ReferenceTarget; project: Project | null; size?: number }) {
