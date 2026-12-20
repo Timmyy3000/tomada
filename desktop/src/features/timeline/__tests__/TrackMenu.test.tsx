@@ -97,14 +97,15 @@ describe("Track role and colour menu", () => {
     const a1 = trackOf(store, "t-a1");
     expect(a1.role).toBe("music");
     expect(isAudioTrack(a1)).toBe(true);
-    // Popover still lists audio roles, height stays 36, controls stay mute + solo.
+    // Popover still lists audio roles and Solo, height stays 36, controls stay mute + lock.
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Music" })).toHaveAttribute("aria-checked", "true");
     expect(within(screen.getByRole("menu")).queryByRole("menuitemradio", { name: "Video" })).toBeNull();
     const row = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
     expect(row.style.height).toBe("36px");
-    expect(screen.getByRole("button", { name: "Solo A1" })).toBeInTheDocument();
+    expect(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lock A1" })).toBeInTheDocument();
     expect(clip(/^interview-b\.mp4, A1/)).toHaveAttribute("data-audio");
     // Audio drops still land on it, and picture drops don't.
     const { sequence: seq, media } = store.getState().project!;
@@ -175,15 +176,17 @@ describe("Track role and colour menu", () => {
 });
 
 describe("Solo", () => {
-  it("toggles aria-pressed, name and audibility", async () => {
+  it("lives in the track menu (the header's last slot is Lock) and toggles its check and audibility", async () => {
     const store = await setup();
-    const solo = screen.getByRole("button", { name: "Solo A1" });
-    expect(solo).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
+    const solo = within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" });
+    expect(solo).toHaveAttribute("aria-checked", "false");
     expect(solo).toHaveAttribute("title", "Hear only this track");
     await act(async () => fireEvent.click(solo));
-    const on = screen.getByRole("button", { name: "Stop soloing A1" });
-    expect(on).toHaveAttribute("aria-pressed", "true");
+    expect(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" })).toHaveAttribute("aria-checked", "true");
     expect(trackOf(store, "t-a1").soloed).toBe(true);
+    // The header shows it: a dot on the volume button.
+    expect(screen.getByRole("button", { name: "Mute A1" }).querySelector("[class*=soloDot]")).not.toBeNull();
     expect(isAudible(store.getState().project!.sequence, "t-a1")).toBe(true);
     // Mute wins over solo, and the clip dims.
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Mute A1" })));
@@ -192,12 +195,15 @@ describe("Solo", () => {
     expect(screen.getByRole("button", { name: "Unmute A1" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("video tracks have eye and lock, audio tracks mute and solo with no lock", async () => {
+  it("video tracks have eye and lock, audio tracks volume and lock; only sound tracks offer Solo", async () => {
     await setup();
     expect(screen.getByRole("button", { name: "Hide V1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lock V1" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Solo V1" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Lock A1" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mute A1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lock A1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Solo/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitemcheckbox", { name: "Solo" })).toBeNull();
   });
 });
 

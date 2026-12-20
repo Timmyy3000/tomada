@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { conformanceProject, FPS, PLAYHEAD, SELECTED } from "../../../conformance/fixture";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 
-/** Geometry from redline v2 (design 10D, 1096 × 363). Pixels are checked by scripts/timeline-conformance.mjs. */
+/** Geometry from design 10D (approved desktop changes, 1096 × 363). Pixels are checked by scripts/timeline-conformance.mjs. */
 function setup() {
   const store = createEditorStore(new FixtureClient(), { project: conformanceProject(), frame: PLAYHEAD, selectedClipIds: SELECTED });
   render(
@@ -15,8 +15,9 @@ function setup() {
   );
 }
 const TOOLBAR = 37;
-const PPS = (1096 - 112 - 8) / 32;
-const row = (ref: string) => screen.getByText(ref).closest<HTMLElement>("[data-track-id]")!;
+// B = W − 164: a 144 px header and a 20 px right inset. 29.125 px/s at Fit across 32 s.
+const PPS = (1096 - 164) / 32;
+const row = (ref: string) => document.querySelector<HTMLElement>(`[data-track-id="t-${ref.toLowerCase()}"]`)!;
 const clipEl = (id: string) => document.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)!;
 const px = (v: string) => Number.parseFloat(v);
 
@@ -33,7 +34,7 @@ describe("timeline matches 10D", () => {
     expect(px(row("A1").style.height)).toBe(36);
   });
 
-  it("projects clips across the bed (Fit ends 8 px from the edge) with a 2 px trailing gap", () => {
+  it("projects clips across the bed (Fit ends 20 px from the edge) with a 2 px trailing gap", () => {
     setup();
     const v2 = clipEl("c-product");
     expect(px(v2.style.left)).toBeCloseTo(12 * PPS, 6);
@@ -73,11 +74,25 @@ describe("timeline matches 10D", () => {
     expect(Number(whoosh.querySelector("line")!.getAttribute("x1"))).toBe(2);
   });
 
-  it("puts the playhead shaft at 16 s from y 47 to 2 px past the last row", () => {
+  it("puts the playhead at 16 s (x 610), its shaft from y 47 to the bottom of the panel", () => {
     setup();
     const line = document.querySelector<HTMLElement>("[data-playhead-line]")!;
-    expect(line.style.transform).toBe(`translateX(${112 + 16 * PPS - 1}px)`);
+    expect(line.style.transform).toBe(`translateX(${144 + 16 * PPS - 1}px)`);
+    expect(144 + 16 * PPS).toBe(610);
+    // Anchored to the bottom of the content, which is at least the scroller's height.
+    expect(line.style.bottom).toBe("0px");
+    expect(line.style.height).toBe("");
     const head = document.querySelector<HTMLElement>("[data-playhead-head]")!;
     expect(TOOLBAR + px(head.style.top)).toBe(47);
+  });
+
+  it("links V1 to the attached sound row below with a 1.5 × 28 line centred between the role icons", () => {
+    setup();
+    const link = row("A1").querySelector<HTMLElement>("[class*=link]")!;
+    // Centres: V1 at 149 + 22, A1 at 199 + 18 (panel y); the line is centred between them.
+    const a1Top = TOOLBAR + px(row("A1").style.top);
+    expect(a1Top + px(link.style.top) + 14).toBe((149 + 22 + 199 + 18) / 2);
+    // Only that pair: the music row below A1 holds no linked sound.
+    expect(row("A2").querySelector("[class*=link]")).toBeNull();
   });
 });

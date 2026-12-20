@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { AudioLines, Check, Clapperboard, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Trash2, Type } from "lucide-react";
+import { AudioLines, Check, Clapperboard, Film, Headphones, Image, MessageSquare, MicVocal, Music, PictureInPicture2, Trash2, Type } from "lucide-react";
 import type { Track, TrackRole } from "../../domain/types";
 import { colorName, colorVar, clipColor, ROLE_LABEL, rolesFor, TRACK_COLORS } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -15,8 +15,9 @@ export function RoleIcon({ role, size = 16 }: { role: TrackRole; size?: number }
       return <Image size={size} aria-hidden />;
     case "title":
       return <Type size={size} aria-hidden />;
+    // 10D draws generic audio with the waveform icon, like Effects (UX may give Effects its own).
     case "audio":
-      return <Mic size={size} aria-hidden />;
+      return <AudioLines size={size} aria-hidden />;
     case "dialogue":
       return <MessageSquare size={size} aria-hidden />;
     case "voiceover":
@@ -49,6 +50,7 @@ export function TrackMenu({
   deleteLabel,
   deleteReason,
   onDelete,
+  onSolo,
 }: {
   track: Track;
   anchorRef: RefObject<HTMLButtonElement | null>;
@@ -61,6 +63,8 @@ export function TrackMenu({
   /** Why the track can't be deleted (locked, last of its kind, or the client can't); null when it can. */
   deleteReason: string | null;
   onDelete: () => void;
+  /** Sound tracks: Solo lives here, since the header's last slot is Lock (decision 09). */
+  onSolo?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: 0, top: 0 });
@@ -194,6 +198,25 @@ export function TrackMenu({
       >
         Reset to automatic
       </button>
+      {onSolo && (
+        <>
+          <div role="separator" className={styles.menuSeparator} />
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={t.soloed}
+            data-menu-item
+            tabIndex={-1}
+            className={styles.roleRow}
+            title="Hear only this track"
+            onClick={onSolo}
+          >
+            <Headphones size={16} aria-hidden />
+            <span className={styles.flex}>Solo</span>
+            {t.soloed && <Check size={14} aria-hidden />}
+          </button>
+        </>
+      )}
       <div role="separator" className={styles.menuSeparator} />
       <button
         type="button"
