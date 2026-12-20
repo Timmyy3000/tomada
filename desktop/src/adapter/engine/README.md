@@ -90,10 +90,12 @@ The client passes the engine's message through.
 store reloads the project and tells the user. The client never retries an
 edit on its own.
 
-**Undo.** `edit_undo` undoes the newest edit that hasn't been undone yet,
-whoever made it, and records the undo as a new revision. `canUndo` comes from
-`history_list`: the client walks the main branch from its tip and checks for
-an edit that no undo has reversed.
+**Undo and redo.** `edit_undo` undoes the newest edit that hasn't been undone
+yet, whoever made it, and records the undo as a new revision; `edit_redo` makes
+again the edit the newest undo took back. `canUndo`, `canRedo` and the undo
+label come from the main branch in `project_status` (`branches`), read in the
+same call that produced the timeline on screen, so the flags and the head never
+run ahead of what the user sees. `historyState` returns them without a new read.
 
 **Media.** `importPaths` takes absolute paths inside the workspace root, by
 convention under `media/`. The host copies files in. The client refuses paths
@@ -118,7 +120,6 @@ the engine has no project list; a host-side listing will replace it.
 | --- | --- |
 | `props`, `value`, `keyframe`, `reset` | The engine has no clip transform, opacity, per-clip sound settings or clip keyframes. |
 | `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
-| `split` of sound with fades or level changes | The right part would need `set_fade`/`set_gain` copied across. The client refuses for now. |
 | `track` mute/solo/role on picture tracks | The engine has these for audio tracks only. |
 | Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |
 | Text clips | Engine text layers aren't wired to the timeline UI. |
