@@ -1,17 +1,13 @@
-import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { Ellipsis, PanelLeftClose, PanelRightClose } from "lucide-react";
+import { useMemo, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { PanelLeftClose, PanelRightClose } from "lucide-react";
 import { IconButton } from "../../components/Button";
-import { Popover } from "../../components/Popover";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
-import { focusMenu, onMenuKeyDown } from "../../features/agent/shared";
-import { locate, movePanel, SIDES, type DockDest } from "./model";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { useLayout } from "./store";
 import { headerSlotRef } from "./headerSlots";
 import { stackId } from "./ids";
-import { splitRefusal } from "./room";
-import type { Layout, PanelId, Side, Stack } from "./types";
+import type { PanelId, Side, Stack } from "./types";
 import styles from "./StackView.module.css";
 
 /** Focus a panel's tab once the layout has re-rendered. */
@@ -20,91 +16,6 @@ export function focusTabSoon(panel: PanelId) {
 }
 
 const names = (tabs: PanelId[]) => tabs.map((t) => PANEL_LABEL[t]).join(" and ");
-
-/** Every place the panel menu can send a panel, minus the ones that would change nothing. */
-export function menuDestinations(layout: Layout, panel: PanelId): { label: string; dest: DockDest }[] {
-  const out: { label: string; dest: DockDest }[] = [];
-  // A new stack at the bottom of the panel's own column is the same as "Split below" the last
-  // stack, so only the other column is offered here.
-  const own = locate(layout, panel)?.side;
-  for (const side of SIDES) if (side !== own) out.push({ label: `Move to ${side}`, dest: { kind: "column", side } });
-  for (const side of SIDES) {
-    layout[side].stacks.forEach((stack, stackIndex) => {
-      const others = stack.tabs.filter((t) => t !== panel);
-      if (others.length === 0) return;
-      if (!stack.tabs.includes(panel)) out.push({ label: `Group with ${names(stack.tabs)}`, dest: { kind: "tab", side, stackIndex } });
-      out.push({ label: `Split above ${names(others)}`, dest: { kind: "split", side, stackIndex, edge: "top" } });
-      out.push({ label: `Split below ${names(others)}`, dest: { kind: "split", side, stackIndex, edge: "bottom" } });
-    });
-  }
-  return out.filter((o) => movePanel(layout, panel, o.dest) !== layout);
-}
-
-function PanelMenu({ panel }: { panel: PanelId }) {
-  const layout = useLayout((s) => s.layout);
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const label = `${PANEL_LABEL[panel]} panel options`;
-  return (
-    <Popover
-      open={open}
-      onClose={close}
-      label={label}
-      placement="below"
-      align="end"
-      trigger={
-        <IconButton label={label} data-popover-trigger aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          <Ellipsis size={16} />
-        </IconButton>
-      }
-    >
-      {open && (
-        <div role="menu" aria-label={label} className={styles.menu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-          {menuDestinations(layout, panel).map(({ label: text, dest }, i) => {
-            // Refused items stay focusable (aria-disabled) so the reason can be read.
-            const refused = splitRefusal(layout, panel, dest);
-            const reasonId = `${panel}-move-reason-${i}`;
-            return (
-              <button
-                key={text}
-                type="button"
-                role="menuitem"
-                className={styles.menuRow}
-                aria-disabled={refused ? true : undefined}
-                aria-describedby={refused ? reasonId : undefined}
-                onClick={() => {
-                  if (refused) return;
-                  setOpen(false);
-                  useLayout.getState().movePanel(panel, dest);
-                  focusTabSoon(panel);
-                }}
-              >
-                <span>{text}</span>
-                {refused && (
-                  <span id={reasonId} className={styles.menuReason}>
-                    {refused}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          <div role="separator" className={styles.separator} />
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.menuRow}
-            onClick={() => {
-              setOpen(false);
-              useLayout.getState().hidePanel(panel);
-            }}
-          >
-            Hide {PANEL_LABEL[panel]}
-          </button>
-        </div>
-      )}
-    </Popover>
-  );
-}
 
 function TabSlot({ panel, shown }: { panel: PanelId; shown: boolean }) {
   const ref = usePanelSlot(panel, shown);
@@ -182,7 +93,6 @@ export function StackView({
           {stack.active === "agent" && <AgentHeaderActions />}
           {/* The active panel can put its own actions here (Media's Import). */}
           <span className={styles.slot} key={stack.active} ref={slotRef} />
-          <PanelMenu panel={stack.active} />
           {first && (
             <IconButton id={`collapse-${side}`} label={`Collapse ${side} panel`} onClick={() => onCollapse(side)}>
               {side === "left" ? <PanelLeftClose size={16} /> : <PanelRightClose size={16} />}

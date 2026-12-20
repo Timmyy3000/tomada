@@ -6,8 +6,8 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { EditorShell } from "../../EditorShell";
 import { useLayout } from "../store";
 import { useDockDrag } from "../drag";
-import { isVisible } from "../model";
-import { DEFAULT_LAYOUT, type Side } from "../types";
+import { isVisible, locate, type DockDest } from "../model";
+import { DEFAULT_LAYOUT, type PanelId, type Side } from "../types";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -68,10 +68,15 @@ const shape = () => ({
   right: layout().right.stacks.map((s) => s.tabs.join("+")),
 });
 
-async function menuMove(user: ReturnType<typeof userEvent.setup>, panel: string, item: string) {
-  await user.click(screen.getByRole("button", { name: `${panel} panel options` }));
-  await user.click(screen.getByRole("menuitem", { name: item }));
-}
+/** Arrange panels through the layout store (drag tests cover the pointer path). */
+const move = (panel: PanelId, dest: DockDest) => act(() => useLayout.getState().movePanel(panel, dest));
+const at = (panel: PanelId) => {
+  const l = locate(layout(), panel)!;
+  return { side: l.side, stackIndex: l.stackIndex };
+};
+const groupWith = (panel: PanelId, other: PanelId) => move(panel, { kind: "tab", ...at(other) });
+const splitBelow = (panel: PanelId, other: PanelId) => move(panel, { kind: "split", ...at(other), edge: "bottom" });
+const toColumn = (panel: PanelId, side: Side) => move(panel, { kind: "column", side });
 
 /** Press on a tab, move through points, then release or not. */
 function drag(tab: HTMLElement, points: [number, number][]) {
@@ -107,42 +112,27 @@ describe("rendering the layout", () => {
   });
 });
 
-describe("panel menu", () => {
+describe("moving panels", () => {
   it("moves Properties to the left while the conversation stays open on the right", async () => {
-    const { user } = await setup();
-    await menuMove(user, "Agent", "Split below Properties"); // sanity: offered from Agent's menu too
-    act(() => useLayout.getState().reset());
-    await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Move to left");
+    await setup();
+    toColumn("properties", "left");
     expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });
     expect(within(screen.getByRole("region", { name: "Left panels" })).getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
     expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
-    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-    expect(screen.getByRole("tab", { name: "Properties" })).toHaveFocus();
   });
 
   it("splits Agent and Properties in the right column so both are visible", async () => {
-    const { user } = await setup();
-    await menuMove(user, "Agent", "Split below Properties");
+    await setup();
+    splitBelow("agent", "properties");
     expect(shape().right).toEqual(["properties", "agent"]);
     expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
     expect(screen.getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
   });
 
-  it("offers only destinations that change something, and Hide", async () => {
-    const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
-    expect(items).toEqual(["Move to right", "Group with Agent and Properties", "Split above Agent and Properties", "Split below Agent and Properties", "Hide Media"]);
-  });
-
-  it("does not offer a move to the column the panel is already in", async () => {
-    const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Agent panel options" }));
-    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
-    expect(items).toContain("Move to left");
-    expect(items).not.toContain("Move to right");
-    expect(items).toContain("Split below Properties");
+  it("stack headers have no panel menu; dragging arranges panels", async () => {
+    await setup();
+    expect(screen.queryByRole("button", { name: /panel options/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("title", "Agent. Drag to move.");
   });
 });
 
@@ -159,11 +149,11 @@ describe("keeping panels mounted", () => {
     const before = { frame: store.getState().frame, sel: store.getState().selectedClipIds, project: store.getState().project, canUndo: store.getState().canUndo };
     const propsNode = document.querySelector('[data-panel-host="properties"]')!.firstElementChild;
 
-    await menuMove(user, "Agent", "Move to left");
+    toColumn("agent", "left");
     expect(screen.getByRole("textbox", { name: "Request" })).toBe(draft);
     expect(draft).toHaveValue("trim the intro");
     await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Group with Agent");
+    groupWith("properties", "agent");
     await user.click(screen.getByRole("tab", { name: "Agent" }));
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     act(() => useLayout.getState().setCollapsed("left", true));
@@ -178,7 +168,7 @@ describe("keeping panels mounted", () => {
   });
 
   it("restores scroll positions inside a panel after it moves", async () => {
-    const { user } = await setup();
+    await setup();
     const el = screen.getByTestId("agent-thread");
     // jsdom keeps scrollTop across a reparent; browsers reset it. Mimic the browser: moving any
     // ancestor of the thread zeroes its offset, so only restoreScroll can bring 120 back.
@@ -192,7 +182,7 @@ describe("keeping panels mounted", () => {
     });
     el.scrollTop = 120;
     fireEvent.scroll(el);
-    await menuMove(user, "Agent", "Move to left");
+    toColumn("agent", "left");
     expect(within(screen.getByRole("region", { name: "Left panels" })).getByTestId("agent-thread")).toBe(el);
     expect(el.scrollTop).toBe(120);
   });
@@ -207,7 +197,7 @@ describe("keeping panels mounted", () => {
     };
     const agent = scrolled("agent");
     const props = scrolled("properties");
-    await menuMove(user, "Agent", "Move to left");
+    toColumn("agent", "left");
     expect(agent.scrollTop).toBe(80);
     await user.click(screen.getByRole("button", { name: "View" }));
     await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
@@ -313,7 +303,7 @@ describe("collapse controls follow the docked panels", () => {
     expect(layout().left.collapsed).toBe(true);
     act(() => useLayout.getState().reset());
 
-    await menuMove(user, "Media", "Group with Agent and Properties");
+    groupWith("media", "agent");
     expect(shape()).toEqual({ left: [], right: ["agent+properties+media"] });
     const rail = screen.getByRole("button", { name: "Media" });
     expect(rail).toHaveAttribute("aria-expanded", "true");
@@ -329,8 +319,8 @@ describe("collapse controls follow the docked panels", () => {
   it("a collapsed left column without Media gets its own reopen control, and focus goes to it", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Move to left");
-    await menuMove(user, "Media", "Move to right");
+    toColumn("properties", "left");
+    toColumn("media", "right");
     expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
     await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
     expect(layout().left.collapsed).toBe(true);
@@ -360,7 +350,7 @@ describe("Media visibility has one rule", () => {
 
   it("Media grouped with other panels stays shown, and says so, under another rail tool", async () => {
     const { user } = await setup();
-    await menuMove(user, "Media", "Group with Agent and Properties");
+    groupWith("media", "agent");
     await user.click(screen.getByRole("tab", { name: "Media" }));
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("tabpanel", { name: "Media" })).toBeVisible();
@@ -377,7 +367,7 @@ describe("Media visibility has one rule", () => {
 
   it("the rail's Media button hides only Media when another stack shares its column", async () => {
     const { user } = await setup();
-    await menuMove(user, "Media", "Split below Agent and Properties");
+    splitBelow("media", "agent");
     expect(shape().right).toEqual(["agent+properties", "media"]);
     const rail = screen.getByRole("button", { name: "Media" });
     await user.click(rail);
@@ -392,11 +382,11 @@ describe("Media visibility has one rule", () => {
 });
 
 describe("Media header actions", () => {
-  it("puts Import in the Media tab group's header, left of the panel menu, with no row of its own", async () => {
+  it("puts Import in the Media tab group's header, with no row of its own", async () => {
     await setup();
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     const buttons = within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
-    expect(buttons).toEqual(["Import", "Media panel options", "Collapse left panel"]);
+    expect(buttons).toEqual(["Import", "Collapse left panel"]);
     expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Collapse left panel" })).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Media" })).not.toBeInTheDocument();
@@ -419,19 +409,19 @@ describe("Media header actions", () => {
     const click = vi.spyOn(input, "click");
     await user.click(screen.getByRole("button", { name: "Import" }));
     expect(click).toHaveBeenCalledTimes(1);
-    await menuMove(user, "Media", "Split below Agent and Properties");
+    splitBelow("media", "agent");
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     expect(within(header).getByRole("button", { name: "Import" })).toBeInTheDocument();
     // Behind another tab it is hidden along with Media.
-    await menuMove(user, "Agent", "Group with Media");
+    groupWith("agent", "media");
     expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument();
   });
 
   it("keeps a left collapse control for whatever stack is left after Media moves right", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Move to left");
-    await menuMove(user, "Media", "Move to right");
+    toColumn("properties", "left");
+    toColumn("media", "right");
     expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
     const header = screen.getByRole("tab", { name: "Properties" }).closest("[data-dock-header]") as HTMLElement;
     await user.click(within(header).getByRole("button", { name: "Collapse left panel" }));
@@ -447,11 +437,11 @@ describe("names and references that follow the layout", () => {
     expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     expect(screen.getByRole("separator", { name: "Resize Properties panel" })).toBeInTheDocument();
-    await menuMove(user, "Properties", "Move to left");
+    toColumn("properties", "left");
     expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
-    await menuMove(user, "Agent", "Move to left");
-    await menuMove(user, "Media", "Move to right");
+    toColumn("agent", "left");
+    toColumn("media", "right");
     expect(screen.getByRole("separator", { name: "Resize Media panel" })).toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();
     act(() => useLayout.getState().movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "top" }));
@@ -464,8 +454,8 @@ describe("names and references that follow the layout", () => {
     const controlled = () => document.getElementById(rail.getAttribute("aria-controls")!);
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Move to left");
-    await menuMove(user, "Media", "Split below Agent");
+    toColumn("properties", "left");
+    splitBelow("media", "agent");
     expect(rail).toHaveAttribute("aria-controls", "stack-right-1");
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     // Not on screen: the column it is docked in.
@@ -567,52 +557,31 @@ describe("a window too short for the minimums", () => {
     expect(layout().right.stacks.map((s) => s.share)).toEqual(before);
   });
 
-  it("opens a stack menu outside the scrolling column, and it still works", async () => {
+  it("opens a header popover outside the scrolling column", async () => {
     columnHeight = 300;
     const { user } = await setup();
-    act(() => {
-      const l = useLayout.getState();
-      l.movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
-      l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
-    });
+    splitBelow("properties", "agent");
+    splitBelow("media", "properties");
     const column = document.querySelector('[data-dock-column="right"]')!;
     expect(column).toHaveAttribute("data-overflow");
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    const menu = screen.getByRole("dialog", { name: "Media panel options" });
-    expect(column.contains(menu)).toBe(false);
-    expect(menu.parentElement).toBe(document.body);
-    await user.click(screen.getByRole("menuitem", { name: "Move to left" }));
-    expect(shape()).toEqual({ left: ["media"], right: ["agent", "properties"] });
-    expect(screen.queryByRole("dialog", { name: "Media panel options" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Previous chats" }));
+    const popover = screen.getByRole("dialog", { name: "Previous chats" });
+    expect(column.contains(popover)).toBe(false);
+    expect(popover.parentElement).toBe(document.body);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Previous chats" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous chats" })).toHaveFocus();
   });
 });
 
 describe("refusing splits without room", () => {
   // A 500 px column holds Agent (240) and Properties (160) with a divider, but not Media (280) too.
-  const two = async (height = 500) => {
-    columnHeight = height;
+  const two = async () => {
+    columnHeight = 500;
     const ctx = await setup();
-    act(() => useLayout.getState().movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" }));
+    splitBelow("properties", "agent");
     return ctx;
   };
-
-  it("disables menu splits with the reason, and keeps the rest", async () => {
-    const { user } = await two();
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    const below = screen.getByRole("menuitem", { name: /Split below Properties/ });
-    expect(below).toHaveAttribute("aria-disabled", "true");
-    expect(below).toHaveAccessibleDescription("Not enough room to split here");
-    const before = layout();
-    await user.click(below);
-    expect(layout()).toBe(before);
-    expect(screen.getByRole("menuitem", { name: "Group with Properties" })).not.toHaveAttribute("aria-disabled");
-  });
-
-  it("allows a split while the minimums still fit", async () => {
-    const { user } = await two(808);
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    expect(screen.getByRole("menuitem", { name: /Split below Properties/ })).not.toHaveAttribute("aria-disabled");
-  });
 
   it("shows the reason in the drop preview and refuses the drop", async () => {
     await two();
