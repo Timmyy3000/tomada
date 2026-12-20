@@ -99,9 +99,10 @@ pub fn sessions(home: &Path) -> Vec<Session> {
         .collect()
 }
 
-/// The folders of every project a running app has open, as real paths.
+/// The folders of every project a running app has open, as real paths. A
+/// project at the top of a disk gives no folder: that would be the whole disk.
 pub fn open_folders(home: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = sessions(home).iter().flat_map(|s| &s.projects).filter_map(|p| std::fs::canonicalize(p.path.parent()?).ok()).filter(|d| d.is_dir()).collect();
+    let mut out: Vec<PathBuf> = sessions(home).iter().flat_map(|s| &s.projects).filter_map(|p| std::fs::canonicalize(p.path.parent()?).ok()).filter(|d| d.is_dir() && d.parent().is_some()).collect();
     out.sort();
     out.dedup();
     out

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.14.0";
+pub const CONTRACT_VERSION: &str = "0.15.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1255,6 +1255,7 @@ pub enum Request {
         end: Option<Time>,
     },
     CacheStatus {},
+    AppSession {},
     CacheClear {},
     RenderCompare {
         project: String,
@@ -1350,6 +1351,7 @@ pub const TOOLS: &[&str] = &[
     "cache_clear",
     "render_audio",
     "audio_measure",
+    "app_session",
 ];
 
 // ------------------------------------------------------------------ results
@@ -2142,6 +2144,58 @@ pub struct CacheStatus {
     #[serde(default)]
     pub audio_bytes: u64,
     /// Why the cache is off, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Where this workspace may read and write, and what the desktop app has
+/// open beside it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppSession {
+    /// Every folder a path may be in, as absolute paths. Relative paths
+    /// start at the first.
+    pub roots: Vec<String>,
+    /// False when this workspace does not look at the app's records.
+    pub following: bool,
+    /// The folder the app's records are read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// One entry per running app. Empty when none is running.
+    pub apps: Vec<AppInfo>,
+}
+
+/// One running desktop app.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// When the app last wrote its record, as it wrote it (UTC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// The projects it has open, in the app's own order.
+    pub projects: Vec<OpenProject>,
+}
+
+/// A project open in the desktop app.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OpenProject {
+    /// Absolute path of the file, as the app wrote it.
+    pub path: String,
+    /// What to pass as `project` to every other tool.
+    pub project: String,
+    /// The branch the app is on. Absent means main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The revision the app says it is showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_revision: Option<i64>,
+    /// The revision at the tip of that branch in the file now: what
+    /// `expected_revision` must be for the next edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+    /// Why the file could not be read, when it could not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

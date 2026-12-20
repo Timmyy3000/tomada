@@ -66,9 +66,12 @@ impl Root {
         let mut out = vec![self.main.clone()];
         out.extend(self.extra.iter().cloned());
         if let Some(home) = &self.app {
-            out.extend(crate::session::open_folders(home));
+            for dir in crate::session::open_folders(home) {
+                if !out.contains(&dir) {
+                    out.push(dir);
+                }
+            }
         }
-        out.dedup();
         out
     }
 

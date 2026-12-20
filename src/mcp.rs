@@ -11,6 +11,7 @@ use crate::Workspace;
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art, motion and video cuts in a .toma project file. All paths are relative to the workspace root. \
+When the user means the project they have open in the Tomada app and gives no path, call app_session first: it lists the projects open in the app, the value to pass as project for each, and the revision to edit from. \
 Every edit names the revision it expects; on stale_revision read project_status and retry. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
 Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png, then layer_inspect to check where the ink landed. \
 Type: add_text shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
@@ -360,6 +361,8 @@ pub fn tools() -> Value {
                     "start": time("Start of the range. Default 0"), "end": time("End of the range (exclusive). Default the end of the timeline"),
                     "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
             &["project"]),
+        tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. Reads only.",
+            json!({}), &[]),
     ])
 }
 

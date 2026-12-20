@@ -14,10 +14,10 @@ On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe -
 ## Starting and stopping
 
 ```
-tomada-mcp --root <workspace directory> [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 ```
 
-- One process serves one workspace directory. Projects, media and outputs stay inside that directory. The cache is in `.tomada-cache` inside it unless `--cache-dir` names another place, which may be anywhere.
+- One process serves one workspace: one or more root directories. Projects, media and outputs stay inside them. `--root` may be given more than once, and relative paths start at the first. Without `--root` the roots are the app's project folders (see [The app beside the server](#the-app-beside-the-server)), or the current directory when there are none. The cache is in `.tomada-cache` inside the first root unless `--cache-dir` names another place, which may be anywhere.
 - It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
 - `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render.
 - Composited frames and decoded sound are kept in the cache, up to 2 GiB unless `--cache-max-bytes` says otherwise; `--no-cache` turns it off.
@@ -46,9 +46,33 @@ Every operation is a `tools/call`:
 
 In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
 
+## The app beside the server
+
+An agent's own server and the desktop app are two programs. So that "edit the project I have open" works, the app leaves two small records in the per-user Tomada folder and the server reads them. The server never writes there.
+
+The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on macOS, and `$XDG_CONFIG_HOME/tomada` (or `~/.config/tomada`) elsewhere. The environment variable `TOMADA_HOME` names another.
+
+- `roots.json` holds the app's project folders, the default first: `{"version": 1, "roots": ["<absolute folder>", ...]}`. A server started without `--root` uses the ones that exist. It is read once, at startup.
+- `sessions/<pid>.json` is written by each running app:
+
+```json
+{ "version": 1, "pid": 4242, "app_version": "0.9.0", "started": "2026-12-20T10:00:00Z", "updated": "2026-12-20T10:00:30Z",
+  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }] }
+```
+
+The app writes it to a temporary file and renames it, rewrites it when a project is opened or closed or its branch or revision changes and at least every 30 seconds, and deletes it on a clean exit. The server goes by the file's modified time: a record not written for 90 seconds is passed over, which is how the record of an app that crashed stops counting. It does not look at `pid`, and it ignores fields it does not know. `path` must be absolute.
+
+What the server does with them:
+
+- The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
+- `app_session` returns the roots and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
+
+Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
+
 ## Paths
 
-- A path argument is relative to the workspace root. An absolute path is accepted only when it lies inside the root; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
 - Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
 - File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
 

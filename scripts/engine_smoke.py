@@ -151,6 +151,8 @@ def main():
     created = engine.call("project_create", project=P, width=320, height=180, frame_rate=30, audio_rate=48000)
     check("a new project is at revision 0", created["revision"] == 0, created)
     check("the project file is in the workspace", (root / P).is_file())
+    session = engine.call("app_session")
+    check("the server says where it may read and write", bool(session["roots"]) and pathlib.Path(session["roots"][0]).samefile(root), session)
     media = engine.call("media_import", project=P, path="clip.mp4")
     check("the MP4 has picture and sound", bool(media.get("video")) and bool(media.get("audio")), media)
 

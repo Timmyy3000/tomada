@@ -138,7 +138,9 @@ To connect an agent, register the server with a workspace directory:
 { "command": "/path/to/tomada-mcp", "args": ["--root", "/path/to/workspace"] }
 ```
 
-The server keeps composited frames in `.tomada-cache` inside the root, up to 2 GiB. `--cache-dir <dir>` and `--cache-max-bytes <n>` change that; `--no-cache` turns it off.
+`--root` may be given more than once; relative paths start at the first. Started without it, the server uses the Tomada app's project folders, or the current directory when the app has recorded none. Unless started with `--no-app`, it also reaches the folder of each project open in a running app, and `app_session` lists those projects, so an agent asked to edit "the project I have open" can find it. See [docs/engine-process.md](docs/engine-process.md#the-app-beside-the-server).
+
+The server keeps composited frames in `.tomada-cache` inside the first root, up to 2 GiB. `--cache-dir <dir>` and `--cache-max-bytes <n>` change that; `--no-cache` turns it off.
 
 ## Operations
 
@@ -164,6 +166,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `cache_clear` | Delete every cached frame and all cached decoded sound. |
 | `render_audio` | Mix a range of the sound, or only some tracks, to a 32-bit float `.wav` cut at exact samples, at a fixed level or at one level that brings the whole programme to a loudness target under a true-peak ceiling. |
 | `audio_measure` | Integrated loudness (BS.1770-4), true peak and sample peak of a range of the mix. Writes nothing. |
+| `app_session` | The projects open in the Tomada desktop app, with the value to pass as `project` and the revision to edit from, and the folders this server may read and write. |
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
@@ -175,7 +178,7 @@ Rules worth knowing:
 - **Atomic batches.** Operations are validated in order. If one fails, none are stored.
 - **Retries.** A repeated `batch_id` returns the first result. The same id with different content is refused.
 - **History.** Nothing is deleted. Undo appends a revision holding the inverse operations. Redo appends a revision holding the undone edit's own operations, and reaches the state hash that edit reached; it is available while undos are the last thing on the branch, one redo for each, and a redone edit can be undone again.
-- **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG. The same holds for each kind of output. No output replaces the project file or a source file the project links, under any name that reaches it (a symlink, a hard link, another spelling of the path), whatever `overwrite` says.
+- **Paths.** Projects, imports and outputs must stay inside the workspace's roots after symlinks are resolved: the folders it was started with and, when it follows the app, the folder of each project the app has open. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG. The same holds for each kind of output. No output replaces the project file or a source file the project links, under any name that reaches it (a symlink, a hard link, another spelling of the path), whatever `overwrite` says.
 
 ## Timing
 

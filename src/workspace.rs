@@ -559,6 +559,60 @@ impl Workspace {
         self.root.path()
     }
 
+    /// Let paths be inside another folder as well as the root. Relative
+    /// paths still start at the root the workspace was opened with.
+    pub fn add_root(&mut self, dir: impl AsRef<Path>) -> Result<()> {
+        self.root.add(dir.as_ref())
+    }
+
+    /// Follow the desktop app: the folder of every project a running app has
+    /// open counts as a root for as long as the app says it is open, and
+    /// `app_session` lists those projects. `home` is the per-user Tomada
+    /// folder, [`crate::session::home`].
+    pub fn follow_app(&mut self, home: impl Into<PathBuf>) {
+        self.root.follow(home.into());
+    }
+
+    /// The roots of this workspace and the projects open in the desktop app.
+    pub fn app_session(&self) -> AppSession {
+        let shown = |p: &Path| p.to_string_lossy().into_owned();
+        let apps = self.root.app().map(crate::session::sessions).unwrap_or_default();
+        AppSession {
+            roots: self.root.all().iter().map(|r| shown(r)).collect(),
+            following: self.root.app().is_some(),
+            home: self.root.app().map(shown),
+            apps: apps
+                .into_iter()
+                .map(|app| AppInfo {
+                    pid: app.pid,
+                    app_version: app.app_version,
+                    updated: app.updated,
+                    projects: app.projects.into_iter().map(|open| self.open_project(open)).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn open_project(&self, open: crate::session::Open) -> OpenProject {
+        let path = open.path.to_string_lossy().into_owned();
+        // Inside the first root the short relative form reads best; anywhere
+        // else the absolute path is what the tools take.
+        let project = match open.path.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(open.path.file_name()) {
+            Some((dir, name)) => match dir.join(name).strip_prefix(self.root.path()) {
+                Ok(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+                Err(_) => path.clone(),
+            },
+            None => path.clone(),
+        };
+        let branch = open.branch.clone().unwrap_or_else(|| "main".into());
+        let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
+        let (revision, note) = match tip {
+            Ok(revision) => (Some(revision), None),
+            Err(e) => (None, Some(e.message)),
+        };
+        OpenProject { path, project, branch: open.branch, shown_revision: open.revision, revision, note }
+    }
+
     fn open(&self, project: &str) -> Result<Connection> {
         store::open(&self.root.existing(project, "toma")?)
     }
@@ -1947,6 +2001,7 @@ impl Workspace {
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
+            Request::AppSession {} => out(self.app_session()),
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
