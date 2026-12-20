@@ -16,6 +16,7 @@
     "long60_seek_next_middle_ms": 150,
     "long60_seek_next_end_ms": 150,
     "preview_warm_ms": 150,
+    "long60_preview_warm_ms": 150,
     "agent_status_p95_ms": 50,
     "agent_inspect_p95_ms": 50,
     "agent_history_p95_ms": 50,
@@ -31,29 +32,29 @@
   "machines": {
     "vps": {
       "numbers": {
-        "agent_status_p95_ms": 10.29,
-        "agent_inspect_p95_ms": 22.58,
-        "agent_history_p95_ms": 19.68,
-        "agent_edit_apply_p95_ms": 34.72,
-        "agent_edit_undo_p95_ms": 32.2,
-        "agent_edit_redo_p95_ms": 46.86,
-        "status_bytes": 71339,
-        "status_tokens": 17834.75,
-        "open_project_ms": 17.69,
-        "render_1080p_ms_per_second": 1973.06,
+        "agent_status_p95_ms": 15.65,
+        "agent_inspect_p95_ms": 25.54,
+        "agent_history_p95_ms": 12.58,
+        "agent_edit_apply_p95_ms": 39.03,
+        "agent_edit_undo_p95_ms": 41.0,
+        "agent_edit_redo_p95_ms": 32.22,
+        "status_bytes": 32951,
+        "status_tokens": 8237.75,
+        "open_project_ms": 20.06,
+        "render_1080p_ms_per_second": 1682.27,
         "import_clip_ms": 3489.08,
         "import_long_ms": 72265.43,
         "import_batch20_serial_ms": 19457.8,
         "import_batch20_burst_ms": 18048.71,
-        "seek_cold_start_ms": 77586.29,
-        "seek_next_start_ms": 66578.35,
-        "seek_cold_middle_ms": 72214.53,
-        "seek_next_middle_ms": 67203.69,
-        "seek_cold_end_ms": 63970.2,
-        "seek_next_end_ms": 62422.85,
-        "preview_warm_ms": 51872.22,
-        "render_1080p_transformed_ms_per_second": 6436.51,
-        "render_1080p_inset_ms_per_second": 9273.14
+        "seek_cold_start_ms": 59221.0,
+        "seek_next_start_ms": 47526.63,
+        "seek_cold_middle_ms": 41473.49,
+        "seek_next_middle_ms": 40099.78,
+        "seek_cold_end_ms": 34516.46,
+        "seek_next_end_ms": 38918.43,
+        "preview_warm_ms": 25.54,
+        "render_1080p_transformed_ms_per_second": 4752.63,
+        "render_1080p_inset_ms_per_second": 8043.88
       },
       "waived": {
         "seek_cold_start_ms": "every preview frame decodes the whole file today; the seek slice fixes it",
@@ -76,9 +77,11 @@
       "reasons": [
         "2026-12-20: first baseline, contract 0.14.0",
         "2026-12-20: imports and seek from one run each: every seek decodes the whole file",
-        "2026-12-20: transformed and inset render cases added"
+        "2026-12-20: transformed and inset render cases added",
+        "2026-12-20: warm preview now composites and is a cache hit",
+        "2026-12-20: status size is the text a model reads; faster RGB/RGBA copies"
       ],
-      "note": "A shared machine: runs differ by 15% or more with other load. Treat a small regression here as a reason to run again, not as a finding."
+      "note": "Informational only: the gate is windows-reference. A shared machine; the same build has measured 15% to 300% apart with other load, so a failure here means run it again. edit_redo has measured 32 to 47 ms against its 50 ms budget and is the path closest to it."
     }
   }
 }

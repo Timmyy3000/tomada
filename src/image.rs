@@ -53,3 +53,12 @@ pub fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>> {
     writer.finish().map_err(err)?;
     Ok(out)
 }
+
+/// Packed RGB8 as RGBA8 with every pixel opaque.
+pub fn rgba_of(rgb: &[u8]) -> Vec<u8> {
+    let mut out = vec![255u8; rgb.len() / 3 * 4];
+    for (o, p) in out.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        o[..3].copy_from_slice(p);
+    }
+    out
+}

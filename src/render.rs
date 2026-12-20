@@ -283,6 +283,7 @@ impl Renderer {
     /// over what is already there.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
         let (w, h) = (width, height);
+        let clock = crate::timing::start();
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
@@ -479,6 +480,7 @@ impl Renderer {
             })
             .collect();
 
+        let clock = crate::timing::add("gpu: make textures and upload", clock);
         let mut enc = device.create_command_encoder(&Default::default());
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
         {
@@ -564,6 +566,7 @@ impl Renderer {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         queue.submit([enc.finish()]);
+        let clock = crate::timing::add("gpu: encode and submit", clock);
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -571,16 +574,18 @@ impl Renderer {
         });
         let _ = device.poll(wgpu::Maintain::Wait);
         rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
-        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        let clock = crate::timing::add("gpu: draw and wait for readback", clock);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
         {
             let data = slice.get_mapped_range();
-            for row in data.chunks_exact(padded as usize) {
-                for px in row[..(w * 4) as usize].chunks_exact(4) {
-                    rgb.extend_from_slice(&px[..3]);
+            for (row, out) in data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
+                for (px, o) in row[..(w * 4) as usize].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+                    o.copy_from_slice(&px[..3]);
                 }
             }
         }
         readback.unmap();
+        crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
     }
 }

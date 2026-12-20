@@ -17,7 +17,7 @@ use crate::paths::{Kept, Root};
 use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{audio, export, image, media, resample, shape, store, svg, text};
+use crate::{audio, export, image, media, resample, shape, store, svg, text, timing};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -916,13 +916,21 @@ impl Workspace {
             }
             if direct[offset] {
                 let (clip, source) = stack[0];
-                sink(k, readers.get_mut(&clip).expect("opened above").frame(source)?)?;
+                let clock = timing::start();
+                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                let clock = timing::add("decode: read a source frame", clock);
+                sink(k, rgb)?;
+                timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
                 continue;
             }
             let mut picture = |clip: usize, source: i64| -> Result<image::Rgba> {
+                let clock = timing::start();
                 let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
-                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() })
+                let clock = timing::add("decode: read a source frame", clock);
+                let data = image::rgba_of(rgb);
+                timing::add("cpu: RGB to RGBA", clock);
+                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data })
             };
             let (under, over) = split(stack);
             let under = match under {
@@ -931,13 +939,16 @@ impl Workspace {
             };
             let over = over.into_iter().map(|(clip, source, placed)| Ok((picture(clip, source)?, placed))).collect::<Result<Vec<_>>>()?;
             let rgb = self.composite(&scene, under.as_ref(), &over, at(k))?;
+            let clock = timing::start();
             sink(k, &rgb)?;
+            timing::add("encode: hand the frame on", clock);
             (composited, _) = (true, how.push(How::Rendered));
             if let Some(key) = key {
                 self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
                 memo = Some((key, rgb));
             }
         }
+        timing::report("frames", end - first);
         Ok(Pass { stacks, composited, how, keys })
     }
 

@@ -19,7 +19,8 @@ every number.
     --check     compare with perf/baseline.json for --machine and exit 1 when
                 a path is over its budget, or more than 10% (and more than
                 2 ms) slower than the baseline. A path listed under
-                "waived" with a reason is reported but does not fail.
+                "waived" with a reason may be over its budget; it still
+                fails when it is slower than its baseline.
     --update    write this run's numbers into the baseline for --machine
     --only A,B  measure only the groups named: imports, seek, agent, render
 
@@ -148,7 +149,7 @@ def link_media(root, media, names):
             shutil.copyfile(media / name, root / name)
 
 
-def imports(server, work, media, long_name):
+def imports(server, work, media, long_name, tag):
     root = fresh(work, "imports")
     batch = [f"batch-{i:02}.mp4" for i in range(20)]
     link_media(root, media, ["clip.mp4", long_name] + batch)
@@ -156,7 +157,7 @@ def imports(server, work, media, long_name):
     out = {}
     engine.call("project_create", project="one.toma", width=1920, height=1080, frame_rate=30)
     out["import_clip_ms"] = engine.timed("media_import", project="one.toma", path="clip.mp4")[0]
-    out["import_long_ms"] = engine.timed("media_import", project="one.toma", path=long_name)[0]
+    out[f"{tag}import_long_ms"] = engine.timed("media_import", project="one.toma", path=long_name)[0]
     engine.call("project_create", project="serial.toma", width=1920, height=1080, frame_rate=30)
     start = time.perf_counter()
     for name in batch:
@@ -168,11 +169,12 @@ def imports(server, work, media, long_name):
     return out
 
 
-def seek(server, work, media, long_name, frames):
+def seek(server, work, media, long_name, frames, tag):
     root = fresh(work, "seek")
     link_media(root, media, [long_name])
     setup = Engine(server, root, cache=False)
-    setup.call("project_create", project="long.toma", width=1280, height=720, frame_rate=30)
+    # A canvas of another size than the file, so every frame is composited and can be cached.
+    setup.call("project_create", project="long.toma", width=640, height=360, frame_rate=30)
     info = setup.call("media_import", project="long.toma", path=long_name)
     seconds = frames // 30
     setup.call("edit_apply", project="long.toma", expected_revision=0, ops=[{"op": "add_clip", "id": "long", "media": info["hash"], "stream": "video", "start": "0", "duration": str(seconds)}])
@@ -180,12 +182,14 @@ def seek(server, work, media, long_name, frames):
     out = {}
     for where, frame in (("start", 30), ("middle", frames // 2), ("end", frames - 60)):
         engine = Engine(server, root, cache=False)  # a new process has decoded nothing
-        out[f"seek_cold_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame, overwrite=True)[0]
-        out[f"seek_next_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame + 1, overwrite=True)[0]
+        out[f"{tag}seek_cold_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame, overwrite=True)[0]
+        out[f"{tag}seek_next_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame + 1, overwrite=True)[0]
         engine.close()
     engine = Engine(server, root, cache=True)
     engine.call("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
-    out["preview_warm_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)[0]
+    out[f"{tag}preview_warm_ms"], again = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
+    if again.get("reuse", {}).get("reused") != 1:
+        sys.exit(f"the warm preview did not come from the frame cache: {again.get('reuse')}")
     engine.close()
     return out
 
@@ -221,7 +225,9 @@ def agent(server, work, media):
     out["agent_edit_apply_p95_ms"] = percentile(apply_ms, 0.95)
     out["agent_edit_undo_p95_ms"] = percentile(undo_ms, 0.95)
     out["agent_edit_redo_p95_ms"] = percentile(redo_ms, 0.95)
-    size = len(engine.raw("project_status", project=P))
+    # The text a model is given, not the whole reply line, which carries the result twice.
+    reply = json.loads(engine.raw("project_status", project=P).decode("utf-8"))
+    size = sum(len(part.get("text", "").encode("utf-8")) for part in reply["result"]["content"])
     out["status_bytes"] = size
     out["status_tokens"] = size / 4  # the usual estimate for JSON: four bytes a token
     engine.close()
@@ -287,6 +293,7 @@ def main():
     media.mkdir(parents=True, exist_ok=True)
 
     long_name, long_seconds = ("long-60min-1080p.mp4", 3600) if args.long else ("long-10min-720p.mp4", 600)
+    tag = "long60_" if args.long else ""  # the hour-long file is its own set of paths
     video(media / "clip.mp4", "1920x1080", 30, 10)
     video(media / "small.mp4", "320x180", 30, 2)
     video(media / long_name, "1920x1080" if args.long else "1280x720", 30, long_seconds)
@@ -294,8 +301,8 @@ def main():
         video(media / f"batch-{i:02}.mp4", "1920x1080", 30, 2, seed=i + 1)
 
     groups = {
-        "imports": lambda: imports(server, work, media, long_name),
-        "seek": lambda: seek(server, work, media, long_name, long_seconds * 30),
+        "imports": lambda: imports(server, work, media, long_name, tag),
+        "seek": lambda: seek(server, work, media, long_name, long_seconds * 30, tag),
         "agent": lambda: agent(server, work, media),
         "render": lambda: render(server, work, media),
     }
@@ -309,8 +316,6 @@ def main():
             for path, value in groups[name]().items():
                 samples.setdefault(path, []).append(value)
     numbers = {path: round(statistics.median(values), 2) for path, values in samples.items()}
-    if args.long:  # the hour-long file is its own set of paths
-        numbers = {(f"long60_{path}" if "long" in path or path.startswith("seek") else path): value for path, value in numbers.items()}
 
     baseline = json.loads(BASELINE.read_text()) if BASELINE.is_file() else {"budgets": {}, "machines": {}}
     budgets = baseline["budgets"]
@@ -318,17 +323,23 @@ def main():
     before, waived = known.get("numbers", {}), known.get("waived", {})
     failed = []
     print(f"\nengine {engine_info['version']}, contract {engine_info['contract']}, {platform.system()} {platform.machine()}, median of {args.runs}")
+    if args.machine:
+        row = f"last updated {known['updated']} at contract {known.get('contract')}" if known else "no row yet: nothing to compare with but the budgets"
+        print(f"baseline row: {args.machine} ({row})")
+        if known.get("note"):
+            print(f"note: {known['note']}")
     print(f"{'path':34} {'now':>10} {'budget':>9} {'baseline':>10}  verdict")
     for path, now in numbers.items():
         budget, was = budgets.get(path), before.get(path)
-        verdict = []
+        verdict, fails = [], False
         if budget is not None and now > budget:
-            verdict.append("over budget")
+            # A waiver excuses the budget only. The baseline still holds.
+            verdict.append(f"over budget, waived: {waived[path]}" if path in waived else "over budget")
+            fails = path not in waived
         if was is not None and now > was * SLOWER and now - was > NOISE_MS:
             verdict.append(f"{(now / was - 1) * 100:.0f}% slower than baseline")
-        if verdict and path in waived:
-            verdict = [f"waived ({', '.join(verdict)}): {waived[path]}"]
-        elif verdict:
+            fails = True
+        if fails:
             failed.append(path)
         print(f"{path:34} {now:>10.2f} {budget if budget is not None else '-':>9} {was if was is not None else '-':>10}  {'; '.join(verdict) or 'ok'}")
 
@@ -346,10 +357,10 @@ def main():
         BASELINE.write_text(json.dumps(baseline, indent=2) + "\n")
         print(f"\nbaseline for {args.machine} written to {BASELINE}")
     if args.check and failed:
-        print(f"\n{len(failed)} path(s) failed: {', '.join(failed)}")
+        print(f"\n{len(failed)} path(s) failed against the {args.machine} row: {', '.join(failed)}")
         sys.exit(1)
     if args.check:
-        print("\nevery path is within its budget and its baseline")
+        print(f"\nevery path is within its budget and the {args.machine} baseline")
 
 
 if __name__ == "__main__":

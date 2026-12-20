@@ -35,6 +35,7 @@ pub mod svg;
 pub mod text;
 pub mod time;
 pub mod timeline;
+pub mod timing;
 mod workspace;
 
 pub use contract::*;
