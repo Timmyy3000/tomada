@@ -9,7 +9,7 @@ cargo build --release --bin tomada-mcp
 python3 scripts/engine_smoke.py --server target/release/tomada-mcp --root out/smoke
 ```
 
-On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root out\smoke`. It makes a three-second MP4 with sound, creates a project, places the picture with its sound, previews a frame, a second of video and half a second of sound, moves and trims both clips, undoes, restarts the server and checks that the project reopens to the same state and the same frame. Pass `--keep` to look at the files afterwards.
+On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root out\smoke`. It makes a three-second MP4 with sound, creates a project, places the picture with its sound, previews a frame, a second of video and half a second of sound, moves and trims both clips, undoes, cuts and redoes, mixes a 44.1 kHz and a 96 kHz sound and checks the result against the hash every platform must give, restarts the server and checks that the project reopens to the same state and the same frame. Pass `--keep` to look at the files afterwards.
 
 ## Starting and stopping
 
@@ -68,7 +68,7 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 | --- | --- |
 | Make or open a project | `project_create`, then `project_status` for the state at any time |
 | Bring in a file | `media_import` with a path inside the root; clips refer to the returned `hash` |
-| Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips) |
+| Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips). Sound at another rate than the timeline's is resampled by the engine; sound with more than two channels is refused |
 | Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |
 | Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
 | Cut it in two | `split_clip` with `at` or `frame`, and `new_id` for the second half |

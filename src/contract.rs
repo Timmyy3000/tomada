@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.12.0";
+pub const CONTRACT_VERSION: &str = "0.13.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -430,6 +430,12 @@ pub struct Clip {
     pub fade_in: Time,
     #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
     pub fade_out: Time,
+    /// Audio clips whose source is not at the timeline's sample rate: the
+    /// filter that converts it, by name and version (`"tomada-sinc 1"`). The
+    /// engine sets it; a clip at the timeline's rate has none. It is part of
+    /// the state, so a project always says how its sound was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resampler: Option<String>,
 }
 
 /// A change of level over part of an audio clip. It belongs to the clip and
@@ -655,6 +661,11 @@ pub enum Op {
         /// Level changes the clip starts with. Audio clips only.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         gains: Vec<Gain>,
+        /// Leave this out. The engine fills it in when the source is not at
+        /// the timeline's sample rate; see [`Clip::resampler`]. Given, it
+        /// must name the filter this engine has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resampler: Option<String>,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -1682,7 +1693,9 @@ pub struct AudioSpan {
     pub end_sample: i64,
     pub clip: String,
     pub media: String,
-    /// Zero-based source sample played at `first_sample`.
+    /// Zero-based source sample played at `first_sample`, counted at the
+    /// timeline's sample rate: for a resampled clip this is a sample of the
+    /// converted sound, not of the file.
     pub source_first_sample: i64,
 }
 

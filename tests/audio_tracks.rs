@@ -68,10 +68,10 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
     let mut ops = Vec::new();
     for track in 0..3u32 {
         let hash = ws.media_import(P, &format!("{track}.wav")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![] });
+        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None });
     }
     let picture = ws.media_import(P, "picture.mkv").unwrap().hash;
-    ops.push(Op::AddClip { id: Some("picture".into()), media: picture, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![] });
+    ops.push(Op::AddClip { id: Some("picture".into()), media: picture, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None });
     let mut head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
     // A project that sets nothing on its tracks stores nothing about them.
     let plain = ws.project_status(P, None).unwrap();
@@ -173,7 +173,7 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
 
     // A muted track far up, with its one clip after everything else, and a soloed track with no clip.
     let tone = ws.media_import(P, "0.wav").unwrap().hash;
-    let late = Op::AddClip { id: Some("late".into()), media: tone, stream: Stream::Audio, track: 7, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![] };
+    let late = Op::AddClip { id: Some("late".into()), media: tone, stream: Stream::Audio, track: 7, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None };
     let sparse = ws.edit_apply(P, back.revision, &[late, set(7, None, Some(true), None), set(1, None, Some(false), None), set(2, None, Some(true), None), set(30, Some(Role::Effects), None, None)], None, None).unwrap();
     // silent_tracks is about the range asked for, with a loudness target or without.
     let half = |start: i64| (Some(Time::new(start * 2, 2).unwrap()), Some(Time::new(start * 2 + 1, 2).unwrap()));

@@ -55,7 +55,7 @@ fn no_output_replaces_the_project_or_its_sources() {
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let voice = ws.media_import(P, "voice.wav").unwrap().hash;
     let shot = ws.media_import(P, "shot.mkv").unwrap().hash;
-    let clip = |id: &str, media: &str, stream, track| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![] };
+    let clip = |id: &str, media: &str, stream, track| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None };
     ws.edit_apply(P, 0, &[clip("picture", &shot, Stream::Video, 0), clip("sound", &shot, Stream::Audio, 0), clip("voice", &voice, Stream::Audio, 1)], None, None).unwrap();
 
     // Other names for the same files: a symlink, a hard link, a path that wanders.

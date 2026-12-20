@@ -1,6 +1,6 @@
 # Sound levels
 
-Sound in Tomada is a sum of clips. Each audio clip is a whole-sample copy of its source, and all tracks are added into 32-bit float stereo at the timeline's sample rate. This page covers the first edit that is not a cut: changing the level of part of a clip, such as one word. It also covers hearing the result quickly and measuring the loudness of the finished programme.
+Sound in Tomada is a sum of clips. Each audio clip is a whole-sample copy of its source, resampled first if the source is at another rate, and all tracks are added into 32-bit float stereo at the timeline's sample rate. This page covers the first edit that is not a cut: changing the level of part of a clip, such as one word. It also covers hearing the result quickly and measuring the loudness of the finished programme.
 
 ## Try it
 
@@ -98,6 +98,18 @@ What to watch for:
 - A duck that names a role no heard track has is kept and does nothing. It shows on the track in `timeline_inspect` and in neither list of ducks.
 - With many voice clips close together the music rarely comes back. A shorter recovery, or trimming the clips to the words, brings it up between lines.
 
+## Sources at other sample rates
+
+A source whose sound is not at the timeline's rate is resampled when it is decoded. Nothing is asked for: `add_clip` is the same call, and `media_import` reports the file's own `sample_rate` and `channels`.
+
+- **Timing is unchanged.** The resampled sound is treated as a source at the timeline's rate whose sample `n` is the sound `n / rate` seconds after the file's first sample. A clip then copies whole samples of it by the same rule as any clip, so starts, ends, cuts, level changes and fades land on the same output samples whatever the source's rate. `source_first_sample` in `timeline_inspect` and `render_audio` counts these resampled samples.
+- **The filter.** A windowed sinc: cut off at 0.95 of the lower of the two Nyquist frequencies, under a Kaiser window (beta 10) reaching 64 zero crossings of the lower rate to each side. That is 128 source samples per output sample going up in rate, and more going down. It is flat to about 0.9 of the lower Nyquist frequency (19.8 kHz from a 44.1 kHz source) and about 100 dB down from that Nyquist frequency on, so going down in rate does not fold high sound back. Each set of weights sums to exactly one, so a steady level is not moved. The tests hold a resampled tone within 90 dB of the tone itself across eight pairs of rates from 8 to 192 kHz, and a tone above the new band under -95 dB.
+- **The same bits everywhere.** The filter is the engine's own code and uses no maths library: its sines, window and sums are made from IEEE addition, multiplication, division and square root in a fixed order, which every platform rounds alike. Each output sample depends on its own index alone, so a range of a mix is the same samples as the whole. A test pins the bits of the filter's output, and `scripts/engine_smoke.py` checks a resampled mix against one hash on every platform it runs on.
+- **It is recorded.** A clip that is resampled carries `resampler`, the filter's name and version (`"tomada-sinc 1"`). The engine sets it and stores it in the operation, so it is part of the state hash: a project always says how its sound was made, and replay needs no media file to know. A clip at the timeline's rate has no such field, and a project with none hashes and sounds exactly as it did before resampling existed. If the filter ever changes, its version changes with it.
+- **It is cached.** Resampled sound is kept in the cache in the same pieces as other decoded sound, under keys that also name the resampler and both rates.
+
+A project with a resampled clip needs contract 0.13.0. An engine at 0.12.0 reports `newer_format`; older ones report the file as corrupt. Neither changes it.
+
 ## Hearing it
 
 `render_audio` writes a range of the mix as a 32-bit float stereo `.wav`, cut at exact samples.
@@ -138,7 +150,8 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 ## Limits
 
 - Levels, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
-- A clip's sound must be mono or stereo at the timeline's sample rate. Mono is copied to both sides at full level. There is no resampling.
+- A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
+- Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
 - Level changes, fades, roles, mute, solo and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
 - A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.

@@ -464,12 +464,14 @@ fn place_gains(clip: &mut Clip) -> Result<()> {
     Ok(())
 }
 
-/// Rules that need the media index. Skipped during replay.
-fn check_media(tl: &Timeline, clip: &Clip, check: &dyn AssetCheck) -> Result<()> {
+/// Rules that need the media index. Skipped during replay. Fills in the
+/// clip's resampler: the engine's own when the source is at another rate.
+fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
     let Some(media) = check.media(&clip.media)? else {
         return Err(invalid(format!("media {:?} is not imported; call media_import first", clip.media)));
     };
     let source_end = clip.source_in.plus(clip.duration)?;
+    let mut needs = None;
     let (what, end) = match clip.stream {
         Stream::Video => {
             let v = media.video.as_ref().ok_or_else(|| invalid(format!("{:?} has no video stream", media.name)))?;
@@ -477,12 +479,20 @@ fn check_media(tl: &Timeline, clip: &Clip, check: &dyn AssetCheck) -> Result<()>
         }
         Stream::Audio => {
             let a = media.audio.as_ref().ok_or_else(|| invalid(format!("{:?} has no audio stream", media.name)))?;
-            if a.sample_rate != tl.audio_rate {
-                return Err(invalid(format!("{:?} has {} Hz audio and the timeline is {} Hz; resampling is not supported yet", media.name, a.sample_rate, tl.audio_rate)));
-            }
             if a.channels > 2 {
-                return Err(invalid(format!("{:?} has {} audio channels; only mono and stereo are supported", media.name, a.channels)));
+                return Err(invalid(format!(
+                    "{:?} has {} audio channels and only mono and stereo can be placed; there is no downmix, so make a stereo copy of the file and import that",
+                    media.name, a.channels
+                )));
             }
+            let (low, high) = crate::resample::RATES;
+            if a.sample_rate != tl.audio_rate && !(low..=high).contains(&a.sample_rate) {
+                return Err(invalid(format!(
+                    "{:?} has {} Hz audio and the timeline is {} Hz; only sound between {low} and {high} Hz can be resampled",
+                    media.name, a.sample_rate, tl.audio_rate
+                )));
+            }
+            needs = (a.sample_rate != tl.audio_rate).then(|| crate::resample::ID.to_string());
             ("audio", a.end)
         }
     };
@@ -493,6 +503,13 @@ fn check_media(tl: &Timeline, clip: &Clip, check: &dyn AssetCheck) -> Result<()>
             end.as_f64(),
             end.minus(clip.source_in)?
         )));
+    }
+    match (&clip.resampler, &needs) {
+        (Some(given), Some(ours)) if given != ours => {
+            return Err(invalid(format!("the clip names the resampler {given:?} and this engine resamples with {ours:?}; leave resampler out")));
+        }
+        (Some(given), None) => return Err(invalid(format!("the clip names the resampler {given:?} and nothing about it is resampled; leave resampler out"))),
+        _ => clip.resampler = needs,
     }
     Ok(())
 }
@@ -837,7 +854,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
-        Op::AddClip { id, media, stream, track, start, source_in, duration, gains } => {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
             if !valid_id(&id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -846,15 +863,16 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone() };
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
-                check_media(tl, &clip, check)?;
+                check_media(tl, &mut clip, check)?;
             }
+            let resampler = clip.resampler.clone();
             place_clip(tl, clip)?;
             let stored =
-                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains };
+                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains, resampler };
             Ok((stored, Op::RemoveClip { id }))
         }
         Op::MoveClip { id, start, delta_frames, track } => {
@@ -952,7 +970,8 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 )));
             }
             if let Some(check) = check {
-                check_media(tl, &clip, check)?;
+                // Only the checks: a trim never changes how a clip is resampled.
+                check_media(tl, &mut clip.clone(), check)?;
             }
             tl.clips.remove(i);
             if let Err(e) = place_clip(tl, clip) {
@@ -1129,7 +1148,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             place_gains(&mut clip)?;
             valid_fades(&clip)?;
             if let Some(check) = check {
-                check_media(tl, &clip, check)?;
+                check_media(tl, &mut clip, check)?;
             }
             let id = clip.id.clone();
             place_clip(tl, clip.clone())?;
@@ -1157,7 +1176,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
             let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() {
-                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains }
+                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler }
             } else {
                 Op::RestoreClip { clip: c }
             };
@@ -1390,7 +1409,7 @@ mod tests {
             layers: vec![],
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![] }),
         };
-        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![] };
+        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);

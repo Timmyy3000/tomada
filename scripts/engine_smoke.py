@@ -20,7 +20,9 @@ What it does, in order:
   5. moves both clips, then trims both ends of both, each as one batch
   6. undoes the trim and the move, and checks each state hash; cuts the
      picture and its sound in two in one batch, undoes that, redoes it
-     and undoes it again
+     and undoes it again; places a 44.1 kHz and a 96 kHz sound on a
+     48 kHz timeline, checks the resampled mix against the hash every
+     platform must give, and undoes that
   7. trims again, stops the server, starts a new one
   8. checks the project reopens to the same state and the same frame, and
      that its whole history replays
@@ -30,7 +32,7 @@ What it does, in order:
 It prints one line per check and exits 1 if any failed. `--keep` leaves the
 workspace in place; without it the workspace is removed after a clean run.
 """
-import argparse, hashlib, json, os, pathlib, shutil, subprocess, sys
+import argparse, hashlib, json, os, pathlib, shutil, struct, subprocess, sys, wave
 
 
 class Engine:
@@ -90,6 +92,27 @@ class Checks:
 
 def sha256(path):
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def tone_wav(path, rate, hz):
+    """One second of a 16-bit mono triangle wave, made with whole numbers
+    only, so the file is the same bytes on every machine."""
+    period = rate * 2  # in half-samples of hz, so any whole hz fits
+    frames = bytearray()
+    for n in range(rate):
+        phase = (2 * n * hz) % period
+        level = phase if phase < period // 2 else period - phase  # 0 .. rate
+        frames += struct.pack("<h", (level * 16000) // rate - 8000)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+# SHA-256 of the samples of step 6's resampled mix. The resampler promises
+# the same bits on every platform; a different hash on yours is a finding.
+RESAMPLED_SHA256 = "eb41e90fe37b04d26582dbe418ee0d5a338291f1e2f719f3e4aef81f824bc9d0"
 
 
 def clips(status):
@@ -186,6 +209,23 @@ def main():
     check("with nothing left to redo, redo is refused", failed and body["error"]["code"] == "nothing_to_redo", body)
     undo_move = engine.call("edit_undo", project=P, expected_revision=redo["revision"])
     check("undo takes the redo back", undo_move["state_hash"] == added["state_hash"] and undo_move["undone_revision"] == redo["revision"], undo_move)
+
+    # Two sounds at other rates. The engine resamples them where it decodes them.
+    tone_wav(root / "cd.wav", 44100, 441)
+    tone_wav(root / "high.wav", 96000, 1000)
+    rated = [engine.call("media_import", project=P, path=name) for name in ("cd.wav", "high.wav")]
+    check("the imports say 44100 and 96000 Hz", [m["audio"]["sample_rate"] for m in rated] == [44100, 96000], [m.get("audio") for m in rated])
+    placed = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], label="Two sounds at other rates", ops=[
+        {"op": "add_clip", "id": "cd", "media": rated[0]["hash"], "stream": "audio", "track": 1, "start": "1/3", "duration": "1"},
+        {"op": "add_clip", "id": "high", "media": rated[1]["hash"], "stream": "audio", "track": 2, "start": "1/2", "source_in": "1/7", "duration": "3/4"}])
+    resamplers = {c: v.get("resampler") for c, v in clips(engine.call("project_status", project=P)).items()}
+    check("both clips name the resampler and the 48 kHz clip names none",
+          resamplers["cd"] == resamplers["high"] == placed["ops"][0].get("resampler") != None and resamplers["shot-sound"] is None, resamplers)
+    mixed = [engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True, clean=clean) for clean in (False, True)]
+    check("the resampled mix is the same bits twice", mixed[0]["audio_sha256"] == mixed[1]["audio_sha256"] and mixed[0]["end_sample"] == 96000, mixed[0])
+    check("and the bits every platform gives", mixed[0]["audio_sha256"] == RESAMPLED_SHA256, mixed[0]["audio_sha256"])
+    undo_move = engine.call("edit_undo", project=P, expected_revision=placed["revision"])
+    check("undo takes both sounds off the timeline", undo_move["state_hash"] == added["state_hash"], undo_move)
 
     # 7. One more edit, then stop the server by closing its input.
     final = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=both({"op": "trim_clip", "edge": "end", "to": "3/2"}), label="Shorten the shot")

@@ -223,8 +223,15 @@ fn count_samples(file: &Path, channels: u32) -> Result<u64> {
 
 /// Decode source samples `first .. end` (per channel, zero-based, in decode
 /// order) to interleaved stereo floats. Mono is copied to both channels.
-/// Samples past the end of the stream are silence.
+/// Samples before the start and past the end of the stream are silence.
 pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<Vec<f32>> {
+    if first < 0 {
+        let mut out = vec![0.0; (end.min(0) - first).max(0) as usize * 2];
+        if end > 0 {
+            out.extend(decode_audio(file, channels, 0, end)?);
+        }
+        return Ok(out);
+    }
     let want = (end - first).max(0) as usize;
     let bytes = output(audio_command(file, Some(format!("atrim=start_sample={first}:end_sample={end}"))), "decoding audio")?;
     let mut flat = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));

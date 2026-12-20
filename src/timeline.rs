@@ -156,7 +156,8 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
             continue;
         }
         let info = lookup(library, c)?.info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", c.media)))?;
-        // Output sample n plays source sample n + offset: a whole-sample shift, never a resample.
+        // Output sample n plays source sample n + offset, counted at the timeline's rate: a
+        // whole-sample shift. A source at another rate is resampled before it gets here.
         let offset = c.source_in.minus(c.start)?.minus(info.start)?.times(rate)?.floor();
         spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset });
     }
@@ -317,7 +318,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], fade_in: Time::ZERO, fade_out: Time::ZERO }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO }
     }
 
     #[test]

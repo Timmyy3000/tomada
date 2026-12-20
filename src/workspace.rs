@@ -17,7 +17,7 @@ use crate::paths::{Kept, Root};
 use crate::render::{Group, Paint, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Shown};
-use crate::{audio, export, image, media, shape, store, svg, text};
+use crate::{audio, export, image, media, resample, shape, store, svg, text};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -882,7 +882,10 @@ impl Workspace {
     /// The key of one piece of a media file's decoded sound: this build, the
     /// decoder, the file's content and which piece. Nothing about a project,
     /// a clip or a level is in it, so an edit never changes it.
-    fn sound_key(&mut self, media: &str, piece: i64) -> Result<Key> {
+    ///
+    /// Sound resampled to another rate is kept under its own keys, which
+    /// also name the resampler and both rates.
+    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(u32, u32)>) -> Result<Key> {
         let decoder = self.decoder_noted()?;
         let mut h = Sha256::new();
         field(&mut h, "tomada sound", &[1]);
@@ -890,28 +893,44 @@ impl Workspace {
         field(&mut h, "decoder", decoder.as_bytes());
         field(&mut h, "media", media.as_bytes());
         field(&mut h, "piece", &[SOUND_PIECE.to_le_bytes(), piece.to_le_bytes()].concat());
+        if let Some((from, to)) = resampled {
+            field(&mut h, "resampler", resample::ID.as_bytes());
+            field(&mut h, "rates", &[from.to_le_bytes(), to.to_le_bytes()].concat());
+        }
         Ok(h.finalize().into())
     }
 
-    /// Source samples `from .. from + length` of a media file as interleaved
-    /// stereo floats, and whether any of them had to be decoded.
+    /// Samples `from .. from + length` of a media file's sound at `rate` Hz
+    /// as interleaved stereo floats, and whether any of them had to be
+    /// decoded. At the file's own rate these are its samples; at another
+    /// they are resampled, and sample `n` is the sound `n / rate` seconds
+    /// after the file's first sample.
     ///
     /// Decoded sound is kept in the cache in pieces of [`SOUND_PIECE`]
     /// samples, so a short range reads a few small files. A piece that is
     /// missing or fails its check is decoded again, together with any between
     /// it and the next missing one. The media file is only opened, and only
     /// then verified, when something has to be decoded.
-    fn sound(&mut self, info: &MediaInfo, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool)> {
+    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool)> {
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
+        let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
+        let decode = |file: &Path, first: i64, end: i64| -> Result<Vec<f32>> {
+            let Some((source_rate, rate)) = resampled else {
+                return media::decode_audio(file, channels, first, end);
+            };
+            let mut resampler = resample::Resampler::new(source_rate, rate);
+            let (a, b) = resampler.needs(first, end);
+            Ok(resampler.run(&media::decode_audio(file, channels, a, b)?, a, first, end))
+        };
         if clean || self.cache.is_none() {
             let file = self.locate(info)?;
-            return Ok((media::decode_audio(&file, channels, from, from + length)?, true));
+            return Ok((decode(&file, from, from + length)?, true));
         }
         let (first_piece, last_piece) = (from.div_euclid(SOUND_PIECE), (from + length - 1).div_euclid(SOUND_PIECE));
         let floats = SOUND_PIECE as usize * 2;
         let mut pieces = Vec::new();
         for piece in first_piece..=last_piece {
-            let key = self.sound_key(&info.hash, piece)?;
+            let key = self.sound_key(&info.hash, piece, resampled)?;
             let found = self.cache.as_mut().and_then(|cache| cache.get_sound(&key, floats));
             pieces.push((key, found));
         }
@@ -922,12 +941,12 @@ impl Workspace {
             if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
                 let noted = self.decoder_noted()?;
                 if self.decoder_id()? != noted {
-                    return self.sound(info, from, length, clean);
+                    return self.sound(info, rate, from, length, clean);
                 }
             }
             let file = self.locate(info)?;
             let start = (first_piece + a as i64) * SOUND_PIECE;
-            let decoded = media::decode_audio(&file, channels, start, start + (b - a + 1) as i64 * SOUND_PIECE)?;
+            let decoded = decode(&file, start, start + (b - a + 1) as i64 * SOUND_PIECE)?;
             for i in missing.iter().copied() {
                 let piece = decoded[(i - a) * floats..(i - a + 1) * floats].to_vec();
                 if let Some(cache) = self.cache.as_mut() {
@@ -984,7 +1003,7 @@ impl Workspace {
             if length <= 0 {
                 continue;
             }
-            let (mut pcm, fresh) = self.sound(info, span.source_first_sample + skip, length, clean)?;
+            let (mut pcm, fresh) = self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?;
             if fresh {
                 decoded += 1;
             } else {

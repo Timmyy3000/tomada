@@ -59,7 +59,7 @@ fn clip(ws: &mut Workspace, id: &str) -> Clip {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![] }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None }
 }
 
 
