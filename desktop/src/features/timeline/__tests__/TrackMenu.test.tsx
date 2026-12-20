@@ -395,3 +395,13 @@ describe("Delete track", () => {
     expect(screen.getByRole("menuitem", { name: "Delete track and 3 clips" })).not.toHaveAttribute("aria-disabled");
   });
 });
+
+describe("styles", () => {
+  // An undefined CSS-module class renders as class="undefined" and silently loses its look (the old .menuHelp).
+  it.each(["TrackMenu.tsx", "Timeline.tsx"])("every class %s uses exists in Timeline.module.css", (file) => {
+    const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+    const used = [...new Set([...readFileSync(`src/features/timeline/${file}`, "utf8").matchAll(/styles\.(\w+)/g)].map((m) => m[1]!))];
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(css))).toEqual([]);
+  });
+});
