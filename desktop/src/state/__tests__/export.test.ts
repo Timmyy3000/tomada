@@ -42,7 +42,7 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast).not.toBeNull();
     expect(await run).toMatchObject({ fileName: "Walkthrough.mp4" });
     expect(store.getState().exporting).toBe(false);
-    expect(store.getState().toast).toMatchObject({ text: "Exported Walkthrough.mp4 to the exports folder in your workspace.", detail: expect.stringContaining("1920×1080") });
+    expect(store.getState().toast).toMatchObject({ text: "Exported Walkthrough.mp4.", detail: expect.stringMatching(/^C:\\ws\\exports\\Walkthrough\.mp4\n\n1920×1080/) });
   });
 
   it("starts one export at a time", async () => {

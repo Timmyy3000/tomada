@@ -36,8 +36,8 @@ and its message word for word. The client adds three codes of its own:
 stderr) and `protocol`.
 
 The UI never shows the engine's message raw. `errors.ts` rephrases known
-refusals ("x.mp4 can't be added yet: its sound is 96 kHz and this project is
-48 kHz."), gives a fixed sentence for codes whose text isn't meant for people
+refusals ("x.mp4 can't be added yet: its sound has 6 channels, and only mono
+and stereo sound is supported."), gives a fixed sentence for codes whose text isn't meant for people
 (`stale_revision`, `io`, `corrupt`, `timeout`, …), and otherwise shows the
 message without the `ops[N]: ` prefix and the "Nothing was committed; branch …
 revision N" footer. The original text stays under Details in the action status
