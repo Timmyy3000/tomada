@@ -7,7 +7,7 @@ fn main() -> Result<(), tomada::Error> {
         eprintln!("usage: replay <workspace root> <project.toma> <output.png>");
         std::process::exit(2);
     };
-    let mut ws = tomada::Workspace::new(root)?;
+    let mut ws = tomada::Workspace::without_cache(root)?;
     let replay = ws.project_replay(project)?;
     let render = ws.render_png(project, output, None, true)?;
     println!("{}", serde_json::json!({ "replay": replay, "render": render }));

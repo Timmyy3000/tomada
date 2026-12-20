@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.4.0";
+pub const CONTRACT_VERSION: &str = "0.5.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -243,7 +243,7 @@ pub struct MotionProjection {
 /// How a layer moves. A layer with a motion is on screen only for
 /// `start .. start + duration`. A text layer takes `depth`, `opacity`,
 /// `squash`, `tracking`, `projection` and `camera`; a vector layer takes
-/// `trim`. A channel left out keeps its resting value.
+/// `trim`; both take `blur`. A channel left out keeps its resting value.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Motion {
@@ -275,6 +275,11 @@ pub struct Motion {
     /// its start, clamped to 0..1. Rest is 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim: Option<MotionChannel>,
+    /// Text and vector: a Gaussian blur of the whole layer, as the standard
+    /// deviation in canvas pixels, from 0 to 64. Values below 0 count as 0.
+    /// Rest is 0, which draws the layer exactly as without a blur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<MotionChannel>,
 }
 
 /// A change to one path of a vector layer. An absent field leaves the path as
@@ -728,6 +733,9 @@ pub enum Request {
         /// every layer as its motion has it then. Absent: the layers at rest.
         #[serde(default)]
         frame: Option<i64>,
+        /// Draw the frame from the project alone, neither reading nor filling the frame cache.
+        #[serde(default)]
+        clean: bool,
     },
     LayerInspect {
         project: String,
@@ -767,7 +775,23 @@ pub enum Request {
         overwrite: bool,
         #[serde(default)]
         frame_hashes: bool,
+        /// Draw every frame from the project alone, neither reading nor filling the frame cache.
+        #[serde(default)]
+        clean: bool,
     },
+    /// Render a range twice, once reusing cached frames and once from the
+    /// project alone, and compare the two frame by frame.
+    RenderVerify {
+        project: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+    },
+    CacheStatus {},
+    CacheClear {},
     RenderCompare {
         project: String,
         a: i64,
@@ -776,6 +800,9 @@ pub enum Request {
         start: Option<Time>,
         #[serde(default)]
         end: Option<Time>,
+        /// Draw both revisions from the project alone, without the frame cache.
+        #[serde(default)]
+        clean: bool,
     },
     TimelineExport {
         project: String,
@@ -806,6 +833,9 @@ pub const TOOLS: &[&str] = &[
     "render_range",
     "render_compare",
     "timeline_export",
+    "render_verify",
+    "cache_status",
+    "cache_clear",
 ];
 
 // ------------------------------------------------------------------ results
@@ -955,6 +985,9 @@ pub struct Render {
     /// The output frame rendered, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
+    /// How the frame was obtained, when one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse: Option<Reuse>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -1140,6 +1173,10 @@ pub struct MotionInspection {
     /// Vector: stroked paths in paint order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathTrim>,
+    /// The layer's blur at this frame, as a standard deviation in canvas
+    /// pixels. Present when the motion has a `blur` channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur_px: Option<f64>,
     /// A hash of every evaluated number, bit for bit. Equal values give equal
     /// fingerprints on every machine, so it tells whether two seeks agree.
     pub fingerprint: String,
@@ -1155,7 +1192,8 @@ pub struct Inspection {
     pub text: String,
     pub canvas: Canvas,
     /// The layer rasterised alone at full opacity: the tight box around every
-    /// pixel that received ink, clipped to the canvas. Measured from pixels.
+    /// pixel that received ink, clipped to the canvas. Measured from pixels,
+    /// so a blurred layer is measured with its blur.
     pub ink_bounds: Option<PixelRect>,
     pub ink_pixels: u64,
     /// Bounds of the glyph outlines before rasterising. May leave the canvas.
@@ -1292,9 +1330,94 @@ pub struct RangeRender {
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
     pub warnings: Vec<String>,
+    /// The adapter that drew the composited frames, now or when they were
+    /// cached. Absent when no frame needed the compositor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<Adapter>,
+    /// Which frames were reused and which were drawn.
+    pub reuse: Reuse,
+}
+
+/// How a render obtained its frames.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderMode {
+    /// Composited frames already in the frame cache were reused; the rest
+    /// were drawn and stored.
+    Incremental,
+    /// Every frame was drawn from the project alone. The cache was neither
+    /// read nor written.
+    Clean,
+}
+
+/// What a render reused and what it drew. Every frame of the range is in
+/// exactly one of the three counts. Frame ranges are `[first, end)` pairs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Reuse {
+    pub mode: RenderMode,
+    /// Composited frames taken from the frame cache, or repeated from the
+    /// frame before when nothing they show had changed.
+    pub reused: i64,
+    /// Frames composited by this render.
+    pub rendered: i64,
+    /// Frames that need no compositing and are never cached: a source frame
+    /// the size of the canvas with nothing over it, or black.
+    pub direct: i64,
+    pub reused_frames: Vec<[i64; 2]>,
+    pub rendered_frames: Vec<[i64; 2]>,
+}
+
+/// An incremental render checked against a clean render of the same range.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Verification {
+    pub revision: i64,
+    pub state_hash: String,
+    pub first_frame: i64,
+    pub end_frame: i64,
+    /// True when every frame of the incremental render has the same pixels
+    /// as the clean render.
+    pub identical: bool,
+    /// Frames whose pixels differ. Their cache entries have been deleted.
+    pub mismatched_frames: Vec<[i64; 2]>,
+    /// SHA-256 of every RGB8 frame in order, for each of the two renders.
+    pub incremental_frames_sha256: String,
+    pub clean_frames_sha256: String,
+    /// What the incremental render reused and drew.
+    pub reuse: Reuse,
     /// Absent when no frame needed the compositor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<Adapter>,
+}
+
+/// The frame cache of this workspace.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CacheStatus {
+    /// False when the workspace runs without a cache; every render is then clean.
+    pub enabled: bool,
+    /// Absolute path of the cache directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The directory is kept at or under this size.
+    pub max_bytes: u64,
+    pub bytes: u64,
+    pub entries: u64,
+    /// Counts since this process opened the cache: entries read, lookups that
+    /// found nothing usable, entries written, entries deleted to stay under
+    /// the limit, and entries deleted because they failed a check.
+    pub hits: u64,
+    pub misses: u64,
+    pub stored: u64,
+    pub evicted: u64,
+    pub rejected: u64,
+    /// Why the cache is off, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CacheCleared {
+    pub entries: u64,
+    pub bytes: u64,
 }
 
 /// Two revisions rendered with the same settings and compared frame by frame
@@ -1319,6 +1442,9 @@ pub struct Comparison {
     pub differing_samples: i64,
     pub a_audio_sha256: String,
     pub b_audio_sha256: String,
+    /// What rendering each revision reused and drew.
+    pub a_reuse: Reuse,
+    pub b_reuse: Reuse,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

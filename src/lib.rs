@@ -6,11 +6,15 @@
 //! text layer move by depth, squash, tracking and camera, and a vector layer
 //! draw its strokes, with every frame a pure function of the project and the
 //! frame number.
+//! M2c "incremental rendering" keeps composited frames by the content that
+//! decides them, so a render reuses every frame an edit did not change, and
+//! adds a blur channel.
 //! Everything lives in a SQLite `.toma` project with replayable history.
 //!
 //! [`Workspace`] is the SDK. The `tomada-mcp` binary serves the same
 //! operations over MCP. Both speak the types in [`contract`].
 
+pub mod cache;
 pub mod contract;
 pub mod export;
 pub mod image;
@@ -30,4 +34,4 @@ pub mod timeline;
 mod workspace;
 
 pub use contract::*;
-pub use workspace::Workspace;
+pub use workspace::{CacheConfig, Workspace};

@@ -49,6 +49,15 @@ fn output(mut c: Command, what: &str) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// Names the decoder: a hash of everything `ffmpeg -version` prints, which
+/// covers its version, its libraries and how it was built. Decoded frames
+/// kept for later are only reused by the same decoder.
+pub fn identity() -> Result<String> {
+    let mut c = Command::new(program("TOMADA_FFMPEG", "ffmpeg"));
+    c.arg("-version");
+    Ok(crate::state::sha256_hex(&output(c, "ffmpeg -version")?))
+}
+
 /// What the timeline needs to pick a source frame: every video frame's
 /// presentation timestamp, in units of `time_base` seconds, in display order.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

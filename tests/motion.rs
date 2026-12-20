@@ -69,7 +69,7 @@ struct Mcp {
 impl Mcp {
     fn start(root: &Path) -> Mcp {
         let mut child =
-            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
+            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).arg("--no-cache").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut mcp = Mcp { child, stdin, stdout, next_id: 1 };
@@ -223,7 +223,7 @@ fn ops(v: Value) -> Vec<Op> {
 
 /// An SDK workspace holding the sequence: revision 1 says MOTION, revision 2 MOTIONLAB.
 fn studio(root: &Root) -> Workspace {
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     ws.project_create_timeline(P, WIDTH, HEIGHT, Time::int(FPS), None).unwrap();
     let plate = ws.media_import(P, PLATE).unwrap().hash;
     let font = ws.asset_import(P, FONT, AssetKind::Font).unwrap().hash;

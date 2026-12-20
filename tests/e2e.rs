@@ -48,6 +48,7 @@ impl Mcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .arg("--root")
             .arg(root)
+            .arg("--no-cache")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -300,7 +301,7 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
     mcp.stop();
 
     // Replay through the SDK, in this process: same state, same pixels at every revision.
-    let mut sdk = Workspace::new(root.path()).unwrap();
+    let mut sdk = Workspace::without_cache(root.path()).unwrap();
     let replay = sdk.project_replay(p).unwrap();
     assert_eq!((replay.revisions_verified, replay.head_revision), (4, 3));
     assert_eq!(replay.state_hash, hash_1);
@@ -334,7 +335,7 @@ fn title(font: &str, text: &str, x: f64, y: f64) -> Op {
 #[test]
 fn sdk_history_is_linear_undoable_and_tamper_evident() {
     let root = Root::new("history");
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     let p = "h.toma";
     ws.project_create(p, 320, 200).unwrap();
     let font = ws.asset_import(p, "Inter-Bold.otf", tomada::AssetKind::Font).unwrap().hash;
@@ -358,7 +359,7 @@ fn sdk_history_is_linear_undoable_and_tamper_evident() {
     assert_eq!(ws.project_status(p, Some(9)).unwrap_err().code, Code::NotFound);
 
     // A second handle on the same file sees the same head and is refused when stale.
-    let mut other = Workspace::new(root.path()).unwrap();
+    let mut other = Workspace::without_cache(root.path()).unwrap();
     other.edit_apply(p, 6, &[title(&font, "D", 10.0, 80.0)], None, None).unwrap();
     let stale = ws.edit_apply(p, 6, &[title(&font, "E", 10.0, 80.0)], None, None).unwrap_err();
     assert_eq!((stale.code, stale.head_revision), (Code::StaleRevision, Some(7)));
@@ -380,7 +381,7 @@ fn glyphs_rasterise_identically_wherever_they_sit() {
     // changes none of them, even far from the origin. Also covers a canvas whose
     // row size needs readback padding (width not a multiple of 64).
     let root = Root::new("precision");
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     let p = "p.toma";
     let (w, h) = (3001u32, 1501u32);
     ws.project_create(p, w, h).unwrap();

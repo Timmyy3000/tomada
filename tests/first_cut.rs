@@ -61,7 +61,7 @@ struct Mcp {
 impl Mcp {
     fn start(root: &Path) -> Mcp {
         let mut child =
-            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
+            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).arg("--no-cache").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut mcp = Mcp { child, stdin, stdout, next_id: 1, calls: 0 };
@@ -368,7 +368,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     mcp.stop();
 
     // ---- The same story through the SDK, in this process.
-    let mut sdk = Workspace::new(root.path()).unwrap();
+    let mut sdk = Workspace::without_cache(root.path()).unwrap();
     let replay = sdk.project_replay(p).unwrap();
     assert_eq!((replay.revisions_verified, replay.head_revision, replay.state_hash.as_str()), (3, 1, v1["state_hash"].as_str().unwrap()));
     for (revision, commit, render) in [(1, &v1, &r1), (2, &v2, &r2)] {
@@ -407,7 +407,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
 #[test]
 fn titles_scaling_and_ntsc_timing_share_the_same_path() {
     let root = Root::new("mixed");
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     let p = "ntsc.toma";
     let t = |n, d| Time::new(n, d).unwrap();
     assert_eq!(ws.project_create_timeline(p, 320, 180, Time::int(500), None).unwrap_err().code, Code::InvalidRequest);
@@ -496,7 +496,7 @@ fn titles_scaling_and_ntsc_timing_share_the_same_path() {
 fn an_m0_project_opens_as_the_main_branch() {
     // Rebuild the format 1 layout by hand: no branches, no media table.
     let root = Root::new("upgrade");
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     let p = "old.toma";
     ws.project_create(p, 320, 200).unwrap();
     let font = ws.asset_import(p, "Inter-Bold.otf", tomada::AssetKind::Font).unwrap().hash;

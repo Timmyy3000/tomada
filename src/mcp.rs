@@ -16,7 +16,7 @@ Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply 
 Type: add_text shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
 Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
 Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. Paths may be filled and stroked (butt caps, mitre joins). SVG features that cannot be drawn exactly (gradients, dashes, round caps, shapes other than path) are refused by name at import. \
-Motion needs a project with frame_rate. set_motion gives a text layer channels over time: depth (pixels behind the picture, toward a vanishing point), opacity, squash (vertical scale on the baseline), tracking (extra pixels between clusters) and a camera that zooms the line about one cluster; a vector layer takes trim, the fraction of each stroke that is drawn. \
+Motion needs a project with frame_rate. set_motion gives a text layer channels over time: depth (pixels behind the picture, toward a vanishing point), opacity, squash (vertical scale on the baseline), tracking (extra pixels between clusters) and a camera that zooms the line about one cluster; a vector layer takes trim, the fraction of each stroke that is drawn. Both take blur, a Gaussian blur of the whole layer in pixels. \
 A channel is a base value plus tracks; a track adds amount * ease(progress) over start..start+duration, in exact seconds on the motion's own clock, and stagger delays it per cluster. The layer is on screen only for the motion's start..start+duration. \
 Every frame is a pure function of the project and the frame number: render_png with frame renders one output frame, the same pixels as that frame of render_range (ask for frame_hashes to compare), in any order. layer_inspect with frame returns every channel's value and where the ink lands at that frame. \
 Point a camera at a named range over one letter and it follows that letter through edit_text. \
@@ -24,7 +24,9 @@ Video: project_create with frame_rate, media_import each file, edit_apply with a
 timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
 To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
-timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped.";
+timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped. \
+Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
+After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. Sound is mixed from the sources on every render and is never cached. cache_status shows the cache and its size limit; cache_clear empties it.";
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
@@ -42,6 +44,7 @@ pub fn tools() -> Value {
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
     let title_fields = json!({
         "text": { "type": "string", "description": "One line, 1 to 512 characters, drawn glyph by glyph with no shaping: no kerning, ligatures, combining accents, joining or right-to-left text. Use add_text for those." },
         "font": { "type": "string", "description": "hash of an imported font asset" },
@@ -105,7 +108,7 @@ pub fn tools() -> Value {
         "required": ["base"], "additionalProperties": false });
     let motion = json!({
         "type": ["object", "null"],
-        "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim. A channel left out keeps its resting value. null removes the motion.",
+        "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim; both take blur. A channel left out keeps its resting value. null removes the motion.",
         "properties": {
             "start": time("Timeline time at which the layer appears and the motion's clock reads 0. Default 0"),
             "duration": time("How long the layer stays (end exclusive). Left out: to the end of the timeline"),
@@ -127,7 +130,8 @@ pub fn tools() -> Value {
                             "cluster": { "type": "integer", "minimum": 0, "description": "Position in the line from the left, from 0." } },
                         "additionalProperties": false } },
                 "required": ["scale", "target"], "additionalProperties": false },
-            "trim": channel("Vector: the fraction of each stroked path's length that is drawn, from its start, clamped to 0..1. Rest is 1. Fills are not trimmed.")
+            "trim": channel("Vector: the fraction of each stroked path's length that is drawn, from its start, clamped to 0..1. Rest is 1. Fills are not trimmed."),
+            "blur": channel("Text and vector: a Gaussian blur of the whole layer, as its standard deviation in canvas pixels, 0 to 64. Ink spreads about three times that far. Rest is 0, which draws the layer exactly as without a blur. Stagger does not apply.")
         },
         "additionalProperties": false });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
@@ -225,10 +229,11 @@ pub fn tools() -> Value {
         tool("edit_undo", "Undo the newest edit that has not been undone, whole batch at once, as a new revision. History is kept.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
         tool("history_list", "List every revision with its parent, stored operations and state hash, and every branch with its tip.", json!({ "project": project }), &["project"]),
-        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then; pixels_sha256 equals that frame's hash from render_range with frame_hashes, in whatever order frames are asked for. Returns the absolute path, pixel hash and the graphics adapter used.",
+        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then; pixels_sha256 equals that frame's hash from render_range with frame_hashes, in whatever order frames are asked for. Returns the absolute path, pixel hash and the graphics adapter used; with frame, reuse says whether the frame came from the frame cache.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
-                    "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." } }),
+                    "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." },
+                    "clean": clean }),
             &["project", "output"]),
         tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill, stroke and measured ink. With frame, the layer is measured as its motion has it at that output frame: ink and outline bounds are of that frame, and motion gives the frames it is on screen, the time on its clock, and per cluster the depth, opacity, squash, perspective and outline box, the camera scale and centre, or per stroked path the length drawn. Ink is measured at full opacity, so a cluster that has not faded in yet still counts. An empty frame with the camera target's outline box around the whole canvas means the camera is inside that letter's opening.",
             json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision,
@@ -245,14 +250,15 @@ pub fn tools() -> Value {
             &["project", "name", "revision"]),
         tool("timeline_inspect", "Resolve a revision's timeline without rendering. Returns where each clip lands on the output grid (first frame or sample, exclusive end), the runs of output frames with the clip and source frames each shows, the source samples each audio clip plays, and warnings such as gaps or cuts that fall between frames.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }), &["project"]),
-        tool("render_range", "Render a time range of a revision to a video file with sound, inside the workspace. .mkv is lossless (FFV1 and float PCM) and decodes to exactly the hashed frames and samples; .mp4 is H.264 and AAC for viewing. Returns the frame and sample range rendered, hashes of the frames and the mix, and what each run of frames showed.",
+        tool("render_range", "Render a time range of a revision to a video file with sound, inside the workspace. .mkv is lossless (FFV1 and float PCM) and decodes to exactly the hashed frames and samples; .mp4 is H.264 and AAC for viewing. Composited frames already in the frame cache are reused and the rest are drawn and stored; reuse lists the reused and the rendered frame ranges. Returns the frame and sample range rendered, hashes of the frames and the mix, and what each run of frames showed.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .mkv or .mp4. Its directory must exist." },
                     "revision": revision, "start": range_start, "end": range_end,
                     "overwrite": { "type": "boolean", "description": "Replace an existing file of the same type at that path. Default false." },
-                    "frame_hashes": { "type": "boolean", "description": "Also return one hash per frame. Default false." } }),
+                    "frame_hashes": { "type": "boolean", "description": "Also return one hash per frame. Default false." },
+                    "clean": clean }),
             &["project", "output"]),
         tool("render_compare", "Render two revisions over the same range and compare them. differing_frames are frames whose pixels differ; affected_frames are frames the two timelines resolve to different sources; unexpected_frames differ without being affected and should be empty after a clean move. Audio is compared sample by sample. Frame ranges are [first, end) pairs.",
-            json!({ "project": project, "a": { "type": "integer", "description": "First revision" }, "b": { "type": "integer", "description": "Second revision" }, "start": range_start, "end": range_end }),
+            json!({ "project": project, "a": { "type": "integer", "description": "First revision" }, "b": { "type": "integer", "description": "Second revision" }, "start": range_start, "end": range_end, "clean": clean }),
             &["project", "a", "b"]),
         tool("timeline_export", "Write a revision as a cuts-only OpenTimelineIO (.otio) timeline that another editor can open: tracks, clips, gaps and links to the original media. Returns a report listing what survived exactly, what was approximated, what was baked and what was dropped. The project is not changed.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .otio. Its directory must exist." },
@@ -260,6 +266,13 @@ pub fn tools() -> Value {
                     "overwrite": { "type": "boolean", "description": "Replace an existing .otio at that path. Default false." },
                     "absolute_media_paths": { "type": "boolean", "description": "Link media by absolute file URL instead of a path relative to the exported file. Default false." } }),
             &["project", "output"]),
+        tool("render_verify", "Check incremental rendering against a clean render. Renders the range once as render_range does, reusing cached frames, and once from the project alone, and compares every frame. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. reuse says what the incremental render reused and drew. Costs two renders and writes no file. Frame ranges are [first, end) pairs.",
+            json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }),
+            &["project"]),
+        tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started (hits, misses, stored, evicted to stay under the limit, rejected because an entry failed its check). The cache holds only frames a render can draw again.",
+            json!({}), &[]),
+        tool("cache_clear", "Delete every cached frame. Projects, media and rendered files are not touched; the next render draws its frames again.",
+            json!({}), &[]),
     ])
 }
 

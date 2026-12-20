@@ -13,8 +13,11 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 
 
 class Mcp:
-    def __init__(self, server, root):
-        self.proc = subprocess.Popen([server, "--root", root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def __init__(self, server, root, cache=False):
+        # These stories check that drawing a frame twice gives the same frame, so by
+        # default every frame is drawn. scripts/incremental.py turns the frame cache on.
+        flags = [] if cache else ["--no-cache"]
+        self.proc = subprocess.Popen([server, "--root", root, *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.id = 0
         self.calls = 0
         init = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "demo", "version": "0"}})

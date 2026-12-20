@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::contract::*;
 use crate::media::{Encoder, Format, FrameReader};
 use crate::motion::rig::{self, PathRig, TextRig};
+use crate::cache::{self, FrameCache, Key};
 use crate::paths::Root;
-use crate::render::{Paint, Renderer};
+use crate::render::{Group, Paint, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Shown};
 use crate::{export, image, media, shape, store, svg, text};
@@ -28,6 +29,102 @@ pub struct Workspace {
     /// Content hashes of media files already read, valid while size and
     /// modification time are unchanged.
     hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
+    /// Composited frames kept for reuse. `None`: every render is clean.
+    cache: Option<FrameCache>,
+    /// Why there is no cache, when there is none.
+    cache_note: Option<String>,
+    /// The identity of the decoder, read once.
+    decoder: Option<String>,
+}
+
+/// Where a workspace keeps composited frames for reuse, and how many.
+#[derive(Clone, Debug)]
+pub struct CacheConfig {
+    /// `None`: `.tomada-cache` inside the workspace root.
+    pub dir: Option<PathBuf>,
+    /// The directory is kept at or under this size.
+    pub max_bytes: u64,
+}
+
+impl Default for CacheConfig {
+    fn default() -> CacheConfig {
+        CacheConfig { dir: None, max_bytes: cache::DEFAULT_MAX_BYTES }
+    }
+}
+
+/// How one frame of a render was obtained.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// Nothing to composite: a source frame or black.
+    Direct,
+    Rendered,
+    Reused,
+}
+
+/// What rendering a run of frames did.
+struct Pass {
+    shown: Vec<Shown>,
+    /// True when any frame came out of the compositor, now or when it was cached.
+    composited: bool,
+    how: Vec<How>,
+    /// The cache key of each frame that had one.
+    keys: Vec<Option<Key>>,
+}
+
+/// What lies under the layers of one frame.
+enum Under<'a> {
+    Black,
+    /// The still background, by asset hash.
+    Still(&'a str),
+    /// One decoded frame of a media file, by content hash, as this decoder gives it.
+    Video { media: &'a str, frame: i64, width: u32, height: u32, decoder: &'a str },
+}
+
+/// Feed one named field to a key. Lengths go in, so fields cannot run together.
+fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
+    h.update((name.len() as u64).to_le_bytes());
+    h.update(name);
+    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
+}
+
+/// The key of one composited frame: `base` (see [`Workspace::key_base`]),
+/// what lies under the layers, and every layer that is on screen, in paint
+/// order, as its stored state. A layer with a motion also takes the frame
+/// number, which is the only other thing its pose depends on; a layer whose
+/// motion has it off screen takes no part at all.
+///
+/// Revision numbers, clip ids, clip positions and the range being rendered
+/// are not in the key, so the same picture is one entry wherever it appears.
+fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
+    let mut h = base.clone();
+    match under {
+        Under::Black => field(&mut h, "black", &[]),
+        Under::Still(asset) => field(&mut h, "still", asset.as_bytes()),
+        Under::Video { media, frame, width, height, decoder } => {
+            field(&mut h, "media", media.as_bytes());
+            field(&mut h, "source frame", &frame.to_le_bytes());
+            field(&mut h, "source size", &[width.to_le_bytes(), height.to_le_bytes()].concat());
+            field(&mut h, "decoder", decoder.as_bytes());
+        }
+    }
+    for layer in &scene.layers {
+        match &layer.rig {
+            None => field(&mut h, "layer", &layer.stored),
+            Some(rig) if rig.covers(frame) => {
+                field(&mut h, "moving layer", &layer.stored);
+                field(&mut h, "at frame", &frame.to_le_bytes());
+            }
+            Some(_) => {}
+        }
+    }
+    h.finalize().into()
+}
+
+fn reuse_of(mode: RenderMode, first: i64, how: &[How]) -> Reuse {
+    let count = |what: How| how.iter().filter(|h| **h == what).count() as i64;
+    let runs = |what: How| timeline::runs(first, how.iter().map(|h| *h == what));
+    Reuse { mode, reused: count(How::Reused), rendered: count(How::Rendered), direct: count(How::Direct), reused_frames: runs(How::Reused), rendered_frames: runs(How::Rendered) }
 }
 
 /// Most ranges or paths of one layer that are each measured from pixels in a
@@ -42,6 +139,8 @@ struct Scene {
     canvas: Canvas,
     layers: Vec<Drawn>,
     background: Option<image::Rgba>,
+    /// The asset hash of `background`.
+    still: Option<String>,
 }
 
 /// A layer laid out in device space.
@@ -58,6 +157,9 @@ struct Drawn {
     color: [f32; 4],
     /// Present when the layer has a motion and the project a timeline.
     rig: Option<Rig>,
+    /// The layer as the project stores it: its canonical JSON. With the
+    /// assets it names by hash, this is all that decides how it is drawn.
+    stored: Vec<u8>,
 }
 
 enum Rig {
@@ -65,11 +167,34 @@ enum Rig {
     Paths(PathRig),
 }
 
+impl Rig {
+    /// Whether the layer is on screen at an output frame.
+    fn covers(&self, frame: i64) -> bool {
+        match self {
+            Rig::Text(rig) => rig.span.covers(frame),
+            Rig::Paths(rig) => rig.span.covers(frame),
+        }
+    }
+}
+
 /// Shapes a motion made for one frame, painted with one colour.
 struct Made {
     shapes: Vec<text::Shape>,
     color: [f32; 4],
     even_odd: bool,
+}
+
+/// A layer as its motion has it at one frame.
+struct Posed {
+    made: Vec<Made>,
+    /// Standard deviation of the layer's blur in pixels. Zero: none.
+    blur: f64,
+}
+
+impl Posed {
+    fn paints(&self, color: Option<[f32; 4]>) -> Vec<Paint<'_>> {
+        self.made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: color.unwrap_or(m.color), even_odd: m.even_odd }).collect()
+    }
 }
 
 fn rgba(rgb: [u8; 3], alpha: f64) -> [f32; 4] {
@@ -97,24 +222,23 @@ impl Drawn {
 
     /// What the layer paints at an output frame, when its motion decides
     /// that. `None`: the layer has no motion, or no frame was asked for, and
-    /// it is painted at rest. An empty list: it is not on screen then.
-    fn made(&self, frame: Option<i64>) -> Result<Option<Vec<Made>>> {
+    /// it is painted at rest. Nothing made: it is not on screen then, and its
+    /// motion is not evaluated.
+    fn made(&self, frame: Option<i64>) -> Result<Option<Posed>> {
         let (Some(frame), Some(rig)) = (frame, &self.rig) else { return Ok(None) };
+        if !rig.covers(frame) {
+            return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
+        }
         let alpha = self.color[3] as f64;
         Ok(Some(match (rig, &self.laid) {
             (Rig::Text(rig), Laid::Text(line)) => {
                 let pose = rig.pose(&self.id, frame)?;
-                if !pose.visible {
-                    return Ok(Some(Vec::new()));
-                }
                 let [r, g, b, _] = self.color;
-                rig.shapes(line, &pose).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect()
+                let made = rig.shapes(line, &pose).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
             (Rig::Paths(rig), Laid::Vector(_, paths)) => {
                 let pose = rig.pose(&self.id, frame)?;
-                if !pose.visible {
-                    return Ok(Some(Vec::new()));
-                }
                 let mut out = Vec::new();
                 for (i, p) in paths.iter().enumerate() {
                     if let Some(fill) = p.fill {
@@ -126,7 +250,7 @@ impl Drawn {
                     let shape = if state.fraction >= 1.0 { s.shape.clone() } else { s.drawn(state.drawn_length) };
                     out.push(Made { shapes: vec![shape], color: rgba(s.color, s.opacity * alpha), even_odd: false });
                 }
-                out
+                Posed { made: out, blur: pose.blur.unwrap_or(0.0) }
             }
             _ => unreachable!("a rig is built for its own kind of layer"),
         }))
@@ -159,20 +283,20 @@ impl Scene {
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
-    fn made(&self, frame: Option<i64>) -> Result<Vec<Option<Vec<Made>>>> {
+    fn made(&self, frame: Option<i64>) -> Result<Vec<Option<Posed>>> {
         self.layers.iter().map(|l| l.made(frame)).collect()
     }
 
     /// Everything to paint, in paint order: each layer as made, or at rest.
-    fn paints<'a>(&'a self, made: &'a [Option<Vec<Made>>]) -> Vec<Paint<'a>> {
-        let mut out = Vec::new();
-        for (layer, made) in self.layers.iter().zip(made) {
-            match made {
-                None => out.extend(layer.paints()),
-                Some(made) => out.extend(made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: m.color, even_odd: m.even_odd })),
-            }
-        }
-        out
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>]) -> Vec<Group<'a>> {
+        self.layers
+            .iter()
+            .zip(made)
+            .map(|(layer, posed)| match posed {
+                None => Group { paints: layer.paints(), blur: 0.0 },
+                Some(posed) => Group { paints: posed.paints(None), blur: posed.blur },
+            })
+            .collect()
     }
 }
 
@@ -197,8 +321,94 @@ fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
 
 impl Workspace {
     /// All project, asset and output paths must stay inside `root`.
+    /// Composited frames are kept for reuse in `.tomada-cache` inside the
+    /// root, up to the default limit. If that directory cannot be used the
+    /// workspace still opens and every render is clean; `cache_status` says why.
     pub fn new(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new() })
+        Workspace::with_cache(root, CacheConfig::default())
+    }
+
+    /// A workspace without a frame cache: every render draws every frame
+    /// from the project alone.
+    pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None })
+    }
+
+    /// A workspace with its frame cache where and as large as `config` says.
+    /// A directory named in `config` that cannot be used is an error.
+    pub fn with_cache(root: impl AsRef<Path>, config: CacheConfig) -> Result<Workspace> {
+        let mut ws = Workspace::without_cache(root)?;
+        let opened = match &config.dir {
+            Some(dir) => Some(FrameCache::open(dir, config.max_bytes).map_err(|e| Error::new(Code::Io, format!("frame cache directory {}: {e}", dir.display())))?),
+            None => {
+                let dir = ws.root.path().join(cache::DEFAULT_DIR);
+                // A link that leads out of the root is not followed.
+                let inside = std::fs::symlink_metadata(&dir).is_err() || std::fs::canonicalize(&dir).is_ok_and(|real| real.starts_with(ws.root.path()));
+                match inside.then(|| FrameCache::open(&dir, config.max_bytes)) {
+                    Some(Ok(cache)) => Some(cache),
+                    Some(Err(e)) => {
+                        ws.cache_note = Some(format!("{} cannot be used: {e}", dir.display()));
+                        None
+                    }
+                    None => {
+                        ws.cache_note = Some(format!("{} leads outside the workspace root", dir.display()));
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(note) = ws.cache_note.as_ref().filter(|_| opened.is_none()) {
+            eprintln!("[tomada] no frame cache: {note}");
+        }
+        if opened.is_some() {
+            ws.cache_note = None;
+        }
+        ws.cache = opened;
+        Ok(ws)
+    }
+
+    /// The frame cache: where it is, how full, and what it did for this process.
+    pub fn cache_status(&mut self) -> CacheStatus {
+        match self.cache.as_mut() {
+            Some(cache) => cache.status(),
+            None => CacheStatus { enabled: false, path: None, max_bytes: 0, bytes: 0, entries: 0, hits: 0, misses: 0, stored: 0, evicted: 0, rejected: 0, note: self.cache_note.clone() },
+        }
+    }
+
+    /// Delete every cached frame. Projects and outputs are not touched.
+    pub fn cache_clear(&mut self) -> CacheCleared {
+        self.cache.as_mut().map_or(CacheCleared { entries: 0, bytes: 0 }, |cache| cache.clear())
+    }
+
+    fn mode(&self, clean: bool) -> RenderMode {
+        if clean || self.cache.is_none() {
+            RenderMode::Clean
+        } else {
+            RenderMode::Incremental
+        }
+    }
+
+    /// What every composited frame of a scene depends on besides the frame
+    /// itself: this build (its source and locked dependencies), the adapter
+    /// that rasterises, the canvas and the frame rate.
+    fn key_base(&mut self, scene: &Scene, rate: Time) -> Result<Sha256> {
+        let adapter = self.renderer()?.adapter().clone();
+        let mut h = Sha256::new();
+        field(&mut h, "tomada frame", &[1]);
+        field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
+        for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
+            field(&mut h, name, value.as_bytes());
+        }
+        field(&mut h, "canvas", &[scene.canvas.width.to_le_bytes(), scene.canvas.height.to_le_bytes()].concat());
+        field(&mut h, "frame rate", rate.to_string().as_bytes());
+        Ok(h)
+    }
+
+    fn decoder_id(&mut self) -> Result<String> {
+        if self.decoder.is_none() {
+            self.decoder = Some(media::identity()?);
+        }
+        Ok(self.decoder.clone().unwrap())
     }
 
     pub fn root(&self) -> &Path {
@@ -372,8 +582,9 @@ impl Workspace {
     fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
+        let json = serde_json::to_vec(layer).expect("a layer serialises");
         Ok(match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
                 let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
@@ -382,7 +593,7 @@ impl Workspace {
                     (Some(m), Some(rate)) => Some(Rig::Text(TextRig::new(&line, t, m, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
@@ -391,7 +602,7 @@ impl Workspace {
                     (Some(m), Some(rate)) => Some(Rig::Paths(PathRig::new(&paths, m, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, stored: json }
             }
         })
     }
@@ -403,7 +614,7 @@ impl Workspace {
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
-        Ok(Scene { canvas: state.canvas, layers, background })
+        Ok(Scene { canvas: state.canvas, layers, background, still: state.background.clone() })
     }
 
     /// Composite the scene over `picture`, or over the still background when
@@ -411,8 +622,8 @@ impl Workspace {
     /// without one, every layer is at rest.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, frame: Option<i64>) -> Result<Vec<u8>> {
         let made = scene.made(frame)?;
-        let paints = scene.paints(&made);
-        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &paints)
+        let groups = scene.groups(&made);
+        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -423,7 +634,7 @@ impl Workspace {
     /// One output frame of a timeline as packed RGB8: the video under it and
     /// every layer as its motion has it then. Frames past the last clip show
     /// the still background or black under the layers.
-    fn frame_rgb(&mut self, conn: &Connection, state: &State, frame: i64) -> Result<Vec<u8>> {
+    fn frame_rgb(&mut self, conn: &Connection, state: &State, frame: i64, clean: bool) -> Result<(Vec<u8>, Reuse)> {
         let tl = timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
         let frames = timeline::frames(tl)?;
         if !(0..frames).contains(&frame) {
@@ -431,16 +642,17 @@ impl Workspace {
         }
         let library = store::media_library(conn)?;
         let mut out = None;
-        self.frames(conn, state, &library, frame, frame + 1, |_, rgb| {
+        let pass = self.frames(conn, state, &library, frame, frame + 1, clean, |_, rgb| {
             out = Some(rgb.to_vec());
             Ok(())
         })?;
-        out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+        let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
+        Ok((rgb, reuse_of(self.mode(clean), frame, &pass.how)))
     }
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
-    fn ink(&mut self, canvas: Canvas, mask: &[Paint]) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, mask)?;
+    fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
+        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[Group { paints: mask, blur }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -453,11 +665,27 @@ impl Workspace {
     }
 
     /// Render output frames `first .. end` of a timeline, handing each to
-    /// `sink` as packed RGB8. Returns what every frame showed and whether the
-    /// compositor ran. A source frame the size of the canvas with nothing
-    /// over it is passed through untouched, which is what the compositor
-    /// would produce.
-    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<(Vec<Shown>, bool)> {
+    /// `sink` as packed RGB8, and report what every frame showed and how it
+    /// was obtained.
+    ///
+    /// A source frame the size of the canvas with nothing over it is passed
+    /// through untouched, which is what the compositor would produce. Every
+    /// other frame is composited. Unless `clean` is set or the workspace has
+    /// no cache, a composited frame is looked up by the key of its picture
+    /// first, and stored under it once drawn. A frame that is found is not
+    /// decoded, posed or drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+        let pass = self.frames_held(conn, state, library, first, end, clean, sink);
+        // Whatever the render planned to read from the cache, it is done with.
+        if let Some(cache) = self.cache.as_mut() {
+            cache.release();
+        }
+        pass
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
         let tl = timeline::of(state)?;
         let shown = timeline::video(tl, library, first, end)?;
         let scene = self.scene(conn, state)?;
@@ -466,42 +694,113 @@ impl Workspace {
         // With a motion in the scene every frame is its own picture.
         let moving = scene.moving();
         let at = |k: i64| moving.then_some(k);
+        let size_of = |clip: usize| -> Result<(u32, u32)> {
+            let info = &library[&tl.clips[clip].media].info;
+            info.video.as_ref().map(|v| (v.width, v.height)).ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))
+        };
+        // Every file the range shows must still be the file that was
+        // imported, also when all of its frames turn out to be cached.
+        let mut files: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
+        for (clip, _) in shown.iter().flatten() {
+            if !files.contains_key(clip) {
+                let (w, h) = size_of(*clip)?;
+                files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
+            }
+        }
+        // Nothing to composite: black, or a source frame that already is the picture.
+        let no_still = scene.background.is_none();
+        let direct: Vec<bool> = shown
+            .iter()
+            .map(|what| match what {
+                None => plain && no_still,
+                Some((clip, _)) => plain && (files[clip].1, files[clip].2) == (width, height),
+            })
+            .collect();
+
+        let mut keys: Vec<Option<Key>> = vec![None; shown.len()];
+        if !clean && self.cache.is_some() && direct.contains(&false) {
+            let base = self.key_base(&scene, tl.frame_rate)?;
+            let decoder = if shown.iter().zip(&direct).any(|(what, direct)| what.is_some() && !direct) { self.decoder_id()? } else { String::new() };
+            for (offset, what) in shown.iter().enumerate().filter(|(offset, _)| !direct[*offset]) {
+                let under = match (what, &scene.still) {
+                    (Some((clip, frame)), _) => Under::Video { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, decoder: &decoder },
+                    (None, Some(asset)) => Under::Still(asset),
+                    (None, None) => Under::Black,
+                };
+                keys[offset] = Some(frame_key(&base, &under, &scene, first + offset as i64));
+            }
+        }
+        // A frame expected from the cache needs no decoding. Claiming it keeps
+        // it there while this render stores the frames before it.
+        let expected: Vec<bool> = keys.iter().map(|key| key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+
+        let mut how = Vec::with_capacity(shown.len());
         let mut composited = false;
-        // Frames with no clip all look the same: the still under the titles, or black.
-        let mut empty: Option<Vec<u8>> = None;
+        // The frame before, by key: a run of frames showing the same thing is drawn once.
+        let mut memo: Option<(Key, Vec<u8>)> = None;
+        // Without keys, frames with no clip and no motion all look the same.
+        let mut still: Option<Vec<u8>> = None;
+        let mut black: Option<Vec<u8>> = None;
         let mut reader: Option<(usize, FrameReader)> = None;
         for (offset, what) in shown.iter().enumerate() {
             let k = first + offset as i64;
-            let Some((clip, source)) = *what else {
-                if empty.is_none() || moving {
-                    empty = Some(if plain && scene.background.is_none() {
-                        vec![0; width as usize * height as usize * 3]
-                    } else {
-                        composited = true;
-                        self.composite(&scene, None, at(k))?
-                    });
+            let key = keys[offset];
+            if let Some(key) = key {
+                if let Some((_, rgb)) = memo.as_ref().filter(|(held, _)| *held == key) {
+                    sink(k, rgb)?;
+                    (composited, _) = (true, how.push(How::Reused));
+                    continue;
                 }
-                sink(k, empty.as_ref().unwrap())?;
+                let cache = self.cache.as_mut().expect("keys are made only with a cache");
+                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten() {
+                    sink(k, &rgb)?;
+                    memo = Some((key, rgb));
+                    (composited, _) = (true, how.push(How::Reused));
+                    continue;
+                }
+            }
+            let Some((clip, source)) = *what else {
+                if direct[offset] {
+                    sink(k, black.get_or_insert_with(|| vec![0; width as usize * height as usize * 3]))?;
+                    how.push(How::Direct);
+                    continue;
+                }
+                if still.is_none() || key.is_some() || moving {
+                    still = Some(self.composite(&scene, None, at(k))?);
+                }
+                let rgb = still.as_ref().unwrap();
+                sink(k, rgb)?;
+                (composited, _) = (true, how.push(How::Rendered));
+                if let Some(key) = key {
+                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    memo = still.take().map(|rgb| (key, rgb));
+                }
                 continue;
             };
-            let info = &library[&tl.clips[clip].media].info;
-            let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
+            let (file, source_width, source_height) = &files[&clip];
             if !reader.as_ref().is_some_and(|(c, r)| *c == clip && r.reaches(source)) {
-                // One decoder per run of frames from the same clip; it stops at the last frame the run needs.
-                let last = shown[offset..].iter().map_while(|s| s.filter(|(c, _)| *c == clip)).map(|(_, f)| f).max().unwrap_or(source);
-                let file = self.locate(info)?;
-                reader = Some((clip, FrameReader::open(&file, video.width, video.height, source, last)?));
+                // One decoder per run of frames from the same clip. It stops at the
+                // last frame of the run that is not expected from the cache.
+                let run = shown[offset..].iter().enumerate().map_while(|(i, s)| s.filter(|(c, _)| *c == clip).map(|(_, f)| (i, f)));
+                let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
+                reader = Some((clip, FrameReader::open(file, *source_width, *source_height, source, last)?));
             }
             let rgb = reader.as_mut().unwrap().1.frame(source)?;
-            if plain && (video.width, video.height) == (width, height) {
+            if direct[offset] {
                 sink(k, rgb)?;
-            } else {
-                let picture = image::Rgba { width: video.width, height: video.height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
-                composited = true;
-                sink(k, &self.composite(&scene, Some(&picture), at(k))?)?;
+                how.push(How::Direct);
+                continue;
+            }
+            let picture = image::Rgba { width: *source_width, height: *source_height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+            let rgb = self.composite(&scene, Some(&picture), at(k))?;
+            sink(k, &rgb)?;
+            (composited, _) = (true, how.push(How::Rendered));
+            if let Some(key) = key {
+                self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
+                memo = Some((key, rgb));
             }
         }
-        Ok((shown, composited))
+        Ok(Pass { shown, composited, how, keys })
     }
 
     /// Mix output samples `first .. end` to interleaved stereo floats. Each
@@ -578,6 +877,18 @@ impl Workspace {
     /// hashed here; `.mp4` is for viewing.
     #[allow(clippy::too_many_arguments)]
     pub fn render_range(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
+        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, false)
+    }
+
+    /// [`Workspace::render_range`] with every frame drawn from the project
+    /// alone: the frame cache is neither read nor written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_range_clean(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
+        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
             Some("mp4") => Format::Mp4,
@@ -604,7 +915,7 @@ impl Workspace {
         let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
         let mut all = Sha256::new();
         let mut each = frame_hashes.then(Vec::new);
-        let (shown, composited) = self.frames(&conn, &state, &library, first_frame, end_frame, |_, rgb| {
+        let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
             all.update(rgb);
             if let Some(each) = each.as_mut() {
                 each.push(sha256_hex(rgb));
@@ -612,6 +923,7 @@ impl Workspace {
             encoder.frame(rgb)
         })?;
         encoder.finish()?;
+        let Pass { shown, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         let path = pending.commit()?;
         let video = timeline::video_spans(tl, &shown, first_frame)?;
@@ -638,6 +950,52 @@ impl Workspace {
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
+            reuse: reuse_of(self.mode(clean), first_frame, &how),
+        })
+    }
+
+    /// Render a range twice and compare: once the way `render_range` does,
+    /// reusing cached frames, and once from the project alone. Frames that
+    /// differ are reported and their cache entries deleted. Nothing is
+    /// written to the workspace.
+    pub fn render_verify(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let tl = timeline::of(&state)?;
+        let library = store::media_library(&conn)?;
+        let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
+        if end_frame - first_frame > MAX_RANGE_FRAMES {
+            return Err(Error::new(Code::InvalidRequest, format!("a verification is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
+        }
+        let (mut all, mut each) = (Sha256::new(), Vec::<[u8; 32]>::new());
+        let incremental = self.frames(&conn, &state, &library, first_frame, end_frame, false, |_, rgb| {
+            all.update(rgb);
+            each.push(Sha256::digest(rgb).into());
+            Ok(())
+        })?;
+        let (mut clean_all, mut differs) = (Sha256::new(), Vec::<bool>::new());
+        self.frames(&conn, &state, &library, first_frame, end_frame, true, |_, rgb| {
+            clean_all.update(rgb);
+            let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(rgb)[..]);
+            differs.push(!same);
+            Ok(())
+        })?;
+        for (key, _) in incremental.keys.iter().zip(&differs).filter(|(_, differs)| **differs) {
+            if let (Some(key), Some(cache)) = (key, self.cache.as_mut()) {
+                cache.purge(key);
+            }
+        }
+        Ok(Verification {
+            revision,
+            state_hash,
+            first_frame,
+            end_frame,
+            identical: differs.len() == each.len() && !differs.contains(&true),
+            mismatched_frames: timeline::runs(first_frame, differs.iter().copied()),
+            incremental_frames_sha256: hex(&all.finalize()),
+            clean_frames_sha256: hex(&clean_all.finalize()),
+            reuse: reuse_of(self.mode(false), first_frame, &incremental.how),
+            adapter: if incremental.composited { Some(self.renderer()?.adapter().clone()) } else { None },
         })
     }
 
@@ -646,6 +1004,16 @@ impl Workspace {
     /// reports which frames the two timelines resolve differently, so a
     /// difference anywhere else stands out.
     pub fn render_compare(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>) -> Result<Comparison> {
+        self.render_compare_as(project, a, b, start, end, false)
+    }
+
+    /// [`Workspace::render_compare`] with both revisions drawn from the
+    /// project alone, without the frame cache.
+    pub fn render_compare_clean(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>) -> Result<Comparison> {
+        self.render_compare_as(project, a, b, start, end, true)
+    }
+
+    fn render_compare_as(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
         let conn = self.open(project)?;
         let (_, state_a, _) = store::replay(&conn, Some(a))?;
         let (_, state_b, _) = store::replay(&conn, Some(b))?;
@@ -657,16 +1025,16 @@ impl Workspace {
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a comparison is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Shown>, Vec<[u8; 32]>)> {
+        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Shown>, Vec<[u8; 32]>, Reuse)> {
             let mut hashes = Vec::new();
-            let (shown, _) = ws.frames(&conn, state, &library, first_frame, end_frame, |_, rgb| {
+            let pass = ws.frames(&conn, state, &library, first_frame, end_frame, clean, |_, rgb| {
                 hashes.push(Sha256::digest(rgb).into());
                 Ok(())
             })?;
-            Ok((shown, hashes))
+            Ok((pass.shown, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
         };
-        let (shown_a, pixels_a) = render(self, &state_a)?;
-        let (shown_b, pixels_b) = render(self, &state_b)?;
+        let (shown_a, pixels_a, a_reuse) = render(self, &state_a)?;
+        let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
         // What a frame draws from: its media and source frame, not the clip id.
         let source = |tl: &Timeline, s: &Shown| s.map(|(clip, frame)| (tl.clips[clip].media.clone(), frame));
@@ -694,6 +1062,8 @@ impl Workspace {
             differing_samples: (0..samples).filter(|i| differs(*i)).count() as i64,
             a_audio_sha256: sha256_hex(&pcm_bytes(&pcm_a)),
             b_audio_sha256: sha256_hex(&pcm_bytes(&pcm_b)),
+            a_reuse,
+            b_reuse,
         })
     }
 
@@ -747,25 +1117,40 @@ impl Workspace {
     pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, frame)?))
+        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, false)?.0))
+    }
+
+    /// [`Workspace::render_frame_pixels`] drawn from the project alone,
+    /// without the frame cache.
+    pub fn render_frame_pixels_clean(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, revision)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, true)?.0))
     }
 
     /// Every layer at rest, over the still background.
     pub fn render_png(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Render> {
-        self.render_png_at(project, output, revision, overwrite, None)
+        self.render_png_at(project, output, revision, overwrite, None, false)
     }
 
     /// One output frame of a timeline as a PNG.
     pub fn render_frame_png(&mut self, project: &str, output: &str, revision: Option<i64>, frame: i64, overwrite: bool) -> Result<Render> {
-        self.render_png_at(project, output, revision, overwrite, Some(frame))
+        self.render_png_at(project, output, revision, overwrite, Some(frame), false)
     }
 
-    fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>) -> Result<Render> {
+    /// [`Workspace::render_frame_png`] drawn from the project alone, without
+    /// the frame cache.
+    pub fn render_frame_png_clean(&mut self, project: &str, output: &str, revision: Option<i64>, frame: i64, overwrite: bool) -> Result<Render> {
+        self.render_png_at(project, output, revision, overwrite, Some(frame), true)
+    }
+
+    fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, clean: bool) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let rgb = match frame {
-            Some(frame) => self.frame_rgb(&conn, &state, frame)?,
-            None => self.draw(&conn, &state)?,
+        // Layers at rest are one still and are always drawn.
+        let (rgb, reuse) = match frame {
+            Some(frame) => self.frame_rgb(&conn, &state, frame, clean).map(|(rgb, reuse)| (rgb, Some(reuse)))?,
+            None => (self.draw(&conn, &state)?, None),
         };
         let Canvas { width, height } = state.canvas;
         let png = image::encode_png(width, height, &rgb)?;
@@ -780,6 +1165,7 @@ impl Workspace {
             file_sha256: sha256_hex(&png),
             adapter: self.renderer()?.adapter().clone(),
             frame,
+            reuse,
         })
     }
 
@@ -828,11 +1214,8 @@ impl Workspace {
         // The layer alone, opaque: as its motion has it at the frame, or at rest.
         let made = drawn.made(frame)?;
         let (ink_bounds, ink_pixels) = match &made {
-            Some(made) => {
-                let mask: Vec<Paint> = made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: MASK, even_odd: m.even_odd }).collect();
-                self.ink(canvas, &mask)?
-            }
-            None => self.ink(canvas, &drawn.mask(None))?,
+            Some(posed) => self.ink(canvas, posed.paints(Some(MASK)), posed.blur)?,
+            None => self.ink(canvas, drawn.mask(None), 0.0)?,
         };
         let posed = made.is_some();
         let mut seen = Inspection {
@@ -911,14 +1294,15 @@ impl Workspace {
                             .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink })
                             .collect(),
                         paths: Vec::new(),
-                        fingerprint: format!("{:016x}", pose.frame.fingerprint()),
+                        blur_px: pose.blur,
+                        fingerprint: format!("{:016x}", rig::with_blur(pose.frame.fingerprint(), pose.blur)),
                     });
                 }
                 // Named ranges are measured on the resting line.
                 for r in t.ranges.iter().filter(|r| !posed && range.is_none_or(|wanted| wanted == r.id)) {
                     let span = shape::span(line, &t.text, r.start, r.end);
                     let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
-                    let ink = if measure_all || range.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&glyphs)))?) } else { None };
+                    let ink = if measure_all || range.is_some() { Some(self.ink(canvas, drawn.mask(Some(&glyphs)), 0.0)?) } else { None };
                     seen.ranges.push(RangeInspection {
                         id: r.id.clone(),
                         start: r.start,
@@ -938,7 +1322,7 @@ impl Workspace {
                 seen.outline_bounds = paths.iter().filter_map(whole).fold(None, union);
                 if let (Some(Rig::Paths(rig)), Some(made)) = (&drawn.rig, &made) {
                     let pose = rig.pose(layer, frame)?;
-                    seen.outline_bounds = made.iter().flat_map(|m| &m.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
+                    seen.outline_bounds = made.made.iter().flat_map(|m| &m.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
                     seen.motion = Some(MotionInspection {
                         frame,
                         local_frame: pose.local,
@@ -956,7 +1340,8 @@ impl Workspace {
                             .zip(&rig.paths)
                             .map(|(s, i)| PathTrim { id: paths[*i].id.clone(), length: paths[*i].stroke.as_ref().map_or(0.0, |k| k.length), fraction: s.fraction, drawn_length: s.drawn_length })
                             .collect(),
-                        fingerprint: format!("{:016x}", rig::path_fingerprint(&pose.states)),
+                        blur_px: pose.blur,
+                        fingerprint: format!("{:016x}", rig::with_blur(rig::path_fingerprint(&pose.states), pose.blur)),
                     });
                 }
                 if let Some(wanted) = path {
@@ -967,7 +1352,7 @@ impl Workspace {
                 }
                 let measure_all = paths.len() <= MAX_MEASURED_PARTS;
                 for (index, p) in paths.iter().enumerate().filter(|(_, p)| !posed && path.is_none_or(|wanted| wanted == p.id)) {
-                    let ink = if measure_all || path.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&[index])))?) } else { None };
+                    let ink = if measure_all || path.is_some() { Some(self.ink(canvas, drawn.mask(Some(&[index])), 0.0)?) } else { None };
                     seen.paths.push(PathInspection {
                         id: p.id.clone(),
                         edited: p.edited,
@@ -1013,10 +1398,13 @@ impl Workspace {
             Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes } => out(self.render_range(&project, &output, revision, start, end, overwrite, frame_hashes)?),
-            Request::RenderCompare { project, a, b, start, end } => out(self.render_compare(&project, a, b, start, end)?),
+            Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes, clean } => out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?),
+            Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
+            Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
+            Request::CacheStatus {} => out(self.cache_status()),
+            Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
-            Request::RenderPng { project, output, revision, overwrite, frame } => out(self.render_png_at(&project, &output, revision, overwrite, frame)?),
+            Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
         }

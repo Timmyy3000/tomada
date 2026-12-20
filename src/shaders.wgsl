@@ -146,3 +146,53 @@ fn fs_comp(i: CompOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(i.color.rgb, i.color.a * cov);
 }
+
+// ---------- blur: one direction of a separable Gaussian ----------
+//
+// A blurred layer is first composited alone into a float texture with
+// premultiplied alpha, a margin wider than the canvas on every side so ink
+// just outside the picture still spreads into it. Two passes of this shader
+// blur it across and then down. Taps are loaded texel by texel with weights
+// worked out on the CPU, so no sampler filtering is involved.
+
+struct Blur {
+    step: vec4<f32>, // x step, y step, radius in taps, unused
+    size: vec4<f32>, // texture w, h, unused, unused
+    weights: array<vec4<f32>, 49>, // weight of tap i at [i / 4][i % 4]
+};
+@group(0) @binding(0) var<uniform> blur: Blur;
+@group(0) @binding(1) var blur_tex: texture_2d<f32>;
+
+@fragment
+fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(i32(floor(pos.x)), i32(floor(pos.y)));
+    let step = vec2<i32>(i32(blur.step.x), i32(blur.step.y));
+    let radius = i32(blur.step.z);
+    let size = vec2<i32>(i32(blur.size.x), i32(blur.size.y));
+    var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    for (var i = -radius; i <= radius; i = i + 1) {
+        let q = p + step * i;
+        // Outside the texture there is no ink.
+        if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
+            continue;
+        }
+        let k = u32(abs(i));
+        sum = sum + textureLoad(blur_tex, q, 0) * blur.weights[k / 4u][k % 4u];
+    }
+    return sum;
+}
+
+// ---------- paste: a blurred layer over the picture ----------
+
+struct Paste {
+    margin: vec4<f32>, // layer texel of canvas pixel (0, 0): x, y; unused, unused
+};
+@group(0) @binding(0) var<uniform> paste: Paste;
+@group(0) @binding(1) var layer_tex: texture_2d<f32>;
+
+@fragment
+fn fs_paste(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = floor(pos.xy) + paste.margin.xy;
+    // Premultiplied; the pipeline blends it as source-over.
+    return textureLoad(layer_tex, vec2<i32>(i32(t.x), i32(t.y)), 0);
+}

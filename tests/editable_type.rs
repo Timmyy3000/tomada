@@ -54,7 +54,7 @@ struct Mcp {
 impl Mcp {
     fn start(root: &Path) -> Mcp {
         let mut child =
-            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
+            Command::new(env!("CARGO_BIN_EXE_tomada-mcp")).arg("--root").arg(root).arg("--no-cache").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start tomada-mcp");
         let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut mcp = Mcp { child, stdin, stdout, next_id: 1, calls: 0 };
@@ -194,7 +194,7 @@ fn range(id: &str, start: u32, end: u32) -> TextRange {
 
 /// An SDK workspace with one project and the three fonts imported: `(workspace, latin, serif, arabic)`.
 fn studio(root: &Root, project: &str) -> (Workspace, String, String, String) {
-    let mut ws = Workspace::new(root.path()).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
     ws.project_create(project, 960, 320).unwrap();
     let mut font = |file: &str| ws.asset_import(project, file, AssetKind::Font).unwrap().hash;
     let (latin, serif, arabic) = (font(LATIN), font(SERIF), font(ARABIC));
@@ -363,7 +363,7 @@ fn an_agent_replaces_a_headline_and_edits_one_path() {
     mcp.stop();
 
     // A new process: the history verifies, and every revision replays through the SDK to the same pixels.
-    let mut sdk = Workspace::new(root.path()).unwrap();
+    let mut sdk = Workspace::without_cache(root.path()).unwrap();
     let replay = sdk.project_replay(p).unwrap();
     assert_eq!((replay.revisions_verified, replay.head_revision), (7, 6));
     assert_eq!(replay.state_hash, whole["state_hash"].as_str().unwrap());

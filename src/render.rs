@@ -10,6 +10,9 @@
 //!    same wherever it sits on the canvas or in the atlas.
 //! 3. Composite: one quad per tile, straight-alpha source-over. Coverage is
 //!    the winding sum clamped to one, or folded to parity for even-odd fills.
+//! 4. Blur: a group with a blur is composited alone into a float layer wider
+//!    than the canvas, blurred across and down with a Gaussian whose weights
+//!    are worked out here, and laid over the picture.
 //!
 //! All colour maths is on sRGB-encoded 8-bit values; targets are never *Srgb.
 
@@ -28,6 +31,73 @@ pub struct Paint<'a> {
     pub even_odd: bool,
 }
 
+/// Paints that belong together, in paint order: one layer as it is in a frame.
+pub struct Group<'a> {
+    pub paints: Vec<Paint<'a>>,
+    /// A Gaussian blur of the whole group: its standard deviation in pixels.
+    /// Zero or less draws the group as it is.
+    pub blur: f64,
+}
+
+/// Largest blur the compositor takes, as a standard deviation in pixels.
+pub const MAX_BLUR: f64 = 64.0;
+/// Weights in the blur shader's uniform: taps 0 ..= 192, rounded up to whole vectors.
+const BLUR_WEIGHTS: usize = 196;
+
+/// Taps on each side of the centre: the Gaussian is cut off at three
+/// standard deviations. Zero for no blur.
+pub fn blur_radius(sigma: f64) -> u32 {
+    if sigma > 0.0 {
+        ((3.0 * sigma.min(MAX_BLUR)).ceil() as u32).max(1)
+    } else {
+        0
+    }
+}
+
+/// `e^-x` for `x >= 0` from `+ * /` alone, so the weights are the same bits
+/// on every machine: halve the argument until it is small, sum the series,
+/// square back.
+fn exp_neg(x: f64) -> f64 {
+    let (mut y, mut halvings) = (x, 0);
+    while y > 0.5 {
+        y *= 0.5;
+        halvings += 1;
+    }
+    let (mut term, mut sum) = (1.0, 1.0);
+    for n in 1..=16 {
+        term *= -y / n as f64;
+        sum += term;
+    }
+    for _ in 0..halvings {
+        sum *= sum;
+    }
+    sum
+}
+
+/// The weights of taps `0 ..= radius` of a Gaussian cut off at `radius` and
+/// scaled so that the whole kernel sums to one.
+pub fn gaussian(sigma: f64, radius: u32) -> [f32; BLUR_WEIGHTS] {
+    let sigma = sigma.min(MAX_BLUR);
+    let raw: Vec<f64> = (0..=radius as usize).map(|i| exp_neg((i * i) as f64 / (2.0 * sigma * sigma))).collect();
+    let total = raw[0] + 2.0 * raw[1..].iter().sum::<f64>();
+    let mut out = [0f32; BLUR_WEIGHTS];
+    for (o, v) in out.iter_mut().zip(&raw) {
+        *o = (v / total) as f32;
+    }
+    out
+}
+
+/// A run of groups drawn to one target.
+struct Stage<'a> {
+    paints: Vec<&'a Paint<'a>>,
+    sigma: f64,
+    /// Zero: straight to the picture.
+    radius: u32,
+    batches: Vec<Batch>,
+    /// The box round every tile, in the target's own pixels.
+    ink: Option<[u32; 4]>,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -37,6 +107,10 @@ pub struct Renderer {
     bg_pipe: wgpu::RenderPipeline,
     acc_pipe: wgpu::RenderPipeline,
     comp_pipe: wgpu::RenderPipeline,
+    /// The composite, into a float layer with premultiplied alpha.
+    layer_pipe: wgpu::RenderPipeline,
+    blur_pipe: wgpu::RenderPipeline,
+    paste_pipe: wgpu::RenderPipeline,
 }
 
 fn err(msg: impl Into<String>) -> Error {
@@ -142,6 +216,19 @@ impl Renderer {
         let bg_pipe = pipeline("background", &tex_layout, "vs_full", "fs_bg", &[], list, F::Rgba8Unorm, None);
         let acc_pipe = pipeline("coverage", &uniform_layout, "vs_acc", "fs_acc", &[instanced(SEG_FLOATS, &seg_attrs)], strip, F::R16Float, Some(wgpu::BlendState { color: add, alpha: add }));
         let comp_pipe = pipeline("composite", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba8Unorm, Some(over));
+        // Straight-alpha paint over a premultiplied layer leaves it premultiplied.
+        let inverse = wgpu::BlendFactor::OneMinusSrcAlpha;
+        let build_up = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: inverse, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: inverse, operation: wgpu::BlendOperation::Add },
+        };
+        let premultiplied_over = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: inverse, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let layer_pipe = pipeline("layer", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba16Float, Some(build_up));
+        let blur_pipe = pipeline("blur", &tex_layout, "vs_full", "fs_blur", &[], list, F::Rgba16Float, None);
+        let paste_pipe = pipeline("paste", &tex_layout, "vs_full", "fs_paste", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
 
         let adapter = Adapter {
             name: info.name.clone(),
@@ -151,7 +238,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { device, queue, adapter, tex_layout, uniform_layout, bg_pipe, acc_pipe, comp_pipe })
+        Ok(Renderer { device, queue, adapter, tex_layout, uniform_layout, bg_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -159,8 +246,10 @@ impl Renderer {
     }
 
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.
-    /// Without a background the canvas starts black.
-    pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, paints: &[Paint]) -> Result<Vec<u8>> {
+    /// Without a background the canvas starts black. Groups are painted in
+    /// order; a group with a blur is composited alone, blurred and then laid
+    /// over what is already there.
+    pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, groups: &[Group]) -> Result<Vec<u8>> {
         let (w, h) = (width, height);
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
@@ -184,12 +273,27 @@ impl Renderer {
         };
         let layout = |bytes_per_row: u32, rows: u32| wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(rows) };
 
-        // The coverage atlas is canvas-sized, so any tile (clipped to the canvas) fits.
+        // Consecutive groups without a blur are one stage and go straight to
+        // the picture, exactly as a frame without any blur is drawn. Each
+        // blurred group is a stage of its own.
+        let mut stages: Vec<Stage> = Vec::new();
+        for group in groups {
+            let radius = blur_radius(group.blur);
+            match stages.last_mut() {
+                Some(last) if radius == 0 && last.radius == 0 => last.paints.extend(group.paints.iter()),
+                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, batches: Vec::new(), ink: None }),
+            }
+        }
+        // Blurred layers are drawn with this margin round the canvas. The
+        // coverage atlas is as large, so any tile (clipped to its target) fits.
+        let margin = stages.iter().map(|s| s.radius).max().unwrap_or(0);
+        let (lw, lh) = (w + 2 * margin, h + 2 * margin);
+
         let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
-        let acc_tex = tex("coverage", w, h, F::R16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let acc_tex = tex("coverage", lw, lh, F::R16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let out_view = out_tex.create_view(&Default::default());
         let acc_view = acc_tex.create_view(&Default::default());
-        let atlas_uniform = buffer("atlas", bytemuck::cast_slice(&[w as f32, h as f32, w as f32, h as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+        let atlas_uniform = buffer("atlas", bytemuck::cast_slice(&[lw as f32, lh as f32, w as f32, h as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
         let bind = |label: &str, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer, view: Option<&wgpu::TextureView>| {
             let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }];
             if let Some(v) = view {
@@ -207,76 +311,120 @@ impl Renderer {
             bind("background", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
         });
 
-        // Shelf-pack each glyph's on-canvas bounds into the atlas. A batch is one
-        // coverage pass plus one composite pass; overflow starts a new batch.
+        // Shelf-pack each shape's bounds inside its stage's target into the
+        // atlas. A batch is one coverage pass plus one composite pass;
+        // overflow starts a new batch. A stage without a blur targets the
+        // canvas; a blurred one targets the canvas with the margin round it.
         let mut segs: Vec<f32> = Vec::new();
         let mut tiles: Vec<f32> = Vec::new();
-        let mut batches: Vec<Batch> = Vec::new();
-        let (mut cx, mut cy, mut shelf) = (0u32, 0u32, 0u32);
-        let (mut seg_start, mut tile_start) = (0u32, 0u32);
-        for paint in paints {
-            if paint.color[3] <= 0.0 {
-                continue;
-            }
-            for shape in paint.shapes.iter().copied() {
-                let tx0 = shape.bounds.x0.floor().max(0.0);
-                let ty0 = shape.bounds.y0.floor().max(0.0);
-                let tx1 = shape.bounds.x1.ceil().min(w as f64);
-                let ty1 = shape.bounds.y1.ceil().min(h as f64);
-                if shape.is_empty() || tx1 <= tx0 || ty1 <= ty0 {
+        for stage in &mut stages {
+            // The target in canvas coordinates.
+            let pad = if stage.radius > 0 { margin as f64 } else { 0.0 };
+            let (left, top, right, bottom) = (-pad, -pad, w as f64 + pad, h as f64 + pad);
+            let (mut cx, mut cy, mut shelf) = (0u32, 0u32, 0u32);
+            let (mut seg_start, mut tile_start) = ((segs.len() / SEG_FLOATS) as u32, (tiles.len() / TILE_FLOATS) as u32);
+            for paint in &stage.paints {
+                if paint.color[3] <= 0.0 {
                     continue;
                 }
-                let (tw, th) = ((tx1 - tx0) as u32, (ty1 - ty0) as u32);
-                if cx + tw > w {
-                    cx = 0;
-                    cy += shelf;
-                    shelf = 0;
-                }
-                if cy + th > h {
-                    batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
-                    seg_start = (segs.len() / SEG_FLOATS) as u32;
-                    tile_start = (tiles.len() / TILE_FLOATS) as u32;
-                    (cx, cy, shelf) = (0, 0, 0);
-                }
-                let (ax, ay) = (cx as f32, cy as f32);
-                cx += tw;
-                shelf = shelf.max(th);
-                for s in &shape.segs {
-                    let (mut x0, mut y0, mut x1, mut y1) = (s[0], s[1], s[2], s[3]);
-                    if y0.max(y1) <= ty0 || y0.min(y1) >= ty1 || x0.min(x1) >= tx1 {
+                for shape in paint.shapes.iter().copied() {
+                    let tx0 = shape.bounds.x0.floor().max(left);
+                    let ty0 = shape.bounds.y0.floor().max(top);
+                    let tx1 = shape.bounds.x1.ceil().min(right);
+                    let ty1 = shape.bounds.y1.ceil().min(bottom);
+                    if shape.is_empty() || tx1 <= tx0 || ty1 <= ty0 {
                         continue;
                     }
-                    // Clip to the tile's rows in f64, then make everything relative to
-                    // the tile corner before the f32 cast.
-                    let (sx0, sy0, dxdy) = (x0, y0, (x1 - x0) / (y1 - y0));
-                    let clip = |y: f64| (sx0 + (y.clamp(ty0, ty1) - sy0) * dxdy, y.clamp(ty0, ty1));
-                    (x0, y0) = clip(y0);
-                    (x1, y1) = clip(y1);
-                    if y0 == y1 || x0.min(x1) >= tx1 {
-                        continue;
+                    let (tw, th) = ((tx1 - tx0) as u32, (ty1 - ty0) as u32);
+                    if cx + tw > lw {
+                        cx = 0;
+                        cy += shelf;
+                        shelf = 0;
                     }
-                    if x0.max(x1) <= tx0 {
-                        // Entirely left of the tile: every pixel is fully to its right.
-                        x0 = tx0 - 1.0;
-                        x1 = tx0 - 1.0;
+                    if cy + th > lh {
+                        stage.batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
+                        seg_start = (segs.len() / SEG_FLOATS) as u32;
+                        tile_start = (tiles.len() / TILE_FLOATS) as u32;
+                        (cx, cy, shelf) = (0, 0, 0);
                     }
-                    let rx0 = x0.min(x1).floor().max(tx0);
-                    let (ry0, ry1) = (y0.min(y1).floor(), y0.max(y1).ceil());
-                    segs.extend_from_slice(&[
-                        (rx0 - tx0) as f32, (ry0 - ty0) as f32, (tx1 - tx0) as f32, (ry1 - ty0) as f32,
-                        (x0 - tx0) as f32, (y0 - ty0) as f32, (x1 - tx0) as f32, (y1 - ty0) as f32,
-                        ax, ay,
-                    ]);
+                    let (ax, ay) = (cx as f32, cy as f32);
+                    cx += tw;
+                    shelf = shelf.max(th);
+                    for s in &shape.segs {
+                        let (mut x0, mut y0, mut x1, mut y1) = (s[0], s[1], s[2], s[3]);
+                        if y0.max(y1) <= ty0 || y0.min(y1) >= ty1 || x0.min(x1) >= tx1 {
+                            continue;
+                        }
+                        // Clip to the tile's rows in f64, then make everything relative to
+                        // the tile corner before the f32 cast.
+                        let (sx0, sy0, dxdy) = (x0, y0, (x1 - x0) / (y1 - y0));
+                        let clip = |y: f64| (sx0 + (y.clamp(ty0, ty1) - sy0) * dxdy, y.clamp(ty0, ty1));
+                        (x0, y0) = clip(y0);
+                        (x1, y1) = clip(y1);
+                        if y0 == y1 || x0.min(x1) >= tx1 {
+                            continue;
+                        }
+                        if x0.max(x1) <= tx0 {
+                            // Entirely left of the tile: every pixel is fully to its right.
+                            x0 = tx0 - 1.0;
+                            x1 = tx0 - 1.0;
+                        }
+                        let rx0 = x0.min(x1).floor().max(tx0);
+                        let (ry0, ry1) = (y0.min(y1).floor(), y0.max(y1).ceil());
+                        segs.extend_from_slice(&[
+                            (rx0 - tx0) as f32, (ry0 - ty0) as f32, (tx1 - tx0) as f32, (ry1 - ty0) as f32,
+                            (x0 - tx0) as f32, (y0 - ty0) as f32, (x1 - tx0) as f32, (y1 - ty0) as f32,
+                            ax, ay,
+                        ]);
+                    }
+                    // Where the tile lands in its target, in the target's own pixels.
+                    let dst = [(tx0 - left) as u32, (ty0 - top) as u32, (tx1 - left) as u32, (ty1 - top) as u32];
+                    stage.ink = Some(match stage.ink {
+                        None => dst,
+                        Some(u) => [u[0].min(dst[0]), u[1].min(dst[1]), u[2].max(dst[2]), u[3].max(dst[3])],
+                    });
+                    tiles.extend_from_slice(&[dst[0] as f32, dst[1] as f32, dst[2] as f32, dst[3] as f32, ax, ay, if paint.even_odd { 1.0 } else { 0.0 }, 0.0]);
+                    tiles.extend_from_slice(&paint.color);
                 }
-                tiles.extend_from_slice(&[tx0 as f32, ty0 as f32, tx1 as f32, ty1 as f32, ax, ay, if paint.even_odd { 1.0 } else { 0.0 }, 0.0]);
-                tiles.extend_from_slice(&paint.color);
             }
-        }
-        if tiles.len() / TILE_FLOATS > tile_start as usize {
-            batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
+            if tiles.len() / TILE_FLOATS > tile_start as usize {
+                stage.batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
+            }
         }
         let seg_buf = buffer("segments", bytemuck::cast_slice(&segs), wgpu::BufferUsages::VERTEX);
         let tile_buf = buffer("tiles", bytemuck::cast_slice(&tiles), wgpu::BufferUsages::VERTEX);
+
+        // What a blurred stage needs: two float layers the size of the padded
+        // canvas, and for each stage its two sets of weights.
+        struct Blurred {
+            across: wgpu::BindGroup,
+            down: wgpu::BindGroup,
+        }
+        let layers = (margin > 0).then(|| {
+            let make = |label: &str| tex(label, lw, lh, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
+            let (a, b) = (make("layer"), make("layer blurred across"));
+            let layer_uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, lw as f32, lh as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+            let layer_bind = bind("layer", &self.tex_layout, &layer_uniform, Some(&acc_view));
+            let paste_uniform = buffer("paste", bytemuck::cast_slice(&[margin as f32, margin as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+            let paste_bind = bind("paste", &self.tex_layout, &paste_uniform, Some(&a));
+            (a, b, layer_bind, paste_bind)
+        });
+        let blurred: Vec<Option<Blurred>> = stages
+            .iter()
+            .map(|stage| {
+                let (a, b, ..) = layers.as_ref().filter(|_| stage.radius > 0 && stage.ink.is_some())?;
+                let weights = gaussian(stage.sigma, stage.radius);
+                let uniform = |label: &str, step: [f32; 2]| {
+                    let mut data = vec![step[0], step[1], stage.radius as f32, 0.0, lw as f32, lh as f32, 0.0, 0.0];
+                    data.extend_from_slice(&weights);
+                    buffer(label, bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
+                };
+                Some(Blurred {
+                    across: bind("blur across", &self.tex_layout, &uniform("blur across", [1.0, 0.0]), Some(a)),
+                    down: bind("blur down", &self.tex_layout, &uniform("blur down", [0.0, 1.0]), Some(b)),
+                })
+            })
+            .collect();
 
         let mut enc = device.create_command_encoder(&Default::default());
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
@@ -292,29 +440,57 @@ impl Renderer {
                 p.draw(0..3, 0..1);
             }
         }
-        for b in &batches {
-            {
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("coverage"),
-                    color_attachments: &[attach(&acc_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))],
-                    ..Default::default()
-                });
-                if !b.segs.is_empty() {
-                    p.set_pipeline(&self.acc_pipe);
-                    p.set_bind_group(0, &acc_bind, &[]);
-                    p.set_vertex_buffer(0, seg_buf.slice(..));
-                    p.draw(0..4, b.segs.clone());
-                }
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        for (stage, blurred) in stages.iter().zip(&blurred) {
+            // Where the stage's tiles are composited: the picture, or the layer.
+            let (target, pipe, target_bind) = match (blurred, &layers) {
+                (Some(_), Some((a, _, layer_bind, _))) => (a, &self.layer_pipe, layer_bind),
+                _ if stage.radius > 0 => continue, // a blurred stage with no ink on its target
+                _ => (&out_view, &self.comp_pipe, &comp_bind),
+            };
+            if blurred.is_some() {
+                // Start the layer empty, also when it has no batches to draw.
+                drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("layer"), color_attachments: &[attach(target, clear)], ..Default::default() }));
             }
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("composite"),
-                color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)],
-                ..Default::default()
-            });
-            p.set_pipeline(&self.comp_pipe);
-            p.set_bind_group(0, &comp_bind, &[]);
-            p.set_vertex_buffer(0, tile_buf.slice(..));
-            p.draw(0..4, b.tiles.clone());
+            for b in &stage.batches {
+                {
+                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("coverage"), color_attachments: &[attach(&acc_view, clear)], ..Default::default() });
+                    if !b.segs.is_empty() {
+                        p.set_pipeline(&self.acc_pipe);
+                        p.set_bind_group(0, &acc_bind, &[]);
+                        p.set_vertex_buffer(0, seg_buf.slice(..));
+                        p.draw(0..4, b.segs.clone());
+                    }
+                }
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[attach(target, wgpu::LoadOp::Load)], ..Default::default() });
+                p.set_pipeline(pipe);
+                p.set_bind_group(0, target_bind, &[]);
+                p.set_vertex_buffer(0, tile_buf.slice(..));
+                p.draw(0..4, b.tiles.clone());
+            }
+            let (Some(blurred), Some((a, b, _, paste_bind)), Some(ink)) = (blurred, &layers, stage.ink) else { continue };
+            // Only pixels the ink can reach are worked out: its box widened by
+            // the radius, first across and then down. Everything else stays empty.
+            let r = stage.radius;
+            let across = [ink[0].saturating_sub(r), ink[1], (ink[2] + r).min(lw), ink[3]];
+            let down = [across[0], ink[1].saturating_sub(r), across[2], (ink[3] + r).min(lh)];
+            for (label, view, bind, area) in [("blur across", b, &blurred.across, across), ("blur down", a, &blurred.down, down)] {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, clear)], ..Default::default() });
+                p.set_pipeline(&self.blur_pipe);
+                p.set_bind_group(0, bind, &[]);
+                p.set_scissor_rect(area[0], area[1], area[2] - area[0], area[3] - area[1]);
+                p.draw(0..3, 0..1);
+            }
+            // The part of the blurred box that is on the canvas.
+            let (x0, y0) = (down[0].max(margin) - margin, down[1].max(margin) - margin);
+            let (x1, y1) = (down[2].min(margin + w).saturating_sub(margin), down[3].min(margin + h).saturating_sub(margin));
+            if x1 > x0 && y1 > y0 {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
+                p.set_pipeline(&self.paste_pipe);
+                p.set_bind_group(0, paste_bind, &[]);
+                p.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                p.draw(0..3, 0..1);
+            }
         }
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
         let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

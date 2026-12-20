@@ -16,6 +16,8 @@ use super::{evaluate_line, evaluate_paths, Anchor, Camera, Channel, Ease, Line, 
 /// Focal length when a motion names no projection.
 pub const DEFAULT_FOCAL: f64 = 1000.0;
 pub const MAX_TRACKS: usize = 16;
+/// Largest blur a layer takes: the standard deviation of the Gaussian, in pixels.
+pub const MAX_BLUR: f64 = 64.0;
 /// Largest whole power an ease may use.
 pub const MAX_EASE_POWER: u32 = 8;
 const MAX_SECONDS: i64 = 86_400;
@@ -103,18 +105,24 @@ pub fn validate(m: &Motion, kind: LayerKind) -> Result<()> {
         LayerKind::Title => return Err(invalid("a title cannot move: it is drawn without shaping and has no clusters to animate. Add the line with add_text")),
         LayerKind::Text => {
             if m.trim.is_some() {
-                return Err(invalid("motion.trim draws the strokes of a vector layer; a text layer takes depth, opacity, squash, tracking, projection and camera"));
+                return Err(invalid("motion.trim draws the strokes of a vector layer; a text layer takes depth, opacity, squash, tracking, blur, projection and camera"));
             }
         }
         LayerKind::Vector => {
             if let Some((name, _)) = text_only.iter().find(|(_, present)| *present) {
-                return Err(invalid(format!("motion.{name} moves the clusters of a text layer; a vector layer takes trim")));
+                return Err(invalid(format!("motion.{name} moves the clusters of a text layer; a vector layer takes trim and blur")));
             }
         }
     }
-    for (name, c) in [("depth", &m.depth), ("opacity", &m.opacity), ("squash", &m.squash), ("tracking", &m.tracking), ("trim", &m.trim)] {
+    for (name, c) in [("depth", &m.depth), ("opacity", &m.opacity), ("squash", &m.squash), ("tracking", &m.tracking), ("trim", &m.trim), ("blur", &m.blur)] {
         if let Some(c) = c {
             check_channel(name, c)?;
+        }
+    }
+    if let Some(blur) = &m.blur {
+        let (_, hi) = reach(blur);
+        if hi > MAX_BLUR {
+            return Err(invalid(format!("motion.blur can reach {hi}; the limit is {MAX_BLUR} (the standard deviation of the blur, in pixels)")));
         }
     }
     let focal = match &m.projection {
@@ -212,6 +220,28 @@ fn channel(c: Option<&MotionChannel>, rest: f64, rate: Time) -> Result<Channel> 
     Ok(out)
 }
 
+/// A layer's blur at a local time: the channel's value, kept within `0 ..= MAX_BLUR`.
+/// It belongs to the whole layer, so stagger does not apply.
+fn blur_at(blur: &Option<Channel>, local: f64) -> Option<f64> {
+    blur.as_ref().map(|c| c.at(local, 0).clamp(0.0, MAX_BLUR))
+}
+
+/// How far a blur spreads ink, in whole pixels: the Gaussian is cut off at
+/// three standard deviations. Zero for no blur.
+pub fn blur_reach(blur: f64) -> u32 {
+    if blur > 0.0 {
+        ((3.0 * blur).ceil() as u32).max(1)
+    } else {
+        0
+    }
+}
+
+/// `fingerprint` with a blur folded in. Without a blur channel it is unchanged.
+pub fn with_blur(fingerprint: u64, blur: Option<f64>) -> u64 {
+    let Some(blur) = blur else { return fingerprint };
+    blur.to_bits().to_le_bytes().iter().fold(fingerprint, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))
+}
+
 fn fail(layer: &str, frame: i64, e: MotionError) -> Error {
     Error::new(Code::Render, format!("layer {layer:?} cannot be drawn at frame {frame}: {e}"))
 }
@@ -264,6 +294,7 @@ pub struct TextRig {
     /// Position in the line of the cluster the camera looks at.
     pub target: Option<usize>,
     canvas: Canvas,
+    blur: Option<Channel>,
 }
 
 /// A text layer at one frame.
@@ -272,6 +303,8 @@ pub struct TextPose {
     /// Frames since the motion's start.
     pub local: f64,
     pub frame: LineFrame,
+    /// Present when the motion has a blur channel.
+    pub blur: Option<f64>,
 }
 
 impl TextRig {
@@ -306,23 +339,26 @@ impl TextRig {
             _ => None,
         };
         let motion = LineMotion { depth: channel(m.depth.as_ref(), 0.0, rate)?, opacity: channel(m.opacity.as_ref(), 1.0, rate)?, squash: channel(m.squash.as_ref(), 1.0, rate)?, tracking, projection, camera };
-        Ok(TextRig { span: Span::new(m, rate)?, line: Line { anchors, x: t.x, baseline: t.y, align: t.align }, motion, target: found, canvas })
+        let blur = m.blur.as_ref().map(|b| channel(Some(b), 0.0, rate)).transpose()?;
+        Ok(TextRig { span: Span::new(m, rate)?, line: Line { anchors, x: t.x, baseline: t.y, align: t.align }, motion, target: found, canvas, blur })
     }
 
     pub fn pose(&self, layer: &str, frame: i64) -> Result<TextPose> {
         let local = self.span.local(frame)?;
         let evaluated = evaluate_line(&self.motion, &self.line, local).map_err(|e| fail(layer, frame, e))?;
-        Ok(TextPose { visible: self.span.covers(frame), local, frame: evaluated })
+        Ok(TextPose { visible: self.span.covers(frame), local, frame: evaluated, blur: blur_at(&self.blur, local) })
     }
 
     /// The outlines of a pose in canvas pixels: one group per cluster with
-    /// its opacity, clusters that fall wholly outside the canvas left out.
+    /// its opacity. Clusters that fall wholly outside the canvas, and too far
+    /// for the pose's blur to bring any of their ink into it, are left out.
     pub fn shapes(&self, line: &shape::Line, pose: &TextPose) -> Vec<(Vec<Shape>, f64)> {
         let (w, h) = (self.canvas.width as f64, self.canvas.height as f64);
+        let reach = blur_reach(pose.blur.unwrap_or(0.0)) as f64;
         let mut out = Vec::new();
         for (g, c) in pose.frame.glyphs.iter().zip(&line.clusters) {
             let Some(ink) = g.ink else { continue };
-            if ink.x1 <= 0.0 || ink.y1 <= 0.0 || ink.x0 >= w || ink.y0 >= h {
+            if ink.x1 <= -reach || ink.y1 <= -reach || ink.x0 >= w + reach || ink.y0 >= h + reach {
                 continue;
             }
             let mut shapes = Vec::new();
@@ -352,6 +388,7 @@ pub struct PathRig {
     anchors: Vec<PathAnchor>,
     /// For each anchor, the position of its path in the layer.
     pub paths: Vec<usize>,
+    blur: Option<Channel>,
 }
 
 pub struct PathPose {
@@ -359,19 +396,22 @@ pub struct PathPose {
     pub local: f64,
     /// One per stroked path, in the order of [`PathRig::paths`].
     pub states: Vec<PathState>,
+    /// Present when the motion has a blur channel.
+    pub blur: Option<f64>,
 }
 
 impl PathRig {
     pub fn new(placed: &[svg::Placed], m: &Motion, rate: Time) -> Result<PathRig> {
         let paths: Vec<usize> = placed.iter().enumerate().filter(|(_, p)| p.stroke.is_some()).map(|(i, _)| i).collect();
         let anchors = paths.iter().enumerate().map(|(n, i)| PathAnchor { id: n as u64 + 1, length: placed[*i].stroke.as_ref().map_or(0.0, |s| s.length) }).collect();
-        Ok(PathRig { span: Span::new(m, rate)?, motion: PathMotion { trim: channel(m.trim.as_ref(), 1.0, rate)? }, anchors, paths })
+        let blur = m.blur.as_ref().map(|b| channel(Some(b), 0.0, rate)).transpose()?;
+        Ok(PathRig { span: Span::new(m, rate)?, motion: PathMotion { trim: channel(m.trim.as_ref(), 1.0, rate)? }, anchors, paths, blur })
     }
 
     pub fn pose(&self, layer: &str, frame: i64) -> Result<PathPose> {
         let local = self.span.local(frame)?;
         let states = evaluate_paths(&self.motion, &self.anchors, local).map_err(|e| fail(layer, frame, e))?;
-        Ok(PathPose { visible: self.span.covers(frame), local, states })
+        Ok(PathPose { visible: self.span.covers(frame), local, states, blur: blur_at(&self.blur, local) })
     }
 }
 
