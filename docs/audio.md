@@ -44,6 +44,19 @@ What does not change: every sample of that clip outside the interval, and every 
 
 `timeline_inspect` and `render_audio` list the samples under each fade in `fades`.
 
+## Tracks: roles, mute and solo
+
+```json
+{ "op": "set_track", "track": 1, "role": "music", "muted": true }
+```
+
+- An audio track is a number from 0 to 63. It needs no clips to have settings, and keeps them when its clips go. Only the fields given change.
+- `role` says what the track is for: `dialogue`, `voiceover`, `music`, `effects`, or `audio`, which is the default and means nothing in particular. A role is a label. Setting one changes no sample and no pixel.
+- A track is heard when it is not muted and either no track is soloed or it is soloed itself. **Mute wins over solo.** Solo on a track with no clips still counts as a solo.
+- That holds for every mix: `render_audio`, `audio_measure`, `render_range` and `render_compare`. Naming tracks in a request narrows the mix and never un-mutes one: a muted track that is named gives silence. `silent_tracks` in the result lists the tracks that had a clip in the range and were left out.
+- `timeline_inspect` lists every track that has a clip or a setting, with `heard`.
+- A track with nothing set is not stored, so a project that sets nothing is the same project it was before tracks had settings.
+
 ## Hearing it
 
 `render_audio` writes a range of the mix as a 32-bit float stereo `.wav`, cut at exact samples.
@@ -83,9 +96,9 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels and linear fades only. No fade curves, roles, buses, mute or solo, ducking, equalisers, compressors or limiters.
+- Levels, linear fades, and mute and solo by track. No fade curves, track levels, buses, ducking, equalisers, compressors or limiters. A role does nothing yet but label a track.
 - A clip's sound must be mono or stereo at the timeline's sample rate. Mono is copied to both sides at full level. There is no resampling.
-- Level changes and fades are not written to the OpenTimelineIO export; the export report lists them as dropped.
+- Level changes, fades, roles, mute and solo are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.
 - Rendering a short range at a loudness target costs as much as the whole programme, because the whole programme is mixed and measured on every call.
