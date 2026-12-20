@@ -73,12 +73,16 @@ describe("OS file drops on Home (desktop app)", () => {
     expect(store.getState().project!.name).toBe("one");
   });
 
-  it("characters a project name can't hold are replaced", async () => {
+  it.each([
+    ["C:\\clips\\Interview: take 2.mov", "Interview take 2"],
+    ["C:\\clips\\Take 1: what? \"best\".mov", "Take 1 what best"],
+    ["C:\\clips\\???.mov", "Untitled"],
+  ])("characters a project name can't hold become spaces: %s starts %s", async (path, name) => {
     const client = new DropClient();
     const { store, drop } = await renderHome(client);
-    drop(["C:\\clips\\Take 1: what? \"best\".mov"]);
+    drop([path]);
     await waitFor(() => expect(store.getState().screen).toBe("editor"));
-    expect(client.names).toEqual(['Take 1_ what_ _best_']);
+    expect(client.names).toEqual([name]);
   });
 
   it("a .toma file opens the matching recent project, and anything else says why", async () => {
