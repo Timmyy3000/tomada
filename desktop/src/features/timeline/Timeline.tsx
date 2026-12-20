@@ -51,7 +51,6 @@ import {
   trimDelta,
   trimLabel,
   trimReadout,
-  waveform,
   type DragContext,
   type MovePlan,
   type Placement,
@@ -76,6 +75,7 @@ import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
+import { Waveform } from "./Waveform";
 
 const RULER_HEIGHT = 26;
 const ROW_GAP = 6;
@@ -1202,7 +1202,7 @@ function ClipView({
             {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
             <span className={styles.name}>{name}</span>
           </span>
-          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} width={width} ppf={ppf} fps={fps} />
         </>
       ) : (
         <>
@@ -1218,23 +1218,5 @@ function ClipView({
         </>
       )}
     </div>
-  );
-}
-
-function Waveform({ assetId, sourceIn, width, ppf }: { assetId: Id; sourceIn: Frames; width: number; ppf: number }) {
-  const offset = sourceIn * ppf;
-  const first = Math.floor(offset / 3);
-  const count = Math.min(Math.ceil(width / 3) + 1, 4000);
-  const bars = waveform(assetId, first, count);
-  const shift = first * 3 - offset;
-  const h = 20;
-  return (
-    <svg className={styles.wave} width={width} height={h} aria-hidden>
-      {bars.map((v, i) => {
-        const x = shift + i * 3 + 1.5;
-        const half = Math.max(1, (v * h) / 2 - 1);
-        return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
-      })}
-    </svg>
   );
 }

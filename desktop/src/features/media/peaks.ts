@@ -1,0 +1,94 @@
+import { offlineContext } from "../../adapter/probe";
+import type { MediaAsset } from "../../domain/types";
+import { asyncCache, type Entry } from "./asyncCache";
+
+/** Sound level summary of a file: `rate` buckets per second, each the lowest and highest sample (-1..1) across channels. */
+export interface Peaks {
+  rate: number;
+  min: Float32Array;
+  max: Float32Array;
+}
+
+export const PEAK_RATE = 100;
+/** Decoding needs the whole file in memory: skip waveforms above this rather than stall the app. */
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
+/** Decoded at 8 kHz, an hour of stereo is about 230 MB: stop well short. */
+const MAX_SECONDS = 30 * 60;
+
+/** Min/max per bucket over every channel. */
+export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, rate = PEAK_RATE): Peaks {
+  const length = channels[0]?.length ?? 0;
+  const per = Math.max(1, Math.round(sampleRate / rate));
+  const n = Math.ceil(length / per);
+  const min = new Float32Array(n);
+  const max = new Float32Array(n);
+  for (let b = 0; b < n; b++) {
+    let lo = 0;
+    let hi = 0;
+    const end = Math.min(length, (b + 1) * per);
+    for (const ch of channels) {
+      for (let i = b * per; i < end; i++) {
+        const v = ch[i]!;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    min[b] = lo;
+    max[b] = hi;
+  }
+  return { rate: sampleRate / per, min, max };
+}
+
+/**
+ * Height (0..1) of the loudest sample between two source times, or 0 for
+ * silence and for times past the end of the sound.
+ */
+export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
+  const a = Math.max(0, Math.floor(fromSec * p.rate));
+  const b = Math.min(p.max.length, Math.max(a + 1, Math.ceil(toSec * p.rate)));
+  let v = 0;
+  for (let i = a; i < b; i++) v = Math.max(v, p.max[i]!, -p.min[i]!);
+  return Math.min(1, v);
+}
+
+/** Waveforms show level in dB, as editors do, so quiet speech is visible: -48 dB and below is no bar, 0 dB full height. */
+export const FLOOR_DB = -48;
+export function barHeight(level: number): number {
+  if (level <= 0) return 0;
+  return Math.max(0, Math.min(1, (20 * Math.log10(level) - FLOOR_DB) / -FLOOR_DB));
+}
+
+async function decodePeaks(url: string): Promise<Peaks> {
+  const ctx = offlineContext();
+  if (!ctx) throw new Error("No WebAudio");
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (declared > MAX_FILE_BYTES) {
+    void res.body?.cancel();
+    throw new Error("Too big to decode");
+  }
+  const bytes = await res.arrayBuffer();
+  if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("Too big to decode");
+  const buf = await ctx.decodeAudioData(bytes);
+  if (buf.duration > MAX_SECONDS) throw new Error("Too long to decode");
+  const channels = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
+  return computePeaks(channels, buf.sampleRate);
+}
+
+const cache = asyncCache(decodePeaks);
+
+/** The URL to decode for `asset`'s waveform, or null when it has no sound to show. */
+export function peaksKey(asset: MediaAsset | undefined): string | null {
+  if (!asset?.url || !asset.hasAudio || asset.status !== "ready") return null;
+  if (asset.kind !== "audio" && asset.kind !== "video") return null;
+  return asset.url;
+}
+
+/** Real peaks for `asset`, decoded once per session in the background. Null until they exist. */
+export function usePeaks(asset: MediaAsset | undefined): Peaks | null {
+  const e: Entry<Peaks> | null = cache.use(peaksKey(asset));
+  return e?.state === "ready" ? e.value : null;
+}
+
+export const peaksCache = cache;

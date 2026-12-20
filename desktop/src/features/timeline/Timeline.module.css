@@ -311,6 +311,7 @@
 .audioName .name { font-size: 12px; font-weight: 600; line-height: 14px; }
 .link { flex: none; color: var(--color-text-muted); }
 .wave { display: block; margin-left: calc(var(--space-8) * -1); }
+.waveEmpty { display: block; height: 20px; }
 .wave line { stroke: var(--color-text-muted); stroke-opacity: 0.7; stroke-width: 1.5; stroke-linecap: round; }
 .handle {
   position: absolute !important;

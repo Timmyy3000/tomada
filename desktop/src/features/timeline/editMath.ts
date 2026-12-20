@@ -409,21 +409,3 @@ export function splitPlan(seq: Sequence, selected: Id[], at: Frames): SplitPlan 
 
 /** Clip ids a split at `at` cuts (see splitPlan). */
 export const splitTargets = (seq: Sequence, selected: Id[], at: Frames): Id[] => splitPlan(seq, selected, at).ids;
-
-/** Deterministic pseudo-waveform heights (0..1) for an audio clip, seeded by asset id. */
-export function waveform(assetId: Id, firstBar: number, count: number): number[] {
-  let h = 2166136261;
-  for (let i = 0; i < assetId.length; i++) h = Math.imul(h ^ assetId.charCodeAt(i), 16777619);
-  const out: number[] = [];
-  for (let i = 0; i < count; i++) {
-    let x = Math.imul(h ^ (firstBar + i), 2654435761);
-    x ^= x >>> 15;
-    x = Math.imul(x, 2246822519);
-    x ^= x >>> 13;
-    const r = (x >>> 0) / 4294967295;
-    const n = firstBar + i;
-    const envelope = 0.55 + 0.35 * Math.sin(n / 7) * Math.sin(n / 23);
-    out.push(Math.min(1, Math.max(0.12, envelope * (0.5 + r * 0.6))));
-  }
-  return out;
-}

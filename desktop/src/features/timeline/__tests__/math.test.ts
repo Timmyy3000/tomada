@@ -20,7 +20,6 @@ import {
   splitTargets,
   trimDelta,
   trimReadout,
-  waveform,
   type DragContext,
 } from "../editMath";
 import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime } from "../timelineMath";
@@ -157,11 +156,6 @@ describe("drag math", () => {
     expect(splitPlan(lockV2, ["c-product"], 13 * FPS)).toMatchObject({ ids: [], reason: "V2 is locked." });
   });
 
-  it("waveform is deterministic per asset", () => {
-    expect(waveform("m-music", 0, 8)).toEqual(waveform("m-music", 0, 8));
-    expect(waveform("m-music", 0, 8)).not.toEqual(waveform("m-interview", 0, 8));
-    expect(waveform("m-music", 4, 4)).toEqual(waveform("m-music", 0, 8).slice(4));
-  });
 });
 
 describe("placement", () => {
