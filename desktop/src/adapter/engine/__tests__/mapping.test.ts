@@ -140,7 +140,7 @@ describe("UI edits -> engine ops", () => {
   });
 
   it("leaves sound with fades or level changes to the engine, which keeps them on their side of the cut", () => {
-    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2", gains: [{}] }]);
+    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2", gains: [{ id: "g", offset: "0", duration: "1", gain_db: -6 }] }]);
     expect(toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toEqual([{ op: "split_clip", id: "s", frame: 30, new_id: "s-30" }]);
   });
 

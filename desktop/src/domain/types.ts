@@ -1,3 +1,4 @@
+import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
  * mirror what a client needs to draw and to address edits. Time on the timeline
@@ -71,6 +72,8 @@ export interface Track {
   soloed: boolean;
   /** Clip-body tint override; null follows the role's default. Never changes rendered media. */
   color: TrackColor | null;
+  /** Engine only: this track goes down under clips on tracks with these roles. See domain/mix.ts. */
+  duck?: TrackDuck;
 }
 
 /** Named clip tints. The client maps each to a theme-aware swatch. */
@@ -97,6 +100,8 @@ export interface Clip {
   /** Still images: how the picture meets the frame. */
   framing?: Framing;
   sound?: Partial<ClipSound>;
+  /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
+  levels?: ClipLevels;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   keyframes?: Partial<Record<AnimatedProp, Keyframe[]>>;

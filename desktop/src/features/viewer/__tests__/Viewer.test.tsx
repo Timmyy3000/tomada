@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { isCut, pictureAt, shouldSeek, soundAt, sourceRange } from "../playback";
+import { assignSlots, isCut, pictureAt, shouldSeek, sourceRange, voicesAt } from "../playback";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -136,6 +136,47 @@ describe("Viewer", () => {
   });
 });
 
+describe("preview mix", () => {
+  const amp = (db: number) => 10 ** (db / 20);
+  const flat = { gains: [], fadeIn: 0, fadeOut: 0, gainDb: 0 };
+  const A3 = { id: "t-a3", ref: "A3", role: "effects" as const, initialRole: "effects" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+
+  // MCP Test rev 2: under a b-roll cutaway the founder heard only one of dialogue, music and effects.
+  async function cutaway(withBroll: boolean) {
+    const store = await setup();
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        const tracks = [...seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, role: "dialogue" as const } : t.id === "t-a2" ? { ...t, duck: { by: ["dialogue" as const], depthDb: -12, attack: 0, recovery: 0 } } : t)), A3];
+        const clips = [
+          ...(withBroll ? [{ id: "vSky", trackId: "t-v2", assetId: "m-product", start: 0, sourceIn: 30, duration: 300 }] : []),
+          { id: "vA", trackId: "t-v1", assetId: "m-interview", start: 0, sourceIn: 60, duration: 300 },
+          { id: "aA", trackId: "t-a1", assetId: "m-interview", start: 0, sourceIn: 60, duration: 300, levels: { ...flat, gainDb: 10 } },
+          { id: "aMusic", trackId: "t-a2", assetId: "m-music", start: 0, sourceIn: 0, duration: 300, levels: { ...flat, gainDb: -10 } },
+          { id: "sfx", trackId: "t-a3", assetId: "m-music", start: 90, sourceIn: 0, duration: 30, levels: flat },
+        ];
+        return { project: { ...s.project!, sequence: { ...seq, tracks, clips } }, frame: 100 };
+      }),
+    );
+    const sounding = [...document.querySelectorAll("audio")].filter((a) => a.getAttribute("src"));
+    return { video: document.querySelector("video")!, sounding };
+  }
+
+  it("plays dialogue, music and effects together under b-roll, each at the engine's level", async () => {
+    const { video, sounding } = await cutaway(true);
+    // Three sounds on three elements; without Web Audio (jsdom) the level is the element volume, capped at full.
+    expect(sounding).toHaveLength(3);
+    expect(sounding.map((a) => a.volume).sort()).toEqual([expect.closeTo(amp(-10) * amp(-12), 9), 1, 1]);
+    expect(video.muted).toBe(true);
+  });
+
+  it("lets the talking head carry its own dialogue, unlinked, so lip sync holds", async () => {
+    const { video, sounding } = await cutaway(false);
+    expect(video.muted).toBe(false);
+    expect(sounding).toHaveLength(2);
+  });
+});
+
 describe("playback model", () => {
   it("draws the topmost visible picture and honours hidden and muted tracks", async () => {
     const store = createEditorStore(new FixtureClient());
@@ -148,9 +189,9 @@ describe("playback model", () => {
     const under = pictureAt(hidden, p.media, 13 * FPS)!;
     expect(under.clip.id).toBe("c-interview");
     expect(under.time).toBeCloseTo(17); // 13 - 6 + 10 s source in
-    expect(soundAt(hidden, p.media, 13 * FPS, under).pictureAudible).toBe(true);
+    expect(voicesAt(hidden, p.media, 13 * FPS, under).carried).not.toBeNull();
     const muted = { ...hidden, tracks: hidden.tracks.map((t) => (t.ref === "A1" ? { ...t, muted: true } : t)) };
-    expect(soundAt(muted, p.media, 13 * FPS, under).pictureAudible).toBe(false);
+    expect(voicesAt(muted, p.media, 13 * FPS, under).carried).toBeNull();
     expect(pictureAt({ ...p.sequence, clips: [] }, p.media, 0)).toBeNull();
   });
 
@@ -158,32 +199,35 @@ describe("playback model", () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     const p = store.getState().project!;
-    // Add a music track A2 with a clip under 13 s.
-    const music = { id: "t-a2", ref: "A2", role: "music" as const, initialRole: "music" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
-    const clipA2 = { id: "c-music", trackId: "t-a2", assetId: "m-interview", start: 0, sourceIn: 0, duration: 30 * FPS };
-    // V2 hidden so the interview picture (linked to A1) is on top.
-    const tracks = p.sequence.tracks.map((t) => (t.ref === "V2" ? { ...t, hidden: true } : t));
-    const seq = { ...p.sequence, tracks: [...tracks, music], clips: [...p.sequence.clips, clipA2] };
+    // The fixture's music is c-music on A2, under 13 s. V2 hidden so the interview picture (its sound on A1) is on top.
+    const seq = { ...p.sequence, tracks: p.sequence.tracks.map((t) => (t.ref === "V2" ? { ...t, hidden: true } : t)) };
     const at = 13 * FPS;
     const under = pictureAt(seq, p.media, at)!;
-    const base = soundAt(seq, p.media, at, under);
-    expect(base.pictureAudible).toBe(true);
-    expect(base.extra?.clip.id).toBe("c-music");
+    const base = voicesAt(seq, p.media, at, under);
+    expect(base.carried).not.toBeNull();
+    expect(base.others.map((v) => v.clip.id)).toEqual(["c-music"]);
 
     const soloA2 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a2" ? { ...t, soloed: true } : t)) };
-    const s1 = soundAt(soloA2, p.media, at, under);
-    expect(s1.pictureAudible).toBe(false);
-    expect(s1.extra?.clip.id).toBe("c-music");
+    const s1 = voicesAt(soloA2, p.media, at, under);
+    expect(s1.carried).toBeNull();
+    expect(s1.others.map((v) => v.clip.id)).toEqual(["c-music"]);
 
     const soloA1 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, soloed: true } : t)) };
-    const s2 = soundAt(soloA1, p.media, at, under);
-    expect(s2.pictureAudible).toBe(true);
-    expect(s2.extra).toBeNull();
+    const s2 = voicesAt(soloA1, p.media, at, under);
+    expect(s2.carried).not.toBeNull();
+    expect(s2.others).toEqual([]);
 
     const soloMuted = { ...soloA1, tracks: soloA1.tracks.map((t) => (t.id === "t-a1" ? { ...t, muted: true } : t)) };
-    const s3 = soundAt(soloMuted, p.media, at, under);
-    expect(s3.pictureAudible).toBe(false);
-    expect(s3.extra).toBeNull();
+    const s3 = voicesAt(soloMuted, p.media, at, under);
+    expect(s3.carried).toBeNull();
+    expect(s3.others).toEqual([]);
+  });
+
+  it("keeps a playing voice on its sound element and gives new ones the free elements", () => {
+    expect(assignSlots([null, null, null], ["a", "b"])).toEqual(["a", "b", null]);
+    expect(assignSlots(["a", "b", null], ["c", "b"])).toEqual(["c", "b", null]);
+    expect(assignSlots(["a", "b", "c"], ["b", "d", "e"])).toEqual(["d", "b", "e"]);
+    expect(assignSlots(["a", null], ["a", "b", "c"])).toEqual(["a", "b"]);
   });
 
   it("uses the whole file when no marks are set", () => {

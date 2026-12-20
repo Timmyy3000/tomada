@@ -1,5 +1,6 @@
 import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import type { ClipLevels } from "../../domain/mix";
 import { EngineError } from "./mcp";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
@@ -76,7 +77,9 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
   for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
   for (let k = 0; k <= maxAudio; k++) {
     const s = settings.get(k);
-    tracks.push(track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false));
+    const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
+    if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
+    tracks.push(t);
   }
 
   const links = deriveLinks(timeline.clips);
@@ -92,10 +95,23 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
       ...placement(c),
+      ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });
   const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
   return { fps: toNumber(fps), frame, tracks, clips };
+}
+
+const seconds = (t: string | undefined) => (t === undefined ? 0 : toNumber(parseTime(t)));
+
+/** A sound clip's level changes, fades and gain in seconds, for the preview mix (domain/mix.ts). */
+export function levelsOf(c: EngineClip): ClipLevels {
+  return {
+    gains: (c.gains ?? []).map((g) => ({ offset: seconds(g.offset), duration: seconds(g.duration), gainDb: g.gain_db, ramp: seconds(g.ramp) })),
+    fadeIn: seconds(c.fade_in),
+    fadeOut: seconds(c.fade_out),
+    gainDb: c.gain_db ?? 0,
+  };
 }
 
 /**

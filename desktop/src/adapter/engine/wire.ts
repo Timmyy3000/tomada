@@ -16,9 +16,11 @@ export interface EngineClip {
   source_in: Time;
   duration: Time;
   /** Audio only: level changes and fades, present when set. */
-  gains?: unknown[];
+  gains?: EngineGain[];
   fade_in?: Time;
   fade_out?: Time;
+  /** Audio only (0.16.0, set_clip_gain): the whole clip's level. */
+  gain_db?: number;
   /** Video only (0.14.0): placement over the canvas, present when set. */
   transform?: EngineTransform;
   /** Video only (0.14.0): absent is "stretch". */
@@ -38,11 +40,23 @@ export type EngineFraming = "fit" | "fill" | "stretch";
 
 export type AudioRole = "dialogue" | "voiceover" | "music" | "effects" | "audio";
 
+/** A level change on the clip's own clock (set_gain). */
+export interface EngineGain {
+  id: string;
+  offset: Time;
+  duration: Time;
+  gain_db: number;
+  /** Seconds each ramp takes; absent is a step. */
+  ramp?: Time;
+}
+
 export interface EngineAudioTrack {
   track: number;
   role: AudioRole;
   muted: boolean;
   solo: boolean;
+  /** Present when the track ducks (set_duck). */
+  duck?: { by: AudioRole[]; depth_db: number; attack: Time; recovery: Time };
 }
 
 export interface EngineTimeline {

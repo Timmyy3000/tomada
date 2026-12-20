@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../adapter/fixtures";
-import { duckingAt, duckUnavailable } from "../ducking";
 import { applyEdit } from "../edits";
 import { boxSize, keyframeAt, transformOf, valueAt } from "../properties";
 import type { Sequence } from "../types";
@@ -72,36 +71,6 @@ describe("clip properties", () => {
   it("changes the project frame", () => {
     const s = run(seq(), { type: "frame", patch: { backdrop: "#112233" } });
     expect(s.frame).toEqual({ width: 1920, height: 1080, backdrop: "#112233" });
-  });
-});
-
-describe("lower music during this clip", () => {
-  // The demo: the interview's sound lowers A2 (Music, 0:00–0:30) by 12 dB.
-  const withMusic = (): Sequence => seq();
-
-  it("is unavailable, with a reason, when no other track is set to Music", () => {
-    const s = run(seq(), { type: "track", trackId: "t-a2", patch: { role: "effects" } });
-    expect(duckUnavailable(s, clip(s, "c-interview-a"))).toMatch(/No other track is set to Music/);
-    expect(duckUnavailable(withMusic(), clip(withMusic(), "c-interview-a"))).toBeNull();
-  });
-
-  it("lowers only Music tracks, only while the clip plays", () => {
-    const s = withMusic();
-    expect(duckingAt(s, 300)).toEqual(new Map([["t-a2", -12]]));
-    expect(duckingAt(s, 30)).toEqual(new Map());
-  });
-
-  it("other dialogue clips don't trigger it: it's per clip, not per role", () => {
-    const s = withMusic();
-    const other = run(s, { type: "props", clipIds: ["c-interview-a"], patch: { sound: { duck: { on: false } } } });
-    expect(duckingAt(other, 300)).toEqual(new Map());
-  });
-
-  it("respects mute and solo on both sides", () => {
-    const s = withMusic();
-    expect(duckingAt(run(s, { type: "track", trackId: "t-a1", patch: { muted: true } }), 300)).toEqual(new Map());
-    expect(duckingAt(run(s, { type: "track", trackId: "t-a2", patch: { soloed: true } }), 300)).toEqual(new Map());
-    expect(duckingAt(run(s, { type: "track", trackId: "t-a1", patch: { soloed: true } }), 300)).toEqual(new Map());
   });
 });
 

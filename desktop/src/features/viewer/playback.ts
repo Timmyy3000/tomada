@@ -1,6 +1,7 @@
-import { clipsAt, isAudible } from "../../domain/edits";
+import { clipsAt } from "../../domain/edits";
+import { mixAt, type Voice } from "../../domain/mix";
 import { isAudioTrack } from "../timeline/trackStyle";
-import type { Clip, Frames, MediaAsset, Sequence } from "../../domain/types";
+import type { Clip, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
 
 export interface Layer {
   clip: Clip;
@@ -26,26 +27,27 @@ export function pictureAt(seq: Sequence, media: MediaAsset[], frame: Frames): La
   return null;
 }
 
-/** A sound clip is heard when its track is audible: not muted, and soloed if any track is soloed. Mute wins over solo. */
-export const audible = (seq: Sequence, clip: Clip) => {
-  const t = seq.tracks.find((x) => x.id === clip.trackId);
-  return !!t && isAudioTrack(t) && !t.hidden && isAudible(seq, t.id);
-};
-
 /**
- * What to hear. The picture element carries its own sound when its linked
- * audio clip is under the playhead on an audible track; one more audible clip
- * (e.g. music) plays through a separate audio element. Further simultaneous
- * sound clips are not mixed in this preview.
+ * What to hear: every heard sound clip under the playhead at the level the
+ * engine mixes it (domain/mix). A voice that is the picture's own file at the
+ * picture's own time (its sound clip, linked or not) is carried by the picture
+ * element, which keeps lip sync; the rest play through the pooled sound elements.
  */
-export function soundAt(seq: Sequence, media: MediaAsset[], frame: Frames, picture: Layer | null): { pictureAudible: boolean; extra: Layer | null } {
-  const sounds = clipsAt(seq, frame).filter((c) => audible(seq, c));
-  const linked = picture?.clip.linkId
-    ? sounds.find((c) => c.linkId === picture.clip.linkId && c.assetId === picture.asset.id && c.start === picture.clip.start && c.sourceIn === picture.clip.sourceIn)
-    : undefined;
-  const other = sounds.find((c) => c !== linked);
-  const asset = other && media.find((m) => m.id === other.assetId);
-  return { pictureAudible: !!linked, extra: other && asset ? layerFor(other, asset, frame, seq.fps) : null };
+export function voicesAt(seq: Sequence, media: MediaAsset[], frame: Frames, picture: Layer | null): { carried: Voice | null; others: Voice[]; dropped: number } {
+  const { voices, dropped } = mixAt(seq, media, frame);
+  const carried = (picture && voices.find((v) => v.asset.id === picture.asset.id && Math.abs(v.time - picture.time) < 0.5 / seq.fps)) || null;
+  return { carried, others: voices.filter((v) => v !== carried), dropped };
+}
+
+/** Sound elements for `ids`: a voice keeps the element it has, so nothing playing is moved; new ones take free elements. */
+export function assignSlots(prev: readonly (Id | null)[], ids: Id[]): (Id | null)[] {
+  const next = prev.map((id) => (id !== null && ids.includes(id) ? id : null));
+  for (const id of ids) {
+    if (next.includes(id)) continue;
+    const free = next.indexOf(null);
+    if (free >= 0) next[free] = id;
+  }
+  return next;
 }
 
 /** The source range Add would use: marks when set, otherwise the whole file. */

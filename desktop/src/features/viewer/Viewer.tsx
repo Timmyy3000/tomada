@@ -7,10 +7,12 @@ import type { Frames, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
+import { assignSlots, isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, sourceRange, voicesAt, type Shown } from "./playback";
+import { MAX_VOICES } from "../../domain/mix";
+import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
-import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, useUnplayable } from "../../adapter/playability";
+import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -192,7 +194,7 @@ function ViewerBody({ project }: { project: Project }) {
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const pictureRef = useRef<HTMLVideoElement>(null);
-  const soundRef = useRef<HTMLAudioElement>(null);
+  const slotIds = useRef<(string | null)[]>(Array<string | null>(MAX_VOICES).fill(null));
   const rootRef = useRef<HTMLDivElement>(null);
 
   usePlaybackClock(api, reverse ? -1 : 1);
@@ -214,35 +216,44 @@ function ViewerBody({ project }: { project: Project }) {
       ? null
       : { asset: sourceAsset, time: source.frame / fps }
     : pictureAt(seq, project.media, frame);
-  const sound = isSource
-    ? { pictureAudible: sourceAsset.hasAudio, extra: sourceAsset.kind === "audio" ? { asset: sourceAsset, time: source.frame / fps } : null }
-    : soundAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
+  // What to hear: every heard sound at the engine's level. The picture element carries its own file's sound.
+  const mix: { carried: { gain: number } | null; others: SlotVoice[]; dropped: number } = isSource
+    ? {
+        carried: sourceAsset.kind !== "audio" && sourceAsset.hasAudio ? { gain: 1 } : null,
+        others: sourceAsset.kind === "audio" ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }] : [],
+        dropped: 0,
+      }
+    : (() => {
+        const v = voicesAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
+        return { ...v, others: v.others.map((o) => ({ ...o, key: o.clip.id })) };
+      })();
+  slotIds.current = assignSlots(slotIds.current, mix.others.map((v) => v.key));
+  const slots = slotIds.current.map((id) => mix.others.find((v) => v.key === id));
   const pictureAssetUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
-  const soundAssetUrl = sound.extra?.asset.url;
   // What the elements play: the asset URL, or an object URL for bundled demo media in the packaged app.
   const pictureUrl = usePlayableUrl(pictureAssetUrl);
-  const soundUrl = usePlayableUrl(soundAssetUrl);
   const pictureShown = shownOf(picture);
-  const soundShown = shownOf(sound.extra);
-  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible, pictureShown);
-  useMediaSync(soundRef, soundUrl, sound.extra?.time ?? 0, forward, previewMuted || reverse, soundShown);
+  const silent = previewMuted || reverse;
+  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, silent || !mix.carried, pictureShown);
+  const pictureGain = mix.carried?.gain ?? 0;
+  useLayoutEffect(() => {
+    if (pictureRef.current) setLevel(pictureRef.current, pictureGain);
+  }, [pictureGain]);
+  useEffect(() => {
+    if (forward) resumeMix();
+  }, [forward]);
 
-  const failedAsset: MediaAsset | undefined = [picture?.asset, sound.extra?.asset].find((a) => a?.url && a.url === failedUrl);
+  const failedAsset: MediaAsset | undefined = [picture?.asset, ...slots.map((v) => v?.asset)].find((a) => a?.url && a.url === failedUrl);
 
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
-  const extraSound = sound.extra?.asset;
   usePlayWatch(pictureRef, pictureVideo, pictureUrl, forward, "picture");
-  usePlayWatch(soundRef, extraSound, soundUrl, forward, "sound");
   const pictureProblem = useUnplayable(pictureVideo);
-  const soundProblem = useUnplayable(extraSound);
   const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
-  const cantHear =
-    pictureProblem?.part === "sound" && sound.pictureAudible
-      ? { asset: pictureVideo!, problem: pictureProblem }
-      : soundProblem
-        ? { asset: extraSound!, problem: soundProblem }
-        : null;
+  const soundProblem = slots
+    .map((v) => v && { asset: v.asset, problem: unplayableOf(v.asset) })
+    .find((p): p is { asset: MediaAsset; problem: NonNullable<ReturnType<typeof unplayableOf>> } => !!p?.problem);
+  const cantHear = pictureProblem?.part === "sound" && mix.carried ? { asset: pictureVideo!, problem: pictureProblem } : (soundProblem ?? null);
   const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
     const code = el.error?.code;
     const v = asset && errorVerdict(code, element);
@@ -335,6 +346,7 @@ function ViewerBody({ project }: { project: Project }) {
             ref={pictureRef}
             className={styles.video}
             src={pictureUrl}
+            crossOrigin="anonymous"
             hidden={!pictureUrl}
             playsInline
             preload="auto"
@@ -369,6 +381,14 @@ function ViewerBody({ project }: { project: Project }) {
               <span>{cantShow.problem.fix}</span>
             </div>
           )}
+          {!cantShow && !cantHear && mix.dropped > 0 && (
+            <div className={styles.cantHear} role="status">
+              <Volume2 size={14} aria-hidden />
+              <span>
+                Preview plays the {MAX_VOICES} loudest sounds here. {mix.dropped} more {mix.dropped === 1 ? "is" : "are"} in the export.
+              </span>
+            </div>
+          )}
           {!cantShow && cantHear && (
             <div className={styles.cantHear} role="status" data-unplayable="sound" title={`${cantHear.problem.reason} ${cantHear.problem.fix}`}>
               <VolumeX size={14} aria-hidden />
@@ -376,7 +396,9 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
         </div>
-        <audio ref={soundRef} src={soundUrl} preload="auto" onError={(e) => onElementError(e.currentTarget, extraSound, soundAssetUrl, "sound")} aria-hidden />
+        {slots.map((v, i) => (
+          <SoundSlot key={i} voice={v} forward={forward} muted={silent} onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")} />
+        ))}
       </div>
 
       <div className={styles.strip}>
@@ -458,6 +480,40 @@ function ViewerBody({ project }: { project: Project }) {
       )}
     </div>
   );
+}
+
+/** A sound the pooled elements play: a clip's voice, or the source file on its own. */
+interface SlotVoice {
+  key: string;
+  asset: MediaAsset;
+  /** Seconds into the source file. */
+  time: number;
+  /** Linear level. */
+  gain: number;
+  clip?: { start: Frames; sourceIn: Frames; duration: Frames };
+}
+
+/** One pooled sound element: kept on the playhead and at its voice's level, silent and unloaded when free. */
+function SoundSlot({
+  voice,
+  forward,
+  muted,
+  onError,
+}: {
+  voice: SlotVoice | undefined;
+  forward: boolean;
+  muted: boolean;
+  onError: (el: HTMLMediaElement, asset: MediaAsset | undefined) => void;
+}) {
+  const ref = useRef<HTMLAudioElement>(null);
+  const url = usePlayableUrl(voice?.asset.url);
+  useMediaSync(ref, url, voice?.time ?? 0, forward, muted, shownOf(voice));
+  usePlayWatch(ref, voice?.asset, url, forward, "sound");
+  const gain = voice?.gain ?? 0;
+  useLayoutEffect(() => {
+    if (ref.current) setLevel(ref.current, gain);
+  }, [gain]);
+  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} aria-hidden />;
 }
 
 /** Set an in or out mark; a mark that would invert the range clears the other one. */
