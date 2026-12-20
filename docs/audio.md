@@ -28,6 +28,10 @@ uv run --with numpy python scripts/audio_mix.py --server target/release/tomada-m
 
 What does not change: every sample of that clip outside the interval, and every sample of every other clip. They are the same bits as before the edit. The tests compare them.
 
+### When the clip is trimmed
+
+`trim_clip` keeps every level change at the same time on the timeline and on the same sound. Trimming the clip's start changes the stored offset of each level change by the same amount, so nothing audible moves. A trim that would cut into a level change, even by one sample, is refused and names it: the engine does not shorten or drop a level change to make a trim fit, because shortening one moves its ramps onto samples that were at full change. Trim up to its edge, or change it with `set_gain` or `remove_gain` first.
+
 ## Fades
 
 ```json
@@ -38,6 +42,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - A fade of `n` whole samples (`floor(seconds × rate)`) is a straight line of amplitude in `n + 1` equal steps. The clip's first sample is at `1 / (n + 1)` of its level and sample `n` is the first at full level. The end mirrors it. No sample of the clip is silenced outright, and no sample outside the fades changes. A fade shorter than one sample changes nothing.
 - The two fades must fit in the clip. They may fill it.
 - Where a fade and a level change cover the same sample, the two factors are multiplied first and the sample is scaled and rounded once.
+- A fade belongs to an edge of its clip. `trim_clip` leaves it the same length at the new edge, and refuses a trim that leaves less room than the two fades need; shorten them with `set_fade` first.
 - Fades belong to the clip: they move with it in time and from track to track, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
 - Clips cannot overlap on one track. A crossfade is a clip fading out on one track under a clip fading in on another.
 - The line is linear only. There is no equal-power curve yet, so a crossfade between unrelated sounds dips by up to 3 dB in the middle.
@@ -132,6 +137,7 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 - Levels, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo at the timeline's sample rate. Mono is copied to both sides at full level. There is no resampling.
 - Level changes, fades, roles, mute, solo and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
+- A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.
 - Rendering a short range at a loudness target costs as much as the whole programme, because the whole programme is mixed and measured on every call.
