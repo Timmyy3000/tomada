@@ -1,6 +1,8 @@
 import type { EditOp } from "../../../domain/edits";
-import { canUndoFrom } from "../engineClient";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, toEngineOps, toSequence, type EditContext } from "../mapping";
+import { insertOps } from "../../../features/timeline/editMath";
+import { EngineClient } from "../engineClient";
+import { FakeTransport } from "./fakeTransport";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toSequence, type EditContext } from "../mapping";
 import { normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
@@ -128,34 +130,25 @@ describe("UI edits -> engine ops", () => {
     expect(() => toEngineOps({ type: "delete", clipIds: ["gone"] }, c)).toThrow(expect.objectContaining({ code: "not_found" }));
   });
 
-  it("splits a linked pair into trim + add with exact times, keeping the pair", () => {
+  it("splits a linked pair with one split_clip each, keeping the pair", () => {
     const c = ctx([clip("x", "video", 0, "1/60", "2", "1/3"), clip("x-sound", "audio", 0, "1/60", "2", "1/3")]);
     const ops = toEngineOps({ type: "split", clipIds: ["x-sound", "x"], at: 30 }, c);
     expect(ops).toEqual([
-      { op: "trim_clip", id: "x", edge: "end", to: "1" },
-      { op: "add_clip", id: "x-30", media: M, stream: "video", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
-      { op: "trim_clip", id: "x-sound", edge: "end", to: "1" },
-      { op: "add_clip", id: "x-30-sound", media: M, stream: "audio", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
+      { op: "split_clip", id: "x", frame: 30, new_id: "x-30" },
+      { op: "split_clip", id: "x-sound", frame: 30, new_id: "x-30-sound" },
     ]);
   });
 
-  it("refuses to split sound with fades or level changes", () => {
-    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2" }]);
-    expect(() => toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
-  });
-
-  it("refuses the whole linked split when one member has fades, with no ops sent", () => {
-    const c = ctx([clip("x", "video", 0, "0", "2"), { ...clip("x-sound", "audio", 0, "0", "2"), gains: [{}] }]);
-    for (const ids of [["x", "x-sound"], ["x"]]) {
-      expect(() => toEngineOps({ type: "split", clipIds: ids, at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
-    }
+  it("leaves sound with fades or level changes to the engine, which keeps them on their side of the cut", () => {
+    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2", gains: [{}] }]);
+    expect(toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toEqual([{ op: "split_clip", id: "s", frame: 30, new_id: "s-30" }]);
   });
 
   it("splits the linked partner too when only one half is asked for", () => {
     const c = ctx([clip("x", "video", 0, "0", "2"), clip("x-sound", "audio", 0, "0", "2")]);
     for (const ids of [["x"], ["x-sound"]]) {
       const ops = toEngineOps({ type: "split", clipIds: ids, at: 30 }, c);
-      expect(ops.filter((o) => o.op === "add_clip").map((o) => (o as { id: string }).id)).toEqual(["x-30", "x-30-sound"]);
+      expect(ops.map((o) => (o as { new_id: string }).new_id)).toEqual(["x-30", "x-30-sound"]);
     }
   });
 
@@ -183,21 +176,6 @@ describe("UI edits -> engine ops", () => {
   });
 });
 
-describe("history", () => {
-  const rev = (revision: number, parent: number | null, kind: "create" | "edit" | "undo", undoes?: number) => ({
-    revision,
-    parent,
-    kind,
-    ...(undoes === undefined ? {} : { undoes }),
-  });
-  it("can undo while an edit on main's line is not undone", () => {
-    const branches = (tip: number) => [{ name: "main", tip }];
-    expect(canUndoFrom({ revisions: [rev(0, null, "create")], branches: branches(0) })).toBe(false);
-    const h = [rev(0, null, "create"), rev(1, 0, "edit"), rev(2, 1, "edit"), rev(3, 2, "undo", 2)];
-    expect(canUndoFrom({ revisions: h, branches: branches(3) })).toBe(true);
-    expect(canUndoFrom({ revisions: [...h, rev(4, 3, "undo", 1)], branches: branches(4) })).toBe(false);
-  });
-});
 
 describe("paths", () => {
   it("strips the Windows verbatim prefix and normalizes", () => {
@@ -235,5 +213,99 @@ describe("new rows from placement", () => {
   it("refuses a row the engine can't number", () => {
     const c = ctx([clip("x", "video", 0, "0", "1")]);
     expect(() => toEngineOps({ type: "addTrack", track: row("t-v5", "V5"), index: 0 }, c)).toThrow(/only add a track/);
+  });
+});
+
+describe("removeTrack (engine tracks are implicit and numbered)", () => {
+  const clips = [
+    clip("top", "video", 2, "0", "1"),
+    clip("mid", "video", 1, "0", "1"),
+    clip("x", "video", 0, "0", "1"),
+    clip("x-sound", "audio", 0, "0", "1"),
+    clip("last", "audio", 1, "0", "1"),
+    clip("last2", "audio", 1, "2", "1"),
+  ];
+
+  it("deletes the topmost picture track by removing its clips, with no renumbering", () => {
+    const c = ctx(clips);
+    expect(removeTrackUnsupported(c.seq, "V3")).toBeNull();
+    expect(toEngineOps({ type: "removeTrack", trackId: "V3" }, c)).toEqual([{ op: "remove_clip", id: "top" }]);
+  });
+
+  it("deletes the bottommost sound track the same way", () => {
+    const c = ctx(clips);
+    expect(removeTrackUnsupported(c.seq, "A2")).toBeNull();
+    expect(toEngineOps({ type: "removeTrack", trackId: "A2" }, c)).toEqual([
+      { op: "remove_clip", id: "last" },
+      { op: "remove_clip", id: "last2" },
+    ]);
+  });
+
+  it("refuses a track between others, with the reason the UI shows", () => {
+    const c = ctx(clips);
+    const why = "The engine can't remove a track between others yet";
+    expect(removeTrackUnsupported(c.seq, "V2")).toBe(why);
+    expect(removeTrackUnsupported(c.seq, "A1")).toBe(why);
+    expect(() => toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toThrow(why);
+    expect(() => toEngineOps({ type: "removeTrack", trackId: "A1" }, c)).toThrow(why);
+  });
+
+  it("unlinks a partner on another track by removing only this track's clip (links come from ids)", () => {
+    const c = ctx([clip("x", "video", 1, "0", "1"), clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
+    expect(toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toEqual([{ op: "remove_clip", id: "x" }]);
+    // What the engine then holds: the sound stays, no longer linked.
+    expect(deriveLinks([clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
+  });
+
+  it("the engine client reports the reason per track, so the menu shows the item as unavailable", () => {
+    const client = new EngineClient(new FakeTransport(), "/ws");
+    const { seq } = ctx(clips);
+    expect(client.unsupported("removeTrack")).toBeNull();
+    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V3" }, seq)).toBeNull();
+    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V2" }, seq)).toBe("The engine can't remove a track between others yet");
+    expect(client.unsupportedEdit({ type: "batch", ops: [{ type: "removeTrack", trackId: "A1" }] }, seq)).toBe("The engine can't remove a track between others yet");
+  });
+
+  it("refuses the bottom sound track while the engine holds its settings", () => {
+    const c = ctx(clips, { audio_tracks: [{ track: 1, role: "music", muted: false, solo: false }] });
+    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute, solo and role/);
+  });
+});
+
+describe("insert at the playhead through the shared placement rule", () => {
+  const asset = { id: M, name: "clip.mp4", kind: "video" as const, duration: 60, hasAudio: true, status: "ready" as const, addedAt: 0 };
+
+  it("keeps a linked pair linked when both land on rows added in the same edit", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
+    const r = insertOps(c.seq, asset, 0, 0, 30);
+    if (!r.ok) throw new Error(r.reason);
+    const ops = toEngineOps(r.op, c);
+    const pic = r.clipIds[0]!;
+    expect(ops).toEqual([
+      { op: "add_clip", id: pic, media: M, stream: "video", track: 1, start: "0", source_in: "0", duration: "1" },
+      { op: "add_clip", id: `${pic}-sound`, media: M, stream: "audio", track: 1, start: "0", source_in: "0", duration: "1" },
+    ]);
+  });
+
+  it("uses free existing tracks first and adds no row", () => {
+    const c = ctx([clip("x", "video", 0, "0", "1"), clip("y", "video", 1, "2", "1")]);
+    const r = insertOps(c.seq, asset, 0, 0, 30);
+    if (!r.ok) throw new Error(r.reason);
+    expect(toEngineOps(r.op, c).map((o) => (o.op === "add_clip" ? [o.stream, o.track] : o.op))).toEqual([
+      ["video", 1],
+      ["audio", 0],
+    ]);
+  });
+});
+
+describe("clip placement from the engine (0.14.0), read only", () => {
+  it("reads transform and framing in the app's units and leaves stretch and unset fields out", () => {
+    const placed = { ...clip("p", "video", 0, "0", "1"), transform: { x: 12, y: -4, scale: 0.5, opacity: 0.25 }, framing: "fill" as const };
+    const plain = { ...clip("q", "video", 0, "1", "1"), framing: "stretch" as const };
+    const [a, b] = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [placed, plain] }, { width: 1920, height: 1080 }, fps).clips;
+    expect(a).toMatchObject({ transform: { x: 12, y: -4, scale: 50, opacity: 25 }, framing: "fill" });
+    expect(a!.transform).not.toHaveProperty("rotation");
+    expect(b).not.toHaveProperty("transform");
+    expect(b).not.toHaveProperty("framing");
   });
 });

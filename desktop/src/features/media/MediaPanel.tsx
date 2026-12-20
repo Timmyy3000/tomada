@@ -1,9 +1,9 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Check, ChevronDown, CircleAlert, Film, Folder, ImageOff, Music, PanelLeftClose, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { DND_ASSET, type AssetDragPayload } from "../../domain/dnd";
+import { beginItemDrag, useDropZone } from "../../app/dnd/itemDrag";
 import { formatDuration } from "../../domain/time";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
@@ -13,6 +13,7 @@ import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } fro
 import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
 import { UnplayableMark } from "./UnplayableMark";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -20,7 +21,7 @@ type SortKey = "added" | "name" | "duration";
 const TYPE_LABELS: Record<TypeFilter, string> = { all: "All types", video: "Video", audio: "Audio", image: "Image" };
 const SORT_LABELS: Record<SortKey, string> = { added: "Date added", name: "Name", duration: "Duration" };
 
-const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files") && !Array.from(dt.types).includes(DND_ASSET);
+const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files");
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 /** How long "Imported 2 files." stays when nothing else happens. */
 const NOTICE_MS = 4000;
@@ -132,6 +133,33 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     [api],
   );
 
+  // Files dropped from the OS in the desktop app arrive as paths (see app/dnd).
+  const runPathImport = useCallback(
+    async (paths: string[]) => {
+      if (!paths.length) return;
+      dismiss();
+      setImporting(`Importing ${plural(paths.length, "file", "files")}…`);
+      try {
+        report(await api.getState().importDroppedPaths(paths));
+      } finally {
+        setImporting(null);
+      }
+    },
+    [api],
+  );
+  useDropZone("media", {
+    over: (item) => {
+      if (item.kind !== "files") return null;
+      setDropping(true);
+      return { ok: true };
+    },
+    leave: () => setDropping(false),
+    drop: (item) => {
+      setDropping(false);
+      if (item.kind === "files") void runPathImport(item.paths);
+    },
+  });
+
   // The desktop app imports through the native dialog (files keep their real paths);
   // the browser build uses a file input.
   const openPicker = () => {
@@ -172,12 +200,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     else if (e.key === "ArrowUp") next = Math.max(0, idx - 1);
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = visible.length - 1;
-    // Space is the editor's play/pause, even here; Enter (or a click) previews.
+    // Space is the editor's play/pause, even here. A click previews; Enter (like a
+    // double-click) adds the focused item at the playhead.
     else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      const target = visible[idx];
-      if (target) preview(target.id);
+      if (e.repeat) return;
+      const id = (e.target as HTMLElement).closest<HTMLElement>("[data-asset-id]")?.dataset.assetId ?? visible[idx]?.id;
+      if (id) void api.getState().insertAtPlayhead(id);
       return;
     }
     if (next === null) return;
@@ -188,12 +218,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     focusRow(target.id);
   };
 
-  const onDragStart = (e: DragEvent<HTMLDivElement>, asset: MediaAsset) => {
-    const payload: AssetDragPayload = { assetId: asset.id };
-    e.dataTransfer.setData(DND_ASSET, JSON.stringify(payload));
-    e.dataTransfer.setData("text/plain", asset.name);
-    e.dataTransfer.effectAllowed = "copy";
-    setDragImage(e.dataTransfer, asset, fps);
+  // Media → timeline or Agent: a pointer drag (HTML5 drag and drop doesn't work in the desktop window, see app/dnd).
+  const onItemPointerDown = (e: ReactPointerEvent<HTMLDivElement>, asset: MediaAsset) => {
+    if (e.button !== 0) return;
+    const meta = `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
+    beginItemDrag(
+      { kind: "asset", assetId: asset.id, label: asset.name, meta, ...(asset.kind !== "audio" && posterUrl(asset) ? { thumbnailUrl: posterUrl(asset)! } : {}) },
+      e,
+    );
   };
 
   const onPanelDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -225,6 +257,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       onDragLeave={onPanelDragLeave}
       onDrop={onPanelDrop}
       data-dropping={dropping || undefined}
+      data-drop-zone="media"
     >
       {docked ? (
         headerSlot && createPortal(importButton, headerSlot)
@@ -282,7 +315,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         </div>
       )}
 
-      <div className={`${styles.search} wrapped-field`}>
+      <div className={styles.search}>
         <Search size={16} aria-hidden className={styles.searchIcon} />
         <input
           ref={searchInput}
@@ -370,8 +403,9 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           {media.length === 0 ? "No media yet. Import files or drop them here." : query ? `Nothing matches “${query.trim()}”.` : "Nothing here with these filters."}
         </p>
       ) : (
-        <div
-          ref={listRef}
+        <OverlayScroll
+          wrapperClassName={styles.listWrap}
+          viewportRef={listRef}
           className={styles.list}
           role="listbox"
           aria-labelledby="media-list-heading"
@@ -390,10 +424,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               used={used.has(m.id)}
               tabIndex={i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
-              onDragStart={(e) => onDragStart(e, m)}
+              onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
+              onPointerDown={(e) => onItemPointerDown(e, m)}
             />
           ))}
-        </div>
+        </OverlayScroll>
       )}
 
       {dropping && <div className={styles.dropHint} aria-hidden>Drop to import</div>}
@@ -409,7 +444,8 @@ function MediaRow({
   used,
   tabIndex,
   onClick,
-  onDragStart,
+  onDoubleClick,
+  onPointerDown,
 }: {
   asset: MediaAsset;
   fps: number;
@@ -418,7 +454,8 @@ function MediaRow({
   used: boolean;
   tabIndex: number;
   onClick: () => void;
-  onDragStart: (e: DragEvent<HTMLDivElement>) => void;
+  onDoubleClick: () => void;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
   const problem = asset.status === "missing" || asset.status === "failed";
   const meta = problem
@@ -433,9 +470,17 @@ function MediaRow({
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[styles.row, problem && styles.problem].filter(Boolean).join(" ")}
-      draggable={!problem}
+      draggable={false}
       onClick={onClick}
-      onDragStart={onDragStart}
+      onDoubleClick={(e) => {
+        e.preventDefault(); // no word selection
+        onDoubleClick();
+      }}
+      // A double-click's second press must not select text.
+      onMouseDown={(e) => {
+        if (e.detail > 1) e.preventDefault();
+      }}
+      onPointerDown={problem ? undefined : onPointerDown}
       title={asset.name}
     >
       <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} />
@@ -528,30 +573,6 @@ function ChoiceMenu<K extends string>({
       </div>
     </Popover>
   );
-}
-
-/** Custom drag card: thumb + name + "8 s · no sound". */
-function setDragImage(dt: DataTransfer, asset: MediaAsset, fps: number) {
-  if (typeof dt.setDragImage !== "function") return;
-  const card = document.createElement("div");
-  card.className = styles.dragCard ?? "";
-  const poster = posterUrl(asset);
-  if (poster) {
-    const img = document.createElement("img");
-    img.src = poster;
-    img.alt = "";
-    card.appendChild(img);
-  }
-  const text = document.createElement("div");
-  const name = document.createElement("strong");
-  name.textContent = asset.name;
-  const meta = document.createElement("span");
-  meta.textContent = `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
-  text.append(name, meta);
-  card.appendChild(text);
-  document.body.appendChild(card);
-  dt.setDragImage(card, 16, 16);
-  setTimeout(() => card.remove(), 0);
 }
 
 /** Keeps a derived Set stable across renders while its members are unchanged. */

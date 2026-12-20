@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, selectActiveChat, StoreContext } from "../../../state/store";
 import { AgentHeaderActions, AgentPanel } from "../AgentPanel";
 
@@ -143,6 +144,8 @@ describe("Agent panel", () => {
     expect(msg.delivery).toBe("not-sent");
 
     const log = screen.getByRole("log", { name: "Conversation" });
+    // The conversation is real content: it stays selectable while the chrome isn't.
+    expect(log).toHaveClass("selectable");
     expect(within(log).getByText("Fade this in")).toBeInTheDocument();
     expect(within(log).getByText("product.mp4 · 0:12–0:20")).toBeInTheDocument();
     expect(within(log).getByRole("status")).toHaveTextContent(/Demo mode has no agent connected/);
@@ -162,14 +165,12 @@ describe("Agent panel", () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Shorten ");
     const before = store.getState().project!.sequence;
-    const data = new Map<string, string>([
-      ["application/x-tomada-reference", JSON.stringify({ kind: "track", trackId: "t-v2", label: "V2" })],
-    ]);
-    const dataTransfer = { types: [...data.keys()], getData: (k: string) => data.get(k) ?? "", dropEffect: "none" };
     const composer = screen.getByTestId("composer");
-    fireEvent.dragOver(composer, { dataTransfer });
+    pressItem({ kind: "reference", target: { kind: "track", trackId: "t-v2", label: "V2" } });
+    moveTo(composer, 20);
     expect(composer.className).toMatch(/dropCue/);
-    fireEvent.drop(composer, { dataTransfer });
+    await releaseAt(composer, 20);
+    expect(composer.className).not.toMatch(/dropCue/);
     expect(selectActiveChat(store.getState())!.draftReferences[0]!.target).toEqual({ kind: "track", trackId: "t-v2", label: "V2" });
     expect(draft().value).toBe("Shorten ");
     expect(store.getState().project!.sequence).toBe(before);

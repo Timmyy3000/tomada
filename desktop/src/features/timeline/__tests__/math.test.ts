@@ -22,7 +22,7 @@ import {
   trimReadout,
   type DragContext,
 } from "../editMath";
-import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime } from "../timelineMath";
+import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft, trimZoneWidth } from "../timelineMath";
 
 const FPS = 30;
 const project = () => demoProject();
@@ -44,9 +44,41 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    expect(sc.usable).toBe(964);
+    // B = 1096 panel − 144 header − 20 px right inset = 932: 29.125 px/s.
+    expect(sc.usable).toBe(932);
+    expect(sc.pxPerFrame * FPS).toBe(29.125);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(964, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(932, 6);
+  });
+
+  it("fits a short cut to the full width, and an empty timeline to 60 s", () => {
+    // A 6.5 s cut ends exactly at the end of the time area: no empty space after the last clip.
+    const short = timelineScale(1096, 6.5 * FPS, 1, FPS);
+    expect(timeToX(6.5 * FPS, short.pxPerFrame)).toBeCloseTo(short.usable, 6);
+    const empty = timelineScale(1096, 0, 1, FPS);
+    expect(empty.fitFrames).toBe(60 * FPS);
+    expect(rulerSteps(empty.pxPerFrame * FPS)).toEqual({ major: 10, minor: 5 });
+  });
+
+  it("offsets ruler labels like 10D: 4 px in, 10 px past the playhead cap, the last one 34 px before the end", () => {
+    const ps = 30.125;
+    expect(tickLabelLeft(4 * ps, 16 * ps, 964)).toBe(4);
+    expect(tickLabelLeft(16 * ps, 16 * ps, 964)).toBe(10);
+    expect(tickLabelLeft(964, 16 * ps, 964)).toBe(-34);
+  });
+
+  it("fits in whole pixels: a fractional panel width never makes the content wider than the panel", () => {
+    for (const w of [1095.2, 1095.6, 1095.99, 1384.8, 1817.6, 1100.5, 879.33, 1536.75]) {
+      for (const z of [1, 1.37, 2.5, 4]) {
+        const sc = timelineScale(w, 32 * FPS, z, FPS);
+        expect(Number.isInteger(sc.usable)).toBe(true);
+        expect(Number.isInteger(sc.contentWidth)).toBe(true);
+        // The scroller content at Fit is TRACK_AREA_LEFT + contentWidth + right inset.
+        if (z === 1) expect(112 + sc.contentWidth + 8).toBeLessThanOrEqual(w);
+      }
+      // The same whole-pixel width gives the same scale, so sub-pixel resizes don't re-layout.
+      expect(timelineScale(w, 32 * FPS, 1, FPS)).toEqual(timelineScale(Math.floor(w), 32 * FPS, 1, FPS));
+    }
   });
 
   it("round-trips x and time and clamps", () => {
@@ -67,6 +99,24 @@ describe("ruler math", () => {
     const after = timelineScale(1096, 960, 2, FPS);
     const scroll = scrollForZoom({ frame: 360, prevPxPerFrame: before.pxPerFrame, nextPxPerFrame: after.pxPerFrame, prevScroll: 0, viewport: 964, contentWidth: after.contentWidth });
     expect(360 * after.pxPerFrame - scroll).toBeCloseTo(360 * before.pxPerFrame, 6);
+  });
+
+  it("zoom anchors (decision 11): under the pointer, else the visible playhead, else the left time", () => {
+    const base = { prevPxPerFrame: 1, nextPxPerFrame: 2, viewport: 900, contentWidth: 4000 };
+    // Pointer at 300 px over frame 500 (scrolled 200): frame 500 stays under it.
+    expect(scrollForZoom({ ...base, frame: 0, prevScroll: 200, pointer: 300 })).toBe(500 * 2 - 300);
+    // Playhead (frame 600) on screen at 400 px: stays at 400 px.
+    expect(scrollForZoom({ ...base, frame: 600, prevScroll: 200 })).toBe(600 * 2 - 400);
+    // Playhead out of view (frame 2000): the left edge keeps frame 200.
+    expect(scrollForZoom({ ...base, frame: 2000, prevScroll: 200 })).toBe(200 * 2);
+  });
+
+  it("hides minor ticks below 4 px apart (decision 12) and keeps labelled ticks at least 100 px apart", () => {
+    for (const pps of [0.5, 3, 10, 29.125, 80, 400]) {
+      const { major, minor } = rulerSteps(pps);
+      expect(major * pps).toBeGreaterThanOrEqual(100);
+      expect(minor === major || minor * pps >= 4).toBe(true);
+    }
   });
 });
 
@@ -410,5 +460,16 @@ describe("planned moves", () => {
     const once = applyEdit(seq, op, () => 0);
     expect(once.tracks.map((t) => t.ref)).toEqual(["V2", "V1", "A1", "A2"]);
     expect(applyEdit(once, op, () => 0)).toBe(once);
+  });
+});
+
+describe("trimZoneWidth", () => {
+  it("is 6 px, at most a third of the clip, and none under 12 px", () => {
+    expect(trimZoneWidth(200)).toBe(6);
+    expect(trimZoneWidth(18)).toBe(6);
+    expect(trimZoneWidth(15)).toBe(5);
+    expect(trimZoneWidth(12)).toBe(4);
+    expect(trimZoneWidth(11.9)).toBe(0);
+    expect(trimZoneWidth(2)).toBe(0);
   });
 });

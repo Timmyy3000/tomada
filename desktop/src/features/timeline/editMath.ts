@@ -1,5 +1,5 @@
 import { clipName } from "../../domain/clips";
-import { clipEnd, type EditOp } from "../../domain/edits";
+import { applyEdit, clipEnd, type EditOp } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Sequence, Track } from "../../domain/types";
 import { isAudioTrack } from "./trackStyle";
@@ -289,6 +289,51 @@ export function insertOps(seq: Sequence, asset: MediaAsset, start: Frames, sourc
     ops.push({ type: "insert", id, clip: { ...base, trackId, ...(linkId ? { linkId } : {}) } });
   }
   return { ok: true, op: asOne(ops), clipIds, placement };
+}
+
+export type PlaceAssetsResult = { ok: true; op: EditOp; clipIds: Id[]; end: Frames } | { ok: false; reason: string };
+
+/**
+ * Media dropped on the timeline, as one undoable edit: the assets back to back
+ * from `start`, each placed by the normal rules (insertOps). The first goes to
+ * `target`; the rest follow on the row the one before of the same kind landed
+ * on, and a row of the other kind falls back to the default (V1 or A1). Each
+ * is planned against the sequence as the ones before it leave it, so a batch
+ * never stacks on itself. Refused as a whole, with the first reason, when any
+ * asset can't be placed.
+ */
+export function placeAssetsOps(seq: Sequence, assets: MediaAsset[], start: Frames, target?: Id | "new"): PlaceAssetsResult {
+  if (assets.length === 0) return { ok: false, reason: "Nothing to place." };
+  const duration = (id: Id) => Math.max(1, assets.find((a) => a.id === id)?.duration ?? 1);
+  const last: Partial<Record<RowKind, Id>> = {};
+  const ops: EditOp[] = [];
+  const clipIds: Id[] = [];
+  let work = seq;
+  let at = start;
+  for (const [i, asset] of assets.entries()) {
+    const kind: RowKind = asset.kind === "audio" ? "sound" : "picture";
+    let to: Id | "new" | undefined = last[kind];
+    if (to === undefined && target !== undefined) {
+      if (i === 0) to = target;
+      else if (target !== "new") {
+        const t = work.tracks.find((x) => x.id === target);
+        if (t && rowKind(t) === kind) to = target;
+      }
+    }
+    const dur = Math.max(1, asset.duration);
+    const r = insertOps(work, asset, at, 0, dur, to);
+    if (!r.ok) return { ok: false, reason: assets.length > 1 ? `Can't place ${asset.name}: ${r.reason}` : r.reason };
+    const pictureRow = r.placement.rows.picture;
+    const soundRow = r.placement.rows.sound;
+    if (pictureRow) last.picture = pictureRow;
+    if (soundRow && asset.kind === "audio") last.sound = soundRow;
+    const flat = r.op.type === "batch" ? r.op.ops : [r.op];
+    ops.push(...flat);
+    clipIds.push(...r.clipIds);
+    work = applyEdit(work, r.op, duration);
+    at += dur;
+  }
+  return { ok: true, op: asOne(ops), clipIds, end: at };
 }
 
 export type MovePlan =

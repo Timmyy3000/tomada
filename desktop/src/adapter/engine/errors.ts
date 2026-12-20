@@ -1,0 +1,139 @@
+import type { EngineErrorCode } from "./mcp";
+
+/*
+ * Engine refusals in plain words. The engine's messages are written for
+ * agents: they carry op indexes, branch names, revision numbers and engine
+ * ids. People see the sentence from `plainError`; the engine's own text stays
+ * available as `detail` (the notice's Details disclosure, and console.warn).
+ *
+ * Every rule falls back to the cleaned engine text, never to an empty message.
+ * Messages this client writes itself (mapping.ts) are already plain and pass
+ * through unchanged.
+ */
+
+export interface PlainError {
+  /** One or two plain sentences for the notice. */
+  text: string;
+  /** The engine's own words, when they differ from `text`. */
+  detail?: string;
+}
+
+/** `ops[2]: ` at the start of a batch refusal. */
+const OP_INDEX = /^ops\[\d+\]:\s*/;
+/** The batch footer the engine adds after an op is refused. */
+const NOT_COMMITTED = /\.?\s*Nothing was committed; branch\s+(?:"[^"]*"|\S+)\s+is still at revision\s+\d+\.?\s*$/;
+
+/** Strip the op index and the "Nothing was committed…" footer; end with a full stop and a capital. */
+export function cleanEngineMessage(message: string): string {
+  let m = message.trim().replace(OP_INDEX, "").replace(NOT_COMMITTED, "").trim();
+  if (!m) return "";
+  m = m[0]!.toUpperCase() + m.slice(1);
+  return /[.!?…]$/.test(m) ? m : `${m}.`;
+}
+
+/** Engine track numbers are 0-based; people see V1, A1. */
+const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A" : "V"}${Number(n) + 1}`;
+
+/**
+ * Known engine sentences, matched against the cleaned message (no op index or
+ * footer). Names come from the engine as JSON-style quoted strings. Each
+ * pattern names its own groups; anything that doesn't match falls through.
+ */
+const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
+  {
+    re: /^"(.+)" has (\d+) audio channels/i,
+    say: ([name, n]) => `${name} can't be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,
+  },
+  { re: /^"(.+)" has no audio stream/i, say: ([name]) => `${name} has no sound.` },
+  { re: /^"(.+)" has no video stream/i, say: ([name]) => `${name} has no picture.` },
+  {
+    // clip "a" would overlap "b" (1 .. 2) on Audio track 0; use another track or move it
+    re: /^Clip "[^"]*" would overlap "[^"]*" \([^)]*\) on (\w+) track (\d+)/i,
+    say: ([stream, n]) => `That would overlap another clip on ${trackName(stream!, n!)}.`,
+  },
+  {
+    // source_in + duration is 3 s but the video of "x.mp4" ends at 2 s (…); shorten the clip to at most 1 s
+    re: /^Source_in \+ duration is .* but the (?:video|audio) of "(.+)" ends at /i,
+    say: ([name]) => `That runs past the end of ${name}.`,
+  },
+  { re: /^Clip "[^"]*" would start at .* before the start of the timeline/i, say: () => "That would start before the beginning of the timeline." },
+  { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn't in this project any more. Import it again." },
+  { re: /^Clip "[^"]*" uses media \S+ which is not imported/i, say: () => "A clip uses media that isn't in this project any more. Import it again." },
+  { re: /^No clip with id /i, say: () => "That clip isn't in the project any more." },
+  { re: /^A clip with id "[^"]*" already exists/i, say: () => "A clip with that id is already there. Try again." },
+  { re: /^Track must be between 0 and (\d+)/i, say: ([max]) => `There can be at most ${Number(max) + 1} tracks of each kind.` },
+  { re: /^\w+ changes nothing/i, say: () => "Nothing to change there." },
+  { re: /^Start and source_in must not be negative/i, say: () => "That would start before the beginning of the timeline." },
+  { re: /^Duration must be greater than zero/i, say: () => "A clip needs to be at least one frame long." },
+  { re: /^This project has no timeline/i, say: () => "This project has no video timeline, so clips can't be placed in it." },
+  // Export (render_range).
+  {
+    re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,
+    say: ([name]) => `${name} already exists, and Tomada never replaces a file. Move or rename it, then try again.`,
+  },
+  { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn't exist in the workspace.` },
+  {
+    re: /^A render is limited to (\d+) frames/i,
+    say: ([n]) => `The timeline is too long to export in one go. The limit is ${Number(n).toLocaleString("en-US")} frames.`,
+  },
+  { re: /^An \.mp4 needs even canvas dimensions/i, say: () => "MP4 needs an even frame width and height, and this project's frame size is odd." },
+  {
+    // "the file at "media/x.mp4" has changed since it was imported (sha256 is now …)"
+    re: /^The file at "(?:.*\/)?([^"/]+)" has changed since it was imported/i,
+    say: ([name]) => `${name} has changed since it was imported. Import it again to use the new version.`,
+  },
+  {
+    // "<wanted> is not at "media/x.mp4"; restore the file, or import it from where it is now with media_import"
+    re: /is not at "(?:.*\/)?([^"/]+)"; restore the file/i,
+    say: ([name]) => `${name} isn't where it was imported from. Put it back, or import it again from its new place.`,
+  },
+];
+
+/** Codes whose message is never shown as is: one fixed sentence each. */
+const FIXED: Partial<Record<EngineErrorCode, string>> = {
+  stale_revision: "This project changed elsewhere. Showing the latest version; your change wasn't applied.",
+  batch_conflict: "That change clashed with one already saved, so nothing was changed. Try again.",
+  nothing_to_undo: "There's nothing left to undo.",
+  corrupt: "This project file looks damaged, so Tomada won't change it.",
+  io: "Tomada couldn't read or write a file. Check there's free space and that the folder can be written to.",
+  render: "Tomada couldn't draw that frame.",
+  protocol: "Tomada couldn't understand the engine's answer. Try again, and restart Tomada if it keeps happening.",
+  timeout: "The engine is taking too long to answer. The change may still go through, so check the timeline before trying again.",
+  engine_exited: "The engine stopped. Restart Tomada to keep editing.",
+  unsafe_path: "That file is outside the project's workspace folder, so Tomada won't use it.",
+  media: "Tomada couldn't read or write a media file.",
+};
+
+/**
+ * The plain sentence for an engine error code and message. Known sentences are
+ * rephrased; codes whose messages aren't for people get a fixed sentence
+ * (FIXED); anything else
+ * (invalid_op, not_found, unsupported, invalid_request, unknown codes) shows the
+ * cleaned engine text.
+ */
+export function plainEngineError(code: string, message: string): PlainError {
+  const raw = message ?? "";
+  const cleaned = cleanEngineMessage(raw);
+  let text: string | undefined;
+  for (const rule of RULES) {
+    const m = rule.re.exec(cleaned);
+    if (!m) continue;
+    try {
+      const said = rule.say(m.slice(1)).trim();
+      if (said) text = said;
+    } catch {
+      /* fall through to the cleaned text */
+    }
+    break;
+  }
+  text ??= FIXED[code as EngineErrorCode] ?? (cleaned || "That didn't work.");
+  return text === raw.trim() || !raw.trim() ? { text } : { text, detail: raw };
+}
+
+/** Anything thrown by a client: engine-shaped errors are rephrased, others keep their message. */
+export function plainError(e: unknown): PlainError {
+  const err = (e ?? {}) as { code?: unknown; message?: unknown };
+  const message = typeof err.message === "string" ? err.message : typeof e === "string" ? e : "";
+  if (typeof err.code === "string") return plainEngineError(err.code, message);
+  return { text: message.trim() || "That didn't work." };
+}

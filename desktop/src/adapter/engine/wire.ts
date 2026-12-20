@@ -19,7 +19,22 @@ export interface EngineClip {
   gains?: unknown[];
   fade_in?: Time;
   fade_out?: Time;
+  /** Video only (0.14.0): placement over the canvas, present when set. */
+  transform?: EngineTransform;
+  /** Video only (0.14.0): absent is "stretch". */
+  framing?: EngineFraming;
 }
+
+/** Canvas pixels from the centre (y down), scale 1 = the framing's size, degrees clockwise, opacity 0..1. */
+export interface EngineTransform {
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+}
+
+export type EngineFraming = "fit" | "fill" | "stretch";
 
 export type AudioRole = "dialogue" | "voiceover" | "music" | "effects" | "audio";
 
@@ -59,6 +74,18 @@ export interface EngineStatus {
     timeline?: EngineTimeline;
   };
   media: EngineMedia[];
+  /** Each branch with its undo and redo state (contract 0.12.0). */
+  branches: EngineBranch[];
+}
+
+export interface EngineBranch {
+  name: string;
+  tip: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  /** Absent when the edit had no label. */
+  undo_label?: string;
+  redo_label?: string;
 }
 
 export interface EngineCommit {
@@ -74,22 +101,27 @@ export interface EngineUndo {
   state_hash: string;
 }
 
-export interface EngineRevision {
-  revision: number;
-  parent: number | null;
-  kind: "create" | "edit" | "undo";
-  undoes?: number;
-}
-
-export interface EngineHistory {
-  revisions: EngineRevision[];
-  branches: { name: string; tip: number }[];
-}
-
 /** Engine edit ops this client emits. */
 export type EngineOp =
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
   | { op: "remove_clip"; id: string }
+  | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole };
+
+/** render_range's answer (the parts this client reads). */
+export interface EngineRangeRender {
+  /** Absolute path of the file written. */
+  path: string;
+  revision: number;
+  format: string;
+  width: number;
+  height: number;
+  frame_rate: Time;
+  first_frame: number;
+  end_frame: number;
+  warnings: string[];
+  reuse?: unknown;
+  adapter?: unknown;
+}

@@ -1,10 +1,13 @@
 import { createContext, useContext } from "react";
+import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ImportResult } from "../adapter/client";
-import { clampFrame } from "../domain/time";
-import { sequenceDuration, type EditOp } from "../domain/edits";
+import type { Capability, EditResult, ExportResult, ImportResult } from "../adapter/client";
+import { plainError } from "../adapter/engine/errors";
+import { clampFrame, formatCompact } from "../domain/time";
+import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
+import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
   Chat,
@@ -29,10 +32,26 @@ export interface SourcePreview {
   markOut: Frames | null;
 }
 
+/** The editor's one transient action status (decision 0037): what the last action did, or why it was refused. */
 export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
+  /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
+  detail?: string;
+  /** What Details shows above `detail`. Default "The engine said:". */
+  detailLabel?: string;
+  /** Work in progress since this time (ms): the status shows elapsed time and stays until replaced. */
+  startedAt?: number;
+}
+
+/** Where `insertMedia` puts media. Omitted fields: the whole asset from its start, from V1 / A1. */
+export interface InsertAt {
+  start: Frames;
+  sourceIn?: Frames;
+  duration?: Frames;
+  /** Track to try first, or "new" for a new row (drop on the ghost row). */
+  target?: Id | "new";
 }
 
 export interface EditorState {
@@ -45,12 +64,16 @@ export interface EditorState {
   homeError: string | null;
   lastImport: ImportResult | null;
   busy: string | null;
+  /** An export is running. Only one at a time. */
+  exporting: boolean;
 
   /* Project */
   project: Project | null;
   saveState: SaveState;
   canUndo: boolean;
   canRedo: boolean;
+  /** What Undo would take back, when the client says (the engine's edit label). */
+  undoLabel: string | null;
   toast: Toast | null;
 
   /* Selection (linked across media list, timeline, viewer, properties, agent) */
@@ -96,6 +119,12 @@ export interface EditorActions {
   openProject(id: Id): Promise<void>;
   createProject(name: string, folder: string): Promise<void>;
   createFromFiles(files: File[]): Promise<void>;
+  /**
+   * Desktop app: footage dropped on Home, by path. Creates a project named
+   * after the first file in the default folder, imports the files, then places
+   * a single file on the timeline or cues the first video of several as Source.
+   */
+  createFromPaths(paths: string[]): Promise<void>;
   removeRecent(id: Id): Promise<void>;
   undoRemoveRecent(recent: RecentProject): Promise<void>;
   importFiles(files: File[]): Promise<ImportResult | null>;
@@ -104,13 +133,53 @@ export interface EditorActions {
   /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
   nativeImport(): boolean;
 
-  edit(op: EditOp, label: string): Promise<void>;
+  /** Desktop app: import files dropped from the OS, by path. Null when no project is open. */
+  importDroppedPaths(paths: string[]): Promise<ImportResult | null>;
+
+  /*
+   * Edits, undo, redo and placements run one at a time in the order asked,
+   * each from the state the one before left, so the engine never sees a
+   * stale revision.
+   */
+  /**
+   * Resolves true when the edit was applied. `label` is the past-tense status
+   * ("Deleted beach.mov"); `undoLabel` is the imperative name the engine keeps
+   * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
+   */
+  edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
+  /**
+   * Add media to the timeline as one undoable edit and select it (the picture
+   * clip and its linked sound). The single entry point for Add from Source and
+   * double-click / Enter in Media, so the placement rule lives in one place.
+   * Planned when its turn comes. Refusals are shown in the action status with
+   * the placement's reason. Resolves true when it was added.
+   */
+  insertMedia(assetId: Id, at: InsertAt): Promise<boolean>;
+  /** insertMedia at the timeline playhead, then show the timeline. */
+  insertAtPlayhead(assetId: Id): Promise<boolean>;
+  /**
+   * Place Media items on the timeline from `start` on `target` (a track id,
+   * "new" for a new row, undefined for the default row) as one undoable edit,
+   * planned when its turn comes against the sequence as it is then. A refusal
+   * is a toast that says why. Resolves to the new clip ids, or null.
+   */
+  placeAssets(assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null>;
+  /** Files dropped from the OS on the timeline: import them, then place what was imported like placeAssets. */
+  dropFilesOnTimeline(paths: string[], start: Frames, target?: Id | "new"): Promise<Id[] | null>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
   unsupported(cap: Capability): string | null;
+  /** The same for one specific edit on the open project, when the client's answer depends on its target. */
+  unsupportedEdit(op: EditOp): string | null;
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
   dismissToast(): void;
+  /**
+   * Engine mode: render the whole timeline to an MP4 in the workspace's exports
+   * folder. Progress, the result and any refusal show in the action status.
+   * Resolves the result, or null when it was refused or failed.
+   */
+  exportVideo(): Promise<ExportResult | null>;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
   notify(text: string): void;
 
@@ -151,12 +220,25 @@ export interface EditorActions {
 
 export type EditorStore = EditorState & EditorActions;
 
+/** Export failures whose generic sentence would describe a frame or an edit instead. */
+const EXPORT_FAILED: Record<string, string> = {
+  render: "Couldn't export. Tomada couldn't render part of the video.",
+  timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
+};
+
 let ids = 0;
 const uid = (p: string) => `${p}-${(ids++).toString(36)}-${Date.now().toString(36)}`;
 
 function blankChat(n: number): Chat {
   return { id: uid("chat"), title: n === 1 ? "New chat" : `New chat ${n}`, createdAt: Date.now(), messages: [], draft: "", draftReferences: [] };
 }
+
+/** "4.2 s", "1 min 3 s". */
+const formatSeconds = (sec: number) => {
+  if (sec < 60) return `${Math.round(sec * 10) / 10} s`;
+  const m = Math.floor(sec / 60);
+  return `${m} min ${Math.round(sec - m * 60)} s`;
+};
 
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
   return createStore<EditorStore>()((set, get) => {
@@ -188,6 +270,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           frame: Math.min(s.frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
+          undoLabel: r.undoLabel ?? null,
           ...extra,
         };
       });
@@ -201,13 +284,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /**
      * An edit or history step the client refused. A stale revision means the
      * project changed elsewhere (another client, an agent): show the latest
-     * version rather than guess. Anything else is said as the client said it.
+     * version rather than guess. Anything else is said in plain words
+     * (adapter/engine/errors.ts), with the engine's own text under Details.
      */
     const failed = async (projectId: Id, e: unknown) => {
       const err = e as { code?: string; message?: string };
+      console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
         try {
-          const [fresh, history] = await Promise.all([client.openProject(projectId), client.historyState(projectId)]);
+          // historyState reads what openProject just fetched, so it must come after it.
+          const fresh = await client.openProject(projectId);
+          const history = await client.historyState(projectId);
           if (get().project?.id !== projectId) return;
           set((s) => ({ project: s.project ? { ...s.project, media: fresh.media } : s.project }));
           applyResult({ sequence: fresh.sequence, ...history }, {});
@@ -217,7 +304,135 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ toast: { id: ++toastId, text: "This project changed elsewhere. Showing the latest version; your change wasn't applied.", undoable: false } });
         return;
       }
-      set({ toast: { id: ++toastId, text: err.message || "That didn't work.", undoable: false } });
+      const plain = plainError(e);
+      set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+    };
+
+    const runEdit = async (op: EditOp, label: string, undoLabel?: string): Promise<boolean> => {
+      const p = get().project;
+      // Picking is never an edit; ignore stray edit requests until it ends.
+      if (!p || get().picking) return false;
+      // Never pretend: an edit this client can't do is refused with its reason.
+      const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
+      if (why) {
+        set({ toast: { id: ++toastId, text: why, undoable: false } });
+        return false;
+      }
+      const mine = session;
+      let r: EditResult;
+      try {
+        r = await client.applyEdit(p.id, op, undoLabel);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (r.changed === false) {
+        set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
+        return false;
+      }
+      applyResult(r, {
+        // The engine commits each edit to the project file before answering.
+        saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
+        toast: { id: ++toastId, text: label, undoable: true },
+      });
+      return true;
+    };
+    const runInsert = async (assetId: Id, at: InsertAt): Promise<boolean> => {
+      const s = get();
+      const p = s.project;
+      if (!p || s.picking) return false;
+      const asset = p.media.find((m) => m.id === assetId);
+      if (!asset) return false;
+      if (asset.status === "missing" || asset.status === "failed") {
+        s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
+        return false;
+      }
+      const sourceIn = at.sourceIn ?? 0;
+      const duration = at.duration ?? Math.max(1, asset.duration - sourceIn);
+      // The one placement rule (features/timeline/editMath.ts): a free track, new rows as needed,
+      // linked sound only when the media has sound. Any new rows and the clips are one undo step.
+      const result = insertOps(p.sequence, asset, at.start, sourceIn, duration, at.target);
+      if (!result.ok) {
+        s.notify(result.reason);
+        return false;
+      }
+      if (!(await runEdit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`, `Add ${asset.name}`))) return false;
+      // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
+      const seq = get().project?.sequence;
+      const first = result.clipIds[0];
+      if (seq && first && seq.clips.some((c) => c.id === first)) get().selectClips(withLinked(seq, [first]));
+      return true;
+    };
+    const runUndo = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.undo(p.id);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) {
+        set({ canUndo: false, undoLabel: null });
+        return false;
+      }
+      applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
+      return true;
+    };
+    const runRedo = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking) return false;
+      if (client.unsupported("redo")) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.redo(p.id);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) {
+        set({ canRedo: false });
+        return false;
+      }
+      applyResult(r);
+      return true;
+    };
+    const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
+      const p = get().project;
+      if (!p || get().picking) return null;
+      const assets = assetIds.map((id) => p.media.find((m) => m.id === id)).filter((m) => m !== undefined);
+      if (assets.length === 0) {
+        get().notify("That media item is no longer in this project.");
+        return null;
+      }
+      const plan = placeAssetsOps(p.sequence, assets, start, target);
+      if (!plan.ok) {
+        get().notify(plan.reason);
+        return null;
+      }
+      const what = assets.length === 1 ? assets[0]!.name : `${assets.length} clips`;
+      const before = p.sequence;
+      if (!(await runEdit(plan.op, `Added ${what} at ${formatCompact(start, p.sequence.fps)}`, `Add ${what}`))) return null;
+      const after = get().project?.sequence;
+      if (!after || after === before || get().project?.id !== p.id) return null;
+      // The engine may rename clip ids, so select what is new rather than the planned ids.
+      const old = new Set(before.clips.map((c) => c.id));
+      const added = after.clips.filter((c) => !old.has(c.id)).map((c) => c.id);
+      get().selectClips(added);
+      return added;
+    };
+    /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
+    let queue: Promise<unknown> = Promise.resolve();
+    const serial = <T,>(step: () => Promise<T>): Promise<T> => {
+      const run = queue.then(step);
+      queue = run.catch(() => {});
+      return run;
     };
 
     const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
@@ -232,6 +447,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
+        undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
         selectedAssetId: null,
         playTarget: "timeline",
@@ -263,10 +479,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       homeError: null,
       lastImport: null,
       busy: null,
+      exporting: false,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
       canRedo: false,
+      undoLabel: null,
       toast: null,
       selectedClipIds: [],
       selectedAssetId: null,
@@ -326,6 +544,36 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           set({ busy: null });
         }
       },
+      createFromPaths: async (paths) => {
+        // One at a time: a second drop while Home is busy would create a project the first then jumps past, left empty.
+        if (!paths.length || get().busy) return;
+        set({ busy: `Importing ${paths.length} ${paths.length === 1 ? "file" : "files"}…`, homeError: null });
+        const mine = session;
+        // Characters a project name can't hold ("a: b?.mov") become "_".
+        const stem = safeFileName((paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "").trim() || "Untitled");
+        try {
+          // Never replace a project file: take the next free "<name> 2", "<name> 3"…
+          let project: Project | null = null;
+          for (let n = 1; !project; n++) {
+            try {
+              project = await client.createProject({ name: n === 1 ? stem : `${stem} ${n}`, folder: client.defaultFolder });
+            } catch (e) {
+              if (n >= 50 || !/already exists/i.test((e as Error).message)) throw e;
+            }
+          }
+          if (mine !== session) return;
+          await enterProject(project);
+          const result = await get().importDroppedPaths(paths);
+          const ids = [...new Set(result?.imported.map((a) => a.id) ?? [])];
+          const firstVideo = result?.imported.find((a) => a.kind === "video");
+          if (ids.length === 1) await get().placeAssets(ids, 0);
+          else if (firstVideo) get().previewSource(firstVideo.id);
+        } catch (e) {
+          set({ homeError: plainError(e).text });
+        } finally {
+          set({ busy: null });
+        }
+      },
       removeRecent: async (id) => {
         await client.removeRecent(id);
         set({ recents: await client.listRecents() });
@@ -340,6 +588,19 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return mergeImport(p.id, await client.importFiles(p.id, files));
       },
       nativeImport: () => client.pickAndImport !== undefined,
+      importDroppedPaths: async (paths) => {
+        const p = get().project;
+        if (!p) return null;
+        if (!client.importDroppedPaths) {
+          const reason = "Dropped files can only be imported in the desktop app.";
+          return mergeImport(p.id, { imported: [], rejected: paths.map((path) => ({ name: path.split(/[\\/]/).pop() || path, reason })) });
+        }
+        try {
+          return mergeImport(p.id, await client.importDroppedPaths(p.id, paths));
+        } catch (e) {
+          return mergeImport(p.id, { imported: [], rejected: [{ name: "Import", reason: (e as Error).message }] });
+        }
+      },
       pickAndImport: async () => {
         const p = get().project;
         if (!p || !client.pickAndImport) return null;
@@ -347,76 +608,81 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: async (op, label) => {
+      edit: (op, label, undoLabel) => serial(() => runEdit(op, label, undoLabel)),
+      placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
+      dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
-        // Picking is never an edit; ignore stray edit requests until it ends.
-        if (!p || get().picking) return;
-        // Never pretend: an edit this client can't do is refused with its reason.
-        const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null);
+        if (!p) return null;
+        const result = await get().importDroppedPaths(paths);
+        if (!result || get().project?.id !== p.id) return null;
+        if (result.imported.length === 0) {
+          // The Media panel lists every refusal; say the gist where the drop happened.
+          const first = result.rejected[0];
+          get().notify(first ? `Nothing placed: ${first.name} wasn't imported. ${first.reason}` : "Nothing placed: no files were imported.");
+          return null;
+        }
+        // Importing the same bytes twice gives one asset: place it once, in dropped order.
+        const ids = [...new Set(result.imported.map((a) => a.id))];
+        return get().placeAssets(ids, start, target);
+      },
+      undo: () => serial(runUndo),
+      redo: () => serial(runRedo),
+      insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
+      insertAtPlayhead: async (assetId) => {
+        const added = await get().insertMedia(assetId, { start: get().frame });
+        // Show the timeline the clip landed on; timeline playback, if running, carries on.
+        if (added && get().playTarget === "source") get().backToTimeline();
+        return added;
+      },
+      // A running export's status stays until the export ends.
+      dismissToast: () => set((s) => (s.toast?.startedAt !== undefined && s.exporting ? {} : { toast: null })),
+      exportVideo: async () => {
+        const s = get();
+        const p = s.project;
+        if (!p || s.exporting) return null;
+        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can't export.");
         if (why) {
-          set({ toast: { id: ++toastId, text: why, undoable: false } });
-          return;
+          s.notify(why);
+          return null;
         }
         const mine = session;
-        let r: EditResult;
-        try {
-          r = await client.applyEdit(p.id, op);
-        } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return;
-        }
-        if (!sameSession(mine, p.id)) return;
-        if (r.changed === false) {
-          set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
-          return;
-        }
-        applyResult(r, {
-          // The engine commits each edit to the project file before answering.
-          saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
-          toast: { id: ++toastId, text: label, undoable: true },
+        set({
+          exporting: true,
+          toast: { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() },
         });
-      },
-      undo: async () => {
-        const p = get().project;
-        if (!p || get().picking) return false;
-        const mine = session;
-        let r: EditResult | null;
         try {
-          r = await client.undo(p.id);
+          const r = await client.exportVideo!(p.id);
+          if (mine !== session) return r;
+          const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
+          set({
+            toast: {
+              id: ++toastId,
+              text: `Exported ${r.fileName}.`,
+              undoable: false,
+              detail: `${r.path}\n\n${r.width}×${r.height}, ${formatSeconds(r.seconds)}, rendered in ${formatSeconds(r.elapsedMs / 1000)}.${notes}`,
+              detailLabel: "Saved to:",
+            },
+          });
+          return r;
         } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return false;
+          console.warn("Tomada: the export failed", e);
+          if (mine === session) {
+            const plain = plainError(e);
+            const code = (e as { code?: unknown } | null)?.code;
+            // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
+            const text = typeof code === "string" && code in EXPORT_FAILED ? EXPORT_FAILED[code]! : `Couldn't export. ${plain.text}`;
+            set({ toast: { id: ++toastId, text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+          }
+          return null;
+        } finally {
+          set({ exporting: false });
         }
-        if (!sameSession(mine, p.id)) return false;
-        if (!r) {
-          set({ canUndo: false });
-          return false;
-        }
-        applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
-        return true;
       },
-      redo: async () => {
-        const p = get().project;
-        if (!p || get().picking) return false;
-        if (client.unsupported("redo")) return false;
-        const mine = session;
-        let r: EditResult | null;
-        try {
-          r = await client.redo(p.id);
-        } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return false;
-        }
-        if (!sameSession(mine, p.id)) return false;
-        if (!r) {
-          set({ canRedo: false });
-          return false;
-        }
-        applyResult(r);
-        return true;
-      },
-      dismissToast: () => set({ toast: null }),
       unsupported: (cap) => client.unsupported(cap),
+      unsupportedEdit: (op) => {
+        const p = get().project;
+        return (p && client.unsupportedEdit?.(op, p.sequence)) ?? null;
+      },
       notify: (text) => set({ toast: { id: ++toastId, text, undoable: false } }),
 
       selectClips: (clipIds, additive = false) =>

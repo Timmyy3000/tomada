@@ -1,7 +1,7 @@
 import type { RecentProject } from "../domain/types";
-import type { ImportResult } from "./client";
-import { EngineClient } from "./engine/engineClient";
-import { host, type Host } from "./host/host";
+import type { ExportResult, ImportResult } from "./client";
+import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
+import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
@@ -16,6 +16,7 @@ const sameFolder = (a: string, b: string) => {
   };
   return norm(a) === norm(b);
 };
+const isMediaPath = (p: string) => (MEDIA_EXTENSIONS as readonly string[]).includes(/\.([^.\\/]+)$/.exec(p)?.[1]?.toLowerCase() ?? "");
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -30,7 +31,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
   ) {
     super(transport, workspace, { mediaUrl: (abs) => os.fileUrl(abs) });
   }
@@ -80,10 +81,40 @@ export class DesktopEngineClient extends EngineClient {
     if (recent.openedAt !== 0) await super.restoreRecent(recent);
   }
 
+  /**
+   * Export to the workspace's exports folder, made if needed, under a name no
+   * other file has: an earlier export is never replaced.
+   */
+  override async exportVideo(projectId: string, output?: string): Promise<ExportResult> {
+    return super.exportVideo(projectId, output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))));
+  }
+
   /** Native Import: null when the dialog was cancelled. */
   async pickAndImport(projectId: string): Promise<ImportResult | null> {
     const picked = await this.os.pickMedia();
     if (picked.length === 0) return null;
+    return this.importNative(projectId, picked);
+  }
+
+  /**
+   * Files dropped from the OS: the same steps as Import, after refusing what
+   * the dialog would not have offered (folders, other file types). This is the
+   * single entry point for dropped files; a faster import pipeline replaces
+   * its body.
+   */
+  async importDroppedPaths(projectId: string, dropped: string[]): Promise<ImportResult> {
+    const rejected: ImportResult["rejected"] = [];
+    const media = dropped.filter((p) => {
+      if (isMediaPath(p)) return true;
+      rejected.push({ name: baseName(p), reason: `Only media files can be imported (${MEDIA_EXTENSIONS.join(", ")}). For a folder, drop the files inside it.` });
+      return false;
+    });
+    const result = media.length ? await this.importNative(projectId, media) : { imported: [], rejected: [] };
+    return { imported: result.imported, rejected: [...rejected, ...result.rejected] };
+  }
+
+  /** Copy files from outside the workspace into its media folder, then link them in the project. */
+  private async importNative(projectId: string, picked: string[]): Promise<ImportResult> {
     const paths: string[] = [];
     const rejected: ImportResult["rejected"] = [];
     for (const p of picked) {

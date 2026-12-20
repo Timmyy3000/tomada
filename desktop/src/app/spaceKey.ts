@@ -24,5 +24,7 @@ export function ownsSpace(el: EventTarget | null): boolean {
 export function isPlaySpace(e: KeyboardEvent): boolean {
   if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
   if (e.isComposing || e.keyCode === 229) return false;
+  // A modal is open (shortcuts sheet, dialogs): nothing plays behind it, even if focus fell to <body>.
+  if (typeof document !== "undefined" && document.querySelector('[aria-modal="true"]')) return false;
   return !isEditable(e.target) && !ownsSpace(e.target);
 }

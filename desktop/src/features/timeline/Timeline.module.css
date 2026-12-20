@@ -24,17 +24,31 @@
   flex: none;
 }
 .group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
-.toolbar :global(button[aria-pressed="true"]) { background: var(--color-selected); }
-.timecode { margin-left: var(--space-8); font-size: var(--type-meta-size); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Pointer states (decision 13): raised on hover, pressed while down, selected for active toggles.
+   Unavailable (decision 15): in place at 40% with no hover feedback. */
+:is(.toolbar, .header, .rulerCover) :global(button):hover:not(:disabled) { background: var(--color-raised); }
+:is(.toolbar, .header, .rulerCover) :global(button):active:not(:disabled) { background: var(--color-pressed); }
+/* Same weight as the hover rule and later, so an active toggle stays selected under the pointer. */
+:is(.toolbar, .header) :global(button[aria-pressed="true"]):not(:active) { background: var(--color-selected); }
+.toolbar :global(button):disabled { opacity: 0.4; }
+/* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
+.timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timecode .muted { font-weight: 400; }
+/* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
+.steady { display: inline-grid; }
+.steady > * { grid-area: 1 / 1; }
+.sizer { visibility: hidden; }
 .muted { color: var(--color-text-muted); }
+/* Read by screen readers, not shown (the same text is the tooltip). */
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
 
 .zoom {
   appearance: none;
   -webkit-appearance: none;
   width: 72px;
-  height: 20px;
-  margin: 0 var(--space-4);
+  height: 16px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
 }
@@ -56,20 +70,33 @@
   font-size: var(--type-meta-size);
   text-align: left;
 }
-.menuRow:hover { background: var(--color-hover); }
-.menuHelp { margin: var(--space-4) var(--space-8) var(--space-8); color: var(--color-text-muted); font-size: 12px; line-height: 16px; }
+.menuRow:hover:not(:disabled) { background: var(--color-hover); }
+.menuRow:disabled { opacity: 0.4; cursor: default; }
 .kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
 
-/* Scroll area: headers stay put, time scrolls under them. */
-/* Vertical scroll only appears when the shell gives the timeline less height than its tracks. */
-.scroller { position: relative; flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: auto; padding-bottom: var(--space-4); scrollbar-width: thin; }
-.content { position: relative; }
+/* Scroll area (OverlayScroll): the toolbar sits outside it; inside, the ruler band sticks to the
+   top and the headers stick to the left, so only the track rows scroll vertically and only time
+   scrolls sideways. Vertical scroll only appears when the shell gives the timeline less height
+   than its tracks. */
+.scrollWrap { flex: 1 1 auto; }
+.scroller { position: relative; }
+/* At least as tall as the scroller, so full-height marks (the playhead line) reach the panel bottom. */
+.content { position: relative; min-height: 100%; }
 
-.rulerCover { position: sticky; left: 0; top: 0; z-index: 4; width: 112px; height: 26px; background: var(--color-hover); }
+/* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+/* Width comes from TRACK_AREA_LEFT inline. */
+.rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+/* "Tracks +" (10D): the label at x 11 on the tick-label line, add at x 122. */
+.tracksLabel { position: absolute; left: 11px; top: 5px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-muted); }
+/* The Popover anchor wraps the button. */
+.rulerCover > :last-child { position: absolute; left: 111px; top: 3px; }
+.addTrack { width: 22px; height: 22px; }
 .ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
+/* 10D: no rule under the toolbar; labels at the band's top, ticks from y 14 (4 px each second, 8 px majors). */
 .major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
 .major { height: 8px; }
-.minor { height: 4px; top: 18px; }
+.minor { height: 4px; }
 .tickLabel {
   position: absolute;
   left: 4px;
@@ -82,8 +109,8 @@
 }
 .range {
   position: absolute;
-  top: 4px;
-  height: 18px;
+  top: 3px;
+  height: 21px;
   border-radius: var(--radius-tag);
   background: var(--color-selected);
   box-shadow: inset 0 0 0 2px var(--color-accent);
@@ -91,54 +118,82 @@
   z-index: 1;
 }
 
-/* Rows */
+/* Rows: a flat header and an empty lane, both plain panel background. */
 .row {
   position: absolute;
-  left: 6px;
+  left: 0;
   right: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-panel);
 }
-.row[data-reject] { cursor: not-allowed; box-shadow: inset 0 0 0 1px var(--color-error); }
+.row[data-reject] { cursor: not-allowed; }
+.row[data-reject] .lane { box-shadow: inset 0 0 0 1px var(--color-error); }
 /* A track a drop or move would create. It exists only in the preview. */
-.row[data-ghost] { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
-.row[data-ghost] .header { background: var(--color-canvas); }
+.row[data-ghost] .lane { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
 .newTag { font-size: 11px; line-height: 14px; color: var(--color-accent); }
+/* Sticky so clips scroll under it sideways; opaque in the panel colour so it reads as flat. */
 .header {
   position: sticky;
-  left: 6px;
+  left: 0;
   z-index: 3;
-  box-shadow: -6px 0 0 var(--color-hover);
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  width: 100px;
-  padding: 0 2px 0 var(--space-4);
-  border-radius: var(--radius-small) 0 0 var(--radius-small);
-  background: var(--color-panel);
+  background: var(--color-hover);
 }
+/* 144 px header (decision 09): grip column reserved (hidden until reordering is approved), role icon at
+   x 48, visibility or volume at x 91, lock at x 116. Each control is a 24 px hit area centred on its icon. */
+.header > .roleBox, .header > .trackBtn, .header > .ref, .header > .newTag { position: absolute; top: 50%; transform: translateY(-50%); }
 .roleBox {
+  left: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-tag);
   background: transparent;
-  color: var(--color-text);
+  color: var(--color-text-muted);
   cursor: pointer;
-  flex: none;
 }
-.roleBox:hover, .roleBox[data-open] { background: var(--color-selected); }
-.ref { font-size: 12px; line-height: 14px; font-weight: 500; color: var(--color-text-muted); }
+.roleBox:hover, .roleBox[data-open] { color: var(--color-text); }
+.roleBox[data-open] { background: var(--color-selected); }
+/* Names on hover (title) and keyboard focus (this label; clip-path rounds it, so it isn't mistaken for a focus ring). */
+:global(html[data-input="keyboard"]) .roleBox:focus-visible::after {
+  content: attr(data-name);
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 5;
+  padding: 2px var(--space-8);
+  clip-path: inset(0 round var(--radius-tag));
+  background: var(--color-text);
+  color: var(--color-canvas);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Link between a picture row and its sound row: a 1.5 × 28 line at x 56, a 12 × 16 chain on hover or focus (10D). */
+.link {
+  position: absolute;
+  left: 55.25px;
+  width: 1.5px;
+  height: 28px;
+  border-radius: 0.75px;
+  background: var(--color-text);
+  opacity: var(--link-rest-opacity);
+  pointer-events: none;
+}
+.link[data-active] { left: 50px; width: 12px; padding-top: 6px; background: none; color: var(--color-text); opacity: 0.62; }
+.link svg { display: block; }
+.ref { left: 48px; font-size: 12px; line-height: 14px; font-weight: 500; color: var(--color-text-muted); }
+.ref + .newTag { left: 70px; }
 .flex { flex: 1; }
-.trackBtn { position: relative; width: 20px; height: 22px; border-radius: var(--radius-tag); }
-.trackBtn:hover { background: var(--color-selected); color: var(--color-text); }
-/* ON states: a fill plus an icon change (eye-off, volume-x, bold lock, bold headphones with a dot). */
+.trackBtn { width: 24px; height: 24px; border-radius: var(--radius-tag); }
+.trackBtn[data-slot="state"] { left: 87px; }
+.trackBtn[data-slot="lock"] { left: 112px; }
+.trackBtn:hover { color: var(--color-text); }
+/* ON states: a fill plus an icon change (eye-off, volume-x, bold lock); a soloed track adds a dot to its volume. */
 .trackBtn[aria-pressed="true"] { background: var(--color-selected); color: var(--color-text); }
-.trackBtn[data-solo][aria-pressed="true"] { color: var(--color-accent); }
 .soloDot {
   position: absolute;
   top: 2px;
@@ -147,7 +202,7 @@
   height: 5px;
   border-radius: 50%;
   background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-selected);
+  box-shadow: 0 0 0 1px var(--color-hover);
 }
 
 /* Track role and colour menu (fixed so the scroll area can't clip it). */
@@ -186,6 +241,7 @@
 .roleRow[aria-checked="true"] { background: var(--color-selected); font-weight: 600; }
 .swatches { display: flex; align-items: center; gap: var(--space-8); height: 36px; padding: 0 var(--space-8); }
 .swatch {
+  --focus-ring-offset: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -198,9 +254,9 @@
   cursor: pointer;
   flex: none;
 }
-.swatch[aria-checked="true"] { box-shadow: 0 0 0 4px var(--color-raised), 0 0 0 8px var(--color-focus); }
-.swatch:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.swatch[aria-checked="true"]:focus-visible { outline-offset: 6px; }
+/* Selected: a thin 2 px ring 2 px out, in the text colour. box-shadow, so the swatch keeps its footprint. */
+/* Keyboard focus (the global ring, focus colour) stays distinct, outside the selected ring. */
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-raised), 0 0 0 4px var(--color-text); --focus-ring-offset: 6px; }
 .resetBtn {
   align-self: flex-start;
   height: 32px;
@@ -214,6 +270,26 @@
   cursor: pointer;
 }
 .resetBtn:hover { background: var(--color-hover); }
+.menuSeparator { height: 1px; margin: var(--space-4) 0; background: var(--color-rule); }
+/* Destructive: error colour; unavailable (locked, last track, or the client can't) stays reachable with its reason. */
+.deleteRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--color-error);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.deleteRow:hover:not([aria-disabled]) { background: var(--color-hover); }
+.deleteRow[aria-disabled] { color: var(--color-text-muted); cursor: not-allowed; }
 
 /* Pick on timeline */
 .pickHint {
@@ -247,7 +323,8 @@
   cursor: pointer;
 }
 .pickCancel:hover { opacity: 1; text-decoration: underline; }
-.pickCancel:focus-visible { outline: 2px solid var(--color-canvas); outline-offset: 1px; opacity: 1; }
+.pickCancel { --focus-ring-color: var(--color-canvas); --focus-ring-offset: 1px; }
+.pickCancel:focus-visible { opacity: 1; }
 .root[data-picking] .clip { cursor: default; }
 .root[data-picking] .clip:hover { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .root[data-picking] .ruler, .root[data-picking] .lane { cursor: default; }
@@ -271,8 +348,24 @@
   pointer-events: none;
 }
 
-.lane { position: absolute; top: 0; bottom: 0; margin-left: -6px; }
+/* 10D bed: panel fill, radius 8, no border. Clips sit flush with its height. */
+.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); background: var(--color-panel); }
 .row[data-locked] .lane { cursor: not-allowed; }
+
+/* Empty timeline (3150): one bed from under the ruler to 17 px above the panel bottom, its content centred. */
+.emptyBed {
+  position: absolute;
+  bottom: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-12);
+  border-radius: var(--radius-small);
+  background: var(--color-panel);
+}
+.emptyBed[data-over] { box-shadow: inset 0 0 0 2px var(--color-accent); }
+.emptyHint { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
+.importBtn { gap: var(--space-8); }
 
 /* Clips */
 .clip {
@@ -280,14 +373,14 @@
   top: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-8);
   padding-right: var(--space-8);
   overflow: hidden;
   border-radius: var(--radius-small);
   background: var(--color-raised);
   cursor: grab;
   touch-action: none;
-  outline-offset: 1px;
+  --focus-ring-offset: 1px;
 }
 .clip::before {
   content: "";
@@ -298,7 +391,7 @@
   pointer-events: none;
 }
 .clip > * { position: relative; }
-.clip[data-audio] { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0; padding: 3px var(--space-8) 0; }
+.clip[data-audio] { align-items: flex-start; padding: 3px var(--space-8) 0; }
 .clip[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .clip[data-dim] { opacity: 0.45; }
 .clip[data-locked] { cursor: not-allowed; }
@@ -306,27 +399,34 @@
 .thumb { width: 48px; height: 100%; object-fit: cover; flex: none; display: block; }
 .thumbEmpty { display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text-muted); }
 .clip:not([data-audio]) > :first-child:not(.thumb) { margin-left: var(--space-8); }
-.name { font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.audioName { display: flex; align-items: center; gap: var(--space-4); height: 14px; }
-.audioName .name { font-size: 12px; font-weight: 600; line-height: 14px; }
-.link { flex: none; color: var(--color-text-muted); }
+.name { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Text clips with keyframes reserve 52 px for the diamonds, then a 6 px gap (10D title). */
+.clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
+/* Sound: name at (8, 3), ellipsised when it doesn't fit, the waveform to its right (10D, decision 04). */
+.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; }
+.clip > .wave { position: absolute; left: 0; top: 0; display: block; }
+.wave path { fill: var(--color-text-muted); fill-opacity: 0.6; }
+.keyframe {
+  position: absolute !important;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  transform: rotate(45deg);
+  background: var(--color-accent);
+  pointer-events: none;
+}
+/* No persistent trim handles (10D): invisible edge zones with the resize cursor. */
 .unplayable { display: inline-flex; flex: none; margin-left: var(--space-4); color: var(--color-warning, var(--color-error)); }
-.wave { display: block; margin-left: calc(var(--space-8) * -1); }
-.waveEmpty { display: block; height: 20px; }
-.wave line { stroke: var(--color-text-muted); stroke-opacity: 0.7; stroke-width: 1.5; stroke-linecap: round; }
 .handle {
   position: absolute !important;
-  top: 50%;
+  top: 0;
+  bottom: 0;
   width: 6px;
-  height: min(32px, calc(100% - 4px));
-  transform: translateY(-50%);
-  border-radius: 3px;
-  background: var(--color-accent);
   cursor: ew-resize;
   z-index: 1;
 }
-.handle[data-edge="start"] { left: 2px; }
-.handle[data-edge="end"] { right: 2px; }
+.handle[data-edge="start"] { left: 0; }
+.handle[data-edge="end"] { right: 0; }
 
 .slot {
   position: absolute;
@@ -352,6 +452,8 @@
 .playhead {
   position: absolute;
   top: 10px;
+  left: 0;
+  will-change: transform;
   width: 2px;
   border-radius: 1px;
   background: var(--color-playhead);
@@ -387,8 +489,14 @@
 }
 .readout { display: inline-flex; align-items: center; height: 28px; }
 .dropReadout { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: var(--space-4) var(--space-12); transform: none; }
-.consequence { font-weight: 400; opacity: 0.8; }
 .dropReadout[data-blocked] { background: var(--color-error); }
+/* Where dropped files land: while hovering, then while they import. */
+.dropMarker { position: absolute; width: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; z-index: 4; }
+.dropMarker[data-pending] { opacity: 0.7; }
+@media (prefers-reduced-motion: no-preference) {
+  .dropMarker[data-pending] { animation: pendingPulse 1s ease-in-out infinite alternate; }
+}
+@keyframes pendingPulse { from { opacity: 0.35; } to { opacity: 0.9; } }
 
 @media (prefers-reduced-motion: no-preference) {
   .clip { transition: box-shadow var(--motion-quick), opacity var(--motion-quick); }

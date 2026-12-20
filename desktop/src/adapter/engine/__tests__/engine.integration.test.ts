@@ -1,8 +1,13 @@
-import { withLinked } from "../../../domain/edits";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
+import { EditorShell } from "../../../app/EditorShell";
+import { sequenceDuration, withLinked } from "../../../domain/edits";
 import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
+import { joinRoot } from "../paths";
+import { createEditorStore, StoreContext } from "../../../state/store";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /*
@@ -69,7 +74,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(a.defaultFolder).toBe(root);
     project = await a.createProject({ name: "First Cut", folder: a.defaultFolder });
     expect(project.id).toBe("First Cut.toma");
-    expect(project.path).toBe(`${root}/First Cut.toma`);
+    // The root's own separator: backslashes on Windows.
+    expect(project.path).toBe(joinRoot(root, "First Cut.toma"));
     expect(project.sequence).toMatchObject({ fps: 30, frame: { width: 1920, height: 1080 }, clips: [] });
     expect(project.sequence.tracks.map((t) => t.id)).toEqual(["V1", "A1"]);
     expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
@@ -116,12 +122,49 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(again.sequence).toEqual(project.sequence);
   });
 
-  it("moves a linked pair together", async () => {
+  it("inserts a linked pair onto new rows (V2, A2) as one edit, still linked, and undoes it whole", async () => {
+    // V1 and A1 are busy at 0:00, so placement adds the next rows, as an add at the playhead does.
+    const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration);
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.placement.created.map((r) => r.track.ref)).toEqual(["V2", "A2"]);
+    const r = await a.applyEdit(project.id, plan.op);
+    const videoId = plan.clipIds[0]!;
+    const v = r.sequence.clips.find((c) => c.id === videoId);
+    const s = r.sequence.clips.find((c) => c.id === `${videoId}-sound`);
+    expect(v).toMatchObject({ trackId: "V2", start: 0 });
+    expect(s).toMatchObject({ trackId: "A2", start: 0, linkId: v!.linkId });
+    const undone = await a.undo(project.id);
+    expect(undone!.sequence).toEqual(project.sequence);
+  });
+
+  it("moves a linked pair together, and Undo names the move by its label", async () => {
     const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
     expect(ids).toHaveLength(2);
-    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 });
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 }, "Move clip.mp4");
     expect(r.sequence.clips.map((c) => c.start)).toEqual([15, 15]);
+    expect(r.undoLabel).toBe("Move clip.mp4");
+    expect(await a.historyState(project.id)).toMatchObject({ undoLabel: "Move clip.mp4" });
     project = { ...project, sequence: r.sequence };
+  });
+
+  it("names the edit in the Undo tooltip imperatively, while the status stays past tense", async () => {
+    const store = createEditorStore(a);
+    await store.getState().openProject(project.id);
+    const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
+    try {
+      act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      // The engine answers over a real pipe, so wait for it.
+      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
+      // The top-bar Undo (the status's own Undo has no tooltip).
+      const undo = within(screen.getByRole("banner")).getAllByRole("button", { name: "Undo" }).find((el) => el.hasAttribute("title"))!;
+      expect(undo).toHaveAttribute("title", "Undo Delete clip.mp4  Ctrl+Z");
+      fireEvent.click(undo);
+      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2));
+    } finally {
+      view.unmount();
+    }
+    project = await a.openProject(project.id);
   });
 
   it("trims both ends of a pair in one batch, and passes refusals through verbatim", async () => {
@@ -150,12 +193,18 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     ]);
   });
 
-  it("undoes the newest edit, whole batch at once", async () => {
+  it("undoes the newest edit, whole batch at once, and redoes it", async () => {
+    const before = (await a.historyState(project.id)).undoLabel;
     const r = await a.undo(project.id);
     expect(r!.sequence).toEqual(project.sequence);
-    expect(r).toMatchObject({ canUndo: true, canRedo: false });
-    expect(a.unsupported("redo")).toMatch(/no redo/);
-    expect(await a.redo()).toBeNull();
+    expect(r).toMatchObject({ canUndo: true, canRedo: true });
+    expect(a.unsupported("redo")).toBeNull();
+    const again = await a.redo(project.id);
+    expect(again).toMatchObject({ canUndo: true, canRedo: false });
+    expect(again!.undoLabel).toBe(before);
+    expect(await a.redo(project.id)).toBeNull();
+    // Leave the project as the earlier tests expect: undone.
+    expect(await a.undo(project.id)).not.toBeNull();
   });
 
   it("mutes an audio track in the engine and keeps lock and colour for the session", async () => {
@@ -228,6 +277,37 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     project = { ...project, sequence: undone!.sequence };
   });
 
+  it("opens a clip another client placed (0.14.0 transform and framing) and keeps it through the app's edits", async () => {
+    const pic = project.sequence.clips.find((c) => c.trackId.startsWith("V"))!;
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", {
+      project: project.id,
+      expected_revision: head_revision,
+      batch_id: "integration-placement",
+      ops: [{ op: "set_transform", clip: pic.id, x: 100, y: -50, scale: 0.5, rotation: 15, opacity: 0.75, framing: "fit" }],
+    });
+    mcp.close();
+    const placed = { transform: { x: 100, y: -50, scale: 50, rotation: 15, opacity: 75 }, framing: "fit" };
+    let p = await a.openProject(project.id);
+    expect(p.sequence.clips.find((c) => c.id === pic.id)).toMatchObject(placed);
+    // The sound partner has no placement, and the pair is still linked.
+    expect(p.sequence.clips.find((c) => c.linkId === pic.linkId && c.id !== pic.id)).not.toHaveProperty("transform");
+    const moved = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(p.sequence, [pic.id]), delta: 6 });
+    expect(moved.sequence.clips.find((c) => c.id === pic.id)).toMatchObject({ ...placed, start: pic.start + 6 });
+    const split = await a.applyEdit(project.id, { type: "split", clipIds: [pic.id], at: pic.start + 6 + Math.floor(pic.duration / 2) });
+    const halves = split.sequence.clips.filter((c) => c.trackId === pic.trackId);
+    expect(halves).toHaveLength(2);
+    for (const h of halves) expect(h).toMatchObject(placed);
+    // Undo walks back the app's edits and then the other client's, newest first.
+    for (let i = 0; i < 3; i++) await a.undo(project.id);
+    p = await a.openProject(project.id);
+    expect(p.sequence.clips).toEqual(project.sequence.clips);
+  });
+
   it("shows media as missing when its file is gone", async () => {
     await fs.rename(`${root}/media/clip.mp4`, `${root}/media/moved.mp4`);
     try {
@@ -238,6 +318,16 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     }
     expect((await a.openProject(project.id)).media[0]!.status).toBe("ready");
   });
+
+  it("exports the timeline to an MP4 in exports/ and never replaces an earlier one", async () => {
+    await fs.mkdir(`${root}/exports`, { recursive: true });
+    const r = await a.exportVideo(project.id);
+    expect(r).toMatchObject({ fileName: "First Cut.mp4", relativePath: "exports/First Cut.mp4", width: 1920, height: 1080, frames: sequenceDuration(project.sequence) });
+    expect(r.seconds).toBeCloseTo(r.frames / 30, 6);
+    expect(await exists(r.path)).toBe(true);
+    expect(r.path).toBe(joinRoot(root, "exports/First Cut.mp4"));
+    await expect(a.exportVideo(project.id)).rejects.toBeInstanceOf(EngineError);
+  }, 120_000);
 
   it("refuses unsafe paths, in the client and in the engine", async () => {
     await expect(a.createProject({ name: "Out", folder: "/tmp" })).rejects.toMatchObject({ code: "unsafe_path" });
@@ -258,7 +348,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     let steps = 0;
     while (await a.undo(project.id)) steps++;
     expect(steps).toBeGreaterThan(0);
-    expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
+    // Every undone edit can still be redone.
+    expect(await a.historyState(project.id)).toMatchObject({ canUndo: false, canRedo: true });
     expect((await a.openProject(project.id)).sequence.clips).toEqual([]);
   });
 

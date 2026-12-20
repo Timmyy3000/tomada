@@ -11,6 +11,8 @@ export interface EditResult {
   sequence: Sequence;
   canUndo: boolean;
   canRedo: boolean;
+  /** What Undo would take back, when the client knows (the engine's edit label). */
+  undoLabel?: string;
   /** False when the edit changed nothing, so no undo step was recorded. */
   changed?: boolean;
 }
@@ -20,6 +22,25 @@ export interface EditResult {
  * keeps unsupported ones visible but unavailable, with the client's reason.
  */
 export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export";
+
+/** A finished export. */
+export interface ExportResult {
+  /** Absolute path of the file written. */
+  path: string;
+  /** Its file name, e.g. "First cut.mp4". */
+  fileName: string;
+  /** Path relative to the workspace root, e.g. "exports/First cut.mp4". */
+  relativePath: string;
+  frames: number;
+  /** Length of the exported video in seconds. */
+  seconds: number;
+  width: number;
+  height: number;
+  /** How long the render took. */
+  elapsedMs: number;
+  /** The engine's notes about the render, as it wrote them. */
+  warnings: string[];
+}
 
 export interface AgentSendResult {
   delivered: boolean;
@@ -42,6 +63,11 @@ export interface TomadaClient {
 
   /** Null when supported; otherwise a short reason shown with the unavailable control. */
   unsupported(cap: Capability): string | null;
+  /**
+   * Like `unsupported`, for one specific edit when the answer depends on its target
+   * (the engine can only delete the edge tracks). Optional: absent means `unsupported(op.type)` decides.
+   */
+  unsupportedEdit?(op: EditOp, seq: Sequence): string | null;
 
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
@@ -57,11 +83,22 @@ export interface TomadaClient {
   importPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
   /** Desktop app: choose files in the native dialog and import them. Null when cancelled. */
   pickAndImport?(projectId: Id): Promise<ImportResult | null>;
-  applyEdit(projectId: Id, op: EditOp): Promise<EditResult>;
+  /**
+   * Desktop app: import files dropped from the OS, by absolute path. The one
+   * entry point for dropped files, so a faster import pipeline can replace its body.
+   */
+  importDroppedPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
+  /** `label` is the imperative name the engine keeps for Undo ("Delete street.mov"). */
+  applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;
   redo(projectId: Id): Promise<EditResult | null>;
-  historyState(projectId: Id): Promise<{ canUndo: boolean; canRedo: boolean }>;
+  historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
+  /**
+   * Engine mode: render the whole sequence to an MP4 in the workspace's
+   * exports folder. Resolves when the file is written. Can't be cancelled.
+   */
+  exportVideo?(projectId: Id): Promise<ExportResult>;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;

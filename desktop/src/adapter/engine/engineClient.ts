@@ -1,18 +1,30 @@
 import type { EditOp } from "../../domain/edits";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "../client";
-import { newPlan, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
+import { newPlan, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineHistory, EngineMedia, EngineStatus, EngineUndo } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineUndo } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
 export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
+
+/** Exports go in this folder of the workspace. */
+export const EXPORTS_DIR = "exports";
+
+/** "cuts/First cut.toma" -> "First cut.mp4", safe on every desktop OS. */
+export function exportFileName(projectId: Id): string {
+  const stem = basename(projectId)
+    .replace(/\.toma$/i, "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/[. ]+$/, "");
+  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? "_" : ""}${stem || "Export"}.mp4`;
+}
 
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
@@ -36,8 +48,11 @@ interface Open {
   seq: Sequence;
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
-  canUndo: boolean;
+  /** main's undo and redo state, as the engine reports it. */
+  history: History;
 }
+
+type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
 
 let counter = 0;
 const defaultId = () =>
@@ -100,18 +115,23 @@ export class EngineClient implements TomadaClient {
 
   unsupported(cap: Capability): string | null {
     switch (cap) {
-      case "redo":
-        return "The engine has no redo. Undo is saved as a new step, so redoing means making the edit again.";
       case "importFiles":
       case "createFromFiles":
         return "Files dropped from the browser can't reach the engine. Choose files with the Import dialog.";
       case "export":
-        return "Export isn't wired to the engine in the app yet.";
+        return null;
       case "importPaths":
+      case "redo":
         return null;
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
+  }
+
+  unsupportedEdit(op: EditOp, seq: Sequence): string | null {
+    if (op.type === "batch") return op.ops.map((o) => this.unsupportedEdit(o, seq)).find((r) => r !== null) ?? null;
+    if (op.type === "removeTrack") return removeTrackUnsupported(seq, op.trackId);
+    return this.unsupported(op.type);
   }
 
   /* ---------------------------------------------------------- projects */
@@ -151,8 +171,7 @@ export class EngineClient implements TomadaClient {
   async openProject(id: Id): Promise<Project> {
     await this.connect();
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
-    const history = await this.mcp.callTool<EngineHistory>("history_list", { project: id });
-    const project = await this.load(id, status, canUndoFrom(history));
+    const project = await this.load(id, status);
     this.remember(project);
     return project;
   }
@@ -197,16 +216,33 @@ export class EngineClient implements TomadaClient {
 
   /* ------------------------------------------------------------- edits */
 
-  async applyEdit(projectId: Id, op: EditOp): Promise<EditResult> {
+  /**
+   * Edits and undos run one at a time. Each names the head revision it was
+   * planned on, and the head only moves once the engine answers, so two in
+   * flight at once (a second drop released before the first one's edit came
+   * back) would send the same head and the second would fail as stale.
+   */
+  private history: Promise<unknown> = Promise.resolve();
+  private inOrder<T>(step: () => Promise<T>): Promise<T> {
+    const run = this.history.then(step);
+    this.history = run.catch(() => {});
+    return run;
+  }
+
+  applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
+    return this.inOrder(() => this.applyEditNow(projectId, op, label));
+  }
+
+  private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
     const ops = toEngineOps(op, p, plan);
     if (ops.length === 0) {
-      if (plan.local.size === 0) return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false, changed: false };
+      if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...p.history, changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.
       this.setLocal(projectId, plan.local);
       p.seq = withLocalTracks(p.seq, plan.local);
-      return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false };
+      return { sequence: structuredClone(p.seq), ...p.history };
     }
     // Never retried here: a stale head is thrown for the UI to reload.
     await this.mcp.callTool<EngineCommit>("edit_apply", {
@@ -214,38 +250,103 @@ export class EngineClient implements TomadaClient {
       expected_revision: p.head,
       batch_id: this.newId(),
       ops,
+      ...(label ? { label } : {}),
     });
     this.setLocal(projectId, plan.local);
-    p.canUndo = true;
     await this.refresh(projectId, p);
-    return { sequence: structuredClone(p.seq), canUndo: true, canRedo: false };
+    return { sequence: structuredClone(p.seq), ...p.history };
   }
 
   /** Undoes the newest edit not yet undone, whoever made it, as a new revision. */
-  async undo(projectId: Id): Promise<EditResult | null> {
+  undo(projectId: Id): Promise<EditResult | null> {
+    return this.inOrder(() => this.undoNow(projectId));
+  }
+
+  private async undoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
     try {
       await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_undo") {
-        p.canUndo = false;
+        // No refresh: that would move the head past a timeline the UI hasn't shown.
+        p.history = { canUndo: false, canRedo: p.history.canRedo };
         return null;
       }
       throw e;
     }
     await this.refresh(projectId, p);
-    p.canUndo = canUndoFrom(await this.mcp.callTool<EngineHistory>("history_list", { project: p.rel }));
-    return { sequence: structuredClone(p.seq), canUndo: p.canUndo, canRedo: false };
+    return { sequence: structuredClone(p.seq), ...p.history };
   }
 
-  async redo(): Promise<EditResult | null> {
-    return null;
+  /** Makes again the edit the newest undo took back, as a new revision (contract 0.12.0). */
+  redo(projectId: Id): Promise<EditResult | null> {
+    return this.inOrder(() => this.redoNow(projectId));
   }
 
-  async historyState(projectId: Id): Promise<{ canUndo: boolean; canRedo: boolean }> {
+  private async redoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
-    p.canUndo = canUndoFrom(await this.mcp.callTool<EngineHistory>("history_list", { project: p.rel }));
-    return { canUndo: p.canUndo, canRedo: false };
+    try {
+      await this.mcp.callTool("edit_redo", { project: p.rel, expected_revision: p.head });
+    } catch (e) {
+      if (e instanceof EngineError && e.code === "nothing_to_redo") {
+        p.history = { ...p.history, canRedo: false };
+        return null;
+      }
+      throw e;
+    }
+    await this.refresh(projectId, p);
+    return { sequence: structuredClone(p.seq), ...p.history };
+  }
+
+  /**
+   * Undo and redo state as of the timeline the client last handed out: taken
+   * from the same project_status read, never a fresh one. A fresh read would
+   * move the cached head past a sequence the UI hasn't shown, and the next
+   * edit would then land on a change the user never saw without stale_revision.
+   */
+  async historyState(projectId: Id): Promise<History> {
+    const p = await this.require(projectId);
+    return { ...p.history };
+  }
+
+  /* ------------------------------------------------------------ export */
+
+  /** Where an export of this project goes by default, relative to the workspace root. */
+  exportPath(projectId: Id): string {
+    return `${EXPORTS_DIR}/${exportFileName(projectId)}`;
+  }
+
+  /**
+   * Render the whole timeline at the head revision to an MP4 (H.264 and AAC)
+   * with render_range. `output` is relative to the workspace root; its folder
+   * must exist (the engine creates none) and an existing file is refused, not
+   * replaced. The engine reports no progress and has no cancel, and it answers
+   * one call at a time, so other calls wait until the render is done.
+   */
+  async exportVideo(projectId: Id, output = this.exportPath(projectId)): Promise<ExportResult> {
+    const p = await this.require(projectId);
+    if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    const seconds = sequenceDuration(p.seq) / p.seq.fps;
+    const started = this.now();
+    const r = await this.mcp.callTool<EngineRangeRender>(
+      "render_range",
+      { project: p.rel, output, revision: p.head, overwrite: false },
+      // A render can take a while; a timeout here doesn't stop the engine, so be generous.
+      Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000)),
+    );
+    const fps = parseTime(r.frame_rate);
+    const frames = r.end_frame - r.first_frame;
+    return {
+      path: stripVerbatim(r.path),
+      fileName: basename(output),
+      relativePath: output,
+      frames,
+      seconds: (frames * Number(fps.d)) / Number(fps.n),
+      width: r.width,
+      height: r.height,
+      elapsedMs: this.now() - started,
+      warnings: r.warnings ?? [],
+    };
   }
 
   /* ------------------------------------------------------------- agent */
@@ -298,18 +399,20 @@ export class EngineClient implements TomadaClient {
   private apply(projectId: Id, p: Open, status: EngineStatus) {
     const timeline = status.state.timeline!;
     p.head = status.head_revision;
+    const main = status.branches?.find((b) => b.name === "main");
+    p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.clips = new Map(timeline.clips.map((c) => [c.id, c]));
     p.media = new Map(status.media.map((m) => [m.hash, m]));
     p.seq = withLocalTracks(toSequence(timeline, status.state.canvas, p.fps), this.localTracks.get(projectId));
   }
 
-  private async load(rel: string, status: EngineStatus, canUndo = false): Promise<Project> {
+  private async load(rel: string, status: EngineStatus): Promise<Project> {
     const timeline = status.state.timeline;
     if (!timeline) {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
     }
     const fps = parseTime(timeline.frame_rate);
-    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), canUndo };
+    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), history: { canUndo: false, canRedo: false } };
     this.apply(rel, p, status);
     this.open.set(rel, p);
     const media = await Promise.all(status.media.map((m) => this.asset(m, fps)));
@@ -362,21 +465,4 @@ export class EngineClient implements TomadaClient {
     };
     this.recents = [...this.recents.filter((r) => r !== existing), entry];
   }
-}
-
-/**
- * Whether main has an edit left to undo: walk main's line from its tip and
- * look for an edit revision that no undo revision on that line undid.
- */
-export function canUndoFrom(history: EngineHistory): boolean {
-  const tip = history.branches.find((b) => b.name === "main")?.tip;
-  if (tip === undefined) return false;
-  const byRev = new Map(history.revisions.map((r) => [r.revision, r]));
-  const undone = new Set<number>();
-  const edits: number[] = [];
-  for (let r = byRev.get(tip); r; r = r.parent === null ? undefined : byRev.get(r.parent)) {
-    if (r.kind === "undo" && r.undoes !== undefined) undone.add(r.undoes);
-    if (r.kind === "edit") edits.push(r.revision);
-  }
-  return edits.some((e) => !undone.has(e));
 }

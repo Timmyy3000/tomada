@@ -1,11 +1,22 @@
-import { render } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
 import { Waveform } from "../../timeline/Waveform";
 import { asyncCache } from "../asyncCache";
 import { barHeight, computePeaks, levelAt, peaksCache, peaksKey } from "../peaks";
 
-afterEach(() => peaksCache.reset());
+// Unmount first: a mounted waveform would ask again after the reset and hold the cache's one worker.
+afterEach(() => {
+  cleanup();
+  peaksCache.reset();
+});
+
+/** What the fake WebAudio decode returns. */
+let decoded: { sampleRate: number; numberOfChannels: number; duration: number; getChannelData: (i: number) => Float32Array } | null = null;
+vi.mock("../../../adapter/probe", async (orig) => ({
+  ...(await orig<object>()),
+  offlineContext: () => ({ decodeAudioData: async () => decoded }),
+}));
 
 const asset = (extra: Partial<MediaAsset> = {}): MediaAsset => ({
   id: "m1",
@@ -48,10 +59,29 @@ describe("peaks", () => {
     expect(peaksKey(noUrl)).toBeNull();
   });
 
-  it("draws no bars until real peaks exist, never a made-up shape", () => {
-    vi.spyOn(globalThis, "fetch").mockReturnValue(new Promise(() => {}));
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} />);
-    expect(container.querySelectorAll("line")).toHaveLength(0);
+  it("draws nothing until real peaks exist, nor when they can't be read: never a made-up shape", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} height={44} start={20} />);
+    expect(container.querySelector("svg")).toBeNull();
+    // Settled before the mock goes, so the cache's one worker is free for the next test.
+    await waitFor(() => expect(peaksCache.peek("blob:a")?.state).toBe("failed"));
+    expect(container.querySelector("svg")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("the 10D envelope follows the real sound: full scale reaches 4 px from the top, silence pinches flat", async () => {
+    // One second at full scale, then one second of silence, decoded at 100 Hz.
+    const rate = 100;
+    const samples = Float32Array.from({ length: 2 * rate }, (_, i) => (i < rate ? (i % 2 ? 1 : -1) : 0));
+    decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
+    // 10 px a frame at 30 fps: 300 px a second.
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} start={4} />);
+    await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
+    const d = container.querySelector("path")!.getAttribute("d")!;
+    const top = [...d.matchAll(/Q([\d.]+) ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const).filter(([, y]) => y <= 22);
+    expect(top.filter(([x]) => x > 10 && x < 290).every(([, y]) => y === 4)).toBe(true);
+    expect(top.filter(([x]) => x > 310).every(([, y]) => y === 22)).toBe(true);
     vi.restoreAllMocks();
   });
 });

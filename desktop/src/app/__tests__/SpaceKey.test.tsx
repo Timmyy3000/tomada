@@ -64,14 +64,14 @@ describe("Space plays and pauses wherever focus is", () => {
     expect(unmute).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("on the other track header buttons: no solo, hide or lock", async () => {
+  it("on the other track header buttons: no mute, hide or lock", async () => {
     const { store, user, toggles } = await setup();
-    for (const name of ["Solo A1", "Hide V2", "Lock V1"]) {
+    for (const name of ["Mute A1", "Hide V2", "Lock V1"]) {
       screen.getByRole("button", { name }).focus();
       await user.keyboard(" ");
     }
     expect(toggles).toEqual([true, false, true]);
-    expect(store.getState().project!.sequence.tracks.some((t) => t.soloed || t.hidden || t.locked)).toBe(false);
+    expect(store.getState().project!.sequence.tracks.some((t) => t.muted || t.hidden || t.locked)).toBe(false);
   });
 
   it("on the track role button: the menu stays closed", async () => {
@@ -148,9 +148,10 @@ describe("Space plays and pauses wherever focus is", () => {
     await user.keyboard(" ");
     expect(toggles).toEqual([true]);
     expect(store.getState().playTarget).toBe("timeline");
-    // Enter still previews.
+    // Enter adds the focused item at the playhead; it never plays.
     await user.keyboard("{Enter}");
-    expect(store.getState().playTarget).toBe("source");
+    expect(toggles).toEqual([true]);
+    expect(store.getState().toast?.text).toMatch(/^Added /);
   });
 
   it("with nothing focused, and on the page body", async () => {

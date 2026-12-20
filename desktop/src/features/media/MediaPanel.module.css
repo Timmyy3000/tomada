@@ -111,6 +111,7 @@
 
 .empty { margin: 0; padding: var(--space-8); font-size: var(--type-meta-size); color: var(--color-text-muted); }
 
+.listWrap { flex: 1; min-height: 0; }
 .list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .row {
   display: flex;
@@ -123,7 +124,7 @@
 }
 .row:hover { background: var(--color-hover); }
 .row[aria-selected="true"] { background: var(--color-selected); }
-.row:focus-visible { outline-offset: -2px; box-shadow: none; }
+.row { --focus-ring-offset: -2px; }
 .thumb {
   display: inline-flex;
   align-items: center;

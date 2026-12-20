@@ -112,6 +112,19 @@ async function importOne(root: string, src: string): Promise<string> {
   return toEngineRelative(`${MEDIA_DIR}/${name}`);
 }
 
+/**
+ * Make sure the workspace's exports folder exists and return a free path in it
+ * for `fileName`, relative to the root ("exports/First cut.mp4", then
+ * "exports/First cut-1.mp4", ...). Nothing is overwritten. Exports stay in the
+ * workspace because the app may only write there.
+ */
+export async function prepareExport(root: string, dir: string, fileName: string): Promise<string> {
+  const folder = joinNative(stripVerbatimPrefix(root), dir);
+  await mkdir(folder, { recursive: true });
+  const name = await uniqueName(safeFileName(fileName), (candidate) => exists(joinNative(folder, candidate)));
+  return toEngineRelative(`${dir}/${name}`);
+}
+
 const CHUNK = 4 * 1024 * 1024;
 
 /**
@@ -184,6 +197,7 @@ export interface Host {
   pickMedia(): Promise<string[]>;
   listProjects(root: string): Promise<string[]>;
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
+  prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -198,6 +212,7 @@ export const host: Host = {
   pickMedia,
   listProjects,
   ensureInWorkspace,
+  prepareExport,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

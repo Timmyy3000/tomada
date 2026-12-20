@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { DND_ASSET } from "../../../domain/dnd";
+import { useItemDrag } from "../../../app/dnd/itemDrag";
+import { cancelPointer, clearHover, fileDrag, moveTo, pressOn } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { MediaPanel } from "../MediaPanel";
 import { ToolRail } from "../ToolRail";
@@ -54,15 +55,18 @@ describe("MediaPanel", () => {
     expect(row("harbor.mp4")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("arrow keys move selection and Enter previews", async () => {
+  it("arrow keys move selection and Enter adds at the playhead", async () => {
     const user = userEvent.setup();
     await user.click(row("street.mov"));
     await user.keyboard("{ArrowDown}");
     expect(store.getState().selectedAssetId).toBe("m-interview");
     expect(row("interview-b.mp4")).toHaveFocus();
     expect(row("interview-b.mp4")).toHaveAttribute("tabindex", "0");
+    const before = store.getState().project!.sequence.clips.length;
     await user.keyboard("{Enter}");
-    expect(store.getState().source?.assetId).toBe("m-interview");
+    const after = store.getState().project!.sequence.clips;
+    expect(after.length).toBeGreaterThan(before);
+    expect(after.filter((c) => store.getState().selectedClipIds.includes(c.id)).every((c) => c.assetId === "m-interview")).toBe(true);
   });
 
   it("marks media used on the timeline", () => {
@@ -172,13 +176,60 @@ describe("MediaPanel", () => {
     }
   });
 
-  it("rows drag an asset payload", () => {
-    const data = new Map<string, string>();
-    const dataTransfer = { setData: (k: string, v: string) => data.set(k, v), effectAllowed: "", types: [] };
-    fireEvent.dragStart(row("product.mp4"), { dataTransfer });
-    expect(JSON.parse(data.get(DND_ASSET)!)).toEqual({ assetId: "m-product" });
-    expect(data.get("text/plain")).toBe("product.mp4");
-    expect(dataTransfer.effectAllowed).toBe("copy");
+  it("rows start a pointer drag of the asset once the pointer moves a few pixels", () => {
+    pressOn(row("product.mp4"), 10, 10);
+    moveTo(null, 12, 11);
+    expect(useItemDrag.getState().item).toBeNull();
+    moveTo(null, 40, 10);
+    expect(useItemDrag.getState()).toMatchObject({ source: "pointer", item: { kind: "asset", assetId: "m-product", label: "product.mp4", meta: "8 s · no sound" } });
+    cancelPointer();
+    expect(useItemDrag.getState().item).toBeNull();
+  });
+
+  it("the click that ends a drag doesn't open the item in the viewer", async () => {
+    pressOn(row("product.mp4"), 10, 10);
+    moveTo(null, 60, 10);
+    await act(async () => {
+      fireEvent.pointerUp(window, { clientX: 60, clientY: 10, pointerId: 7 });
+      fireEvent.click(row("product.mp4"));
+    });
+    expect(store.getState().playTarget).toBe("timeline");
+    clearHover();
+  });
+});
+
+describe("MediaPanel: files dropped from the OS (desktop app)", () => {
+  const panel = () => document.querySelector<HTMLElement>('[data-drop-zone="media"]')!;
+  afterEach(clearHover);
+
+  it("highlights on enter, clears on leave, and imports the dropped paths through the client", async () => {
+    const product = store.getState().project!.media.find((m) => m.id === "m-product")!;
+    const importDroppedPaths = vi.fn(async (_p: string, paths: string[]) => ({
+      imported: paths.filter((x) => x.endsWith(".mp4")).map((x, i) => ({ ...product, id: `m-drop-${i}`, name: x.split(/[\\/]/).pop()! })),
+      rejected: paths.filter((x) => !x.endsWith(".mp4")).map((x) => ({ name: x.split(/[\\/]/).pop()!, reason: "Only media files can be imported." })),
+    }));
+    (client as unknown as { importDroppedPaths: typeof importDroppedPaths }).importDroppedPaths = importDroppedPaths;
+    const paths = ["C:\\Users\\me\\Videos\\broll-1.mp4", "C:\\Users\\me\\Videos\\notes.txt"];
+
+    await fileDrag({ type: "enter", paths, x: 50, y: 50 }, () => row("product.mp4"));
+    expect(panel()).toHaveAttribute("data-dropping");
+    expect(screen.getByText("Drop to import")).toBeInTheDocument();
+    await fileDrag({ type: "leave" });
+    expect(panel()).not.toHaveAttribute("data-dropping");
+
+    await fileDrag({ type: "enter", paths, x: 50, y: 50 }, () => row("product.mp4"));
+    await fileDrag({ type: "over", x: 60, y: 60 });
+    expect(await fileDrag({ type: "drop", paths, x: 60, y: 60 })).toBe(true);
+    expect(importDroppedPaths).toHaveBeenCalledWith("p-walkthrough", paths);
+    expect(panel()).not.toHaveAttribute("data-dropping");
+    expect(await screen.findByText(/Imported 1 file/)).toBeInTheDocument();
+    expect(screen.getByText(/wasn't imported/)).toHaveTextContent("notes.txt wasn't imported. Only media files can be imported.");
+    expect(row("broll-1.mp4")).toBeInTheDocument();
+  });
+
+  it("without the desktop app, dropped paths are refused with a reason", async () => {
+    await fileDrag({ type: "drop", paths: ["/tmp/a.mp4"], x: 5, y: 5 }, () => row("product.mp4"));
+    expect(await screen.findByText(/wasn't imported/)).toHaveTextContent("a.mp4 wasn't imported. Dropped files can only be imported in the desktop app.");
   });
 });
 
@@ -196,5 +247,84 @@ describe("ToolRail", () => {
     await user.click(media);
     expect(store.getState().railTool).toBe("media");
     expect(media).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+describe("MediaPanel: add at the playhead", () => {
+  const clips = () => store.getState().project!.sequence.clips;
+  const tracks = () => store.getState().project!.sequence.tracks;
+
+  it("double-click adds the media at the playhead with its linked sound, as one undo step, and selects it", async () => {
+    const user = userEvent.setup();
+    act(() => store.getState().seek(0));
+    const before = { clips: clips().length, tracks: tracks().length };
+    const drags = vi.fn();
+    row("harbor.mp4").addEventListener("dragstart", drags);
+    await user.dblClick(row("harbor.mp4"));
+    expect(drags).not.toHaveBeenCalled();
+    const added = clips().filter((c) => c.assetId === "m-harbor");
+    // V1, V2, A1 and A2 are busy at 0:00, so new V3 and A3 rows are made, as a drop would.
+    expect(added).toHaveLength(2);
+    expect(added.every((c) => c.start === 0)).toBe(true);
+    expect(added[0]!.linkId).toBeDefined();
+    expect(added[0]!.linkId).toBe(added[1]!.linkId);
+    expect(tracks().map((t) => t.ref)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]);
+    expect(store.getState().selectedClipIds.sort()).toEqual(added.map((c) => c.id).sort());
+    expect(store.getState().toast).toMatchObject({ text: "Added harbor.mp4 at 0:00", undoable: true });
+    // The timeline shows again, not the Source preview the clicks opened.
+    expect(store.getState().playTarget).toBe("timeline");
+    // One undo removes the clips and the rows made for them.
+    await act(() => store.getState().undo());
+    expect(clips().length).toBe(before.clips);
+    expect(tracks().length).toBe(before.tracks);
+  });
+
+  it("adds at the playhead, not at the start", async () => {
+    const user = userEvent.setup();
+    act(() => store.getState().seek(90));
+    await user.dblClick(row("product.mp4"));
+    const added = clips().filter((c) => c.assetId === "m-product" && c.start === 90);
+    // product.mp4 has no sound: picture only, no link.
+    expect(added).toHaveLength(1);
+    expect(added[0]!.linkId).toBeUndefined();
+    expect(store.getState().selectedClipIds).toEqual([added[0]!.id]);
+  });
+
+  it("Enter on a focused row adds it; single click still only previews", async () => {
+    const user = userEvent.setup();
+    const before = clips().length;
+    await user.click(row("harbor.mp4"));
+    expect(clips().length).toBe(before);
+    expect(store.getState().playTarget).toBe("source");
+    expect(row("harbor.mp4")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(clips().filter((c) => c.assetId === "m-harbor")).toHaveLength(2);
+  });
+
+  it("refuses with the drag path's reason when there's no room", async () => {
+    const user = userEvent.setup();
+    // Eight picture rows, all locked: there's nowhere to put a picture, and no room for a new row.
+    act(() => {
+      const p = store.getState().project!;
+      const locked = (n: number) => ({ id: `t-v${n}`, ref: `V${n}`, role: "video" as const, initialRole: "video" as const, hidden: false, muted: false, locked: true, soloed: false, color: null });
+      const pictures = [8, 7, 6, 5, 4, 3, 2, 1].map(locked);
+      store.setState({ project: { ...p, sequence: { ...p.sequence, tracks: [...pictures, ...p.sequence.tracks.filter((t) => t.ref.startsWith("A"))] } } });
+    });
+    const before = clips().length;
+    await user.dblClick(row("harbor.mp4"));
+    expect(clips().length).toBe(before);
+    expect(store.getState().toast).toMatchObject({ text: "No free video track there, and 8 video tracks is the limit.", undoable: false });
+  });
+
+  it("refuses missing media with its reason", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "missing" as const, statusDetail: "Not found at media/harbor.mp4." } : m)) } });
+    });
+    const before = clips().length;
+    await user.dblClick(row("harbor.mp4"));
+    expect(clips().length).toBe(before);
+    expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
   });
 });

@@ -30,18 +30,18 @@ export const rolesFor = (t: Track): TrackRole[] => (isAudioTrack(t) ? AUDIO_ROLE
 
 export const TRACK_COLORS: TrackColor[] = ["teal", "blue", "violet", "green", "amber", "rose"];
 
-/** Automatic colour per role when the track has no override. */
+/** Automatic colour per role when the track has no override (10D: title violet, music amber, effects rose). */
 export const ROLE_COLOR: Record<TrackRole, TrackColor> = {
   video: "blue",
   broll: "blue",
   overlay: "teal",
   image: "violet",
-  title: "amber",
+  title: "violet",
   audio: "green",
   dialogue: "green",
   voiceover: "green",
-  music: "green",
-  effects: "green",
+  music: "amber",
+  effects: "rose",
 };
 
 export const clipColor = (t: Track): TrackColor => t.color ?? ROLE_COLOR[t.role];

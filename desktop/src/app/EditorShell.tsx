@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
+import { ActionStatus } from "./ActionStatus";
 import { resolvesDark, useSwitchTheme } from "./themeTransition";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
+import { ShortcutsButton } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
@@ -17,6 +19,9 @@ import { fitLayout, SHELL } from "./layout/fit";
 import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
 import { PANEL_LABEL, PanelHosts } from "./layout/panels";
 import { COLUMN_ID } from "./layout/ids";
+import { DragGhost } from "./dnd/DragGhost";
+import { routeFileDrag } from "./dnd/itemDrag";
+import { listenFileDrops } from "../adapter/host/fileDrop";
 
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
@@ -46,9 +51,13 @@ export function EditorShell() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
+  const canUndo = useEditor((s) => s.canUndo);
+  const undoLabel = useEditor((s) => s.undoLabel);
+  const exporting = useEditor((s) => s.exporting);
+  // Why Export is unavailable (demo mode), from the client.
+  const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
-  const toast = useEditor((s) => s.toast);
   const railTool = useEditor((s) => s.railTool);
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
@@ -83,7 +92,28 @@ export function EditorShell() {
   }, [focusRestore]);
   const switchTheme = useSwitchTheme();
 
-  // A file dropped outside the Media panel must not navigate the webview away (losing the in-memory project).
+  // Desktop app: files dragged in from the OS come from Tauri with their paths (the page gets no HTML5 drop events
+  // for them) and go to the Media panel or the timeline. Anywhere else, say where they go.
+  useEffect(() => {
+    if ((globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ === undefined) return;
+    let unlisten: (() => void) | null = null;
+    let gone = false;
+    void listenFileDrops((e) => {
+      const taken = routeFileDrag(e);
+      if (e.type === "drop" && !taken) api.getState().notify("To import files, drop them on Media, or on the timeline to place them there.");
+    })
+      .then((stop) => {
+        if (gone) stop();
+        else unlisten = stop;
+      })
+      .catch((err: unknown) => console.warn("Tomada: file drops from the OS are unavailable:", err));
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [api]);
+
+  // Browser build: a file dropped outside the Media panel must not navigate the page away (losing the in-memory project).
   useEffect(() => {
     const block = (e: globalThis.DragEvent) => {
       // The Media panel handles its own file drops first; anywhere else, refuse visibly.
@@ -142,12 +172,6 @@ export function EditorShell() {
     };
   }, [api]);
 
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => api.getState().dismissToast(), 5000);
-    return () => clearTimeout(t);
-  }, [toast, api]);
-
   if (!project) return null;
   const s = api.getState();
   // A column shows when it is open and has a stack to show (Media alone also needs its rail tool).
@@ -200,16 +224,28 @@ export function EditorShell() {
               </>
             )}
           </span>
+          {/* Undo lives in the top bar (decision 0037), not the timeline toolbar. */}
+          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+            <Undo2 size={16} />
+          </IconButton>
+          <ActionStatus />
           <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
             <DemoBadge />
           )}
+          <ShortcutsButton />
           <ViewMenu />
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </IconButton>
-          <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>
-            Export
+          <Button
+            variant="primary"
+            compact
+            disabled={exportBlocked !== null || exporting}
+            title={exportBlocked ?? (exporting ? "Exporting…" : "Export the whole timeline to an MP4 in the workspace's exports folder")}
+            onClick={() => void s.exportVideo()}
+          >
+            {exporting ? "Exporting…" : "Export"}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>
@@ -285,17 +321,8 @@ export function EditorShell() {
         )}
 
         <DockDragLayer railTool={railTool} />
+        <DragGhost />
 
-        {toast && (
-          <div className={styles.toast} role="status" key={toast.id}>
-            <span>{toast.text}</span>
-            {toast.undoable && (
-              <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
-                Undo <span className={styles.kbd}>Ctrl+Z</span>
-              </button>
-            )}
-          </div>
-        )}
       </div>
     </PanelHosts>
   );

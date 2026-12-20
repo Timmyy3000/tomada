@@ -6,7 +6,7 @@ import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
-import { formatSeconds, insertOps } from "../timeline/editMath";
+import { formatSeconds } from "../timeline/editMath";
 import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
@@ -191,7 +191,6 @@ function ViewerBody({ project }: { project: Project }) {
   const [reverse, setReverse] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const pictureRef = useRef<HTMLVideoElement>(null);
   const soundRef = useRef<HTMLAudioElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -292,16 +291,9 @@ function ViewerBody({ project }: { project: Project }) {
     if (!s.project || !sourceAsset || !source) return;
     const range = sourceRange(source.markIn, source.markOut, sourceAsset.duration);
     const duration = range.end - range.start;
-    const at = s.frame;
     // Starts from V1 / A1 and takes the nearest free track, creating one if needed: never stacks.
-    const result = insertOps(s.project.sequence, sourceAsset, at, range.start, duration);
-    if (!result.ok) {
-      setNotice(result.reason);
-      return;
-    }
-    await s.edit(result.op, `Added ${sourceAsset.name} at ${formatCompact(at, fps)}`);
-    s.backToTimeline();
-    s.selectClips(result.clipIds);
+    // A refusal is said in the action status, like every other edit (decision 0037).
+    if (await s.insertMedia(sourceAsset.id, { start: s.frame, sourceIn: range.start, duration })) s.backToTimeline();
   };
 
   const empty = !isSource && seq.clips.length === 0;
@@ -454,7 +446,6 @@ function ViewerBody({ project }: { project: Project }) {
             </span>
           </span>
           <span className={styles.flex} />
-          {notice && <span className={styles.notice} role="status">{notice}</span>}
           <Button variant="primary" compact onClick={() => void add()}>
             Add {formatSeconds(range.end - range.start, fps)} at {formatCompact(frame, fps)}
           </Button>

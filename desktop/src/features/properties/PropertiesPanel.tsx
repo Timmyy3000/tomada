@@ -7,6 +7,7 @@ import { formatDuration, formatTimecode } from "../../domain/time";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
+import { OverlayScroll } from "../../components/OverlayScroll";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -24,7 +25,11 @@ export function PropertiesPanel() {
     const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
     body = asset ? <AssetProperties project={project} asset={asset} /> : <p className={styles.empty}>Select a clip to see its properties.</p>;
   }
-  return <div className={styles.panel}>{body}</div>;
+  return (
+    <OverlayScroll className={styles.panel} wrapperClassName={styles.panelWrap}>
+      {body}
+    </OverlayScroll>
+  );
 }
 
 function primaryOf(project: Project, clips: Clip[]): Clip {
@@ -36,7 +41,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className={styles.row}>
       <dt>{label}</dt>
-      <dd>{children}</dd>
+      <dd className="selectable">{children}</dd>
     </div>
   );
 }
@@ -58,13 +63,13 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
     const dir = (edge === "start") === delta < 0 ? "Extended" : "Shortened";
     // Picture and its linked sound are shown as one clip, so they trim together (one undo step).
     const ops = ids.map((id) => ({ type: "trim" as const, clipId: id, edge, delta }));
-    void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `${dir} ${name} by 1 frame at the ${where}`);
+    void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `${dir} ${name} by 1 frame at the ${where}`, `Trim ${name}`);
   };
 
   return (
     <>
       <header className={styles.header}>
-        <h2 className={styles.name} title={name}>
+        <h2 className={`${styles.name} selectable`} title={name}>
           {name}
         </h2>
         <span className={styles.meta}>
@@ -113,7 +118,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
         <Button
           compact
           disabled={locked}
-          onClick={() => void api.getState().edit({ type: "delete", clipIds: ids }, ids.length > 1 ? `Deleted ${name} and its sound` : `Deleted ${name}`)}
+          onClick={() => void api.getState().edit({ type: "delete", clipIds: ids }, ids.length > 1 ? `Deleted ${name} and its sound` : `Deleted ${name}`, `Delete ${name}`)}
         >
           <Trash2 size={16} aria-hidden />
           Delete clip
@@ -172,7 +177,7 @@ function MultiProperties({ project, clips, count }: { project: Project; clips: C
         </dl>
       </section>
       <div className={styles.actions}>
-        <Button compact onClick={() => void api.getState().edit({ type: "delete", clipIds: clips.map((c) => c.id) }, `Deleted ${count} clips`)}>
+        <Button compact onClick={() => void api.getState().edit({ type: "delete", clipIds: clips.map((c) => c.id) }, `Deleted ${count} clips`, `Delete ${count} clips`)}>
           <Trash2 size={16} aria-hidden />
           Delete clips
         </Button>
@@ -186,7 +191,7 @@ function AssetProperties({ project, asset }: { project: Project; asset: MediaAss
   return (
     <>
       <header className={styles.header}>
-        <h2 className={styles.name} title={asset.name}>
+        <h2 className={`${styles.name} selectable`} title={asset.name}>
           {asset.name}
         </h2>
         <span className={styles.meta}>{asset.kind === "audio" ? "Audio" : asset.kind === "image" ? "Image" : "Video"} in the media list</span>

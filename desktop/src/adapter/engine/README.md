@@ -11,6 +11,7 @@ engine didn't do.
 | --- | --- |
 | `transport.ts` | `LineTransport`: one JSON message per line. The host implements it over its child process. |
 | `mcp.ts` | `McpClient`: runs `initialize` and `tools/call` one call at a time, with timeouts, and maps errors to `EngineError`. |
+| `errors.ts` | `plainEngineError`: turns an `EngineError` into a plain sentence for the action status, keeping the engine's text as detail. |
 | `time.ts` | Converts between exact engine times and UI frames. |
 | `mapping.ts` | Maps engine state to UI types, and UI edits to engine ops. Pure functions. |
 | `paths.ts` | Handles workspace-relative paths and strips the Windows `\\?\` prefix. |
@@ -20,7 +21,7 @@ engine didn't do.
 
 ```ts
 const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
-await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.10.0)
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.14.0)
 ```
 
 `serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version
@@ -30,9 +31,18 @@ exits with code 0. Run one engine process per workspace.
 Errors are `EngineError { code, message, headRevision? }`. When the engine
 refuses something, the error carries the engine's code (`stale_revision`,
 `invalid_op`, `not_found`, `unsafe_path`, `media`, `unsupported`, and so on)
-and its message word for word, because the UI shows that message. The client
-adds three codes of its own: `timeout`, `engine_exited` (the message carries
-the end of the engine's stderr) and `protocol`.
+and its message word for word. The client adds three codes of its own:
+`timeout`, `engine_exited` (the message carries the end of the engine's
+stderr) and `protocol`.
+
+The UI never shows the engine's message raw. `errors.ts` rephrases known
+refusals ("x.mp4 can't be added yet: its sound has 6 channels, and only mono
+and stereo sound is supported."), gives a fixed sentence for codes whose text isn't meant for people
+(`stale_revision`, `io`, `corrupt`, `timeout`, …), and otherwise shows the
+message without the `ops[N]: ` prefix and the "Nothing was committed; branch …
+revision N" footer. The original text stays under Details in the action status
+and in `console.warn`. Messages this client writes itself are already plain and
+pass through unchanged.
 
 ## Mapping rules
 
@@ -78,6 +88,7 @@ The engine commits all of it or none of it, and one undo reverses it.
 | `delete` | `remove_clip`. |
 | `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
 | `track` | `set_track` for audio mute, solo and role. |
+| `removeTrack` | `remove_clip` for each clip on the track. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, solo or role isn't the default. A linked partner on another track keeps its clip; links come from ids, so it is unlinked. |
 | `batch` | All of the ops above, flattened into one `edit_apply`. |
 
 The engine refuses edits rather than clamping them. For example, it refuses
@@ -89,10 +100,15 @@ The client passes the engine's message through.
 store reloads the project and tells the user. The client never retries an
 edit on its own.
 
-**Undo.** `edit_undo` undoes the newest edit that hasn't been undone yet,
-whoever made it, and records the undo as a new revision. `canUndo` comes from
-`history_list`: the client walks the main branch from its tip and checks for
-an edit that no undo has reversed.
+**Undo and redo.** `edit_undo` undoes the newest edit that hasn't been undone
+yet, whoever made it, and records the undo as a new revision; `edit_redo` makes
+again the edit the newest undo took back. `canUndo`, `canRedo` and the undo
+label come from the main branch in `project_status` (`branches`), read in the
+same call that produced the timeline on screen, so the flags and the head never
+run ahead of what the user sees. `historyState` returns them without a new read.
+Each app edit gives `edit_apply` an imperative `label` ("Delete beach.mov"),
+so the top bar reads "Undo Delete beach.mov"; the status keeps the past
+tense ("Deleted beach.mov") and its toast-only notes.
 
 **Media.** `importPaths` takes absolute paths inside the workspace root, by
 convention under `media/`. The host copies files in. The client refuses paths
@@ -115,10 +131,8 @@ the engine has no project list; a host-side listing will replace it.
 
 | Capability | Reason |
 | --- | --- |
-| `redo` | The engine has no redo, and none is planned. Undo is a new revision. |
-| `props`, `value`, `keyframe`, `reset` | The engine has no clip transform, opacity, per-clip sound settings or clip keyframes. |
+| `props`, `value`, `keyframe`, `reset` | Not wired yet. Since 0.14.0 the engine stores a clip's transform (`set_transform`) and framing; the app reads them into the clip but doesn't send `set_transform` until Properties (0032) and UX group 17. The engine has no per-clip sound settings or clip keyframes. |
 | `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
-| `split` of sound with fades or level changes | The right part would need `set_fade`/`set_gain` copied across. The client refuses for now. |
 | `track` mute/solo/role on picture tracks | The engine has these for audio tracks only. |
 | Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |
 | Text clips | Engine text layers aren't wired to the timeline UI. |

@@ -1,7 +1,7 @@
 import type { EditOp } from "../../domain/edits";
-import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole } from "../../domain/types";
+import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import { EngineError } from "./mcp";
-import { add, formatTime, frameAt, framesIn, framesToTime, frameTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
+import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
 
 /*
@@ -91,10 +91,32 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       sourceIn: frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
+      ...placement(c),
     };
   });
   const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
   return { fps: toNumber(fps), frame, tracks, clips };
+}
+
+/**
+ * The engine's transform and framing (0.14.0) in the app's terms, read only:
+ * the app can't change them yet (props stays unsupported). Scale and opacity
+ * become percentages; "stretch" is the engine default and is left out.
+ */
+export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
+  const out: Pick<Clip, "transform" | "framing"> = {};
+  const t = c.transform;
+  if (t) {
+    const tr: Partial<Transform> = {};
+    if (t.x !== undefined) tr.x = t.x;
+    if (t.y !== undefined) tr.y = t.y;
+    if (t.scale !== undefined) tr.scale = t.scale * 100;
+    if (t.rotation !== undefined) tr.rotation = t.rotation;
+    if (t.opacity !== undefined) tr.opacity = t.opacity * 100;
+    if (Object.keys(tr).length) out.transform = tr;
+  }
+  if (c.framing === "fit" || c.framing === "fill") out.framing = c.framing;
+  return out;
 }
 
 /**
@@ -142,12 +164,32 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
 
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
-  props: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
-  value: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
+  props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
+  value: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   keyframe: "The engine has no clip keyframes yet.",
   reset: "The engine has no clip properties to reset yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
+
+/**
+ * Why the engine can't delete this row, or null. Engine tracks are numbered and
+ * exist while clips are on them, with no renumbering: removing the clips of the
+ * top picture track or the bottom sound track removes that row, but a track
+ * between others would leave a gap the engine can't close.
+ */
+export function removeTrackUnsupported(seq: Sequence, trackId: Id): string | null {
+  const ref = parseTrackId(trackId);
+  if (!ref) return "That track isn't in the project any more.";
+  const same = seq.tracks.map((t) => parseTrackId(t.id)).filter((r): r is TrackRef => r !== null && r.stream === ref.stream);
+  const last = Math.max(...same.map((r) => r.track));
+  if (ref.track !== last) return "The engine can't remove a track between others yet";
+  const t = seq.tracks.find((x) => x.id === trackId);
+  // Sound settings live on the engine track and would keep the row after its clips are gone.
+  if (t && ref.stream === "audio" && (t.muted || t.soloed || t.role !== "audio")) {
+    return `The engine keeps ${t.ref}'s mute, solo and role. Set them back to the defaults first.`;
+  }
+  return null;
+}
 
 export interface EditContext {
   seq: Sequence;
@@ -206,8 +248,11 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
   switch (op.type) {
     case "batch":
       // Picture first, so linked sound can take the `X-sound` id whatever the order.
+      // A picture may target a row added in this same batch ("t-v2"): resolve it by that row's ref.
       for (const o of op.ops) {
-        if (o.type === "insert" && o.clip.linkId && parseTrackId(o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
+        if (o.type !== "insert" || !o.clip.linkId) continue;
+        const row = op.ops.find((a): a is Extract<EditOp, { type: "addTrack" }> => a.type === "addTrack" && a.track.id === o.clip.trackId);
+        if (parseTrackId(plan.rows.get(o.clip.trackId) ?? row?.track.ref ?? o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
       }
       return op.ops.flatMap((o) => toEngineOps(o, ctx, plan));
 
@@ -287,10 +332,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return op.clipIds.map((id) => ({ op: "remove_clip" as const, id: clipOf(ctx, id).id }));
 
     case "split": {
-      // A split is the clip trimmed to `at` plus a new clip for the rest, from
-      // the exact engine times. Sound carrying level changes or fades is
-      // refused rather than split without them.
-      const cut = frameTime(op.at, ctx.fps);
+      // One split_clip per clip (contract 0.11.0): the engine keeps fades and
+      // level changes on their side of the cut and refuses a cut it can't make.
       const ops: EngineOp[] = [];
       // A linked pair always splits together, so neither half loses its link.
       const ids = new Set(op.clipIds);
@@ -307,12 +350,6 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         .sort((a, b) => (a.stream === b.stream ? 0 : a.stream === "video" ? -1 : 1));
       const rightOf = new Map<string, string>();
       for (const c of targets) {
-        if ((c.gains?.length ?? 0) > 0 || (c.fade_in && c.fade_in !== "0") || (c.fade_out && c.fade_out !== "0")) {
-          throw unsupported("Sound with level changes or fades can't be split yet. Remove them first.");
-        }
-        const start = parseTime(c.start);
-        const end = add(start, parseTime(c.duration));
-        const into = sub(cut, start);
         const partner = c.stream === "audio" && c.id.endsWith(SOUND_SUFFIX) ? rightOf.get(c.id.slice(0, -SOUND_SUFFIX.length)) : undefined;
         let newId: string;
         if (partner && !taken.has(soundIdFor(partner))) {
@@ -322,17 +359,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
           newId = freshId(`${c.id.endsWith(SOUND_SUFFIX) ? c.id.slice(0, -SOUND_SUFFIX.length) : c.id}-${op.at}`, taken, c.stream === "video");
         }
         rightOf.set(c.id, newId);
-        ops.push({ op: "trim_clip", id: c.id, edge: "end", to: formatTime(cut) });
-        ops.push({
-          op: "add_clip",
-          id: newId,
-          media: c.media,
-          stream: c.stream,
-          track: c.track,
-          start: formatTime(cut),
-          source_in: formatTime(add(parseTime(c.source_in), into)),
-          duration: formatTime(sub(end, cut)),
-        });
+        ops.push({ op: "split_clip", id: c.id, frame: op.at, new_id: newId });
       }
       return ops;
     }
@@ -354,6 +381,17 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
       }
       return Object.keys(out).length ? [{ op: "set_track", track: ref.track, ...out }] : [];
+    }
+
+    case "removeTrack": {
+      // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
+      // Linked partners elsewhere keep their clips; links are derived from ids, so they unlink on their own.
+      const why = removeTrackUnsupported(ctx.seq, op.trackId);
+      if (why) throw unsupported(why);
+      const ref = trackRef(plan, op.trackId)!;
+      return [...ctx.clips.values()]
+        .filter((c) => c.stream === ref.stream && c.track === ref.track)
+        .map((c) => ({ op: "remove_clip" as const, id: c.id }));
     }
 
     case "props":

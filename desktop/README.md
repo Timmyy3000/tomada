@@ -27,6 +27,18 @@ bun run build       # production bundle in dist/
 node scripts/screenshots.mjs   # with `bun run dev` running: 1440×900 light/dark captures in screenshots/
 ```
 
+### Timeline visual checks
+
+`conformance.html` (dev server only, not in the build) renders the timeline alone at 1096 × 363 with a project shaped like design 10D.
+
+```sh
+BASELINE_DIR=scripts/visual-baseline/timeline node scripts/timeline-conformance.mjs out/
+```
+
+This captures it in dark and light at @1x and @2x, compares each with the committed baseline, and exits 1 when more than 0.02% of pixels differ. The baselines were captured with Chrome on Windows; font rasterising differs on other systems, so recapture there rather than compare. After an intended visual change, run the script with `scripts/visual-baseline/timeline` as the output folder and commit the new PNGs.
+
+Set `REDLINE_DIR` to a local copy of the timeline redline (not in the repo) to also get per-region diffs against 10D and a `compare.html` with side by side, overlay and diff views. Set `URL` when the dev server isn't on port 5173.
+
 ## Native host
 
 The UI is a Vite + React app in `src/`. The native shell is a standalone Tauri 2 project in `src-tauri/`. It is not part of the root `app/Cargo.toml` workspace. It bundles the engine as a sidecar; the UI starts it for the workspace and talks MCP over stdio (`src/adapter/host/tauriTransport.ts`, `src/adapter/desktop.ts`).
@@ -44,6 +56,14 @@ Run these from `desktop/`:
 On Windows the window has no system title bar: `src-tauri/tauri.windows.conf.json` turns decorations off, and the Home and Editor headers draw their own minimize, maximize/restore and close buttons (`src/components/WindowControls.tsx`) with `data-tauri-drag-region` on their empty space. Tauri merges that file as a JSON Merge Patch, which replaces arrays whole, so its window entry repeats the base one; a test keeps the two in sync. macOS and Linux keep their system title bar, and the browser build shows no window buttons.
 
 `tauri dev` and `tauri build` need the [Tauri prerequisites](https://tauri.app/start/prerequisites/): Rust **1.92 or newer** (`tauri` 2.13 requires it), a C toolchain, and on Linux `pkg-config` plus the WebKitGTK 4.1, GTK 3, libsoup 3 and librsvg dev packages. On macOS you need the Xcode command-line tools. On Windows you need MSVC build tools and WebView2.
+
+### Drag and drop
+
+`dragDropEnabled` is on, so Tauri hands OS file drops to the app with real paths (`src/adapter/host/fileDrop.ts`, positions converted from physical pixels with `devicePixelRatio`). Files dropped on Media are imported; files dropped on the timeline are imported and then placed at the drop point as one undoable edit, with a pending marker while they import (`DesktopEngineClient.importDroppedPaths`, `store.dropFilesOnTimeline`).
+
+On Home, Home listens for the same OS drops itself, because the editor's listener isn't mounted there. Footage starts a project named after the first file in the default folder (`beach 2` if `beach.toma` exists; a project file is never replaced), imports it, and places a single file on the timeline or cues the first video of several as Source (`store.createFromPaths`). A dropped `.toma` opens the matching Recent project.
+
+On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and drop inside the page stops working. So every drag inside the app (Media to the timeline or the Agent, and clip, track and range references) is a pointer drag (`src/app/dnd/itemDrag.ts`): it starts after 4 px of movement and plans the drop from the release point. Edits, undo, redo and placements run one at a time in the order asked, so a second drop released before the first one's edit returns never meets a stale revision.
 
 ### Known VPS limitation
 

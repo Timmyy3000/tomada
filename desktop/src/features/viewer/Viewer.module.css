@@ -12,7 +12,6 @@
   outline: none;
   container: viewer / inline-size;
 }
-.root:focus-visible { outline: var(--stroke-focus) solid var(--color-focus); outline-offset: var(--space-focus-offset); }
 .root[data-expanded] {
   position: fixed;
   inset: 0;
@@ -136,7 +135,7 @@
   .scrub { min-width: 32px; }
   .time .muted { display: none; }
 }
-.scrubTrack:focus-visible { outline: var(--stroke-focus) solid var(--color-viewer-focus); box-shadow: none; }
+.scrubTrack { --focus-ring-color: var(--color-viewer-focus); }
 .rail, .played { position: absolute; top: 8px; left: 0; height: 4px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-well-rule); }
 .played { background: var(--color-well-text-muted); }
@@ -172,7 +171,6 @@
 .readout { display: flex; align-items: center; gap: var(--space-8); min-height: 40px; padding: 0 var(--space-4); flex: none; flex-wrap: wrap; }
 .rangeText { color: var(--color-well-text-muted); font-size: var(--type-meta-size); font-variant-numeric: tabular-nums; }
 .strong { color: var(--color-viewer-label); }
-.notice { color: var(--color-viewer-playhead); font-size: var(--type-meta-size); }
 .mark {
   display: inline-flex;
   align-items: center;

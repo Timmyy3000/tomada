@@ -23,6 +23,7 @@
 .muted { color: var(--color-text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); margin: 0; }
 
 .content { flex: 1; min-height: 0; padding: 0 var(--space-12) var(--space-12); display: flex; }
+.surfaceWrap { flex: 1; min-width: 0; }
 .surface {
   flex: 1;
   min-width: 0;
@@ -86,7 +87,7 @@
 
 .grid { display: flex; flex-wrap: wrap; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
 .card { position: relative; width: 314px; border-radius: var(--radius-dialog); }
-.card:hover, .card:focus-within { background: var(--color-hover); }
+.card:hover, :global(:root[data-input="keyboard"]) .card:focus-within { background: var(--color-hover); }
 .cardMain {
   display: flex;
   flex-direction: column;

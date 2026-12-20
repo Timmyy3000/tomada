@@ -81,5 +81,11 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
     notify();
   };
 
-  return { get, load, peek: (key: string) => entries.get(key), use, subscribe, reset };
+  /** For tests and the dev conformance page: a finished value, without the work. */
+  const prime = (key: string, value: T) => {
+    entries.set(key, { state: "ready", value });
+    notify();
+  };
+
+  return { get, load, peek: (key: string) => entries.get(key), use, subscribe, reset, prime };
 }

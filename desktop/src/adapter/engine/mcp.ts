@@ -12,6 +12,8 @@ export type EngineErrorCode =
   | "invalid_op"
   | "batch_conflict"
   | "nothing_to_undo"
+  | "nothing_to_redo"
+  | "newer_format"
   | "not_found"
   | "unsafe_path"
   | "invalid_request"
@@ -204,7 +206,9 @@ function toolError(name: string, body: unknown): EngineError {
   const e = isObj(body) && isObj(body.error) ? body.error : null;
   if (!e) return new EngineError("protocol", `${name} failed without an error body.`);
   const code = typeof e.code === "string" ? e.code : "protocol";
-  const message = typeof e.message === "string" ? e.message : `${name} failed.`;
+  // A file a newer engine wrote (contract 0.12.0): the user needs an update, not a "damaged project" scare.
+  const message =
+    code === "newer_format" ? "This project was saved by a newer Tomada. Update to open it." : typeof e.message === "string" ? e.message : `${name} failed.`;
   const head = typeof e.head_revision === "number" ? e.head_revision : undefined;
   return new EngineError(code, message, head);
 }
