@@ -5,6 +5,11 @@ import { DND_ASSET } from "../../../domain/dnd";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 import { DEFAULT_PANEL_WIDTH, timelineScale, timeToX } from "../timelineMath";
+import { LIMITS } from "../../../app/layout/types";
+
+// @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
+const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
+const timelineCss = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
 
 const FPS = 30;
 
@@ -544,5 +549,39 @@ describe("Timeline split", () => {
     expect(clipById(store, rightSound.id)).toMatchObject({ trackId: "t-a1", start: 17 * FPS + 8 + shift });
     expect(clipById(store, "c-beach")).toMatchObject({ trackId: "t-v1", start: 24 * FPS, duration: 8 * FPS });
     noOverlaps(store);
+  });
+
+  it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
+    await setup();
+    const scroller = screen.getByTestId("timeline-scroller");
+    const toolbar = screen.getByRole("toolbar", { name: "Timeline tools" });
+    // The toolbar sits outside the scroller altogether.
+    expect(scroller.contains(toolbar)).toBe(false);
+    // The ruler and the playhead's head live in a band that sticks to the top of the scroller,
+    // in flow before the rows; the rows (header + lane together) are never inside it.
+    const band = scroller.querySelector<HTMLElement>("[data-ruler-band]")!;
+    expect(band.parentElement!.firstElementChild).toBe(band);
+    expect(band.querySelector("[data-time-area]")).not.toBeNull();
+    expect(band.querySelector("[data-playhead-head]")).not.toBeNull();
+    const rows = scroller.querySelectorAll<HTMLElement>("[data-track-id]");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(band.contains(row)).toBe(false);
+      expect(Number.parseFloat(row.style.top)).toBeGreaterThanOrEqual(26);
+      // Header and lane share the row, so they can't drift apart vertically.
+      expect(row.querySelector(".header")).not.toBeNull();
+      expect(row.querySelector(".lane")).not.toBeNull();
+    }
+    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*26px;/);
+    expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*6px;/);
+    // Both axes get overlay thumbs; the vertical one starts below the ruler.
+    const wrap = scroller.parentElement!;
+    expect(wrap.querySelector('[data-axis="x"]')).not.toBeNull();
+    expect(wrap.querySelector<HTMLElement>('[data-axis="y"]')!.style.top).toBe("26px");
+  });
+
+  it("lets the minimum timeline height show the toolbar, the ruler and one full track row", () => {
+    // Toolbar 37 + ruler 26 + tallest row 44 + bottom padding 4.
+    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + 26 + 44 + 4);
   });
 });

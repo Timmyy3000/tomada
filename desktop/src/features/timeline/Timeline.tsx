@@ -72,6 +72,7 @@ import {
   xToTime,
   zoomToSlider,
 } from "./timelineMath";
+import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -819,9 +820,13 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       </div>
 
-      <div
-        ref={scrollerRef}
+      <OverlayScroll
+        axis="both"
+        viewportRef={scrollerRef}
         className={styles.scroller}
+        wrapperClassName={styles.scrollWrap}
+        insets={{ top: RULER_HEIGHT - CORNER_INSET, left: TRACK_AREA_LEFT - CORNER_INSET }}
+        data-testid="timeline-scroller"
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setSlot(null);
@@ -831,40 +836,73 @@ function TimelineBody({ project }: { project: Project }) {
         onDrop={(e) => void onDrop(e)}
       >
         <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }}>
-          {/* Ruler */}
-          <div className={styles.rulerCover} aria-hidden />
-          <div
-            className={styles.ruler}
-            data-time-area
-            style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
-            onPointerDown={onRulerPointerDown}
-            aria-hidden
-          >
-            {minorTicks.map((sec) => (
-              <span key={`m${sec}`} className={styles.minor} style={{ left: timeToX(sec * fps, ppf) }} />
-            ))}
-            {majorTicks.map((sec) => {
-              const x = timeToX(sec * fps, ppf);
-              // Drop a label that would run past the panel edge.
-              const fits = x + 32 <= scale.contentWidth + TRACK_AREA_RIGHT_INSET;
-              return (
-                <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-                  {fits && <span className={styles.tickLabel}>{formatRuler(Math.round(sec * fps), fps)}</span>}
-                </span>
-              );
-            })}
-            {liveRange && (
+          {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
+              It spans the full content width, so it still scrolls sideways with the lanes. */}
+          <div className={styles.rulerBand} data-ruler-band>
+            <div className={styles.rulerCover} aria-hidden />
+            <div
+              className={styles.ruler}
+              data-time-area
+              style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
+              onPointerDown={onRulerPointerDown}
+              aria-hidden
+            >
+              {minorTicks.map((sec) => (
+                <span key={`m${sec}`} className={styles.minor} style={{ left: timeToX(sec * fps, ppf) }} />
+              ))}
+              {majorTicks.map((sec) => {
+                const x = timeToX(sec * fps, ppf);
+                // Drop a label that would run past the panel edge.
+                const fits = x + 32 <= scale.contentWidth + TRACK_AREA_RIGHT_INSET;
+                return (
+                  <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
+                    {fits && <span className={styles.tickLabel}>{formatRuler(Math.round(sec * fps), fps)}</span>}
+                  </span>
+                );
+              })}
+              {liveRange && (
+                <span
+                  className={styles.range}
+                  style={{ left: timeToX(liveRange.start, ppf), width: Math.max(2, timeToX(liveRange.end - liveRange.start, ppf)) }}
+                  draggable={drag?.kind !== "range"}
+                  title="Drag to the Agent to reference this range"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    const label = `${formatCompact(liveRange.start, fps)}–${formatCompact(liveRange.end, fps)}`;
+                    setReferenceDrag(e.dataTransfer, { kind: "range", start: liveRange.start, end: liveRange.end, label });
+                  }}
+                />
+              )}
+            </div>
+            {/* The playhead's head and the live readouts ride with the ruler. */}
+            <div className={styles.playhead} style={{ left: X(frame) - 1, top: 10, height: RULER_HEIGHT - 10 }} data-playhead-head>
+              <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
+            </div>
+            {pickDrag && (
+              <span className={styles.pickReadout} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) }} role="status">
+                {rangeReadout(pickDrag.start, pickDrag.end, fps)}
+              </span>
+            )}
+            {trimClip && trimAsset && drag?.kind === "trim" && (
+              <span className={styles.readout} style={{ left: X(drag.edge === "start" ? trimClip.start + drag.delta : clipEnd(trimClip) + drag.delta) }} role="status">
+                {trimReadout(trimClip, drag.edge, drag.delta, trimAsset.duration, fps)}
+              </span>
+            )}
+            {moveText && dragged && (
               <span
-                className={styles.range}
-                style={{ left: timeToX(liveRange.start, ppf), width: Math.max(2, timeToX(liveRange.end - liveRange.start, ppf)) }}
-                draggable={drag?.kind !== "range"}
-                title="Drag to the Agent to reference this range"
-                onPointerDown={(e) => e.stopPropagation()}
-                onDragStart={(e) => {
-                  const label = `${formatCompact(liveRange.start, fps)}–${formatCompact(liveRange.end, fps)}`;
-                  setReferenceDrag(e.dataTransfer, { kind: "range", start: liveRange.start, end: liveRange.end, label });
-                }}
-              />
+                className={styles.dropReadout}
+                style={{ left: X(dragged.start + (drag?.kind === "move" && drag.plan?.ok ? drag.plan.delta : 0)) }}
+                data-blocked={drag?.kind === "move" && drag.plan && !drag.plan.ok ? "" : undefined}
+                role="status"
+              >
+                {moveText}
+              </span>
+            )}
+            {slot && (
+              <span className={styles.dropReadout} style={{ left: X(slot.start) }} role="status">
+                <span>{slot.label}</span>
+                {slot.consequence && <span className={styles.consequence}>{slot.consequence}</span>}
+              </span>
             )}
           </div>
 
@@ -1065,9 +1103,6 @@ function TimelineBody({ project }: { project: Project }) {
               />
               <span className={styles.pickEdge} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
               <span className={styles.pickEdge} style={{ left: X(Math.max(pickDrag.start, pickDrag.end)) - 1, height: contentHeight }} aria-hidden />
-              <span className={styles.pickReadout} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) }} role="status">
-                {rangeReadout(pickDrag.start, pickDrag.end, fps)}
-              </span>
             </>
           )}
 
@@ -1084,32 +1119,9 @@ function TimelineBody({ project }: { project: Project }) {
               aria-hidden
             />
           )}
-          <div className={styles.playhead} style={{ left: X(frame) - 1, height: contentHeight - 2 }}>
-            <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
-          </div>
-          {trimClip && trimAsset && drag?.kind === "trim" && (
-            <span className={styles.readout} style={{ left: X(drag.edge === "start" ? trimClip.start + drag.delta : clipEnd(trimClip) + drag.delta) }} role="status">
-              {trimReadout(trimClip, drag.edge, drag.delta, trimAsset.duration, fps)}
-            </span>
-          )}
-          {moveText && dragged && (
-            <span
-              className={styles.dropReadout}
-              style={{ left: X(dragged.start + (drag?.kind === "move" && drag.plan?.ok ? drag.plan.delta : 0)) }}
-              data-blocked={drag?.kind === "move" && drag.plan && !drag.plan.ok ? "" : undefined}
-              role="status"
-            >
-              {moveText}
-            </span>
-          )}
-          {slot && (
-            <span className={styles.dropReadout} style={{ left: X(slot.start) }} role="status">
-              <span>{slot.label}</span>
-              {slot.consequence && <span className={styles.consequence}>{slot.consequence}</span>}
-            </span>
-          )}
+          <div className={styles.playhead} style={{ left: X(frame) - 1, top: RULER_HEIGHT, height: contentHeight - RULER_HEIGHT - 2 }} aria-hidden />
         </div>
-      </div>
+      </OverlayScroll>
     </div>
   );
 }
