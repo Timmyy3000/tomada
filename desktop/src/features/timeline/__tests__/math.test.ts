@@ -45,9 +45,10 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    expect(sc.usable).toBe(964);
+    // 1096 panel − 114 header column − 20 right inset.
+    expect(sc.usable).toBe(962);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(964, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(962, 6);
   });
 
   it("round-trips x and time and clamps", () => {
