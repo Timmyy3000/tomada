@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Speed of the engine as a client meets it: one tomada-mcp process on stdio,
+synthetic media, numbers in milliseconds.
+
+    python3 scripts/perf.py --server target/release/tomada-mcp --work out/perf
+    python3 scripts/perf.py --server target/release/tomada-mcp --work out/perf --check --machine vps
+    py scripts\\perf.py --server target\\release\\tomada-mcp.exe --work out\\perf --machine windows-reference --update
+
+Standard library only. FFmpeg must be on PATH or named by TOMADA_FFMPEG.
+`--work` keeps the generated media between runs (making it is the slow
+part); everything else in it is made again each time.
+
+Every path is measured `--runs` times (default 5) and the median is
+reported. A path whose name ends in `_p95` takes the 95th percentile of
+many calls in each run, then the median of those. Lower is better for
+every number.
+
+    --long      also make and measure a one-hour 1080p file (minutes to make)
+    --check     compare with perf/baseline.json for --machine and exit 1 when
+                a path is over its budget, or more than 10% (and more than
+                2 ms) slower than the baseline. A path listed under
+                "waived" with a reason is reported but does not fail.
+    --update    write this run's numbers into the baseline for --machine
+    --only A,B  measure only the groups named: imports, seek, agent, render
+
+What it measures:
+
+  imports   media_import of one 10 s 1080p clip, of the long file, and of
+            twenty 2 s clips one after another and all sent at once
+  seek      render_png of a frame at the start, middle and end of the long
+            file from a server that has decoded nothing, the next frame
+            after each, and the same frame again
+  agent     on a 200-clip project: project_status, timeline_inspect,
+            history_list, edit_apply, edit_undo, edit_redo, how long a new
+            server takes to answer project_status, and how big that answer is
+  render    five seconds of 1080p to an MP4, per second of video: one
+            shot full frame, the shot placed with a transform, and the shot
+            with a translucent inset of itself above it
+"""
+import argparse, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+BASELINE = HERE.parent / "perf" / "baseline.json"
+SLOWER = 1.10   # a path may be this much slower than its baseline
+NOISE_MS = 2.0  # and a difference under this is not a regression
+
+
+class Engine:
+    """One tomada-mcp process. One request at a time unless `burst` is used."""
+
+    def __init__(self, server, root, cache=True):
+        args = [str(server), "--root", str(root)] + ([] if cache else ["--no-cache"])
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.id = 0
+        self.info = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "perf", "version": "0"}})["serverInfo"]
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def send(self, message):
+        self.proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+        self.proc.stdin.flush()
+
+    def read(self):
+        line = self.proc.stdout.readline()
+        if not line:
+            sys.exit(f"the server closed its output (exit code {self.proc.poll()})")
+        return line
+
+    def request(self, method, params):
+        self.id += 1
+        self.send({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
+        reply = json.loads(self.read().decode("utf-8"))
+        if reply.get("id") != self.id or "error" in reply:
+            sys.exit(f"{method}: {reply}")
+        return reply["result"]
+
+    def call(self, tool, **arguments):
+        result = self.request("tools/call", {"name": tool, "arguments": arguments})
+        if result["isError"]:
+            sys.exit(f"{tool} was refused: {json.dumps(result['structuredContent'])}")
+        return result["structuredContent"]
+
+    def timed(self, tool, **arguments):
+        """(milliseconds, result) of one call."""
+        start = time.perf_counter()
+        result = self.call(tool, **arguments)
+        return (time.perf_counter() - start) * 1000, result
+
+    def raw(self, tool, **arguments):
+        """The bytes of the reply line, as a client receives them."""
+        self.id += 1
+        self.send({"jsonrpc": "2.0", "id": self.id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+        return self.read()
+
+    def burst(self, calls):
+        """Send every call before reading any reply. Milliseconds until the last reply."""
+        start = time.perf_counter()
+        for tool, arguments in calls:
+            self.id += 1
+            self.send({"jsonrpc": "2.0", "id": self.id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+        for _ in calls:
+            reply = json.loads(self.read().decode("utf-8"))
+            if reply.get("result", {}).get("isError", True):
+                sys.exit(f"a call in a burst failed: {reply}")
+        return (time.perf_counter() - start) * 1000
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=120)
+
+
+def ffmpeg(*args):
+    made = subprocess.run([os.environ.get("TOMADA_FFMPEG") or "ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", *args], capture_output=True, text=True)
+    if made.returncode != 0:
+        sys.exit(f"ffmpeg failed: {made.stderr.strip()}")
+
+
+def video(path, size, rate, seconds, seed=0):
+    """An H.264 MP4 with AAC sound, a keyframe every two seconds."""
+    if path.is_file():
+        return
+    print(f"making {path.name} ({size}, {seconds} s)", flush=True)
+    partial = path.with_suffix(".part.mp4")
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=size={size}:rate={rate}:duration={seconds}",
+           "-f", "lavfi", "-i", f"sine=frequency={440 + 10 * seed}:sample_rate=48000:duration={seconds}",
+           "-c:v", "libx264", "-preset", "ultrafast", "-g", str(rate * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-shortest", str(partial))
+    partial.replace(path)
+
+
+def percentile(values, q):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
+
+
+def fresh(work, name):
+    """An empty workspace root that can reach the media folder by a relative path."""
+    root = work / name
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    return root
+
+
+def link_media(root, media, names):
+    """Media must be inside the root: hard-link it in, or copy where links are refused."""
+    for name in names:
+        try:
+            os.link(media / name, root / name)
+        except OSError:
+            shutil.copyfile(media / name, root / name)
+
+
+def imports(server, work, media, long_name):
+    root = fresh(work, "imports")
+    batch = [f"batch-{i:02}.mp4" for i in range(20)]
+    link_media(root, media, ["clip.mp4", long_name] + batch)
+    engine = Engine(server, root, cache=False)
+    out = {}
+    engine.call("project_create", project="one.toma", width=1920, height=1080, frame_rate=30)
+    out["import_clip_ms"] = engine.timed("media_import", project="one.toma", path="clip.mp4")[0]
+    out["import_long_ms"] = engine.timed("media_import", project="one.toma", path=long_name)[0]
+    engine.call("project_create", project="serial.toma", width=1920, height=1080, frame_rate=30)
+    start = time.perf_counter()
+    for name in batch:
+        engine.call("media_import", project="serial.toma", path=name)
+    out["import_batch20_serial_ms"] = (time.perf_counter() - start) * 1000
+    engine.call("project_create", project="burst.toma", width=1920, height=1080, frame_rate=30)
+    out["import_batch20_burst_ms"] = engine.burst([("media_import", {"project": "burst.toma", "path": name}) for name in batch])
+    engine.close()
+    return out
+
+
+def seek(server, work, media, long_name, frames):
+    root = fresh(work, "seek")
+    link_media(root, media, [long_name])
+    setup = Engine(server, root, cache=False)
+    setup.call("project_create", project="long.toma", width=1280, height=720, frame_rate=30)
+    info = setup.call("media_import", project="long.toma", path=long_name)
+    seconds = frames // 30
+    setup.call("edit_apply", project="long.toma", expected_revision=0, ops=[{"op": "add_clip", "id": "long", "media": info["hash"], "stream": "video", "start": "0", "duration": str(seconds)}])
+    setup.close()
+    out = {}
+    for where, frame in (("start", 30), ("middle", frames // 2), ("end", frames - 60)):
+        engine = Engine(server, root, cache=False)  # a new process has decoded nothing
+        out[f"seek_cold_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame, overwrite=True)[0]
+        out[f"seek_next_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame + 1, overwrite=True)[0]
+        engine.close()
+    engine = Engine(server, root, cache=True)
+    engine.call("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
+    out["preview_warm_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)[0]
+    engine.close()
+    return out
+
+
+def agent(server, work, media):
+    root = fresh(work, "agent")
+    link_media(root, media, ["small.mp4"])
+    engine = Engine(server, root, cache=False)
+    P = "many.toma"
+    engine.call("project_create", project=P, width=320, height=180, frame_rate=30)
+    info = engine.call("media_import", project=P, path="small.mp4")
+    # 100 pictures and their 100 sounds, end to end, in batches of twenty clips.
+    revision = 0
+    for batch in range(10):
+        ops = []
+        for i in range(batch * 10, batch * 10 + 10):
+            for stream in ("video", "audio"):
+                ops.append({"op": "add_clip", "id": f"{stream[0]}{i:03}", "media": info["hash"], "stream": stream, "start": str(i * 2), "duration": "2"})
+        revision = engine.call("edit_apply", project=P, expected_revision=revision, ops=ops, label=f"Batch {batch}")["revision"]
+    out, calls = {}, 20
+    for name, tool in (("status", "project_status"), ("inspect", "timeline_inspect"), ("history", "history_list")):
+        out[f"agent_{name}_p95_ms"] = percentile([engine.timed(tool, project=P)[0] for _ in range(calls)], 0.95)
+    apply_ms, undo_ms, redo_ms = [], [], []
+    for n in range(calls):
+        move = [{"op": "move_clip", "id": "v099", "start": str(198 + 1 + n % 2)}, {"op": "move_clip", "id": "a099", "start": str(198 + 1 + n % 2)}]
+        ms, made = engine.timed("edit_apply", project=P, expected_revision=revision, ops=move, label="Move the last shot")
+        apply_ms.append(ms)
+        ms, made = engine.timed("edit_undo", project=P, expected_revision=made["revision"])
+        undo_ms.append(ms)
+        ms, made = engine.timed("edit_redo", project=P, expected_revision=made["revision"])
+        redo_ms.append(ms)
+        revision = engine.call("edit_undo", project=P, expected_revision=made["revision"])["revision"]
+    out["agent_edit_apply_p95_ms"] = percentile(apply_ms, 0.95)
+    out["agent_edit_undo_p95_ms"] = percentile(undo_ms, 0.95)
+    out["agent_edit_redo_p95_ms"] = percentile(redo_ms, 0.95)
+    size = len(engine.raw("project_status", project=P))
+    out["status_bytes"] = size
+    out["status_tokens"] = size / 4  # the usual estimate for JSON: four bytes a token
+    engine.close()
+    start = time.perf_counter()
+    engine = Engine(server, root, cache=False)
+    engine.call("project_status", project=P)
+    out["open_project_ms"] = (time.perf_counter() - start) * 1000
+    engine.close()
+    return out
+
+
+def render(server, work, media):
+    root = fresh(work, "render")
+    link_media(root, media, ["clip.mp4"])
+    engine = Engine(server, root, cache=False)
+    P = "hd.toma"
+    engine.call("project_create", project=P, width=1920, height=1080, frame_rate=30)
+    info = engine.call("media_import", project=P, path="clip.mp4")
+    engine.call("edit_apply", project=P, expected_revision=0, ops=[
+        {"op": "add_clip", "media": info["hash"], "stream": "video", "start": "0", "duration": "5"},
+        {"op": "add_clip", "media": info["hash"], "stream": "audio", "start": "0", "duration": "5"}])
+    out = {}
+    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    out["render_1080p_ms_per_second"] = ms / 5
+    # The same shot placed with a transform: every frame goes through the compositor.
+    placed = {"op": "set_transform", "x": 120, "y": -60, "scale": 0.5, "rotation": 12, "opacity": 0.8, "framing": "fit"}
+    status = engine.call("project_status", project=P)
+    shot = next(c["id"] for c in status["state"]["timeline"]["clips"] if c["stream"] == "video")
+    made = engine.call("edit_apply", project=P, expected_revision=1, ops=[dict(placed, clip=shot)])
+    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    out["render_1080p_transformed_ms_per_second"] = ms / 5
+    # Two layers: the shot full frame, and the shot again as a translucent inset above it.
+    made = engine.call("edit_undo", project=P, expected_revision=made["revision"])
+    made = engine.call("edit_apply", project=P, expected_revision=made["revision"], ops=[
+        {"op": "add_clip", "id": "inset", "media": info["hash"], "stream": "video", "track": 1, "start": "0", "duration": "5"},
+        {"op": "set_transform", "clip": "inset", "x": 480, "y": 270, "scale": 0.4, "opacity": 0.8}])
+    ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)
+    out["render_1080p_inset_ms_per_second"] = ms / 5
+    engine.close()
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--server", required=True)
+    ap.add_argument("--work", required=True, help="directory for media and workspaces; made if missing")
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--long", action="store_true")
+    ap.add_argument("--only", default="imports,seek,agent,render")
+    ap.add_argument("--machine", default=None, help="name in perf/baseline.json, such as vps or windows-reference")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--update", action="store_true")
+    ap.add_argument("--reason", default=None, help="with --update: why the numbers changed")
+    ap.add_argument("--json", default=None, help="also write the numbers to this file")
+    args = ap.parse_args()
+    if (args.check or args.update) and not args.machine:
+        sys.exit("--check and --update need --machine")
+    server = pathlib.Path(args.server).resolve()
+    if not server.is_file():
+        sys.exit(f"no server at {server}")
+    work = pathlib.Path(args.work).resolve()
+    media = work / "media"
+    media.mkdir(parents=True, exist_ok=True)
+
+    long_name, long_seconds = ("long-60min-1080p.mp4", 3600) if args.long else ("long-10min-720p.mp4", 600)
+    video(media / "clip.mp4", "1920x1080", 30, 10)
+    video(media / "small.mp4", "320x180", 30, 2)
+    video(media / long_name, "1920x1080" if args.long else "1280x720", 30, long_seconds)
+    for i in range(20):
+        video(media / f"batch-{i:02}.mp4", "1920x1080", 30, 2, seed=i + 1)
+
+    groups = {
+        "imports": lambda: imports(server, work, media, long_name),
+        "seek": lambda: seek(server, work, media, long_name, long_seconds * 30),
+        "agent": lambda: agent(server, work, media),
+        "render": lambda: render(server, work, media),
+    }
+    probe = Engine(server, fresh(work, "probe"), cache=False)
+    engine_info = probe.info
+    probe.close()
+    samples = {}
+    for name in args.only.split(","):
+        for run in range(args.runs):
+            print(f"{name}: run {run + 1} of {args.runs}", flush=True)
+            for path, value in groups[name]().items():
+                samples.setdefault(path, []).append(value)
+    numbers = {path: round(statistics.median(values), 2) for path, values in samples.items()}
+    if args.long:  # the hour-long file is its own set of paths
+        numbers = {(f"long60_{path}" if "long" in path or path.startswith("seek") else path): value for path, value in numbers.items()}
+
+    baseline = json.loads(BASELINE.read_text()) if BASELINE.is_file() else {"budgets": {}, "machines": {}}
+    budgets = baseline["budgets"]
+    known = baseline["machines"].get(args.machine or "", {})
+    before, waived = known.get("numbers", {}), known.get("waived", {})
+    failed = []
+    print(f"\nengine {engine_info['version']}, contract {engine_info['contract']}, {platform.system()} {platform.machine()}, median of {args.runs}")
+    print(f"{'path':34} {'now':>10} {'budget':>9} {'baseline':>10}  verdict")
+    for path, now in numbers.items():
+        budget, was = budgets.get(path), before.get(path)
+        verdict = []
+        if budget is not None and now > budget:
+            verdict.append("over budget")
+        if was is not None and now > was * SLOWER and now - was > NOISE_MS:
+            verdict.append(f"{(now / was - 1) * 100:.0f}% slower than baseline")
+        if verdict and path in waived:
+            verdict = [f"waived ({', '.join(verdict)}): {waived[path]}"]
+        elif verdict:
+            failed.append(path)
+        print(f"{path:34} {now:>10.2f} {budget if budget is not None else '-':>9} {was if was is not None else '-':>10}  {'; '.join(verdict) or 'ok'}")
+
+    result = {"engine": engine_info, "system": f"{platform.system()} {platform.machine()}", "runs": args.runs, "numbers": numbers}
+    if args.json:
+        pathlib.Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
+    if args.update:
+        entry = baseline["machines"].setdefault(args.machine, {"numbers": {}, "waived": {}})
+        entry["numbers"].update(numbers)
+        entry["contract"] = engine_info["contract"]
+        entry["updated"] = time.strftime("%Y-%m-%d")
+        if args.reason:
+            entry.setdefault("reasons", []).append(f"{entry['updated']}: {args.reason}")
+        BASELINE.parent.mkdir(exist_ok=True)
+        BASELINE.write_text(json.dumps(baseline, indent=2) + "\n")
+        print(f"\nbaseline for {args.machine} written to {BASELINE}")
+    if args.check and failed:
+        print(f"\n{len(failed)} path(s) failed: {', '.join(failed)}")
+        sys.exit(1)
+    if args.check:
+        print("\nevery path is within its budget and its baseline")
+
+
+if __name__ == "__main__":
+    main()

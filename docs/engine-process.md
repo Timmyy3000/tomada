@@ -83,6 +83,8 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 | Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
 | List what happened | `history_list` |
 
+`scripts/perf.py` measures the paths a client waits on (imports, a preview frame anywhere in a long file, reads and edits on a 200-clip project, 1080p render) against the budgets in `perf/baseline.json`; run it with `--check --machine <name>` before pushing a change to any of them.
+
 The README lists every operation. `scripts/engine_smoke.py` shows these in order with real arguments.
 
 ## Windows
