@@ -35,6 +35,14 @@ fn ffmpeg() -> Command {
 }
 
 fn spawn(mut c: Command) -> Result<Child> {
+    // A desktop app has no console. Without this, Windows opens a console
+    // window for every decoder the engine starts.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
     let name = c.get_program().to_string_lossy().into_owned();
     c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE")))
 }
@@ -66,7 +74,9 @@ pub fn stamp() -> Option<String> {
     let file = if name.contains(std::path::MAIN_SEPARATOR) {
         std::path::PathBuf::from(&name)
     } else {
-        std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(&name)).find(|file| file.is_file())?
+        // On Windows the program is found under its name with `.exe`.
+        let names = [name.clone(), format!("{name}{}", std::env::consts::EXE_SUFFIX)];
+        std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|dir| names.iter().map(move |n| dir.join(n)).collect::<Vec<_>>()).find(|file| file.is_file())?
     };
     let file = std::fs::canonicalize(file).ok()?;
     let meta = std::fs::metadata(&file).ok()?;
