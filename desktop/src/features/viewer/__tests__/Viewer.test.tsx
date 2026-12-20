@@ -200,11 +200,11 @@ describe("review fix: playback across cuts", () => {
     expect(isCut(a, { assetId: "m", start: 270, sourceIn: 391, duration: 90 })).toBe(true); // one frame removed
     expect(isCut(a, { assetId: "n", start: 270, sourceIn: 390, duration: 90 })).toBe(true); // another file
     expect(isCut(a, { ...a })).toBe(false); // same clip, new object
-    // While playing, a cut always seeks; otherwise drift up to 1 s is tolerated.
+    // While playing, a cut always seeks; otherwise drift up to 0.5 s is tolerated.
     expect(shouldSeek(true, true, 13.0, 13.01)).toBe(true);
     expect(shouldSeek(false, true, 10.0, 10.17)).toBe(false);
     expect(shouldSeek(false, true, 5.0, 5.4)).toBe(false);
-    expect(shouldSeek(false, true, 5.0, 6.2)).toBe(true);
+    expect(shouldSeek(false, true, 5.0, 5.6)).toBe(true);
     expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
     // A seek still decoding is never restarted by drift (sparse keyframes: MCP Test 0:24 stayed black).
     expect(shouldSeek(false, true, 5.0, 8.0, true)).toBe(false);
@@ -261,5 +261,41 @@ describe("review fix: playback across cuts", () => {
     const seeks = await playAcross(1);
     expect(seeks).toHaveLength(1);
     expect(seeks[0]).toBeCloseTo(391 / 30, 5);
+  });
+
+  it("never restarts a seek that is still decoding, then corrects drift once it lands", async () => {
+    // MCP Test 0:24: a seek into a file with sparse keyframes takes ~0.3 s; re-seeking on every
+    // frame of drift restarted it until the clip was over, and the viewer stayed black.
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    const store = await setup();
+    act(() =>
+      store.setState((s) => ({
+        project: { ...s.project!, sequence: { ...s.project!.sequence, clips: [{ id: "c-a", trackId: "t-v1", assetId: "m-interview", start: 180, sourceIn: 300, duration: 300 }] } },
+        frame: 200,
+      })),
+    );
+    const video = document.querySelector("video")!;
+    let now = 0;
+    let seeking = false;
+    const seeks: number[] = [];
+    Object.defineProperty(video, "currentTime", { configurable: true, get: () => now, set: (v: number) => (seeks.push(v), (now = v)) });
+    Object.defineProperty(video, "seeking", { configurable: true, get: () => seeking });
+    act(() => store.setState({ playing: true, frame: 201 }));
+    seeks.length = 0;
+    // The seek has not landed: the element still reports the old position, 2 s behind the playhead.
+    now = (201 - 180 + 300) / 30;
+    seeking = true;
+    for (const f of [215, 230, 245, 261]) act(() => store.setState({ frame: f }));
+    expect(seeks).toEqual([]);
+    // Landed, still behind by more than the tolerance: exactly one correcting seek.
+    seeking = false;
+    act(() => store.setState({ frame: 262 }));
+    expect(seeks).toHaveLength(1);
+    expect(seeks[0]).toBeCloseTo((262 - 180 + 300) / 30, 5);
+    // Within the tolerance afterwards: left to play.
+    now = seeks[0]! - 0.3;
+    act(() => store.setState({ frame: 263 }));
+    expect(seeks).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 });
