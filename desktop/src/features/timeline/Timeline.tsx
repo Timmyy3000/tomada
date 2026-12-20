@@ -167,6 +167,26 @@ function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => voi
   window.addEventListener("keydown", key, true);
 }
 
+/**
+ * Timecode with every digit in a 1ch cell. DM Sans has no tabular figures (the
+ * font ignores tabular-nums), so without this the toolbar shifted as the time ran.
+ */
+function Digits({ text }: { text: string }) {
+  return (
+    <span>
+      {[...text].map((c, i) =>
+        c >= "0" && c <= "9" ? (
+          <span key={i} className={styles.digit}>
+            {c}
+          </span>
+        ) : (
+          c
+        ),
+      )}
+    </span>
+  );
+}
+
 export function Timeline() {
   const project = useEditor((s) => s.project);
   if (!project) return null;
@@ -208,13 +228,15 @@ function TimelineBody({ project }: { project: Project }) {
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
-  // Panel width drives the Fit scale.
+  // The scroller's width drives the Fit scale. Its scrollbars take no layout space,
+  // so this width never depends on whether the content overflows; floor keeps the
+  // content inside it at fractional widths.
   useLayoutEffect(() => {
-    const el = rootRef.current;
+    const el = scrollerRef.current;
     if (!el) return;
     const measure = () => {
-      const w = el.getBoundingClientRect().width;
-      if (w > 0) setPanelWidth(w);
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 0) setPanelWidth((prev) => (prev === w ? prev : w));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -759,7 +781,7 @@ function TimelineBody({ project }: { project: Project }) {
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
-            {formatTimecode(frame, fps)} <span className={styles.muted}>/ {formatTimecode(duration, fps)}</span>
+            <Digits text={formatTimecode(frame, fps)} /> <span className={styles.muted}>/ <Digits text={formatTimecode(duration, fps)} /></span>
           </span>
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
@@ -822,6 +844,7 @@ function TimelineBody({ project }: { project: Project }) {
       <div
         ref={scrollerRef}
         className={styles.scroller}
+        data-testid="timeline-scroller"
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setSlot(null);
@@ -1084,7 +1107,8 @@ function TimelineBody({ project }: { project: Project }) {
               aria-hidden
             />
           )}
-          <div className={styles.playhead} style={{ left: X(frame) - 1, height: contentHeight - 2 }}>
+          {/* Moves by transform only: playback never changes layout. */}
+          <div className={styles.playhead} data-playhead style={{ transform: `translateX(${X(frame) - 1}px)`, height: contentHeight - 2 }}>
             <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
           </div>
           {trimClip && trimAsset && drag?.kind === "trim" && (

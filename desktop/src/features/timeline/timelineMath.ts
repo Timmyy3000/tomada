@@ -23,11 +23,15 @@ export interface TimelineScale {
 }
 
 export function timelineScale(panelWidth: number, duration: Frames, zoom: number, fps: number): TimelineScale {
-  const usable = Math.max(120, (panelWidth || DEFAULT_PANEL_WIDTH) - TRACK_AREA_LEFT - TRACK_AREA_RIGHT_INSET);
+  // Whole pixels, rounded down: a fractional panel width (125% scaling, a docked
+  // split) must never make the content a fraction wider than the scroller, or the
+  // scroller overflows by under a pixel and its scrollbars toggle during playback.
+  const width = Math.floor(panelWidth || DEFAULT_PANEL_WIDTH);
+  const usable = Math.max(120, width - TRACK_AREA_LEFT - TRACK_AREA_RIGHT_INSET);
   // An empty or very short cut still gets a readable 10 s ruler.
   const fitFrames = Math.max(duration, Math.round(fps * 10));
   const z = Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM);
-  const contentWidth = usable * z;
+  const contentWidth = Math.floor(usable * z);
   return { usable, contentWidth, pxPerFrame: contentWidth / fitFrames, fitFrames };
 }
 

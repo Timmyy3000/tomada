@@ -31,8 +31,10 @@ describe("Timeline", () => {
     expect(screen.getByText("V2")).toBeInTheDocument();
     expect(screen.getByText("A1")).toBeInTheDocument();
     expect(clip(/^product\.mp4, V2, 0:12 to 0:20/)).toBeInTheDocument();
-    expect(screen.getByText(/00:00:00:00/)).toBeInTheDocument();
-    expect(screen.getByText("/ 00:00:32:00")).toBeInTheDocument();
+    const timecode = document.querySelector('[aria-live="off"]')!;
+    expect(timecode.textContent).toBe("00:00:00:00 / 00:00:32:00");
+    // Each digit sits in a fixed 1ch cell, so the toolbar doesn't shift as the time runs.
+    expect(timecode.querySelectorAll(".digit")).toHaveLength(16);
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -176,6 +178,43 @@ const startDrag = (el: Element) => {
     fireEvent.pointerMove(window, { clientX: 100, clientY: 140 });
   });
 };
+
+describe("Timeline layout stability", () => {
+  afterEach(() => {
+    delete (HTMLElement.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+  });
+
+  it("fits to the scroller's width rounded down, so a fractional width never overflows", async () => {
+    // A 125%-scaled window: the scroller is 1095.6 px wide.
+    const real = Element.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.dataset.testid === "timeline-scroller" ? DOMRect.fromRect({ width: 1095.6, height: 240 }) : real.call(this);
+    };
+    await setup();
+    const content = screen.getByTestId("timeline-scroller").firstElementChild as HTMLElement;
+    expect(parseFloat(content.style.width)).toBe(1095);
+  });
+
+  it("moves the playhead with a transform only", async () => {
+    const store = await setup();
+    const head = document.querySelector<HTMLElement>("[data-playhead]")!;
+    const before = { left: head.style.left, width: head.style.width, height: head.style.height };
+    act(() => store.getState().seek(10 * FPS));
+    expect(head.style.left).toBe(before.left);
+    expect(head.style.height).toBe(before.height);
+    const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
+    expect(head.style.transform).toBe(`translateX(${112 + timeToX(10 * FPS, ppf) - 1}px)`);
+  });
+
+  it("hides the native scrollbars so they take no layout space", async () => {
+    // @ts-expect-error node:fs has no types in the browser tsconfig
+    const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
+    const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+    const scroller = css.match(/\.scroller \{[^}]*\}/)![0];
+    expect(scroller).not.toMatch(/scrollbar-width:\s*thin/);
+    expect(css).toMatch(/@media not \(forced-colors: active\) \{\s*\.scroller \{ scrollbar-width: none; \}\s*\.scroller::-webkit-scrollbar \{ display: none; \}/);
+  });
+});
 
 describe("Timeline placement", () => {
   afterEach(() => {
