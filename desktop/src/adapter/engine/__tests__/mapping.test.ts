@@ -277,8 +277,8 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
   it("unlinks a partner on another track by removing only this track's clip (links come from ids)", () => {
     const c = ctx([clip("x", "video", 1, "0", "1"), clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
     expect(toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toEqual([{ op: "remove_clip", id: "x" }]);
-    // What the engine then holds: the sound stays, no longer linked.
-    expect(deriveLinks([clip("y", "video", 0, "2", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
+    // What the engine then holds: the sound stays, no longer linked, not even to y of the same file at the same place.
+    expect(deriveLinks([clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
   });
 
   it("the engine client reports the reason per track, so the menu shows the item as unavailable", () => {

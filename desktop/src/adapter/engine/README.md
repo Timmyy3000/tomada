@@ -69,12 +69,17 @@ V1 up to the highest video track in use, then A1 up to the highest audio track
 in use or configured, ordered Vn…V1 then A1…An. Audio mute, solo and role come
 from the engine.
 
-**Links.** The engine stores no links. Instead, clips follow a naming
-convention: a video clip with id `X` and an audio clip with id `X-sound` form
-one linked pair, shown as link `link-X`. Nothing else links clips, not even
-matching media or times. Because clip ids persist in the project, links
-survive a restart and other clients can follow them. When the UI inserts
-linked picture and sound, the sound is stored as `X-sound`.
+**Links.** The engine stores no links. Two rules derive them, shown as link
+`link-X` for picture clip `X`:
+1. A video clip with id `X` and an audio clip with id `X-sound` form one
+   linked pair, even when moved apart. When the UI inserts linked picture
+   and sound, the sound is stored as `X-sound`.
+2. Any other video clip and audio clip of the same media at the same place
+   (same start, source in and duration) form a pair, one to one. This links
+   clips another client made, such as an agent's `vA` and `aA`. An `X-sound`
+   whose `X` is gone is never paired this way: it was another clip's sound.
+
+Clip ids and places persist in the project, so links survive a restart.
 
 **Edits.** Each UI edit becomes one `edit_apply` call. The call carries
 `expected_revision` (the head this client last read) and a fresh `batch_id`.
