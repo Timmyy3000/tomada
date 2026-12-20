@@ -118,6 +118,12 @@ export interface EditorActions {
   openProject(id: Id): Promise<void>;
   createProject(name: string, folder: string): Promise<void>;
   createFromFiles(files: File[]): Promise<void>;
+  /**
+   * Desktop app: footage dropped on Home, by path. Creates a project named
+   * after the first file in the default folder, imports the files, then places
+   * a single file on the timeline or cues the first video of several as Source.
+   */
+  createFromPaths(paths: string[]): Promise<void>;
   removeRecent(id: Id): Promise<void>;
   undoRemoveRecent(recent: RecentProject): Promise<void>;
   importFiles(files: File[]): Promise<ImportResult | null>;
@@ -533,6 +539,34 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (files.length > 1 && firstVideo) get().previewSource(firstVideo.id);
         } catch (e) {
           set({ homeError: (e as Error).message });
+        } finally {
+          set({ busy: null });
+        }
+      },
+      createFromPaths: async (paths) => {
+        if (!paths.length) return;
+        set({ busy: `Importing ${paths.length} ${paths.length === 1 ? "file" : "files"}…`, homeError: null });
+        const mine = session;
+        const stem = (paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "").trim() || "Untitled";
+        try {
+          // Never replace a project file: take the next free "<name> 2", "<name> 3"…
+          let project: Project | null = null;
+          for (let n = 1; !project; n++) {
+            try {
+              project = await client.createProject({ name: n === 1 ? stem : `${stem} ${n}`, folder: client.defaultFolder });
+            } catch (e) {
+              if (n >= 50 || !/already exists/i.test((e as Error).message)) throw e;
+            }
+          }
+          if (mine !== session) return;
+          await enterProject(project);
+          const result = await get().importDroppedPaths(paths);
+          const ids = [...new Set(result?.imported.map((a) => a.id) ?? [])];
+          const firstVideo = result?.imported.find((a) => a.kind === "video");
+          if (ids.length === 1) await get().placeAssets(ids, 0);
+          else if (firstVideo) get().previewSource(firstVideo.id);
+        } catch (e) {
+          set({ homeError: plainError(e).text });
         } finally {
           set({ busy: null });
         }

@@ -61,6 +61,8 @@ On Windows the window has no system title bar: `src-tauri/tauri.windows.conf.jso
 
 `dragDropEnabled` is on, so Tauri hands OS file drops to the app with real paths (`src/adapter/host/fileDrop.ts`, positions converted from physical pixels with `devicePixelRatio`). Files dropped on Media are imported; files dropped on the timeline are imported and then placed at the drop point as one undoable edit, with a pending marker while they import (`DesktopEngineClient.importDroppedPaths`, `store.dropFilesOnTimeline`).
 
+On Home, Home listens for the same OS drops itself, because the editor's listener isn't mounted there. Footage starts a project named after the first file in the default folder (`beach 2` if `beach.toma` exists; a project file is never replaced), imports it, and places a single file on the timeline or cues the first video of several as Source (`store.createFromPaths`). A dropped `.toma` opens the matching Recent project.
+
 On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and drop inside the page stops working. So every drag inside the app (Media to the timeline or the Agent, and clip, track and range references) is a pointer drag (`src/app/dnd/itemDrag.ts`): it starts after 4 px of movement and plans the drop from the release point. Edits, undo, redo and placements run one at a time in the order asked, so a second drop released before the first one's edit returns never meets a stale revision.
 
 ### Known VPS limitation

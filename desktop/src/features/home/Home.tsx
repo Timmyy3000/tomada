@@ -10,6 +10,8 @@ import { useEditor, useEditorApi, type Theme } from "../../state/store";
 import { useSwitchTheme } from "../../app/themeTransition";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
+import { kindOf } from "../../adapter/probe";
+import { listenFileDrops } from "../../adapter/host/fileDrop";
 import styles from "./Home.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
@@ -123,6 +125,54 @@ export function Home() {
       window.removeEventListener("keydown", onKey);
     };
   }, [startFromFiles]);
+
+  // Desktop app: Tauri takes OS file drags before the page (no HTML5 drop events) and gives real paths.
+  const startFromPaths = useCallback(
+    (paths: string[]) => {
+      const named = paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() ?? path, type: "" }));
+      setNotice(null);
+      const verdict = classifyFiles(named);
+      if (verdict.kind === "invalid") return setNotice(verdict.message);
+      if (verdict.kind === "media") return void api.getState().createFromPaths(named.filter((f) => kindOf(f)).map((f) => f.path));
+      const same = (x: string) => x.replace(/\\/g, "/").toLowerCase();
+      const match = api.getState().recents.find((r) => same(r.path) === same(paths[0]!) && !r.missing);
+      if (match) void api.getState().openProject(match.id);
+      else setNotice("Opening a project by file isn't connected yet. Open it from Recent.");
+    },
+    [api],
+  );
+  useEffect(() => {
+    if ((globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ === undefined) return;
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    let gone = false;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      cancelled = true;
+      setDrag(null);
+    };
+    window.addEventListener("keydown", onKey);
+    void listenFileDrops((e) => {
+      if (e.type === "enter") {
+        cancelled = false;
+        setDrag(classifyFiles(e.paths.map((path) => ({ name: path.split(/[\\/]/).pop() ?? path, type: "" }))));
+      } else if (e.type === "leave") setDrag(null);
+      else if (e.type === "drop") {
+        setDrag(null);
+        if (!cancelled) startFromPaths(e.paths);
+      }
+    })
+      .then((stop) => {
+        if (gone) stop();
+        else unlisten = stop;
+      })
+      .catch((err: unknown) => console.warn("Tomada: file drops from the OS are unavailable:", err));
+    return () => {
+      gone = true;
+      unlisten?.();
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [startFromPaths]);
 
   // Ctrl/Cmd+N new project, Ctrl/Cmd+O open project.
   useEffect(() => {
