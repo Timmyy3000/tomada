@@ -1,0 +1,13 @@
+.anchor { position: relative; display: inline-flex; }
+.popover {
+  position: absolute;
+  z-index: 50;
+  padding: var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  color: var(--color-text);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
+}
+.above { bottom: calc(100% + var(--space-4)); left: 0; }
+.below { top: calc(100% + var(--space-4)); left: 0; }
+.alignEnd { left: auto; right: 0; }
