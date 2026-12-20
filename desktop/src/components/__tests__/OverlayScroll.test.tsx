@@ -8,7 +8,6 @@ function metrics(el: HTMLElement, m: Partial<Record<"clientHeight" | "scrollHeig
 }
 
 // The stylesheet's text (CSS modules resolve to class maps under Vitest, and there's no layout to measure).
-// @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
 const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
 const css = readFileSync("src/components/OverlayScroll.module.css", "utf8");
 

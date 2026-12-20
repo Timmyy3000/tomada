@@ -169,7 +169,7 @@ export function Home() {
         </div>
         <div className={styles.topRight} data-tauri-drag-region>
           {mode === "demo" && <DemoBadge detail="sample projects, nothing is saved" />}
-          <div className={`${styles.search} wrapped-field`}>
+          <div className={styles.search}>
             <Search size={16} aria-hidden className={styles.muted} />
             <input
               ref={searchInput}
@@ -243,7 +243,7 @@ export function Home() {
                     </p>
                   )}
                   {errorText && (
-                    <div role="alert" className={styles.error}>
+                    <div role="alert" className={`${styles.error} selectable`}>
                       <CircleAlert size={16} aria-hidden />
                       <span>
                         {errorText}

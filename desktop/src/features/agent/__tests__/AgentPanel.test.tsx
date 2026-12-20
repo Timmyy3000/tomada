@@ -143,6 +143,8 @@ describe("Agent panel", () => {
     expect(msg.delivery).toBe("not-sent");
 
     const log = screen.getByRole("log", { name: "Conversation" });
+    // The conversation is real content: it stays selectable while the chrome isn't.
+    expect(log).toHaveClass("selectable");
     expect(within(log).getByText("Fade this in")).toBeInTheDocument();
     expect(within(log).getByText("product.mp4 · 0:12–0:20")).toBeInTheDocument();
     expect(within(log).getByRole("status")).toHaveTextContent(/Demo mode has no agent connected/);
