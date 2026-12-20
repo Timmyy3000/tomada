@@ -259,7 +259,8 @@ export function Home() {
             <DropState verdict={drag} />
           ) : (
             <>
-              <section className={styles.start} aria-labelledby="start-heading">
+              {/* While a project opens or is created, its actions wait (dimmed, out of the tab order). */}
+              <section className={styles.start} aria-labelledby="start-heading" inert={!!busy} data-busy={busy ? "" : undefined}>
                 <div className={styles.startLeft}>
                   <h1 id="start-heading" className={styles.display}>
                     Start a project
@@ -322,7 +323,7 @@ export function Home() {
                 </div>
               )}
 
-              <section className={styles.recent} aria-labelledby="recent-heading">
+              <section className={styles.recent} aria-labelledby="recent-heading" inert={!!busy} data-busy={busy ? "" : undefined}>
                 <div className={styles.recentHeader}>
                   <h2 id="recent-heading" className={styles.heading}>
                     Recent
