@@ -27,6 +27,24 @@ bun run build       # production bundle in dist/
 node scripts/screenshots.mjs   # with `bun run dev` running: 1440×900 light/dark captures in screenshots/
 ```
 
+## Performance trace
+
+The app keeps a small always-on trace of its hot paths (`src/app/perf.ts`, decision 0043). To read it without devtools, use **Settings → Copy performance report** on Home, or press **Ctrl+Alt+Shift+P** anywhere (the editor confirms with a toast). The report is a plain-text table: per step the count, median, p95, max and total in ms, then the most recent entries. Scripts can read `window.__tomadaPerf` (`entries()`, `report()`, `clear()`).
+
+| Step | What it times |
+| --- | --- |
+| `startup.engine` | Desktop app: starting the engine and checking its contract. |
+| `startup.home` | From page start to the first Home painted with its recents. |
+| `project.open` | Open a project, until the editor is painted. |
+| `import.tiles` / `import.tileShown` | Tiles created for a drop or pick / until each tile is on screen. |
+| `import.wait.copying`, `import.wait.reading` | Time a file waited for a slot (copy limit 3; probe limit 6 in demo, one engine call at a time). |
+| `import.copy` | Desktop app: copying the file into the workspace's `media/`. |
+| `import.read` | Demo: the browser probe. Desktop app: the engine's `media_import` (hash, probe, frame index, audio sample count). |
+| `import.ready` | From queued to the asset in Media. |
+| `import.batch` | From drop or pick until every file of it has settled. |
+
+To time imports of your own clips: start the app fresh (the trace lives in memory, so a restart empties it), open a project, import the files, wait until no tile says Copying or Reading, then press Ctrl+Alt+Shift+P and paste the report. Each file's entries carry its name. On the VPS, `src/adapter/engine/__tests__/import.bench.test.ts` (engine mode, needs `TOMADA_MCP` and `TOMADA_BENCH_DIR`) and `scripts/import-bench-demo.mjs` (demo mode, in headless Chromium against `bun run dev`) run the same pipeline on a folder of clips.
+
 ## Native host
 
 The UI is a Vite + React app in `src/`. The native shell is a standalone Tauri 2 project in `src-tauri/`. It is not part of the root `app/Cargo.toml` workspace. It bundles the engine as a sidecar; the UI starts it for the workspace and talks MCP over stdio (`src/adapter/host/tauriTransport.ts`, `src/adapter/desktop.ts`).

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { DND_ASSET } from "../../../domain/dnd";
 import type { MediaAsset } from "../../../domain/types";
@@ -109,10 +109,20 @@ describe("virtualised Media list", () => {
     expect(stops.map((o) => o.getAttribute("data-asset-id"))).toEqual(["m-3"]);
   });
 
-  it("scrolls a clip picked elsewhere (linked selection) into view", () => {
-    act(() => store.getState().selectAsset("m-321"));
-    expect(drawnIds()).toContain("m-321");
-    expect(list().scrollTop).toBe(321 * ROW_PITCH + 56 - VIEWPORT);
+  it("draws a clip picked elsewhere (linked selection) at its offset and scrolls it into view", () => {
+    const scrolled = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled(this.getAttribute("data-asset-id"));
+    };
+    try {
+      act(() => store.getState().selectAsset("m-321"));
+      expect(drawnIds()).toContain("m-321");
+      expect(screen.getByRole("option", { name: /clip-321/ }).style.top).toBe(`${321 * ROW_PITCH}px`);
+      expect(scrolled).toHaveBeenCalledWith("m-321");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it("drawn rows still drag their asset to the timeline", () => {

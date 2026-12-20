@@ -83,10 +83,15 @@ export class Limiter {
   }
 }
 
-/** Default limits. Copies and engine calls are disk- and process-bound; browser probing is light. */
+/**
+ * Default limits. Browser probing is light, so several run at once. Copies run
+ * in the host, in parallel. The engine serves one request at a time over its
+ * stdio pipe (McpClient queues calls in order), so more than one media_import
+ * in flight adds no speed and only makes an edit wait behind the extra ones.
+ */
 export const LIMITS = {
   demo: { copying: 4, reading: 6 },
-  engine: { copying: 3, reading: 3 },
+  engine: { copying: 3, reading: 1 },
 } as const;
 
 interface Job {

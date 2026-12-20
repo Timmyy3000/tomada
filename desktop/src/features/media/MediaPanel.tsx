@@ -97,8 +97,9 @@ export function MediaPanel() {
   useEffect(() => {
     if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
     scrolledTo.current = selectedAssetId;
-    const idx = visible.findIndex((m) => m.id === selectedAssetId);
-    if (idx >= 0) rows.scrollToRow(idx);
+    // The selected row is always drawn (it's the tab stop), at its real offset, so the browser can scroll to it.
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
+    row?.scrollIntoView?.({ block: "nearest" });
   }, [selectedAssetId, open]);
 
   const hasTiles = useEditor((s) => (s.importTiles ?? []).some((t) => t.projectId === s.project?.id));
