@@ -36,7 +36,6 @@ import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "..
 import { useEditor, useEditorApi } from "../../state/store";
 import {
   clampTrim,
-  formatSeconds,
   insertOps,
   landingText,
   moveDelta,
@@ -778,6 +777,7 @@ function TimelineBody({ project }: { project: Project }) {
             step={0.05}
             value={zoomToSlider(zoom)}
             aria-label="Zoom"
+            title="Zoom · Ctrl+scroll"
             aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
             onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
           />
@@ -810,10 +810,6 @@ function TimelineBody({ project }: { project: Project }) {
               <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
                 {snapping ? "Turn snapping off" : "Turn snapping on"}
               </button>
-              <p className={styles.menuHelp}>
-                Fit shows all {formatSeconds(duration, fps)}. Zooming keeps the playhead in view. Ctrl + scroll also zooms. Alt-drag a clip, drag a
-                track icon or Shift-drag the ruler to reference it in the Agent.
-              </p>
             </div>
           </Popover>
         </div>

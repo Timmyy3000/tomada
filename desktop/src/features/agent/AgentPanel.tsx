@@ -253,7 +253,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
         {lead}
         <div className={styles.empty}>
           <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
-          <p className={styles.emptyHint}>Type @ to point at a clip, track or time range.</p>
+          <p className={styles.emptyHint}>Type @ to point at a clip, track or range, or drag one here: Alt-drag a clip, drag a track icon, or Shift-drag the ruler and drag the range.</p>
           <div className={styles.emptySuggestions}>
             {SUGGESTIONS.map((text) => (
               <button

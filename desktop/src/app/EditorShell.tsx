@@ -9,6 +9,7 @@ import { resolvesDark, useSwitchTheme } from "./themeTransition";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
+import { ShortcutsButton } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
@@ -204,6 +205,7 @@ export function EditorShell() {
           {mode === "demo" && (
             <DemoBadge />
           )}
+          <ShortcutsButton />
           <ViewMenu />
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}

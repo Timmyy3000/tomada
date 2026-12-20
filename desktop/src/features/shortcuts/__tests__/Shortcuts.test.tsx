@@ -1,0 +1,87 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Timeline } from "../../timeline/Timeline";
+import { ShortcutsButton } from "../ShortcutsSheet";
+import { SHORTCUT_GROUPS } from "../shortcuts";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+function renderButton() {
+  render(
+    <div>
+      <input aria-label="Search" />
+      <ShortcutsButton />
+    </div>,
+  );
+  return userEvent.setup({ delay: null });
+}
+
+describe("Keyboard shortcuts sheet", () => {
+  it("opens from the ? button and returns focus to it on Escape", async () => {
+    const user = renderButton();
+    const button = screen.getByRole("button", { name: /Keyboard shortcuts/ });
+    await user.click(button);
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+  });
+
+  it("opens with ? but not while typing", async () => {
+    const user = renderButton();
+    const field = screen.getByRole("textbox", { name: "Search" });
+    await user.click(field);
+    await user.keyboard("?");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(field).toHaveValue("?");
+
+    field.blur();
+    fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "?" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps Tab inside the sheet", async () => {
+    const user = renderButton();
+    await user.click(screen.getByRole("button", { name: /Keyboard shortcuts/ }));
+    const dialog = screen.getByRole("dialog");
+    await user.tab();
+    expect(within(dialog).getByRole("region", { name: "Shortcuts" })).toHaveFocus();
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+  });
+
+  it("lists every group, with the timeline's shortcuts", async () => {
+    const user = renderButton();
+    await user.click(screen.getByRole("button", { name: /Keyboard shortcuts/ }));
+    const dialog = screen.getByRole("dialog");
+    for (const g of SHORTCUT_GROUPS) expect(within(dialog).getByRole("heading", { name: g.title })).toBeInTheDocument();
+    expect(within(dialog).getByText("Split at the playhead").closest("div")).toHaveTextContent("S");
+    expect(within(dialog).getByText("Ctrl+scroll")).toBeInTheDocument();
+    expect(within(dialog).getByText("Alt+drag it to the Agent")).toBeInTheDocument();
+  });
+});
+
+describe("Timeline menu", () => {
+  it("has no help paragraph; shortcuts sit on the items and the zoom tooltip", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByRole("slider", { name: "Zoom" })).toHaveAttribute("title", "Zoom · Ctrl+scroll");
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    const menu = screen.getByRole("dialog", { name: "Timeline options" });
+    expect(menu.querySelector("p")).toBeNull();
+    expect(within(menu).getByRole("button", { name: /Fit whole cut/ })).toHaveTextContent("Shift+Z");
+    expect(menu).not.toHaveTextContent(/Alt-drag|Ctrl \+ scroll/);
+  });
+});
