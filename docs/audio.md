@@ -38,7 +38,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - A fade of `n` whole samples (`floor(seconds × rate)`) is a straight line of amplitude in `n + 1` equal steps. The clip's first sample is at `1 / (n + 1)` of its level and sample `n` is the first at full level. The end mirrors it. No sample of the clip is silenced outright, and no sample outside the fades changes. A fade shorter than one sample changes nothing.
 - The two fades must fit in the clip. They may fill it.
 - Where a fade and a level change cover the same sample, the two factors are multiplied first and the sample is scaled and rounded once.
-- Fades belong to the clip: they move with it, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
+- Fades belong to the clip: they move with it in time and from track to track, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
 - Clips cannot overlap on one track. A crossfade is a clip fading out on one track under a clip fading in on another.
 - The line is linear only. There is no equal-power curve yet, so a crossfade between unrelated sounds dips by up to 3 dB in the middle.
 
@@ -65,7 +65,7 @@ What does not change: every sample of that clip outside the interval, and every 
 
 A ducking track goes quieter while other tracks play. Give the tracks roles with `set_track` first: the duck names roles, not track numbers.
 
-**A duck is a rule for a whole track, not a mark on one clip.** It answers to every clip on every heard track with a named role, now and after later edits: add a voice clip and the music dips under it with no further step. It cannot be pointed at one chosen clip. To take the music down under a single clip and no other, do not use a duck: put a level change on the music with `set_gain` over that clip's interval, with a ramp. To leave one voice clip out of a duck, it has to sit on a track with a role the duck does not name. No operation changes a clip's track: remove the clip and add it again there with `add_clip`, passing its level changes in `gains`, then set its fades again with `set_fade`, because `add_clip` makes a clip with none.
+**A duck is a rule for a whole track, not a mark on one clip.** It answers to every clip on every heard track with a named role, now and after later edits: add a voice clip and the music dips under it with no further step. It cannot be pointed at one chosen clip. To take the music down under a single clip and no other, do not use a duck: put a level change on the music with `set_gain` over that clip's interval, with a ramp. To leave one voice clip out of a duck, it has to sit on a track with a role the duck does not name. `move_clip` with `track` puts it there in one step and keeps its level changes and fades.
 
 - The track ducks under every clip on another audio track whose role is in `by`, as long as that track is heard. Mute the voice, or solo other tracks, and the duck ends with it.
 - **It is where those clips sit that counts, not what they sound like.** The engine does not listen to the voice. A pause inside a voice clip still holds the music down; cut the pause out and the music comes up in the gap.

@@ -181,7 +181,7 @@ Rules worth knowing:
 - **Source frames.** Each output frame shows the source frame whose own presentation timestamp is the latest one not after the source time. Frames are repeated or skipped to bridge frame rates, never blended.
 - **Picture.** The highest video track with a clip at a given time fills the canvas, stretched if its size differs. With no clip, the still background or black shows.
 - **Sound.** Picture and sound are separate clips. All audio tracks are summed into 32-bit float stereo. A clip is a whole-sample copy of its source, so a sample only one clip touches is that clip's sample, bit for bit. For a muted insert, add no audio clip.
-- **Moves.** `move_clip` changes `start` only. `delta_frames: -6` is six timeline frames earlier; the stored operation holds the resolved time.
+- **Moves.** `move_clip` moves a clip in time (`start`, or `delta_frames`: -6 is six timeline frames earlier), to another track of its own kind (`track`), or both in one step. The clip keeps its id, source in-point, duration, level changes and fades. Where it lands must be free on that track, or nothing moves. A track's role, mute, solo and duck belong to the track, so the clip is heard as its new track is. The stored operation holds the resolved time, and the track when one was given.
 - **Ranges.** A requested range is widened to whole frames. Its sound starts at the first sample at or after its first frame, so adjacent ranges meet exactly.
 - **Media.** A clip refers to media by SHA-256. Before every use the file is checked against that hash. A missing or changed file is an error naming the hash; importing the file again from its new place relinks it.
 
