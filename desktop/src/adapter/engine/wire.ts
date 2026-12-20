@@ -59,6 +59,18 @@ export interface EngineStatus {
     timeline?: EngineTimeline;
   };
   media: EngineMedia[];
+  /** Each branch with its undo and redo state (contract 0.12.0). */
+  branches: EngineBranch[];
+}
+
+export interface EngineBranch {
+  name: string;
+  tip: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  /** Absent when the edit had no label. */
+  undo_label?: string;
+  redo_label?: string;
 }
 
 export interface EngineCommit {
@@ -74,22 +86,11 @@ export interface EngineUndo {
   state_hash: string;
 }
 
-export interface EngineRevision {
-  revision: number;
-  parent: number | null;
-  kind: "create" | "edit" | "undo";
-  undoes?: number;
-}
-
-export interface EngineHistory {
-  revisions: EngineRevision[];
-  branches: { name: string; tip: number }[];
-}
-
 /** Engine edit ops this client emits. */
 export type EngineOp =
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
   | { op: "remove_clip"; id: string }
+  | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole };

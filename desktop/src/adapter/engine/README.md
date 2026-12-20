@@ -20,7 +20,7 @@ engine didn't do.
 
 ```ts
 const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
-await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.10.0)
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.13.0)
 ```
 
 `serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version
@@ -116,7 +116,6 @@ the engine has no project list; a host-side listing will replace it.
 
 | Capability | Reason |
 | --- | --- |
-| `redo` | The engine has no redo, and none is planned. Undo is a new revision. |
 | `props`, `value`, `keyframe`, `reset` | The engine has no clip transform, opacity, per-clip sound settings or clip keyframes. |
 | `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
 | `split` of sound with fades or level changes | The right part would need `set_fade`/`set_gain` copied across. The client refuses for now. |

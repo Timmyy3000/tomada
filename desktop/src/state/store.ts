@@ -51,6 +51,8 @@ export interface EditorState {
   saveState: SaveState;
   canUndo: boolean;
   canRedo: boolean;
+  /** What Undo would take back, when the client says (the engine's edit label). */
+  undoLabel: string | null;
   toast: Toast | null;
 
   /* Selection (linked across media list, timeline, viewer, properties, agent) */
@@ -190,6 +192,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           frame: Math.min(s.frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
+          undoLabel: r.undoLabel ?? null,
           ...extra,
         };
       });
@@ -234,6 +237,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
+        undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
         selectedAssetId: null,
         playTarget: "timeline",
@@ -269,6 +273,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       saveState: { kind: "unsaved" },
       canUndo: false,
       canRedo: false,
+      undoLabel: null,
       toast: null,
       selectedClipIds: [],
       selectedAssetId: null,
@@ -391,7 +396,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
         if (!sameSession(mine, p.id)) return false;
         if (!r) {
-          set({ canUndo: false });
+          set({ canUndo: false, undoLabel: null });
           return false;
         }
         applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });

@@ -32,4 +32,16 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     await act(async () => fireEvent.click(undo));
     expect(store.getState().project!.sequence.clips.length).toBe(before);
   });
+
+  it("names the edit Undo would take back when the client knows it (the engine's label)", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <EditorShell />
+      </StoreContext.Provider>,
+    );
+    act(() => store.setState({ canUndo: true, undoLabel: "Delete beach-01.mov" }));
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: "Undo" })).toHaveAttribute("title", "Undo Delete beach-01.mov  Ctrl+Z");
+  });
 });

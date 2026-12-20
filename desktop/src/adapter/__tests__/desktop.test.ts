@@ -23,7 +23,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   };
 }
 
-function engine(contract = "0.10.0") {
+function engine(contract = "0.13.0") {
   const t = new FakeTransport();
   t.responder = (m) => (m.method === "initialize" ? initResult(m.id!, contract) : undefined);
   return t;
@@ -76,7 +76,7 @@ describe("startDesktopEngine", () => {
 
   it("stops the engine and explains when its contract doesn't match the pin", async () => {
     const t = engine("0.9.0");
-    await expect(startDesktopEngine(fakeHost(), async () => t, null)).rejects.toThrow(/needs engine contract 0\.10\.0.*reports 0\.9\.0/);
+    await expect(startDesktopEngine(fakeHost(), async () => t, null)).rejects.toThrow(/needs engine contract 0\.13\.0.*reports 0\.9\.0/);
     expect(t.closed).toBe(true);
   });
 

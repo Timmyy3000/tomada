@@ -1,5 +1,5 @@
 import type { EditOp } from "../../../domain/edits";
-import { canUndoFrom, EngineClient } from "../engineClient";
+import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toSequence, type EditContext } from "../mapping";
 import { normalize, relativeTo, stripVerbatim } from "../paths";
@@ -129,34 +129,25 @@ describe("UI edits -> engine ops", () => {
     expect(() => toEngineOps({ type: "delete", clipIds: ["gone"] }, c)).toThrow(expect.objectContaining({ code: "not_found" }));
   });
 
-  it("splits a linked pair into trim + add with exact times, keeping the pair", () => {
+  it("splits a linked pair with one split_clip each, keeping the pair", () => {
     const c = ctx([clip("x", "video", 0, "1/60", "2", "1/3"), clip("x-sound", "audio", 0, "1/60", "2", "1/3")]);
     const ops = toEngineOps({ type: "split", clipIds: ["x-sound", "x"], at: 30 }, c);
     expect(ops).toEqual([
-      { op: "trim_clip", id: "x", edge: "end", to: "1" },
-      { op: "add_clip", id: "x-30", media: M, stream: "video", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
-      { op: "trim_clip", id: "x-sound", edge: "end", to: "1" },
-      { op: "add_clip", id: "x-30-sound", media: M, stream: "audio", track: 0, start: "1", source_in: "79/60", duration: "61/60" },
+      { op: "split_clip", id: "x", frame: 30, new_id: "x-30" },
+      { op: "split_clip", id: "x-sound", frame: 30, new_id: "x-30-sound" },
     ]);
   });
 
-  it("refuses to split sound with fades or level changes", () => {
-    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2" }]);
-    expect(() => toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
-  });
-
-  it("refuses the whole linked split when one member has fades, with no ops sent", () => {
-    const c = ctx([clip("x", "video", 0, "0", "2"), { ...clip("x-sound", "audio", 0, "0", "2"), gains: [{}] }]);
-    for (const ids of [["x", "x-sound"], ["x"]]) {
-      expect(() => toEngineOps({ type: "split", clipIds: ids, at: 30 }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
-    }
+  it("leaves sound with fades or level changes to the engine, which keeps them on their side of the cut", () => {
+    const c = ctx([{ ...clip("s", "audio", 0, "0", "2"), fade_out: "1/2", gains: [{}] }]);
+    expect(toEngineOps({ type: "split", clipIds: ["s"], at: 30 }, c)).toEqual([{ op: "split_clip", id: "s", frame: 30, new_id: "s-30" }]);
   });
 
   it("splits the linked partner too when only one half is asked for", () => {
     const c = ctx([clip("x", "video", 0, "0", "2"), clip("x-sound", "audio", 0, "0", "2")]);
     for (const ids of [["x"], ["x-sound"]]) {
       const ops = toEngineOps({ type: "split", clipIds: ids, at: 30 }, c);
-      expect(ops.filter((o) => o.op === "add_clip").map((o) => (o as { id: string }).id)).toEqual(["x-30", "x-30-sound"]);
+      expect(ops.map((o) => (o as { new_id: string }).new_id)).toEqual(["x-30", "x-30-sound"]);
     }
   });
 
@@ -184,21 +175,6 @@ describe("UI edits -> engine ops", () => {
   });
 });
 
-describe("history", () => {
-  const rev = (revision: number, parent: number | null, kind: "create" | "edit" | "undo", undoes?: number) => ({
-    revision,
-    parent,
-    kind,
-    ...(undoes === undefined ? {} : { undoes }),
-  });
-  it("can undo while an edit on main's line is not undone", () => {
-    const branches = (tip: number) => [{ name: "main", tip }];
-    expect(canUndoFrom({ revisions: [rev(0, null, "create")], branches: branches(0) })).toBe(false);
-    const h = [rev(0, null, "create"), rev(1, 0, "edit"), rev(2, 1, "edit"), rev(3, 2, "undo", 2)];
-    expect(canUndoFrom({ revisions: h, branches: branches(3) })).toBe(true);
-    expect(canUndoFrom({ revisions: [...h, rev(4, 3, "undo", 1)], branches: branches(4) })).toBe(false);
-  });
-});
 
 describe("paths", () => {
   it("strips the Windows verbatim prefix and normalizes", () => {

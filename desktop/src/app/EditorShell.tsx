@@ -47,6 +47,7 @@ export function EditorShell() {
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
   const canUndo = useEditor((s) => s.canUndo);
+  const undoLabel = useEditor((s) => s.undoLabel);
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
   const toast = useEditor((s) => s.toast);
@@ -202,7 +203,7 @@ export function EditorShell() {
             )}
           </span>
           {/* Undo lives in the top bar (decision 0037), not the timeline toolbar. */}
-          <IconButton label="Undo" title="Undo  Ctrl+Z" aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
             <Undo2 size={16} />
           </IconButton>
           <span className={styles.spacer} data-tauri-drag-region />

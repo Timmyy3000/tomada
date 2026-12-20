@@ -1,7 +1,7 @@
 import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole } from "../../domain/types";
 import { EngineError } from "./mcp";
-import { add, formatTime, frameAt, framesIn, framesToTime, frameTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
+import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
 
 /*
@@ -304,10 +304,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return op.clipIds.map((id) => ({ op: "remove_clip" as const, id: clipOf(ctx, id).id }));
 
     case "split": {
-      // A split is the clip trimmed to `at` plus a new clip for the rest, from
-      // the exact engine times. Sound carrying level changes or fades is
-      // refused rather than split without them.
-      const cut = frameTime(op.at, ctx.fps);
+      // One split_clip per clip (contract 0.11.0): the engine keeps fades and
+      // level changes on their side of the cut and refuses a cut it can't make.
       const ops: EngineOp[] = [];
       // A linked pair always splits together, so neither half loses its link.
       const ids = new Set(op.clipIds);
@@ -324,12 +322,6 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         .sort((a, b) => (a.stream === b.stream ? 0 : a.stream === "video" ? -1 : 1));
       const rightOf = new Map<string, string>();
       for (const c of targets) {
-        if ((c.gains?.length ?? 0) > 0 || (c.fade_in && c.fade_in !== "0") || (c.fade_out && c.fade_out !== "0")) {
-          throw unsupported("Sound with level changes or fades can't be split yet. Remove them first.");
-        }
-        const start = parseTime(c.start);
-        const end = add(start, parseTime(c.duration));
-        const into = sub(cut, start);
         const partner = c.stream === "audio" && c.id.endsWith(SOUND_SUFFIX) ? rightOf.get(c.id.slice(0, -SOUND_SUFFIX.length)) : undefined;
         let newId: string;
         if (partner && !taken.has(soundIdFor(partner))) {
@@ -339,17 +331,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
           newId = freshId(`${c.id.endsWith(SOUND_SUFFIX) ? c.id.slice(0, -SOUND_SUFFIX.length) : c.id}-${op.at}`, taken, c.stream === "video");
         }
         rightOf.set(c.id, newId);
-        ops.push({ op: "trim_clip", id: c.id, edge: "end", to: formatTime(cut) });
-        ops.push({
-          op: "add_clip",
-          id: newId,
-          media: c.media,
-          stream: c.stream,
-          track: c.track,
-          start: formatTime(cut),
-          source_in: formatTime(add(parseTime(c.source_in), into)),
-          duration: formatTime(sub(end, cut)),
-        });
+        ops.push({ op: "split_clip", id: c.id, frame: op.at, new_id: newId });
       }
       return ops;
     }

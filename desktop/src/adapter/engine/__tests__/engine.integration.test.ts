@@ -3,6 +3,7 @@ import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
+import { joinRoot } from "../paths";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /*
@@ -69,7 +70,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(a.defaultFolder).toBe(root);
     project = await a.createProject({ name: "First Cut", folder: a.defaultFolder });
     expect(project.id).toBe("First Cut.toma");
-    expect(project.path).toBe(`${root}/First Cut.toma`);
+    // The root's own separator: backslashes on Windows.
+    expect(project.path).toBe(joinRoot(root, "First Cut.toma"));
     expect(project.sequence).toMatchObject({ fps: 30, frame: { width: 1920, height: 1080 }, clips: [] });
     expect(project.sequence.tracks.map((t) => t.id)).toEqual(["V1", "A1"]);
     expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
@@ -150,12 +152,18 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     ]);
   });
 
-  it("undoes the newest edit, whole batch at once", async () => {
+  it("undoes the newest edit, whole batch at once, and redoes it", async () => {
+    const before = (await a.historyState(project.id)).undoLabel;
     const r = await a.undo(project.id);
     expect(r!.sequence).toEqual(project.sequence);
-    expect(r).toMatchObject({ canUndo: true, canRedo: false });
-    expect(a.unsupported("redo")).toMatch(/no redo/);
-    expect(await a.redo()).toBeNull();
+    expect(r).toMatchObject({ canUndo: true, canRedo: true });
+    expect(a.unsupported("redo")).toBeNull();
+    const again = await a.redo(project.id);
+    expect(again).toMatchObject({ canUndo: true, canRedo: false });
+    expect(again!.undoLabel).toBe(before);
+    expect(await a.redo(project.id)).toBeNull();
+    // Leave the project as the earlier tests expect: undone.
+    expect(await a.undo(project.id)).not.toBeNull();
   });
 
   it("mutes an audio track in the engine and keeps lock and colour for the session", async () => {
@@ -258,7 +266,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     let steps = 0;
     while (await a.undo(project.id)) steps++;
     expect(steps).toBeGreaterThan(0);
-    expect(await a.historyState(project.id)).toEqual({ canUndo: false, canRedo: false });
+    // Every undone edit can still be redone.
+    expect(await a.historyState(project.id)).toMatchObject({ canUndo: false, canRedo: true });
     expect((await a.openProject(project.id)).sequence.clips).toEqual([]);
   });
 

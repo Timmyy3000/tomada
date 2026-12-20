@@ -9,8 +9,8 @@ describe("McpClient", () => {
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : undefined);
     const mcp = new McpClient(t);
     const info = await mcp.initialize();
-    expect(info).toEqual({ name: "tomada", version: "0.0.1", contract: "0.10.0" });
-    expect(mcp.serverInfo?.contract).toBe("0.10.0");
+    expect(info).toEqual({ name: "tomada", version: "0.0.1", contract: "0.13.0" });
+    expect(mcp.serverInfo?.contract).toBe("0.13.0");
     expect(mcp.protocolVersion).toBe("2025-06-18");
     expect(t.sent.map((m) => m.method)).toEqual(["initialize", "notifications/initialized"]);
     expect(t.sent[1]!.id).toBeUndefined();
@@ -36,6 +36,15 @@ describe("McpClient", () => {
     const err = await new McpClient(t).callTool("edit_apply", {}).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(EngineError);
     expect(err).toMatchObject({ code: "stale_revision", message: "expected_revision 0 is not the tip", headRevision: 4 });
+  });
+
+  it("says plainly that a newer Tomada saved the project", async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => toolResult(m.id!, { error: { code: "newer_format", message: "written by contract 0.14.0" } }, true);
+    await expect(new McpClient(t).callTool("project_status", {})).rejects.toMatchObject({
+      code: "newer_format",
+      message: "This project was saved by a newer Tomada. Update to open it.",
+    });
   });
 
   it("passes unknown codes through and maps JSON-RPC errors to protocol", async () => {

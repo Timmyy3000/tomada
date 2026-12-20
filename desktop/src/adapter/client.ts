@@ -11,6 +11,8 @@ export interface EditResult {
   sequence: Sequence;
   canUndo: boolean;
   canRedo: boolean;
+  /** What Undo would take back, when the client knows (the engine's edit label). */
+  undoLabel?: string;
   /** False when the edit changed nothing, so no undo step was recorded. */
   changed?: boolean;
 }
@@ -66,7 +68,7 @@ export interface TomadaClient {
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;
   redo(projectId: Id): Promise<EditResult | null>;
-  historyState(projectId: Id): Promise<{ canUndo: boolean; canRedo: boolean }>;
+  historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;
