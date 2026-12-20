@@ -25,7 +25,7 @@ describe("clip properties", () => {
   });
 
   it("interpolates keyframes with incoming easing and holds outside them", () => {
-    // 15F: Scale 30 % at 0:12 and 38 % at 0:16 on a clip starting at 0:12.
+    // Scale 30 % at 0:12 and 38 % at 0:16 on a clip starting at 0:12.
     let s = run(seq(), { type: "keyframe", clipId: "c-product", prop: "scale", at: 0, set: { value: 30, easing: "linear" } });
     s = run(s, { type: "keyframe", clipId: "c-product", prop: "scale", at: 120, set: { value: 38, easing: "linear" } });
     const c = clip(s, "c-product");
@@ -113,3 +113,48 @@ describe("lower music during this clip", () => {
     expect(duckingAt(run(s, { type: "track", trackId: "t-a1", patch: { soloed: true } }), 300)).toEqual(new Map());
   });
 });
+
+describe("keyframes follow split and trim", () => {
+  // product.mp4 starts at 360 (0:12) for 240 frames; scale 30 % at 0 and 38 % at +120, linear.
+  const animated = () => {
+    let s = run(seq(), { type: "keyframe", clipId: "c-product", prop: "scale", at: 0, set: { value: 30, easing: "linear" } });
+    s = run(s, { type: "keyframe", clipId: "c-product", prop: "scale", at: 120, set: { value: 38, easing: "linear" } });
+    return s;
+  };
+  const values = (s: Sequence, frames: number[]) =>
+    frames.map((f) => {
+      const c = s.clips.find((x) => x.assetId === "m-product" && f >= x.start && f < x.start + x.duration)!;
+      return valueAt(c, "scale", f);
+    });
+  const frames = [360, 400, 419, 420, 421, 450, 480, 599];
+
+  it("a split mid-animation looks the same on both sides", () => {
+    const before = values(animated(), frames);
+    const s = run(animated(), { type: "split", clipIds: ["c-product"], at: 420 });
+    expect(values(s, frames).map((v) => +v.toFixed(6))).toEqual(before.map((v) => +v.toFixed(6)));
+    for (const c of s.clips.filter((x) => x.assetId === "m-product"))
+      for (const k of c.keyframes!.scale!) expect(k.at >= 0 && k.at < c.duration).toBe(true);
+  });
+
+  it("trimming the start keeps keys on the same pictures", () => {
+    const before = values(animated(), [420, 480, 599]);
+    const s = run(animated(), { type: "trim", clipId: "c-product", edge: "start", delta: 60 });
+    expect(values(s, [420, 480, 599])).toEqual(before);
+    expect(clip(s, "c-product").keyframes!.scale![0]).toMatchObject({ at: 0, value: 34 });
+  });
+
+  it("extending the start shifts keys later", () => {
+    let s = run(seq(), { type: "trim", clipId: "c-product", edge: "start", delta: 60 });
+    s = run(s, { type: "keyframe", clipId: "c-product", prop: "scale", at: 0, set: { value: 30 } });
+    s = run(s, { type: "trim", clipId: "c-product", edge: "start", delta: -30 });
+    expect(clip(s, "c-product").keyframes!.scale![0]!.at).toBe(30);
+  });
+
+  it("shortening the end drops keys past it but keeps the value at the new end", () => {
+    const before = values(animated(), [400, 419]);
+    const s = run(animated(), { type: "trim", clipId: "c-product", edge: "end", delta: -180 });
+    expect(values(s, [400, 419])).toEqual(before);
+    expect(clip(s, "c-product").keyframes!.scale!.every((k) => k.at < 60)).toBe(true);
+  });
+});
+

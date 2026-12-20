@@ -168,5 +168,29 @@ export function editValue(c: Clip, prop: AnimatedProp, value: number, frame: Fra
   return setKeyframe(c, prop, at, value);
 }
 
+/**
+ * Keep a clip's animation over the part [from, to) of it (frames from its start)
+ * and count keyframes from `from`. Where the animation crosses a new edge a key
+ * with the value there is added, so the kept part looks as it did. A negative
+ * `from` (the start extended earlier) only shifts keys later.
+ */
+export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframes"] {
+  if (!c.keyframes) return undefined;
+  const out: NonNullable<Clip["keyframes"]> = {};
+  const last = to - from - 1;
+  for (const prop of Object.keys(c.keyframes) as AnimatedProp[]) {
+    const keys = keyframesOf(c, prop);
+    if (!keys.length) continue;
+    const kept = keys.filter((k) => k.at >= from && k.at < to).map((k) => ({ ...k, at: k.at - from }));
+    const valueAtOffset = (at: Frames) => valueAt(c, prop, c.start + at);
+    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from))
+      kept.unshift({ at: 0, value: valueAtOffset(from), easing: "linear" });
+    if (!kept.some((k) => k.at === last) && keys.some((k) => k.at > from + last))
+      kept.push({ at: last, value: valueAtOffset(from + last), easing: keys.find((k) => k.at > from + last)!.easing });
+    out[prop] = kept;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Linear amplitude for decibels. */
 export const dbToGain = (db: number) => Math.pow(10, db / 20);

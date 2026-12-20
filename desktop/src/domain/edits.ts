@@ -1,4 +1,4 @@
-import { editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
+import { cropKeyframes, editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
 import type { AnimatedProp, Clip, Easing, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
@@ -39,6 +39,12 @@ export function withLinked(seq: Sequence, ids: Id[]): Id[] {
 
 const isLocked = (seq: Sequence, trackId: Id) => seq.tracks.find((t) => t.id === trackId)?.locked ?? false;
 
+/** Set (or drop, when undefined) a clip's keyframes. */
+function withKeys(c: Clip, keyframes: Clip["keyframes"]): Clip {
+  const { keyframes: _old, ...rest } = c;
+  return keyframes ? { ...rest, keyframes } : rest;
+}
+
 function mapClips(seq: Sequence, ids: Id[], f: (c: Clip) => Clip): Sequence {
   const set = new Set(ids);
   return { ...seq, clips: seq.clips.map((c) => (set.has(c.id) && !isLocked(seq, c.trackId) ? f(c) : c)) };
@@ -70,10 +76,10 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
           if (op.edge === "start") {
             // Moving the in point: bounded by source start, timeline 0 and a 1-frame minimum.
             const d = Math.min(Math.max(op.delta, -c.sourceIn, -c.start), c.duration - 1);
-            return { ...c, start: c.start + d, sourceIn: c.sourceIn + d, duration: c.duration - d };
+            return withKeys({ ...c, start: c.start + d, sourceIn: c.sourceIn + d, duration: c.duration - d }, cropKeyframes(c, d, c.duration));
           }
           const d = Math.min(Math.max(op.delta, 1 - c.duration), srcLen - c.sourceIn - c.duration);
-          return { ...c, duration: c.duration + d };
+          return withKeys({ ...c, duration: c.duration + d }, d < 0 ? cropKeyframes(c, 0, c.duration + d) : c.keyframes);
         }),
       };
     }
@@ -93,20 +99,25 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       for (const c of seq.clips) {
         if (op.clipIds.includes(c.id) && !isLocked(seq, c.trackId) && op.at > c.start && op.at < clipEnd(c)) {
           const left = op.at - c.start;
-          out.push({ ...c, duration: left });
+          out.push(withKeys({ ...c, duration: left }, cropKeyframes(c, 0, left)));
           let linkId: string | undefined;
           if (c.linkId) {
             linkId = newLinks.get(c.linkId);
             if (!linkId) newLinks.set(c.linkId, (linkId = fresh(`${c.linkId}~${op.at}`, takenLinks)));
           }
-          out.push({
-            ...c,
-            id: fresh(`${c.id}~${op.at}`, taken),
-            start: op.at,
-            sourceIn: c.sourceIn + left,
-            duration: c.duration - left,
-            ...(linkId ? { linkId } : {}),
-          });
+          out.push(
+            withKeys(
+              {
+                ...c,
+                id: fresh(`${c.id}~${op.at}`, taken),
+                start: op.at,
+                sourceIn: c.sourceIn + left,
+                duration: c.duration - left,
+                ...(linkId ? { linkId } : {}),
+              },
+              cropKeyframes(c, left, c.duration),
+            ),
+          );
         } else out.push(c);
       }
       return { ...seq, clips: out };

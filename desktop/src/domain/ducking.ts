@@ -3,7 +3,7 @@ import { soundOf } from "./properties";
 import type { Clip, Frames, Id, Sequence, Track } from "./types";
 
 /*
- * "Lower music during this clip" (Properties 15E), demo-only. The clip itself
+ * "Lower music during this clip", demo-only. The clip itself
  * is the trigger: while it plays and its track is heard, every other track
  * explicitly set to Music goes down by its depth. Nothing is role-wide: other
  * dialogue clips do not trigger it. Mute and solo apply to both sides. The
