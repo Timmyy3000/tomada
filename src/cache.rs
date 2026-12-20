@@ -278,7 +278,9 @@ impl FrameCache {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
+        let clock = crate::timing::start();
         let Some(packed) = pack(width, height, rgb) else { return };
+        let clock = crate::timing::add("cache: pack a frame", clock);
         if (HEADER + packed.len()) as u64 > self.max_bytes {
             return;
         }
@@ -288,7 +290,9 @@ impl FrameCache {
         head.extend(width.to_le_bytes());
         head.extend(height.to_le_bytes());
         head.extend(Sha256::digest(rgb));
+        let clock = crate::timing::add("cache: hash a frame", clock);
         self.store(key, self.path(key), &head, &packed);
+        crate::timing::add("cache: write a frame", clock);
     }
 
     /// Write an entry as a new file renamed into place, and make room for it.

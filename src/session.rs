@@ -1,0 +1,108 @@
+//! What the desktop app tells an engine running beside it: where its
+//! projects are kept and which of them it has open. The app writes small
+//! JSON files in the per-user Tomada folder; the engine only reads them.
+//!
+//! - `roots.json`: `{"version": 1, "roots": ["<absolute folder>", ...]}`,
+//!   the app's project folders, the first being the default.
+//! - `sessions/<pid>.json`: one per running app, listing its open projects.
+//!   The app rewrites it whenever something changes and at least every 30
+//!   seconds. A file not written for [`STALE_SECONDS`] is passed over, which
+//!   is how the record of an app that crashed stops counting.
+//!
+//! Any program running as the user can write these files. They widen what a
+//! server that follows them may touch to the folders the user's app works in.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde::Deserialize;
+
+/// A session file older than this is not a running app.
+pub const STALE_SECONDS: u64 = 90;
+
+/// The per-user Tomada folder: `TOMADA_HOME` when set, else
+/// `%APPDATA%\Tomada`, `~/Library/Application Support/Tomada`, or
+/// `$XDG_CONFIG_HOME/tomada` (`~/.config/tomada`).
+pub fn home() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(home) = var("TOMADA_HOME") {
+        return Some(home);
+    }
+    if cfg!(windows) {
+        var("APPDATA").map(|d| d.join("Tomada"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|d| d.join("Library/Application Support/Tomada"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|d| d.join(".config"))).map(|d| d.join("tomada"))
+    }
+}
+
+#[derive(Deserialize)]
+struct RootsFile {
+    #[serde(default)]
+    roots: Vec<PathBuf>,
+}
+
+/// The app's project folders that exist, as real paths, in the order written.
+pub fn roots(home: &Path) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(home.join("roots.json")) else { return Vec::new() };
+    let Ok(file) = serde_json::from_slice::<RootsFile>(&bytes) else { return Vec::new() };
+    file.roots.iter().filter(|r| r.is_absolute()).filter_map(|r| std::fs::canonicalize(r).ok()).filter(|r| r.is_dir()).collect()
+}
+
+/// One project an app has open.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Open {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The revision the app is showing.
+    #[serde(default)]
+    pub revision: Option<i64>,
+}
+
+/// One running app, as it describes itself.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Session {
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub started: Option<String>,
+    #[serde(default)]
+    pub updated: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<Open>,
+}
+
+/// The apps running now: every readable session file written within
+/// [`STALE_SECONDS`], in file name order. Projects whose path is not
+/// absolute are dropped.
+pub fn sessions(home: &Path) -> Vec<Session> {
+    let Ok(dir) = std::fs::read_dir(home.join("sessions")) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = dir.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    files.sort();
+    let now = SystemTime::now();
+    files
+        .iter()
+        .filter(|file| {
+            let written = std::fs::metadata(file).and_then(|m| m.modified());
+            // A time in the future is a clock that moved; the file still counts.
+            written.is_ok_and(|at| now.duration_since(at).unwrap_or(Duration::ZERO) <= Duration::from_secs(STALE_SECONDS))
+        })
+        .filter_map(|file| serde_json::from_slice::<Session>(&std::fs::read(file).ok()?).ok())
+        .map(|mut s| {
+            s.projects.retain(|p| p.path.is_absolute());
+            s
+        })
+        .collect()
+}
+
+/// The folders of every project a running app has open, as real paths.
+pub fn open_folders(home: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = sessions(home).iter().flat_map(|s| &s.projects).filter_map(|p| std::fs::canonicalize(p.path.parent()?).ok()).filter(|d| d.is_dir()).collect();
+    out.sort();
+    out.dedup();
+    out
+}

@@ -27,6 +27,55 @@ const MAX_RANGE_SAMPLES: i64 = 172_800_000;
 const DECODER_NOTE: &str = "decoder.id";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
+/// Decoders kept waiting between requests.
+const WARM_DECODERS: usize = 4;
+/// How long a kept decoder waits for a request before it is let go.
+const WARM_SECONDS: u64 = 3;
+
+type WarmKey = (PathBuf, u32, u32);
+
+/// The decoders kept between requests. A thread started with the first one
+/// lets go of any that has waited [`WARM_SECONDS`], and ends with the workspace.
+#[derive(Default)]
+struct Warm {
+    kept: std::sync::Arc<std::sync::Mutex<Vec<(WarmKey, FrameReader, std::time::Instant)>>>,
+    watched: bool,
+}
+
+impl Warm {
+    fn take(&mut self, key: &WarmKey, first: i64, last: i64) -> Option<FrameReader> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let i = kept.iter().position(|(k, r, _)| k == key && r.serves(first, last))?;
+        Some(kept.remove(i).1)
+    }
+
+    fn keep(&mut self, key: WarmKey, reader: FrameReader) {
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.push((key, reader, std::time::Instant::now()));
+            let extra = kept.len().saturating_sub(WARM_DECODERS);
+            kept.drain(..extra);
+        }
+        if !self.watched {
+            let kept = std::sync::Arc::downgrade(&self.kept);
+            // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
+            self.watched = std::thread::Builder::new()
+                .name("tomada-decoders".into())
+                .spawn(move || {
+                    while let Some(kept) = kept.upgrade() {
+                        kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, since)| since.elapsed().as_secs() < WARM_SECONDS);
+                        drop(kept);
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                    }
+                })
+                .is_ok();
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
 
 /// What to mix and at what level, for [`Workspace::render_audio`] and
 /// [`Workspace::audio_measure`]. The fields are those of the requests of the
@@ -65,6 +114,12 @@ pub struct Workspace {
     /// Content hashes of media files already read, valid while size and
     /// modification time are unchanged.
     hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
+    /// Decoders left part-way through a file by the last request, newest
+    /// last, by file and frame size. The next request for frames just ahead
+    /// of one reads on from it. Each is a waiting FFmpeg process.
+    /// A decoder nobody has asked for within [`WARM_SECONDS`] is let go, so
+    /// the engine does not hold a source file open while it sits idle.
+    warm: Warm,
     /// Composited frames kept for reuse. `None`: every render is clean.
     cache: Option<FrameCache>,
     /// Why there is no cache, when there is none.
@@ -390,7 +445,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -587,6 +642,12 @@ impl Workspace {
         let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
         store::import_media(&mut conn, &info, &index)?;
         Ok(info)
+    }
+
+    /// How many decoders are waiting for a request that follows on. For tests.
+    #[doc(hidden)]
+    pub fn kept_decoders(&self) -> usize {
+        self.warm.len()
     }
 
     fn hash_of(&mut self, file: &Path) -> Result<String> {
@@ -839,11 +900,16 @@ impl Workspace {
             })
             .collect();
 
+        // A frame that needs compositing is kept in the cache. So is a source
+        // frame asked for on its own, which is a preview: it needs no
+        // compositing, but reaching it again would cost a seek.
+        let preview = end - first == 1;
+        let kept: Vec<bool> = stacks.iter().zip(&direct).map(|(stack, direct)| !direct || (preview && !stack.is_empty())).collect();
         let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
-        if !clean && self.cache.is_some() && direct.contains(&false) {
+        if !clean && self.cache.is_some() && kept.contains(&true) {
             let base = self.key_base(&scene, tl.frame_rate)?;
-            let decoder = if stacks.iter().zip(&direct).any(|(stack, direct)| !stack.is_empty() && !direct) { self.decoder_id()? } else { String::new() };
-            for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| !direct[*offset]) {
+            let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_id()? } else { String::new() };
+            for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
                 let (under, over) = split(stack);
                 let under = match (under, &scene.still) {
                     (Some((clip, frame)), _) => Under::Video { media: &tl.clips[clip].media, frame, width: files[&clip].1, height: files[&clip].2, decoder: &decoder },
@@ -911,7 +977,18 @@ impl Workspace {
                     let (file, source_width, source_height) = &files[&clip];
                     let run = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
                     let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
-                    readers.insert(clip, FrameReader::open(file, *source_width, *source_height, source, last)?);
+                    let index = &library[&tl.clips[clip].media].index;
+                    let key = (file.clone(), *source_width, *source_height);
+                    // A decoder the last request left just behind this frame reads on.
+                    let reader = match self.warm.take(&key, source, last) {
+                        Some(reader) => reader,
+                        None => {
+                            // One frame on its own is a preview: the frames after it are likely next.
+                            let last = if end - first == 1 { (source + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
+                            FrameReader::open(file, *source_width, *source_height, source, last, index.seek(source, last).as_ref())?
+                        }
+                    };
+                    readers.insert(clip, reader);
                 }
             }
             if direct[offset] {
@@ -922,6 +999,9 @@ impl Workspace {
                 sink(k, rgb)?;
                 timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
+                if let Some(key) = key {
+                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                }
                 continue;
             }
             let mut picture = |clip: usize, source: i64| -> Result<image::Rgba> {
@@ -949,6 +1029,12 @@ impl Workspace {
             }
         }
         timing::report("frames", end - first);
+        // Keep the decoders that have frames left, for a request that follows on. A few at most.
+        for (clip, reader) in readers {
+            if reader.unfinished() {
+                self.warm.keep(files[&clip].clone(), reader);
+            }
+        }
         Ok(Pass { stacks, composited, how, keys })
     }
 

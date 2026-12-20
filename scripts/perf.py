@@ -30,7 +30,9 @@ What it measures:
             twenty 2 s clips one after another and all sent at once
   seek      render_png of a frame at the start, middle and end of the long
             file from a server that has decoded nothing, the next frame
-            after each, and the same frame again
+            after each, a jump across the file in a running server, the
+            same frame again, and the same frame again of a 29.97 fps file
+            that is shown as it is
   agent     on a 200-clip project: project_status, timeline_inspect,
             history_list, edit_apply, edit_undo, edit_redo, how long a new
             server takes to answer project_status, and how big that answer is
@@ -115,13 +117,13 @@ def ffmpeg(*args):
         sys.exit(f"ffmpeg failed: {made.stderr.strip()}")
 
 
-def video(path, size, rate, seconds, seed=0):
+def video(path, size, rate, seconds, seed=0, source_rate=None):
     """An H.264 MP4 with AAC sound, a keyframe every two seconds."""
     if path.is_file():
         return
     print(f"making {path.name} ({size}, {seconds} s)", flush=True)
     partial = path.with_suffix(".part.mp4")
-    ffmpeg("-f", "lavfi", "-i", f"testsrc2=size={size}:rate={rate}:duration={seconds}",
+    ffmpeg("-f", "lavfi", "-i", f"testsrc2=size={size}:rate={source_rate or rate}:duration={seconds}",
            "-f", "lavfi", "-i", f"sine=frequency={440 + 10 * seed}:sample_rate=48000:duration={seconds}",
            "-c:v", "libx264", "-preset", "ultrafast", "-g", str(rate * 2), "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-shortest", str(partial))
     partial.replace(path)
@@ -184,12 +186,25 @@ def seek(server, work, media, long_name, frames, tag):
         engine = Engine(server, root, cache=False)  # a new process has decoded nothing
         out[f"{tag}seek_cold_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame, overwrite=True)[0]
         out[f"{tag}seek_next_{where}_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frame + 1, overwrite=True)[0]
+        if where == "start":
+            # A jump across the file in a server that has already opened it: what a scrub feels like.
+            out[f"{tag}seek_jump_ms"] = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames * 3 // 4, overwrite=True)[0]
         engine.close()
     engine = Engine(server, root, cache=True)
     engine.call("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
     out[f"{tag}preview_warm_ms"], again = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
     if again.get("reuse", {}).get("reused") != 1:
         sys.exit(f"the warm preview did not come from the frame cache: {again.get('reuse')}")
+    # A 29.97 fps file on a 30 fps timeline of the file's own size: the frame is the
+    # source frame itself, with nothing drawn, and the same preview again must still be kept.
+    link_media(root, media, ["ntsc.mp4"])
+    engine.call("project_create", project="ntsc.toma", width=1280, height=720, frame_rate=30)
+    info = engine.call("media_import", project="ntsc.toma", path="ntsc.mp4")
+    engine.call("edit_apply", project="ntsc.toma", expected_revision=0, ops=[{"op": "add_clip", "media": info["hash"], "stream": "video", "start": "0", "duration": "19"}])
+    engine.call("render_png", project="ntsc.toma", output="seek.png", frame=400, overwrite=True)
+    out["preview_warm_source_ms"], again = engine.timed("render_png", project="ntsc.toma", output="seek.png", frame=400, overwrite=True)
+    if again.get("reuse", {}).get("reused") != 1:
+        sys.exit(f"the warm preview of a source frame did not come from the frame cache: {again.get('reuse')}")
     engine.close()
     return out
 
@@ -296,6 +311,7 @@ def main():
     tag = "long60_" if args.long else ""  # the hour-long file is its own set of paths
     video(media / "clip.mp4", "1920x1080", 30, 10)
     video(media / "small.mp4", "320x180", 30, 2)
+    video(media / "ntsc.mp4", "1280x720", 30, 20, source_rate="30000/1001")
     video(media / long_name, "1920x1080" if args.long else "1280x720", 30, long_seconds)
     for i in range(20):
         video(media / f"batch-{i:02}.mp4", "1920x1080", 30, 2, seed=i + 1)

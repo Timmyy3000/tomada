@@ -6,7 +6,7 @@
 //! found on `PATH`.
 
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde::{Deserialize, Serialize};
@@ -249,6 +249,41 @@ pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<
     Ok(out)
 }
 
+/// Where FFmpeg may start decoding to reach a run of frames, and the
+/// timestamps of the run's first and last frame, in the stream's time base.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seek {
+    /// Seconds, as `-ss` takes them: at or just before the first frame.
+    at: String,
+    first_pts: i64,
+    last_pts: i64,
+}
+
+impl Index {
+    /// How to reach frames `first ..= last` without decoding from the start
+    /// of the file. None for a run that begins the file, for an index
+    /// without timestamps, and when `TOMADA_SEEK=0` turns seeking off.
+    pub fn seek(&self, first: i64, last: i64) -> Option<Seek> {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if first <= 0 || *OFF.get_or_init(|| std::env::var("TOMADA_SEEK").is_ok_and(|v| v == "0")) {
+            return None;
+        }
+        let tb = self.time_base?;
+        let (first_pts, last_pts) = (*self.pts.get(first as usize)?, *self.pts.get(last.max(first) as usize)?);
+        // Whole microseconds, rounded down, so the seek never lands after the frame.
+        let micros = (first_pts as i128 * tb.num() as i128 * 1_000_000).div_euclid(tb.den() as i128);
+        let at = format!("{}{}.{:06}", if micros < 0 { "-" } else { "" }, micros.abs() / 1_000_000, micros.abs() % 1_000_000);
+        Some(Seek { at, first_pts, last_pts })
+    }
+}
+
+/// How far ahead of its position a kept decoder is read forward rather than
+/// replaced by a new one that seeks, in frames.
+pub const WARM_REACH: i64 = 90;
+/// How many frames past a single preview frame a decoder is opened for, so
+/// that the frames after it are already on their way.
+pub const LOOK_AHEAD: i64 = 240;
+
 /// Decodes a run of source video frames in order as packed RGB8.
 pub struct FrameReader {
     child: Child,
@@ -258,23 +293,41 @@ pub struct FrameReader {
     at: i64,
     last: i64,
     frame: Vec<u8>,
+    /// Set while the decoder was started part-way into the file: what it
+    /// takes to start again from the beginning if the seek did not arrive.
+    sought: Option<PathBuf>,
 }
 
 impl FrameReader {
-    /// Frames `first ..= last`, zero-based in display order. FFmpeg decodes
-    /// from the start of the file and passes only these, untouched by any
-    /// frame-rate conversion.
-    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64) -> Result<FrameReader> {
+    /// Frames `first ..= last`, zero-based in display order, untouched by
+    /// any frame-rate conversion.
+    ///
+    /// Without `seek`, FFmpeg decodes from the start of the file and counts
+    /// frames. With it, FFmpeg starts at the keyframe at or before the first
+    /// frame and passes frames by their timestamps, beginning only once it
+    /// has seen the first frame's own. They are the same frames either way.
+    /// If a seek lands somewhere that never shows that timestamp, nothing is
+    /// passed and the reader starts again from the beginning of the file.
+    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>) -> Result<FrameReader> {
         let mut c = ffmpeg();
-        c.arg("-noautorotate").arg("-i").arg(file);
+        c.arg("-noautorotate");
+        let pick = match seek {
+            // Timestamps as the file has them, and a seek to one of them, not to an offset from the file's start.
+            Some(s) => {
+                c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
+                format!("select='st(0\\,max(ld(0)\\,eq(pts\\,{})))*lte(pts\\,{})'", s.first_pts, s.last_pts)
+            }
+            None => format!("select='between(n\\,{first}\\,{last})'"),
+        };
+        c.arg("-i").arg(file);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        c.args(["-map", "0:v:0", "-vf", &format!("select='between(n\\,{first}\\,{last})',{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3] })
+        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()) })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -282,9 +335,29 @@ impl FrameReader {
         index <= self.last && (index > self.at || (index == self.at && self.at >= self.first))
     }
 
+    /// True when this reader, kept from an earlier request, serves a run
+    /// `index ..= last` sooner than a new one would: the run lies ahead of
+    /// it, within [`WARM_REACH`] frames.
+    pub fn serves(&self, index: i64, last: i64) -> bool {
+        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH
+    }
+
+    /// True while frames it was opened for are still unread.
+    pub fn unfinished(&self) -> bool {
+        self.at < self.last
+    }
+
     pub fn frame(&mut self, index: i64) -> Result<&[u8]> {
         while self.at < index {
-            self.stdout.read_exact(&mut self.frame).map_err(|_| err(format!("the decoder stopped before source frame {index}")))?;
+            if self.stdout.read_exact(&mut self.frame).is_err() {
+                // A seek that did not arrive passes no frame at all. Count from the start instead.
+                let file = self.sought.take().filter(|_| self.at == self.first - 1).ok_or_else(|| err(format!("the decoder stopped before source frame {index}")))?;
+                // The buffer keeps its size; only the process is new.
+                let frame = std::mem::take(&mut self.frame);
+                *self = FrameReader::open(&file, 0, 0, self.first, self.last, None)?;
+                self.frame = frame;
+                continue;
+            }
             self.at += 1;
         }
         Ok(&self.frame)

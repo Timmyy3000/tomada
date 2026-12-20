@@ -1,4 +1,6 @@
-//! Every path a caller names is confined to the workspace root.
+//! Every path a caller names is confined to the workspace's roots: the one
+//! it was opened with, any added to it, and, when it follows the desktop
+//! app, the folders of the projects that app has open.
 
 use std::fs;
 use std::io::Write;
@@ -13,19 +15,65 @@ fn refuse(msg: impl Into<String>) -> Error {
     Error::new(Code::UnsafePath, msg)
 }
 
-pub struct Root(PathBuf);
+pub struct Root {
+    /// The first root: relative paths start here.
+    main: PathBuf,
+    /// Other folders a path may be in.
+    extra: Vec<PathBuf>,
+    /// The per-user Tomada folder, when the app's open projects are followed.
+    app: Option<PathBuf>,
+}
+
+fn real_dir(dir: &Path) -> Result<PathBuf> {
+    let root = fs::canonicalize(dir).map_err(|e| Error::new(Code::NotFound, format!("workspace root {}: {e}", dir.display())))?;
+    if !root.is_dir() {
+        return Err(Error::new(Code::NotFound, format!("workspace root {} is not a directory", dir.display())));
+    }
+    Ok(root)
+}
 
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
-        let root = fs::canonicalize(dir).map_err(|e| Error::new(Code::NotFound, format!("workspace root {}: {e}", dir.display())))?;
-        if !root.is_dir() {
-            return Err(Error::new(Code::NotFound, "workspace root is not a directory"));
-        }
-        Ok(Root(root))
+        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None })
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.main
+    }
+
+    /// Allow paths inside another folder as well.
+    pub fn add(&mut self, dir: &Path) -> Result<()> {
+        let dir = real_dir(dir)?;
+        if dir != self.main && !self.extra.contains(&dir) {
+            self.extra.push(dir);
+        }
+        Ok(())
+    }
+
+    /// Allow paths inside the folder of any project the desktop app has
+    /// open, as its session files in `home` say at the time of each call.
+    pub fn follow(&mut self, home: PathBuf) {
+        self.app = Some(home);
+    }
+
+    pub fn app(&self) -> Option<&Path> {
+        self.app.as_deref()
+    }
+
+    /// Every folder a path may be in, now: the first root, those added, and
+    /// the folders of the projects a followed app has open.
+    pub fn all(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.main.clone()];
+        out.extend(self.extra.iter().cloned());
+        if let Some(home) = &self.app {
+            out.extend(crate::session::open_folders(home));
+        }
+        out.dedup();
+        out
+    }
+
+    fn holds(&self, real: &Path) -> bool {
+        real.starts_with(&self.main) || self.extra.iter().any(|r| real.starts_with(r)) || self.app.as_ref().is_some_and(|home| crate::session::open_folders(home).iter().any(|r| real.starts_with(r)))
     }
 
     /// Resolve a caller path to `<real directory inside the root>/<file name>`.
@@ -43,10 +91,10 @@ impl Root {
         if p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some(extension) {
             return Err(refuse(format!("{path:?} must end in .{extension}")));
         }
-        let joined = self.0.join(p); // an absolute `p` replaces the root and is checked below
-        let parent = joined.parent().unwrap_or(&self.0);
+        let joined = self.main.join(p); // an absolute `p` replaces the root and is checked below
+        let parent = joined.parent().unwrap_or(&self.main);
         let dir = fs::canonicalize(parent).map_err(|_| refuse(format!("the directory of {path:?} does not exist")))?;
-        if !dir.starts_with(&self.0) {
+        if !self.holds(&dir) {
             return Err(refuse(format!("{path:?} is outside the workspace root")));
         }
         Ok(dir.join(name))
@@ -56,7 +104,7 @@ impl Root {
     pub fn existing(&self, path: &str, extension: &str) -> Result<PathBuf> {
         let located = self.locate(path, extension)?;
         let real = fs::canonicalize(&located).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
-        if !real.starts_with(&self.0) {
+        if !self.holds(&real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
         }
         if !real.is_file() {

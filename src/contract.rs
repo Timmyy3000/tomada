@@ -2080,13 +2080,15 @@ pub enum RenderMode {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Reuse {
     pub mode: RenderMode,
-    /// Composited frames taken from the frame cache, or repeated from the
-    /// frame before when nothing they show had changed.
+    /// Frames taken from the frame cache, or repeated from the frame before
+    /// when nothing they show had changed. A source frame asked for on its
+    /// own is kept there too, so the same preview again is one of these.
     pub reused: i64,
     /// Frames composited by this render.
     pub rendered: i64,
-    /// Frames that need no compositing and are never cached: a source frame
-    /// the size of the canvas with nothing over it, or black.
+    /// Frames that need no compositing: a source frame the size of the
+    /// canvas with nothing over it, or black. In a range they are never
+    /// cached.
     pub direct: i64,
     pub reused_frames: Vec<[i64; 2]>,
     pub rendered_frames: Vec<[i64; 2]>,

@@ -27,6 +27,7 @@ pub mod motion;
 mod paths;
 pub mod render;
 pub mod resample;
+pub mod session;
 pub mod shape;
 pub mod state;
 pub mod store;
