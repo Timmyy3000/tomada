@@ -1,6 +1,6 @@
 # Tomada
 
-A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. **M2c, "incremental rendering"**, reuses frames across revisions, ranges and restarts, so an edit redraws only the frames it changed, and adds a blur. No UI, transitions or plugins yet.
+A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. **M2c, "incremental rendering"**, reuses frames across revisions, ranges and restarts, so an edit redraws only the frames it changed, and adds a blur. Since then, **sound** has gained the first edit that is not a cut: the level of part of a clip, such as one word, with a mix cut at exact samples and loudness measured for the whole programme. No UI, transitions or plugins yet.
 
 What works today:
 
@@ -15,6 +15,7 @@ What works today:
 - motion on text and vector layers, authored as channels of eased tracks and evaluated from the frame's time alone, so a seek, a replay and a restart give the same frame
 - incremental rendering: composited frames are cached by what they show and reused across revisions, branches, undo, ranges, seeks and restarts, within a size limit; any render can be drawn clean, and the engine can check one against the other
 - a Gaussian blur of a text or vector layer, as a motion channel
+- sound levels: the level of any part of an audio clip, stepped or ramped, stored on the clip and resolved to exact samples; a mix of any range or any tracks as a float WAV; integrated loudness and true peak of the programme, and one level that brings it to a target ([docs/audio.md](docs/audio.md))
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
@@ -147,7 +148,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
+| `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
@@ -157,7 +158,9 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
 | `cache_status` | The frame cache: directory, limit, size and counts since the server started. |
-| `cache_clear` | Delete every cached frame. |
+| `cache_clear` | Delete every cached frame and all cached decoded sound. |
+| `render_audio` | Mix a range of the sound, or only some tracks, to a 32-bit float `.wav` cut at exact samples, at a fixed level or at one level that brings the whole programme to a loudness target under a true-peak ceiling. |
+| `audio_measure` | Integrated loudness (BS.1770-4), true peak and sample peak of a range of the mix. Writes nothing. |
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
@@ -214,10 +217,10 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
 - No redo and no merging of versions.
-- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
+- Cuts and levels only: no transitions, crossfades, speed changes, crops or picture-in-picture. Sound has clip level changes and one master level; there are no roles, buses, mute or solo, ducking, equalisers, compressors or limiters, and a level change is not written to the OpenTimelineIO export, whose report lists it as dropped. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
 - Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
 - M0, M1, M2a and M2b projects open unchanged and render the same pixels. A project that uses motion, strokes or blur needs a build that knows them.
-- Reuse is by whole frame, sound is never cached, and cached frames are per adapter. [docs/incremental-rendering.md](docs/incremental-rendering.md) lists every limit.
+- Reuse is by whole frame, and cached frames are per adapter. Decoded sound is cached for `render_audio` and `audio_measure` only; a render with picture decodes its sound every time. [docs/incremental-rendering.md](docs/incremental-rendering.md) lists every limit.
 - A clip's audio must be mono or stereo at the timeline's sample rate. There is no resampling yet.
 - Decoding starts from the beginning of a file for every run of frames, so a cut deep into a long file is slow to reach. Each render mixes its whole audio range in memory.
 - Media with video timestamps that do not increase is refused.
