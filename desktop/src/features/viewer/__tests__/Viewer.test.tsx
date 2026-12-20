@@ -208,6 +208,9 @@ describe("review fix: playback across cuts", () => {
 
   async function playAcross(gapFrames: number) {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    // Elements that load and decode at once, as a warm cache would: each has a frame as soon as asked.
+    vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(4);
+    vi.spyOn(HTMLMediaElement.prototype, "seekable", "get").mockReturnValue({ length: 1, start: () => 0, end: () => 1e6 } as TimeRanges);
     const store = await setup();
     // Interview split at 0:09 on V1, its second part starting `gapFrames` later in the source.
     act(() =>
@@ -225,36 +228,51 @@ describe("review fix: playback across cuts", () => {
         frame: 260,
       })),
     );
-    const video = document.querySelector("video")!;
-    let now = 0;
-    const seeks: number[] = [];
-    Object.defineProperty(video, "currentTime", {
-      configurable: true,
-      get: () => now,
-      set: (v: number) => {
-        seeks.push(v);
-        now = v;
-      },
-    });
+    // Fake clocks on every pooled picture element: reads return the last write.
+    const tracked = new Map<HTMLVideoElement, { now: number; seeks: number[] }>();
+    for (const v of document.querySelectorAll("video")) {
+      const t = { now: 0, seeks: [] as number[] };
+      tracked.set(v, t);
+      Object.defineProperty(v, "currentTime", {
+        configurable: true,
+        get: () => t.now,
+        set: (x: number) => {
+          t.seeks.push(x);
+          t.now = x;
+        },
+      });
+    }
+    const active = () => document.querySelector<HTMLVideoElement>("video[data-active]")!;
     act(() => store.setState({ playing: true, frame: 261 }));
-    seeks.length = 0;
-    now = 13.0 - 0.01; // the element has played up to just before the joint
+    const before = active();
+    tracked.get(before)!.now = 13.0 - 0.01; // the element has played up to just before the joint
+    for (const t of tracked.values()) t.seeks.length = 0;
     act(() => store.setState({ frame: 270 }));
+    const after = active();
+    const seeksAtCut = [...tracked.values()].flatMap((t) => t.seeks);
+    const standbyTime = tracked.get(after)!.now;
     vi.restoreAllMocks();
-    return seeks;
+    return { sameElement: before === after, seeksAtCut, time: standbyTime, playing: !after.paused };
   }
 
-  it("does not seek at a razor joint over contiguous source", async () => {
-    expect(await playAcross(0)).toEqual([]);
+  it("plays straight through a razor joint over contiguous source on the same element", async () => {
+    const r = await playAcross(0);
+    expect(r.sameElement).toBe(true);
+    expect(r.seeksAtCut).toEqual([]);
   });
 
-  it("seeks past a removed stretch shorter than the drift tolerance", async () => {
-    expect(await playAcross(3)).toEqual([13.1]);
+  it("cuts past a removed stretch shorter than the drift tolerance to a slot already sitting there", async () => {
+    const r = await playAcross(3);
+    // The standby slot was pre-seeked before the cut, so the cut itself is a swap with no seek.
+    expect(r.sameElement).toBe(false);
+    expect(r.seeksAtCut).toEqual([]);
+    expect(r.time).toBeCloseTo(13.1, 5);
   });
 
-  it("seeks past a single removed frame", async () => {
-    const seeks = await playAcross(1);
-    expect(seeks).toHaveLength(1);
-    expect(seeks[0]).toBeCloseTo(391 / 30, 5);
+  it("cuts past a single removed frame to a pre-seeked slot", async () => {
+    const r = await playAcross(1);
+    expect(r.sameElement).toBe(false);
+    expect(r.seeksAtCut).toEqual([]);
+    expect(r.time).toBeCloseTo(391 / 30, 5);
   });
 });

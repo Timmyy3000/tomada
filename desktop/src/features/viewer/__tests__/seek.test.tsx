@@ -118,9 +118,11 @@ describe("Viewer seeking", () => {
   }
 
   it("seeks to the playhead once when metadata arrives, even while paused", async () => {
-    const { store, video } = await setup();
+    const { store } = await setup();
     // 0:15 is three seconds into product.mp4 on V2.
     act(() => store.getState().seek(15 * 30));
+    const video = document.querySelector<HTMLVideoElement>("video[data-active]")!;
+    expect(video.getAttribute("src")).toContain("product");
     const time = trackTime(video);
     // The element dropped the earlier seek (still loading) and sits at 0.
     time.reset(0);

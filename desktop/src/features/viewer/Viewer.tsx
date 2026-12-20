@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { sequenceDuration } from "../../domain/edits";
@@ -7,8 +7,10 @@ import type { Frames, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds, insertOps } from "../timeline/editMath";
-import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
+import { isCut, mediaErrorMessage, pictureAt, shouldSeek, soundAt, sourceRange, type Shown } from "./playback";
 import { usePlayableUrl } from "./playableUrl";
+import { DECK_SIZE, loadOf, planDeck, upcoming, type Load } from "./deck";
+import { measureCutGap, measurePlayStart } from "./perfMarks";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -91,18 +93,22 @@ export function unload(el: HTMLMediaElement) {
   el.load();
 }
 
-/**
- * Keeps a media element on the playhead: seeks when paused or drifting, plays when playing.
- * Without a url the element is paused, muted and unloaded, so nothing it held stays audible.
- */
 const HAVE_METADATA = 1;
+const HAVE_CURRENT_DATA = 2;
 /** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
 const SEEK_EPSILON = 0.01;
+/** Longest the outgoing frame is held while the incoming clip loads; after that the incoming slot shows whatever it has. */
+const HOLD_MAX_MS = 1500;
 
+/**
+ * Keeps a media element on its target: seeks when paused or drifting, plays when playing.
+ * Without a url the element is paused, muted and unloaded, so nothing it held stays audible.
+ */
 function useMediaSync(
   ref: RefObject<HTMLMediaElement | null>,
   url: string | undefined,
-  time: number,
+  /** Media time to sit at, or undefined to leave the element where it is (a parked slot). */
+  time: number | undefined,
   playing: boolean,
   muted: boolean,
   /** What is being shown. A source jump (not a plain split joint) always seeks, even within the drift tolerance. */
@@ -116,12 +122,14 @@ function useMediaSync(
   const wanted = useRef(false);
   useEffect(() => {
     const el = ref.current;
-    if (!el || !url) return;
+    if (!el || !url || time === undefined) return;
     const cut = isCut(last.current, shown);
     last.current = shown;
     // Loaded but nothing seekable (a server that ignores Range): seeking would only restart
     // the file every frame. Leave it; the metadata handler below covers the not-yet-loaded case.
     if (el.readyState >= HAVE_METADATA && el.seekable.length === 0) return;
+    // Already there: a seek would only throw away the decoded frame and decode it again.
+    if (Math.abs(el.currentTime - time) <= SEEK_EPSILON) return;
     try {
       if (shouldSeek(cut, playing, el.currentTime, time)) el.currentTime = time;
     } catch {
@@ -135,7 +143,8 @@ function useMediaSync(
     if (!el || !url) return;
     const onMetadata = () => {
       try {
-        if (Math.abs(el.currentTime - target.current) > SEEK_EPSILON) el.currentTime = target.current;
+        const t = target.current;
+        if (t !== undefined && Math.abs(el.currentTime - t) > SEEK_EPSILON) el.currentTime = t;
       } catch {
         /* not seekable */
       }
@@ -153,7 +162,7 @@ function useMediaSync(
     if (!el) return;
     if (!url) {
       last.current = undefined;
-      unload(el);
+      if (el.hasAttribute("src")) unload(el);
       return;
     }
     if (!playing) {
@@ -179,6 +188,95 @@ function useMediaSync(
   }, [ref]);
 }
 
+/**
+ * Slot bookkeeping for one deck. The plan is recomputed every render from the last one
+ * (idempotent, so a repeated render gives the same answer); `visible` holds the outgoing
+ * slot on screen until the incoming one has decoded a frame at its target.
+ */
+function useDeck(cur: Load | null, next: Load | null) {
+  const slotsRef = useRef<(Load | null)[]>(Array.from({ length: DECK_SIZE }, () => null));
+  const heldRef = useRef<number | null>(null);
+  const [ready, setReadyState] = useState<(string | null)[]>(() => Array.from({ length: DECK_SIZE }, () => null));
+  const [forced, setForced] = useState<string | null>(null);
+  const plan = planDeck(slotsRef.current, cur, next, heldRef.current);
+  slotsRef.current = plan.slots;
+  const a = plan.active;
+  const activeKey = a === null ? null : plan.slots[a]!.key;
+  const held = heldRef.current;
+  let visible: number | null = null;
+  if (a !== null) {
+    const isReady = ready[a] === activeKey || forced === activeKey;
+    visible = isReady || held === null || held === a || !plan.slots[held] ? a : held;
+  }
+  heldRef.current = visible;
+  // Never hold forever: a file that won't decode still has to give way (its error shows on top).
+  const holding = a !== null && visible !== a;
+  useEffect(() => {
+    if (!holding || !activeKey) return;
+    const t = setTimeout(() => setForced(activeKey), HOLD_MAX_MS);
+    return () => clearTimeout(t);
+  }, [holding, activeKey]);
+  const setReady = useCallback((i: number, key: string | null) => setReadyState((r) => (r[i] === key ? r : r.map((k, j) => (j === i ? key : k)))), []);
+  return { slots: plan.slots, active: a, standby: plan.standby, visible, activeKey, setReady };
+}
+
+interface SlotProps {
+  kind: "video" | "audio";
+  index: number;
+  load: Load | null;
+  /** Neither playing what is under the playhead nor waiting for the next cut: left where it stopped. */
+  parked: boolean;
+  playing: boolean;
+  muted: boolean;
+  visible: boolean;
+  active: boolean;
+  setReady: (i: number, key: string | null) => void;
+  elRef?: (i: number, el: HTMLMediaElement | null) => void;
+  onError: (assetUrl: string) => void;
+  onLoaded: (assetUrl: string) => void;
+}
+
+/** One pooled media element. Never unmounted while the viewer lives; it is shown by opacity, so no swap clears to black. */
+function MediaSlot({ kind, index, load, parked, playing, muted, visible, active, setReady, elRef, onError, onLoaded }: SlotProps) {
+  const ref = useRef<HTMLMediaElement | null>(null);
+  const url = usePlayableUrl(load?.assetUrl);
+  // A parked slot is not moved: the outgoing slot, held on screen, keeps its last frame.
+  useMediaSync(ref, url, parked ? undefined : (load?.time ?? 0), playing, muted, load?.shown);
+  const key = url && load ? load.key : null;
+  // Declared after useMediaSync so a seek it just started already counts as "seeking".
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setReady(index, key && el.readyState >= HAVE_CURRENT_DATA && !el.seeking ? key : null);
+    check();
+    const events = ["loadeddata", "canplay", "seeking", "seeked", "emptied"];
+    for (const e of events) el.addEventListener(e, check);
+    return () => {
+      for (const e of events) el.removeEventListener(e, check);
+    };
+  }, [index, key, load?.time, setReady]);
+  const common = {
+    ref: (el: HTMLMediaElement | null) => {
+      ref.current = el;
+      elRef?.(index, el);
+    },
+    src: url,
+    preload: "auto",
+    "data-slot": index,
+    "data-active": active || undefined,
+    "data-visible": visible || undefined,
+    "aria-hidden": true,
+    onError: () => {
+      if (!load) return;
+      onError(load.assetUrl);
+      // A failed slot can never present a frame; stop holding the previous one for it.
+      if (key) setReady(index, key);
+    },
+    onLoadedData: () => load && onLoaded(load.assetUrl),
+  } as const;
+  return kind === "video" ? <video {...common} className={styles.video + " " + styles.slot} playsInline /> : <audio {...common} />;
+}
+
 function ViewerBody({ project }: { project: Project }) {
   const api = useEditorApi();
   const playTarget = useEditor((s) => s.playTarget);
@@ -190,8 +288,7 @@ function ViewerBody({ project }: { project: Project }) {
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const pictureRef = useRef<HTMLVideoElement>(null);
-  const soundRef = useRef<HTMLAudioElement>(null);
+  const videoEls = useRef<(HTMLMediaElement | null)[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
 
   usePlaybackClock(api, reverse ? -1 : 1);
@@ -216,15 +313,36 @@ function ViewerBody({ project }: { project: Project }) {
   const sound = isSource
     ? { pictureAudible: sourceAsset.hasAudio, extra: sourceAsset.kind === "audio" ? { asset: sourceAsset, time: source.frame / fps } : null }
     : soundAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
-  const pictureAssetUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
-  const soundAssetUrl = sound.extra?.asset.url;
-  // What the elements play: the asset URL, or an object URL for bundled demo media in the packaged app.
-  const pictureUrl = usePlayableUrl(pictureAssetUrl);
-  const soundUrl = usePlayableUrl(soundAssetUrl);
-  const pictureShown = shownOf(picture);
-  const soundShown = shownOf(sound.extra);
-  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible, pictureShown);
-  useMediaSync(soundRef, soundUrl, sound.extra?.time ?? 0, forward, previewMuted || reverse, soundShown);
+  // Two decks of pooled elements: what plays now, and the next clip loaded and pre-seeked before its cut.
+  const ahead = isSource ? { picture: null, sound: null } : upcoming(seq, project.media, frame, total);
+  const pics = useDeck(picture?.asset.kind === "video" ? loadOf(picture) : null, loadOf(ahead.picture));
+  const snds = useDeck(loadOf(sound.extra), loadOf(ahead.sound));
+  const pictureMuted = previewMuted || reverse || !sound.pictureAudible;
+  const onSlotError = useCallback((u: string) => setFailedUrl(u), []);
+  const onSlotLoaded = useCallback((u: string) => setFailedUrl((f) => (f === u ? null : f)), []);
+  const setVideoEl = useCallback((i: number, el: HTMLMediaElement | null) => {
+    videoEls.current[i] = el;
+  }, []);
+
+  // Perf trace: play pressed → first new frame presented, and a cut → the incoming frame on screen.
+  const activeVideo = () => (pics.visible === null ? null : (videoEls.current[pics.visible] as HTMLVideoElement | null));
+  useEffect(() => {
+    if (!forward) return;
+    const el = activeVideo();
+    return el ? measurePlayStart(el, performance.now()) : undefined;
+    // Only a press of play starts this measure, not a cut while playing.
+  }, [forward]);
+  const cutAt = useRef<number | null>(null);
+  const lastActiveKey = useRef(pics.activeKey);
+  useLayoutEffect(() => {
+    if (lastActiveKey.current && pics.activeKey && pics.activeKey !== lastActiveKey.current) cutAt.current ??= performance.now();
+    lastActiveKey.current = pics.activeKey;
+    if (cutAt.current !== null && pics.visible !== null && pics.visible === pics.active) {
+      const start = cutAt.current;
+      cutAt.current = null;
+      return measureCutGap(start);
+    }
+  }, [pics.activeKey, pics.visible, pics.active]);
 
   const failedAsset: MediaAsset | undefined = [picture?.asset, sound.extra?.asset].find((a) => a?.url && a.url === failedUrl);
 
@@ -312,17 +430,23 @@ function ViewerBody({ project }: { project: Project }) {
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>Timeline</span>}
         <div className={styles.frame} data-gap={!picture || undefined}>
-          <video
-            ref={pictureRef}
-            className={styles.video}
-            src={pictureUrl}
-            hidden={!pictureUrl}
-            playsInline
-            preload="auto"
-            onError={() => pictureAssetUrl && setFailedUrl(pictureAssetUrl)}
-            onLoadedData={() => failedUrl === pictureAssetUrl && setFailedUrl(null)}
-            aria-hidden
-          />
+          {pics.slots.map((load, i) => (
+            <MediaSlot
+              key={i}
+              kind="video"
+              index={i}
+              load={load}
+              parked={i !== pics.active && i !== pics.standby}
+              playing={forward && i === pics.active}
+              muted={pictureMuted || i !== pics.active}
+              visible={i === pics.visible}
+              active={i === pics.active}
+              setReady={pics.setReady}
+              elRef={setVideoEl}
+              onError={onSlotError}
+              onLoaded={onSlotLoaded}
+            />
+          ))}
           {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
@@ -337,7 +461,22 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
         </div>
-        <audio ref={soundRef} src={soundUrl} preload="auto" onError={() => soundAssetUrl && setFailedUrl(soundAssetUrl)} aria-hidden />
+        {snds.slots.map((load, i) => (
+          <MediaSlot
+            key={i}
+            kind="audio"
+            index={i}
+            load={load}
+            parked={i !== snds.active && i !== snds.standby}
+            playing={forward && i === snds.active}
+            muted={previewMuted || reverse || i !== snds.active}
+            visible={false}
+            active={i === snds.active}
+            setReady={snds.setReady}
+            onError={onSlotError}
+            onLoaded={onSlotLoaded}
+          />
+        ))}
       </div>
 
       <div className={styles.strip}>

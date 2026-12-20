@@ -76,10 +76,23 @@ async function setup() {
       <Viewer />
     </StoreContext.Provider>,
   );
-  const video = document.querySelector("video")!;
-  const audio = document.querySelector("audio")!;
-  return { store, video, audio, unmount: view.unmount };
+  return {
+    store,
+    unmount: view.unmount,
+    /** The picture slot playing what is under the playhead (the first slot when there is none). */
+    get video() {
+      return document.querySelector<HTMLVideoElement>("video[data-active]") ?? document.querySelector("video")!;
+    },
+    /** The sound slot playing the extra sound clip (the first slot when there is none). */
+    get audio() {
+      return document.querySelector<HTMLAudioElement>("audio[data-active]") ?? document.querySelector("audio")!;
+    },
+  };
 }
+
+/** Every pooled element: pictures and sounds, active, standby and idle. */
+const allMedia = () => [...document.querySelectorAll<HTMLMediaElement>("video, audio")];
+const hasActive = (tag: "video" | "audio") => !!document.querySelector(`${tag}[data-active]`);
 
 const muteTrack = (store: StoreApi<EditorStore>, trackId: string, muted: boolean) =>
   act(async () => {
@@ -99,16 +112,17 @@ async function playingOverProduct() {
 }
 
 describe("viewer silence", () => {
-  it("muting A1 while playing pauses and unloads the sound element", async () => {
-    const { store, audio, video } = await playingOverProduct();
+  it("muting A1 while playing pauses and mutes the sound element", async () => {
+    const env = await playingOverProduct();
+    const { store, audio, video } = env;
     await muteTrack(store, "t-a1", true);
+    // The slot keeps its file loaded (a return is instant) but nothing in it can be heard.
+    expect(hasActive("audio")).toBe(false);
     expect(audio.paused).toBe(true);
-    expect(audio.hasAttribute("src")).toBe(false);
-    expect(media.count(audio, "load")).toBeGreaterThan(0);
     expect(audio.muted).toBe(true);
     // The silent picture keeps playing; nothing is audible.
     expect(video.paused).toBe(false);
-    expect([audio, video].every(silent)).toBe(true);
+    expect(allMedia().filter((el) => el !== video).every(silent)).toBe(true);
 
     // Pausing afterwards leaves everything stopped, and preview unmute cannot bring the sound back.
     act(() => store.getState().setPlaying(false));
@@ -116,14 +130,17 @@ describe("viewer silence", () => {
     expect(audio.paused).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Mute preview" }));
     fireEvent.click(screen.getByRole("button", { name: "Mute preview" }));
-    expect([audio, video].every(silent)).toBe(true);
+    expect(allMedia().every(silent)).toBe(true);
   });
 
   it("unmuting A1 again reloads the sound at the playhead and plays it", async () => {
-    const { store, audio } = await playingOverProduct();
+    const env = await playingOverProduct();
+    const { store, audio } = env;
     await muteTrack(store, "t-a1", true);
     const plays = media.count(audio, "play");
     await muteTrack(store, "t-a1", false);
+    // The same slot takes the sound back: still loaded, no refetch.
+    expect(env.audio).toBe(audio);
     expect(audio.getAttribute("src")).toContain("interview");
     expect(audio.muted).toBe(false);
     expect(media.count(audio, "play")).toBe(plays + 1);
@@ -132,27 +149,31 @@ describe("viewer silence", () => {
   });
 
   it("playing past the end of the overlay at 0:20 hands sound back to the picture, with no orphan audio", async () => {
-    const { store, audio, video } = await setup();
+    const env = await setup();
+    const { store } = env;
     act(() => store.setState({ frame: 19 * FPS }));
     act(() => store.getState().setPlaying(true));
+    const audio = env.audio;
     expect(audio.paused).toBe(false);
     act(() => store.setState({ frame: 20 * FPS + 5 }));
     // The interview is the picture again and carries its own sound.
+    const video = env.video;
     expect(video.getAttribute("src")).toContain("interview");
     expect(video.muted).toBe(false);
     expect(video.paused).toBe(false);
-    // The audio element no longer has a clip: stopped and unloaded, so the sound isn't doubled.
+    // No sound slot has a clip: every one is stopped and muted, so the sound isn't doubled.
+    expect(hasActive("audio")).toBe(false);
     expect(audio.paused).toBe(true);
-    expect(audio.hasAttribute("src")).toBe(false);
-    expect(media.count(audio, "load")).toBeGreaterThan(0);
+    expect(allMedia().filter((el) => el !== video).every(silent)).toBe(true);
 
     act(() => store.getState().setPlaying(false));
     expect(video.paused).toBe(true);
-    expect([audio, video].every(silent)).toBe(true);
+    expect(allMedia().every(silent)).toBe(true);
   });
 
-  it("a gap stops and unloads the picture", async () => {
-    const { store, video } = await setup();
+  it("a gap stops, mutes and hides the picture, and the next clip is already loaded", async () => {
+    const env = await setup();
+    const { store } = env;
     act(() =>
       store.setState((s) => ({
         project: {
@@ -169,69 +190,84 @@ describe("viewer silence", () => {
       })),
     );
     act(() => store.getState().setPlaying(true));
+    const video = env.video;
     expect(video.paused).toBe(false);
     act(() => store.setState({ frame: 5 * FPS }));
+    // A real gap is black: no slot is active or on screen, and nothing plays or is heard.
+    expect(hasActive("video")).toBe(false);
+    expect(document.querySelector("video[data-visible]")).toBeNull();
     expect(video.paused).toBe(true);
-    expect(video.hasAttribute("src")).toBe(false);
     expect(video.muted).toBe(true);
-    expect(media.count(video, "load")).toBeGreaterThan(0);
-    // Playing on into the next clip starts it from its own start.
+    expect(allMedia().every(silent)).toBe(true);
+    // Within two seconds of the next clip, a standby slot has it loaded at its first frame.
+    act(() => store.setState({ frame: 7 * FPS }));
+    const standby = [...document.querySelectorAll("video")].find((v) => v.getAttribute("src")?.includes("beach"));
+    expect(standby).toBeDefined();
+    expect(standby!.currentTime).toBe(0);
+    expect(standby!.paused).toBe(true);
+    // Playing on into the next clip plays that slot from its own start.
     act(() => store.setState({ frame: 8 * FPS }));
-    expect(video.getAttribute("src")).toContain("beach");
-    expect(video.paused).toBe(false);
+    expect(env.video).toBe(standby);
+    expect(standby!.paused).toBe(false);
   });
 
   it("a play() that resolves after a pause does not restart playback", async () => {
     media.opts.deferPlay = true;
-    const { store, video, audio } = await setup();
+    const { store } = await setup();
     act(() => store.setState({ frame: 13 * FPS }));
     act(() => store.getState().setPlaying(true));
     act(() => store.getState().setPlaying(false));
     await media.resolvePending();
-    expect(video.paused).toBe(true);
-    expect(audio.paused).toBe(true);
+    expect(allMedia().every((el) => el.paused)).toBe(true);
   });
 
   it("a play() that resolves after the sound clip went away does not restart it", async () => {
     media.opts.deferPlay = true;
-    const { store, audio } = await setup();
+    const env = await setup();
+    const { store } = env;
     act(() => store.setState({ frame: 13 * FPS }));
     act(() => store.getState().setPlaying(true));
+    const audio = env.audio;
     await muteTrack(store, "t-a1", true);
     await media.resolvePending();
     expect(audio.paused).toBe(true);
+    expect(allMedia().filter((el) => el.tagName === "AUDIO").every((el) => el.paused)).toBe(true);
   });
 
   it("a play() still pending at unmount does not start", async () => {
     media.opts.deferPlay = true;
-    const { store, video, audio, unmount } = await setup();
+    const { store, unmount } = await setup();
     act(() => store.setState({ frame: 13 * FPS }));
     act(() => store.getState().setPlaying(true));
+    const els = allMedia();
     unmount();
     await media.resolvePending();
-    expect(video.paused).toBe(true);
-    expect(audio.paused).toBe(true);
+    expect(els.every((el) => el.paused)).toBe(true);
   });
 
   it("unmounting while playing pauses both elements", async () => {
     const { video, audio, unmount } = await playingOverProduct();
+    const els = allMedia();
     unmount();
     expect(video.paused).toBe(true);
     expect(audio.paused).toBe(true);
+    expect(els.every((el) => el.paused)).toBe(true);
   });
 
   it("going back from a playing source file to the timeline stops its sound", async () => {
-    const { store, audio, video } = await setup();
+    const env = await setup();
+    const { store } = env;
     act(() => store.getState().previewSource("m-music"));
     act(() => store.getState().setPlaying(true));
+    const audio = env.audio;
     expect(audio.getAttribute("src")).toContain("music");
     expect(audio.paused).toBe(false);
-    expect(video.hasAttribute("src")).toBe(false);
+    expect(hasActive("video")).toBe(false);
     act(() => store.getState().backToTimeline());
     // At 0:00 the street picture has no linked sound and nothing else is on A1.
+    expect(hasActive("audio")).toBe(false);
     expect(audio.paused).toBe(true);
-    expect(audio.hasAttribute("src")).toBe(false);
-    expect([audio, video].every(silent)).toBe(true);
+    expect(allMedia().every(silent)).toBe(true);
   });
 
   it("preview mute reaches an element with nothing loaded", async () => {

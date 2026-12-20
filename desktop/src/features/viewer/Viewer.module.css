@@ -184,3 +184,7 @@
   font: inherit;
   font-size: 12px;
 }
+/* Pooled picture slots stack in place; only the one on screen is opaque. Opacity, not display or
+   unmounting, so the outgoing frame stays painted until the incoming one has a frame. */
+.slot { opacity: 0; }
+.slot[data-visible] { opacity: 1; z-index: 0; }
