@@ -145,12 +145,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     else if (e.key === "ArrowUp") next = Math.max(0, idx - 1);
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = visible.length - 1;
-    // Space is the editor's play/pause, even here; Enter (or a click) previews.
+    // Space is the editor's play/pause, even here. A click previews; Enter (like a
+    // double-click) adds the focused item at the playhead.
     else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      const target = visible[idx];
-      if (target) preview(target.id);
+      if (e.repeat) return;
+      const id = (e.target as HTMLElement).closest<HTMLElement>("[data-asset-id]")?.dataset.assetId ?? visible[idx]?.id;
+      if (id) void api.getState().insertAtPlayhead(id);
       return;
     }
     if (next === null) return;
@@ -363,6 +365,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               used={used.has(m.id)}
               tabIndex={i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
+              onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
               onDragStart={(e) => onDragStart(e, m)}
             />
           ))}
@@ -382,6 +385,7 @@ function MediaRow({
   used,
   tabIndex,
   onClick,
+  onDoubleClick,
   onDragStart,
 }: {
   asset: MediaAsset;
@@ -391,6 +395,7 @@ function MediaRow({
   used: boolean;
   tabIndex: number;
   onClick: () => void;
+  onDoubleClick: () => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
 }) {
   const problem = asset.status === "missing" || asset.status === "failed";
@@ -408,6 +413,14 @@ function MediaRow({
       className={[styles.row, problem && styles.problem].filter(Boolean).join(" ")}
       draggable={!problem}
       onClick={onClick}
+      onDoubleClick={(e) => {
+        e.preventDefault(); // no word selection
+        onDoubleClick();
+      }}
+      // A double-click's second press must not select text or arm a drag.
+      onMouseDown={(e) => {
+        if (e.detail > 1) e.preventDefault();
+      }}
       onDragStart={onDragStart}
       title={asset.name}
     >

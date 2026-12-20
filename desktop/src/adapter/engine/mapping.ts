@@ -203,8 +203,11 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
   switch (op.type) {
     case "batch":
       // Picture first, so linked sound can take the `X-sound` id whatever the order.
+      // A picture may target a row added in this same batch ("t-v2"): resolve it by that row's ref.
       for (const o of op.ops) {
-        if (o.type === "insert" && o.clip.linkId && parseTrackId(o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
+        if (o.type !== "insert" || !o.clip.linkId) continue;
+        const row = op.ops.find((a): a is Extract<EditOp, { type: "addTrack" }> => a.type === "addTrack" && a.track.id === o.clip.trackId);
+        if (parseTrackId(plan.rows.get(o.clip.trackId) ?? row?.track.ref ?? o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
       }
       return op.ops.flatMap((o) => toEngineOps(o, ctx, plan));
 
