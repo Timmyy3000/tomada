@@ -103,6 +103,19 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
     }
+    for t in timeline::tracks(tl).iter().filter(|t| t.muted || t.solo || t.role != Role::Audio) {
+        let mut set = Vec::new();
+        if t.role != Role::Audio {
+            set.push("its role");
+        }
+        if t.muted {
+            set.push("mute");
+        }
+        if t.solo {
+            set.push("solo");
+        }
+        note(&mut report.dropped, &format!("audio track {}", t.track), format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
+    }
     for layer in &state.layers {
         let what = match layer {
             Layer::Title(t) => format!("title {:?}", t.text),

@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Role};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -864,6 +864,28 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let moved = |start| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None };
             Ok((moved(new), moved(old)))
         }
+        Op::SetTrack { track, role, muted, solo } => {
+            let tl = timeline(state)?;
+            if *track > MAX_TRACK {
+                return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
+            }
+            if role.is_none() && muted.is_none() && solo.is_none() {
+                return Err(invalid("set_track needs role, muted or solo"));
+            }
+            let nothing = AudioTrack { track: *track, role: Role::Audio, muted: false, solo: false };
+            let before = tl.audio_tracks.iter().find(|t| t.track == *track).cloned().unwrap_or(nothing.clone());
+            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo) };
+            if after == before {
+                return Err(invalid("set_track changes nothing"));
+            }
+            tl.audio_tracks.retain(|t| t.track != *track);
+            if after != nothing {
+                tl.audio_tracks.push(after.clone());
+                tl.audio_tracks.sort_by_key(|t| t.track);
+            }
+            let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), solo: Some(t.solo) };
+            Ok((whole(after), whole(before)))
+        }
         Op::RestoreClip { clip } => {
             if !valid_id(&clip.id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -1135,7 +1157,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![] }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![] }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![] };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

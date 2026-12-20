@@ -52,6 +52,8 @@ struct Mixed {
     gains: Vec<GainTiming>,
     /// Clips with a fade that are in the run.
     fades: Vec<FadeTiming>,
+    /// Tracks with a clip in the run that mute or solo left out.
+    silent_tracks: Vec<u32>,
     sources: AudioReuse,
 }
 
@@ -491,7 +493,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new() }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -945,8 +947,15 @@ impl Workspace {
     /// mix equals the same samples of the whole.
     fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
-        let on = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
-        let spans: Vec<AudioSpan> = timeline::audio_spans(tl, library, first, end)?.into_iter().filter(|s| on(&s.clip)).collect();
+        // `tracks` narrows the mix; mute and solo decide what is heard among them.
+        let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
+        let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
+        let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);
+        let all = timeline::audio_spans(tl, library, first, end)?;
+        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).collect();
+        silent_tracks.sort();
+        silent_tracks.dedup();
+        let spans: Vec<AudioSpan> = all.into_iter().filter(|s| on(&s.clip)).collect();
         let gains: Vec<GainTiming> = timeline::gain_timings(tl)?.into_iter().filter(|g| on(&g.clip) && g.first_sample < end && g.end_sample > first).collect();
         let fades: Vec<FadeTiming> = timeline::fade_timings(tl)?.into_iter().filter(|f| on(&f.clip) && f.first_sample < end && f.end_sample > first).collect();
         let count = (end - first).max(0) as usize;
@@ -1000,7 +1009,7 @@ impl Workspace {
             }
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, fades, sources })
+        Ok(Mixed { pcm: out, spans, gains, fades, silent_tracks, sources })
     }
 
     /// The sample range a request names: the first sample at or after each
@@ -1129,6 +1138,7 @@ impl Workspace {
             audio: mixed.spans,
             gains: mixed.gains,
             fades: mixed.fades,
+            silent_tracks: mixed.silent_tracks,
             sources: mixed.sources,
             normalization,
         })
@@ -1149,7 +1159,7 @@ impl Workspace {
         let mut mixed = self.mix(tl, &library, first, end, options.tracks.as_deref(), options.clean)?;
         let factor = audio::amplitude(master_gain_db);
         mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
-        Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), sources: mixed.sources })
+        Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
     }
 
     /// Resolve a revision's timeline without rendering: where every clip
@@ -1183,6 +1193,7 @@ impl Workspace {
             audio,
             gains: timeline::gain_timings(tl)?,
             fades: timeline::fade_timings(tl)?,
+            tracks: timeline::tracks(tl),
         })
     }
 

@@ -465,6 +465,40 @@ pub struct Timeline {
     pub audio_rate: u32,
     /// Sorted by stream, track, start, id.
     pub clips: Vec<Clip>,
+    /// What is set on audio tracks, sorted by track. A track with nothing
+    /// set has no entry, and a timeline with none has no field at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_tracks: Vec<AudioTrack>,
+}
+
+/// What an audio track is for. A label: it never changes a sample.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Dialogue,
+    Voiceover,
+    Music,
+    Effects,
+    /// Nothing in particular. What a track is until it is told otherwise.
+    #[default]
+    Audio,
+}
+
+/// What is set on one audio track. A track is a number; it needs no clips to
+/// have settings and keeps them when its clips go.
+///
+/// A track is heard when it is not muted and either no audio track is
+/// soloed or it is soloed itself. Mute wins over solo. This holds for every
+/// mix, whichever tracks a request names.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioTrack {
+    pub track: u32,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
 }
 
 // ------------------------------------------------------------------ edit operations
@@ -604,6 +638,17 @@ pub enum Op {
         fade_in: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fade_out: Option<Time>,
+    },
+    /// Sets the role of an audio track, mutes it or solos it. Only the fields
+    /// given change. See [`AudioTrack`] for which tracks are then heard.
+    SetTrack {
+        track: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solo: Option<bool>,
     },
     /// Puts a clip back exactly as it was, with everything it held. This is
     /// what undoing `remove_clip` stores; `add_clip` is the way to make one.
@@ -1445,6 +1490,17 @@ pub struct GainTiming {
     pub ramp_samples: i64,
 }
 
+/// An audio track that has a clip or a setting, and whether it is heard.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TrackState {
+    pub track: u32,
+    pub role: Role,
+    pub muted: bool,
+    pub solo: bool,
+    /// False when the track is muted, or another track is soloed and this one is not.
+    pub heard: bool,
+}
+
 /// Where a clip's fades land on the output samples.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FadeTiming {
@@ -1497,6 +1553,9 @@ pub struct Loudness {
     pub end_sample: i64,
     pub master_gain_db: f64,
     pub levels: Levels,
+    /// Tracks with a clip in this range that were left out by mute or solo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
 }
 
@@ -1543,6 +1602,10 @@ pub struct AudioRender {
     /// Clips with a fade that are in this range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fades: Vec<FadeTiming>,
+    /// Tracks with a clip in this range that were left out because they are
+    /// muted or another track is soloed. Only among `tracks` when that is given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalization: Option<Normalization>,
@@ -1570,6 +1633,9 @@ pub struct TimelineInspection {
     /// Every clip that has a fade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fades: Vec<FadeTiming>,
+    /// Every audio track that has a clip or a setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<TrackState>,
     pub warnings: Vec<String>,
 }
 

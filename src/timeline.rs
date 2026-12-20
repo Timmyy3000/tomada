@@ -189,6 +189,23 @@ pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
     Ok(out)
 }
 
+/// Every audio track that has a clip or a setting, in order, and whether it
+/// is heard: not muted, and soloed if any track is.
+pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
+    let any_solo = tl.audio_tracks.iter().any(|t| t.solo);
+    let mut numbers: Vec<u32> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| c.track).chain(tl.audio_tracks.iter().map(|t| t.track)).collect();
+    numbers.sort();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .map(|track| {
+            let set = tl.audio_tracks.iter().find(|t| t.track == track);
+            let (role, muted, solo) = set.map_or((Role::Audio, false, false), |t| (t.role, t.muted, t.solo));
+            TrackState { track, role, muted, solo, heard: !muted && (!any_solo || solo) }
+        })
+        .collect()
+}
+
 /// Where the fades of every clip that has one land on the output samples, in clip order.
 pub fn fade_timings(tl: &Timeline) -> Result<Vec<FadeTiming>> {
     let mut out = Vec::new();
@@ -275,7 +292,7 @@ mod tests {
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
-        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![] };
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![] };
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
@@ -305,7 +322,7 @@ mod tests {
     #[test]
     fn ntsc_ranges_tile_the_sample_line() {
         let l = library();
-        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![] };
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![] };
         // Off the frame grid on purpose: half-open ownership decides each boundary frame.
         tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
         let timing = clip_timing(&tl, &tl.clips[0]).unwrap();
