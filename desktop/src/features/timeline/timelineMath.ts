@@ -94,3 +94,12 @@ export function tickLabelLeft(tickX: number, playheadX: number, end: number): nu
   if (tickX + left + 34 > end) left = end - 34 - tickX;
   return left;
 }
+
+/**
+ * Width of each invisible trim zone at a clip's edges: 6 px, at most a third
+ * of the clip so the middle always selects and moves it, and none under 12 px,
+ * where the whole clip is the body.
+ */
+export function trimZoneWidth(clipWidth: number): number {
+  return clipWidth < 12 ? 0 : Math.min(6, Math.floor(clipWidth / 3));
+}

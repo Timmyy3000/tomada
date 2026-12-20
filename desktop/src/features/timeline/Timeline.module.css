@@ -115,7 +115,7 @@
 .row[data-reject] .lane { box-shadow: inset 0 0 0 1px var(--color-error); }
 /* A track a drop or move would create. It exists only in the preview. */
 .row[data-ghost] .lane { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
-.newTag { font-size: 11px; line-height: 14px; color: var(--color-accent); }
+.newTag { margin-left: var(--space-4); font-size: 11px; line-height: 14px; color: var(--color-accent); }
 /* Sticky so clips scroll under it sideways; opaque in the panel colour so it reads as flat. */
 .header {
   position: sticky;

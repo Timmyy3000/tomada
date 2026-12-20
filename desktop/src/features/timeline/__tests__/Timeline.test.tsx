@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
@@ -85,6 +85,35 @@ describe("Timeline", () => {
     expect(store.getState().selectedClipIds).toEqual(["c-interview"]);
     press(clip(/^product\.mp4/), { shiftKey: true });
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-product"]);
+  });
+
+  it("an edge press on an unselected clip selects it (and its partner) like a body press; Shift adds", async () => {
+    const store = await setup();
+    act(() => store.getState().selectClips([]));
+    const seq = store.getState().project!.sequence;
+    press(clip(/^interview-b\.mp4, V1/).querySelector('[data-edge="start"]')!);
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
+    // A click without movement selects only; nothing is trimmed.
+    await act(async () => {});
+    expect(store.getState().project!.sequence).toBe(seq);
+    press(clip(/^product\.mp4/).querySelector('[data-edge="end"]')!, { shiftKey: true });
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a", "c-product"]);
+  });
+
+  it("a clip 12 px wide or less has no trim zones, so the whole clip selects and moves it", async () => {
+    const store = await setup();
+    // 10 frames at Fit on the 32 s cut is under 12 px wide.
+    await act(async () => void (await store.getState().edit({ type: "trim", clipId: "c-product", edge: "end", delta: 10 - 8 * FPS }, "Trim")));
+    const el = clip(/^product\.mp4/);
+    expect(parseFloat(el.style.width)).toBeLessThanOrEqual(12);
+    expect(el.querySelectorAll("[data-edge]")).toHaveLength(0);
+    act(() => store.getState().selectClips([]));
+    const before = store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.start;
+    fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10 });
+    expect(store.getState().selectedClipIds).toEqual(["c-product"]);
+    fireEvent.pointerMove(window, { clientX: 70, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 70, clientY: 10 });
+    await waitFor(() => expect(store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.start).toBeGreaterThan(before));
   });
 
   it("Delete removes the selection and Undo restores it", async () => {
@@ -210,6 +239,28 @@ describe("Timeline layout stability", () => {
     await setup();
     const content = screen.getByTestId("timeline-scroller").firstElementChild as HTMLElement;
     expect(parseFloat(content.style.width)).toBe(1095);
+  });
+
+  it("leaves room for a native vertical scrollbar (forced colors), so Fit never forces a horizontal one", async () => {
+    // Contrast themes keep the native bars: 15 px of the 1095.6 px scroller is the vertical bar.
+    const real = Element.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.dataset.testid === "timeline-scroller" ? DOMRect.fromRect({ width: 1095.6, height: 240 }) : real.call(this);
+    };
+    const size = (prop: "offsetWidth" | "clientWidth", px: number) =>
+      vi.spyOn(HTMLElement.prototype, prop, "get").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.testid === "timeline-scroller" ? px : 0;
+      });
+    const spies = [size("offsetWidth", 1096), size("clientWidth", 1081)];
+    try {
+      await setup();
+      const scroller = screen.getByTestId("timeline-scroller");
+      const content = scroller.firstElementChild as HTMLElement;
+      expect(parseFloat(content.style.width)).toBe(1080);
+      expect(parseFloat(content.style.width)).toBeLessThanOrEqual(scroller.clientWidth);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
   });
 
   it("moves the playhead with a transform only", async () => {

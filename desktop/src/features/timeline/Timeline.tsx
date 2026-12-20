@@ -67,6 +67,7 @@ import {
   timeToX,
   TRACK_AREA_LEFT,
   TRACK_AREA_RIGHT_INSET,
+  trimZoneWidth,
   xToTime,
   zoomToSlider,
 } from "./timelineMath";
@@ -228,14 +229,15 @@ function TimelineBody({ project }: { project: Project }) {
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
-  // The scroller's width drives the Fit scale. Its scrollbars take no layout space,
-  // so this width never depends on whether the content overflows; floor keeps the
-  // content inside it at fractional widths.
+  // The scroller's inner width drives the Fit scale. Overlay scrollbars take no
+  // layout space, but in forced-colors mode the native bars stay, so a vertical
+  // bar (and any border) is taken off: offsetWidth - clientWidth, both whole
+  // pixels, 0 in jsdom. Flooring the fractional rect keeps the content inside.
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const w = Math.floor(el.getBoundingClientRect().width) - (el.offsetWidth - el.clientWidth);
       if (w > 0) setPanelWidth((prev) => (prev === w ? prev : w));
     };
     measure();
@@ -524,9 +526,13 @@ function TimelineBody({ project }: { project: Project }) {
 
   const onTrimPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => {
     if (e.button !== 0) return;
+    // A modified press (additive select, Alt reference) means the clip, not its edge.
+    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return onClipPointerDown(e, clip);
     e.preventDefault();
     e.stopPropagation();
     const p = api.getState().project!;
+    // An edge press selects the clip as a body press would, then trims; a click without movement just selects.
+    if (!api.getState().selectedClipIds.includes(clip.id)) api.getState().selectClips(withLinked(p.sequence, [clip.id]));
     const asset = p.media.find((m) => m.id === clip.assetId);
     // A clip without a file (a title) has no source to run out of, as in applyEdit.
     const assetDur = asset?.duration ?? Number.MAX_SAFE_INTEGER;
@@ -1260,6 +1266,7 @@ function ClipView({
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
   // 10D: a clip is its projected duration less a 2 px trailing gap.
   const width = Math.max(2, timeToX(dur, ppf) - 2);
+  const edgeZone = trimZoneWidth(width);
   const keyTimes = audio ? [] : keyframeTimes(clip);
   // Sound bars start after the name as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
@@ -1326,10 +1333,10 @@ function ClipView({
         </>
       )}
       {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
-      {!t.locked && !picking && (
+      {!t.locked && !picking && edgeZone > 0 && (
         <>
-          <span className={styles.handle} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
-          <span className={styles.handle} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />
         </>
       )}
     </div>
