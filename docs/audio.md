@@ -57,6 +57,37 @@ What does not change: every sample of that clip outside the interval, and every 
 - `timeline_inspect` lists every track that has a clip or a setting, with `heard`.
 - A track with nothing set is not stored, so a project that sets nothing is the same project it was before tracks had settings.
 
+## Ducking: music under a voice
+
+```json
+{ "op": "set_duck", "track": 1, "by": ["voiceover", "dialogue"], "depth_db": -12, "attack": "1/5", "recovery": "1/2" }
+```
+
+A ducking track goes quieter while other tracks play. Give the tracks roles with `set_track` first: the duck names roles, not track numbers.
+
+- The track ducks under every clip on another audio track whose role is in `by`, as long as that track is heard. Mute the voice, or solo other tracks, and the duck ends with it.
+- **It is where those clips sit that counts, not what they sound like.** The engine does not listen to the voice. A pause inside a voice clip still holds the music down; cut the pause out and the music comes up in the gap.
+- For each such clip the track falls over the `attack` before the clip's first sample, so it is already down when the voice starts. It stays `depth_db` down while the clip lasts, and comes back over the `recovery` after its last sample. `attack` defaults to 1/5 s and `recovery` to 1/2 s; 0 is a step. Each is at most 10 s.
+- An attack or recovery of s seconds is floor(s × rate) samples. The fall and the return are straight lines of amplitude. With the clip on samples `first .. end`, an attack of a samples and a recovery of r, the weight of the duck is
+  - (n − (first − a) + 1) / (a + 1) for n in `first − a .. first`: the sample before the clip is one step above the bottom, and the sample at `first − a − 1` is untouched;
+  - 1 for n in `first .. end`;
+  - (end + r − n) / (r + 1) for n in `end .. end + r`: the sample after the clip is one step up, and the sample at `end + r` is untouched.
+
+  The track is multiplied by 1 + (10^(depth_db/20) − 1) × weight. A fall that would start before the timeline does is cut off there, not moved.
+- Only the placement of the other clip is read. Its own fades and level changes do not matter: a voice clip turned all the way down still holds the music down.
+- Where several clips reach the same sample the deepest one wins. Ducks do not add up. Two clips closer together than a recovery plus an attack leave the track part of the way down between them.
+- A duck is one more factor on each sample of the ducking track's clips, beside their fades and level changes. The sample is multiplied once, by (fade in × fade out) × level change × duck, worked out in that order in 64-bit floats and rounded once. A sample no duck reaches is not touched.
+- It depends on the timeline alone. A track rendered alone with `tracks` is ducked exactly as it is in the full mix, so the tracks still add up to the mix.
+- `timeline_inspect` lists every duck in `ducks`: the ducking track, the clip it ducks under, that clip's samples, and the samples of the attack and the recovery. `render_audio` lists the ones that reach its range on tracks that are in that mix. To revise the result, move or trim the clips, change the duck with `set_duck`, or put a level change on the music where you want something else.
+- `remove_duck` stops a track ducking. Both are edits like any other and undo exactly.
+
+What to watch for:
+
+- Soloing the music alone takes the voice out of what is heard, so the music comes up to full level. To hear the music as the mix has it, render it alone with `tracks` instead.
+- Two tracks may duck under each other's roles. Nothing stops it, and each then stays down wherever the other has a clip.
+- A duck that names a role no heard track has is kept and does nothing. It shows on the track in `timeline_inspect` and in neither list of ducks.
+- With many voice clips close together the music rarely comes back. A shorter recovery, or trimming the clips to the words, brings it up between lines.
+
 ## Hearing it
 
 `render_audio` writes a range of the mix as a 32-bit float stereo `.wav`, cut at exact samples.
@@ -96,9 +127,9 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels, linear fades, and mute and solo by track. No fade curves, track levels, buses, ducking, equalisers, compressors or limiters. A role does nothing yet but label a track.
+- Levels, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo at the timeline's sample rate. Mono is copied to both sides at full level. There is no resampling.
-- Level changes, fades, roles, mute and solo are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays.
+- Level changes, fades, roles, mute, solo and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.
 - Rendering a short range at a loudness target costs as much as the whole programme, because the whole programme is mixed and measured on every call.

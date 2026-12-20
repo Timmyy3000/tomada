@@ -15,7 +15,7 @@ What works today:
 - motion on text and vector layers, authored as channels of eased tracks and evaluated from the frame's time alone, so a seek, a replay and a restart give the same frame
 - incremental rendering: composited frames are cached by what they show and reused across revisions, branches, undo, ranges, seeks and restarts, within a size limit; any render can be drawn clean, and the engine can check one against the other
 - a Gaussian blur of a text or vector layer, as a motion channel
-- sound levels: the level of any part of an audio clip, stepped or ramped, stored on the clip and resolved to exact samples; fades in and out of a clip; a role, mute and solo for each audio track; a mix of any range or any tracks as a float WAV; integrated loudness and true peak of the programme, and one level that brings it to a target ([docs/audio.md](docs/audio.md))
+- sound levels: the level of any part of an audio clip, stepped or ramped, stored on the clip and resolved to exact samples; fades in and out of a clip; a role, mute and solo for each audio track; a track that ducks under the clips of other tracks, such as music under a voice; a mix of any range or any tracks as a float WAV; integrated loudness and true peak of the programme, and one level that brings it to a target ([docs/audio.md](docs/audio.md))
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
@@ -148,7 +148,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_fade`, `set_track`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
+| `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_fade`, `set_track`, `set_duck`, `remove_duck`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
@@ -217,7 +217,7 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
 - No redo and no merging of versions.
-- Cuts and levels only: no transitions, crossfades, speed changes, crops or picture-in-picture. Sound has clip level changes, linear fades, track roles, mute and solo, and one master level; there are no track levels, buses, ducking, equalisers, compressors or limiters, and none of these are written to the OpenTimelineIO export, whose report lists them as dropped. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
+- Cuts and levels only: no transitions, crossfades, speed changes, crops or picture-in-picture. Sound has clip level changes, linear fades, track roles, mute and solo, ducking under placed clips, and one master level; there are no track levels, buses, level-following ducking, equalisers, compressors or limiters, and none of these are written to the OpenTimelineIO export, whose report lists them as dropped. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
 - Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
 - M0, M1, M2a and M2b projects open unchanged and render the same pixels. A project that uses motion, strokes or blur needs a build that knows them.
 - Reuse is by whole frame, and cached frames are per adapter. Decoded sound is cached for `render_audio` and `audio_measure` only; a render with picture decodes its sound every time. [docs/incremental-rendering.md](docs/incremental-rendering.md) lists every limit.
