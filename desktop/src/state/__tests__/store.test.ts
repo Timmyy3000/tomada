@@ -258,7 +258,7 @@ describe("review fixes: isolation and history", () => {
     expect(store.getState().lastImport).toBeNull();
   });
 
-  it("a slow start from files does not replace a project opened meanwhile", async () => {
+  it("an open asked while a slow start from files runs is ignored: busy stays until the start finishes, and nothing is left behind", async () => {
     const client = new FixtureClient();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -269,10 +269,13 @@ describe("review fixes: isolation and history", () => {
     };
     const store = createEditorStore(client);
     const pending = store.getState().createFromFiles([new File(["x"], "clip.png", { type: "image/png" })]);
+    const open = vi.spyOn(client, "openProject");
     await store.getState().openProject("p-walkthrough");
+    expect(open).not.toHaveBeenCalled();
+    expect(store.getState().busy).toMatch(/^Importing/);
     release();
     await pending;
-    expect(store.getState().project!.name).toBe("First walkthrough");
+    expect(store.getState().project!.name).not.toBe("First walkthrough");
     expect(store.getState().busy).toBeNull();
   });
 
