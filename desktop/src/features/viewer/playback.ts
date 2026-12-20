@@ -59,3 +59,12 @@ export function sourceRange(markIn: Frames | null, markOut: Frames | null, asset
 export function mediaErrorMessage(asset: MediaAsset): string {
   return asset.url?.startsWith("/demo/") ? "Demo media isn't generated yet. Run bun run fixtures:media." : `Can't play ${asset.name}. The file may have moved.`;
 }
+
+/**
+ * Whether a media element must seek to `target`. While playing, small drift is
+ * tolerated so playback stays smooth, but a cut (a different clip, even from the
+ * same file) always seeks so removed material is never shown.
+ */
+export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number, tolerance = 0.25): boolean {
+  return cut || !playing || Math.abs(current - target) > tolerance;
+}

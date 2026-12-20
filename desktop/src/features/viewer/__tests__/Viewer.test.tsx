@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { pictureAt, soundAt, sourceRange } from "../playback";
+import { pictureAt, shouldSeek, soundAt, sourceRange } from "../playback";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -189,5 +189,14 @@ describe("playback model", () => {
     expect(sourceRange(null, null, 360)).toEqual({ start: 0, end: 360 });
     expect(sourceRange(30, null, 360)).toEqual({ start: 30, end: 360 });
     expect(sourceRange(30, 90, 360)).toEqual({ start: 30, end: 90 });
+  });
+});
+
+describe("review fix: cuts always resync", () => {
+  it("seeks on a clip change even inside the drift tolerance", () => {
+    // A 5-frame cut within the same source at 30 fps is ~0.17 s: below the tolerance.
+    expect(shouldSeek(false, true, 10.0, 10.17)).toBe(false);
+    expect(shouldSeek(true, true, 10.0, 10.17)).toBe(true);
+    expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
   });
 });

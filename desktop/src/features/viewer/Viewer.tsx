@@ -7,7 +7,7 @@ import type { Frames, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { chooseTrack, formatSeconds, insertOps } from "../timeline/editMath";
-import { mediaErrorMessage, pictureAt, soundAt, sourceRange } from "./playback";
+import { mediaErrorMessage, pictureAt, shouldSeek, soundAt, sourceRange } from "./playback";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -80,16 +80,27 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
 }
 
 /** Keeps a media element on the playhead: seeks when paused or drifting, plays when playing. */
-function useMediaSync(ref: RefObject<HTMLMediaElement | null>, url: string | undefined, time: number, playing: boolean, muted: boolean) {
+function useMediaSync(
+  ref: RefObject<HTMLMediaElement | null>,
+  url: string | undefined,
+  time: number,
+  playing: boolean,
+  muted: boolean,
+  /** Identity of the clip being shown. A change is a cut: always seek, even within the drift tolerance. */
+  clipKey: string | undefined,
+) {
+  const lastKey = useRef(clipKey);
   useEffect(() => {
     const el = ref.current;
     if (!el || !url) return;
+    const cut = lastKey.current !== clipKey;
+    lastKey.current = clipKey;
     try {
-      if (!playing || Math.abs(el.currentTime - time) > 0.25) el.currentTime = time;
+      if (shouldSeek(cut, playing, el.currentTime, time)) el.currentTime = time;
     } catch {
       /* not seekable yet */
     }
-  }, [ref, url, time, playing]);
+  }, [ref, url, time, playing, clipKey]);
   useEffect(() => {
     if (ref.current) ref.current.muted = muted;
   }, [ref, muted, url]);
@@ -140,8 +151,8 @@ function ViewerBody({ project }: { project: Project }) {
     : soundAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
   const pictureUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
   const soundUrl = sound.extra?.asset.url;
-  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible);
-  useMediaSync(soundRef, soundUrl, sound.extra?.time ?? 0, forward, previewMuted || reverse);
+  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible, picture && "clip" in picture ? picture.clip.id : picture?.asset.id);
+  useMediaSync(soundRef, soundUrl, sound.extra?.time ?? 0, forward, previewMuted || reverse, sound.extra && "clip" in sound.extra ? sound.extra.clip.id : sound.extra?.asset.id);
 
   const failedAsset: MediaAsset | undefined = [picture?.asset, sound.extra?.asset].find((a) => a?.url && a.url === failedUrl);
 

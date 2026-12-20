@@ -49,13 +49,15 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const tc = (f: number) => formatTimecode(f, fps);
   const locked = track?.locked ?? false;
 
+  const ids = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId).map((c) => c.id) : [clip.id];
+
   const trim = (edge: "start" | "end", delta: number) => {
     const where = edge === "start" ? "start" : "end";
     const dir = (edge === "start") === delta < 0 ? "Extended" : "Shortened";
-    void api.getState().edit({ type: "trim", clipId: clip.id, edge, delta }, `${dir} ${name} by 1 frame at the ${where}`);
+    // Picture and its linked sound are shown as one clip, so they trim together (one undo step).
+    const ops = ids.map((id) => ({ type: "trim" as const, clipId: id, edge, delta }));
+    void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `${dir} ${name} by 1 frame at the ${where}`);
   };
-
-  const ids = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId).map((c) => c.id) : [clip.id];
 
   return (
     <>

@@ -78,4 +78,13 @@ describe("Properties panel", () => {
     expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
     expect(screen.getByText(/V1 · linked to its sound/)).toBeInTheDocument();
   });
+
+  it("trims a linked picture and sound together", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    const before = [clip(store, "c-interview").duration, clip(store, "c-interview-a").duration];
+    await user.click(screen.getByRole("button", { name: "End −1 frame" }));
+    await waitFor(() => expect(clip(store, "c-interview").duration).toBe(before[0]! - 1), { timeout: 5000 });
+    expect(clip(store, "c-interview-a").duration).toBe(before[1]! - 1);
+  });
 });
