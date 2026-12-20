@@ -147,9 +147,11 @@ export function setKeyframe(c: Clip, prop: AnimatedProp, at: Frames, value: numb
   const prev = keyframesOf(c, prop).find((k) => k.at === at);
   // A new key splits a segment, and a new easing replaces the curve: either way the following
   // key's (or this key's) curve part no longer applies.
+  // Only the key ending the split segment changes; later segments are untouched.
+  const next = prev ? undefined : keyframesOf(c, prop).find((k) => k.at > at);
   const keys = keyframesOf(c, prop)
     .filter((k) => k.at !== at)
-    .map((k) => (!prev && k.at > at && k.span ? withoutSpan(k) : k));
+    .map((k) => (k === next && k.span ? withoutSpan(k) : k));
   const key: Keyframe = { at, value: clamp(prop, value), easing: easing ?? prev?.easing ?? "smooth" };
   if (prev?.span && (easing === undefined || easing === prev.easing)) key.span = prev.span;
   keys.push(key);

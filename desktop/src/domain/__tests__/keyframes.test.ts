@@ -84,4 +84,21 @@ describe("editing a cropped segment", () => {
     s = run(s, { type: "keyframe", clipId: right.id, prop: "scale", at: 60, set: { value: 38, easing: "linear" } });
     expect(s.clips.find((c) => c.id === right.id)!.keyframes!.scale!.find((k) => k.at === 60)!.span).toBeUndefined();
   });
+
+  it("inserting a key leaves later cropped segments exactly as they were", () => {
+    // Trim both edges into different segments: keys at 0, 100 (cropped start) and 149 (cropped end).
+    let s = run(animated(), { type: "trim", clipId: "c", edge: "start", delta: 20 });
+    s = run(s, { type: "trim", clipId: "c", edge: "end", delta: -70 });
+    const keys = s.clips[0]!.keyframes!.scale!;
+    expect(keys.map((k) => k.at)).toEqual([0, 100, 149]);
+    expect(keys[1]!.span).toBeDefined();
+    expect(keys[2]!.span).toBeDefined();
+    const before = Array.from({ length: 50 }, (_, i) => valueAt(s.clips[0]!, "scale", s.clips[0]!.start + 100 + i));
+    s = run(s, { type: "keyframe", clipId: "c", prop: "scale", at: 50, set: { value: 33 } });
+    const after = Array.from({ length: 50 }, (_, i) => valueAt(s.clips[0]!, "scale", s.clips[0]!.start + 100 + i));
+    same(after, before);
+    expect(s.clips[0]!.keyframes!.scale!.find((k) => k.at === 100)!.span).toBeUndefined();
+    expect(s.clips[0]!.keyframes!.scale!.find((k) => k.at === 149)!.span).toBeDefined();
+  });
 });
+
