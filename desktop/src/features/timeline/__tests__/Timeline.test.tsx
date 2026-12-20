@@ -98,6 +98,10 @@ describe("Timeline", () => {
     expect(store.getState().project!.sequence).toBe(seq);
     press(clip(/^product\.mp4/).querySelector('[data-edge="end"]')!, { shiftKey: true });
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a", "c-product"]);
+    // Alt on an edge is the clip's Alt press: just that clip (and, in the app, a reference drag).
+    act(() => store.getState().selectClips([]));
+    press(clip(/^interview-b\.mp4, V1/).querySelector('[data-edge="end"]')!, { altKey: true });
+    expect(store.getState().selectedClipIds).toEqual(["c-interview"]);
   });
 
   it("a clip 12 px wide or less has no trim zones, so the whole clip selects and moves it", async () => {
