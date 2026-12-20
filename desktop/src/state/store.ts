@@ -209,6 +209,12 @@ export interface EditorActions {
 
 export type EditorStore = EditorState & EditorActions;
 
+/** Export failures whose generic sentence would describe a frame or an edit instead. */
+const EXPORT_FAILED: Record<string, string> = {
+  render: "Couldn't export. Tomada couldn't render part of the video.",
+  timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
+};
+
 let ids = 0;
 const uid = (p: string) => `${p}-${(ids++).toString(36)}-${Date.now().toString(36)}`;
 
@@ -619,7 +625,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           console.warn("Tomada: the export failed", e);
           if (mine === session) {
             const plain = plainError(e);
-            set({ toast: { id: ++toastId, text: `Couldn't export. ${plain.text}`, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+            const code = (e as { code?: unknown } | null)?.code;
+            // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
+            const text = typeof code === "string" && code in EXPORT_FAILED ? EXPORT_FAILED[code]! : `Couldn't export. ${plain.text}`;
+            set({ toast: { id: ++toastId, text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
           }
           return null;
         } finally {

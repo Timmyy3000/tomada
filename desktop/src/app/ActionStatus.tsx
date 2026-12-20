@@ -26,6 +26,8 @@ export function ActionStatus() {
   useEffect(() => {
     setDetails(false);
     setLeaving(false);
+    // Undo removes the status under the pointer, so no pointerleave ever un-holds it.
+    if (!toast) setHeld(false);
   }, [toast?.id]);
 
   useEffect(() => {

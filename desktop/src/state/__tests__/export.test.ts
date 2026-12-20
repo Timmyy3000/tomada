@@ -66,6 +66,20 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast?.text).toBe("Couldn't export. There's nothing on the timeline to export yet.");
   });
 
+  it.each([
+    ["render", "Couldn't export. Tomada couldn't render part of the video."],
+    ["timeout", "The export is taking too long. It may still finish, so check the exports folder before exporting again."],
+  ] as const)("words a failed render_range (%s) as an export, with the engine's text in Details", async (code, text) => {
+    const client = new ExportingClient();
+    client.render = async () => {
+      throw new EngineError(code, "decoder gave up at frame 212");
+    };
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().toast).toMatchObject({ text, detail: "decoder gave up at frame 212" });
+  });
+
   it("explains why in demo mode instead of exporting", async () => {
     const { store } = await setup(new FixtureClient() as ExportingClient);
     expect(await store.getState().exportVideo()).toBeNull();
