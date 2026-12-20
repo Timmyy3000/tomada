@@ -2,6 +2,7 @@ import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatCompact, formatDuration, parseClock } from "../../domain/time";
 import type { Clip, ContextReference, Frames, Project, ReferenceTarget, Track } from "../../domain/types";
+import { posterUrl } from "../media/posters";
 
 let counter = 0;
 export const refId = () => `ref-${Date.now().toString(36)}-${(counter++).toString(36)}`;
@@ -76,7 +77,7 @@ export function mentionCandidates(project: Project, query: string): Mention[] {
       kind: "clip",
       clip,
       track,
-      thumb: asset?.kind === "audio" ? undefined : asset?.thumbnailUrl,
+      thumb: posterUrl(asset),
       name,
       detail: formatRange(clip.start, clipEnd(clip), fps),
       target: clipTarget(project, clip),

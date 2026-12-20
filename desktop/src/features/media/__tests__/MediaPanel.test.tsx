@@ -120,6 +120,32 @@ describe("MediaPanel", () => {
     expect(screen.getByText("Imported 1 file.")).toBeInTheDocument();
   });
 
+  it("never shows a blank tile: a film frame with the duration while loading, then No preview if it can't be decoded", async () => {
+    vi.useFakeTimers();
+    try {
+      const made: HTMLVideoElement[] = [];
+      const real = document.createElement.bind(document);
+      vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+        const el = real(tag);
+        if (tag === "video") made.push(el as HTMLVideoElement);
+        return el;
+      });
+      const p = store.getState().project!;
+      const clip = { id: "m-own", name: "broll.mp4", kind: "video" as const, duration: 330, hasAudio: false, url: "blob:own", status: "ready" as const, addedAt: Date.now() + 5 };
+      act(() => store.setState({ project: { ...p, media: [...p.media, clip] } }));
+      const tile = () => row("broll.mp4").querySelector("[data-state]")!;
+      expect(tile().getAttribute("data-state")).toBe("loading");
+      expect(tile().textContent).toBe("11 s");
+      expect(tile().querySelector("svg")).not.toBeNull();
+      await act(async () => vi.runOnlyPendingTimers());
+      await act(async () => made.at(-1)!.onerror!(new Event("error")));
+      expect(tile().getAttribute("data-state")).toBe("failed");
+      expect(tile().textContent).toBe("No preview");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rows drag an asset payload", () => {
     const data = new Map<string, string>();
     const dataTransfer = { setData: (k: string, v: string) => data.set(k, v), effectAllowed: "", types: [] };

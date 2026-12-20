@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { Check, ChevronDown, CircleAlert, Folder, Music, PanelLeftClose, Search, X } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Film, Folder, ImageOff, Music, PanelLeftClose, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { DND_ASSET, type AssetDragPayload } from "../../domain/dnd";
@@ -11,6 +11,7 @@ import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
+import { posterUrl, usePoster } from "./posters";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -411,7 +412,7 @@ function MediaRow({
       onDragStart={onDragStart}
       title={asset.name}
     >
-      <Thumb asset={asset} />
+      <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} />
       <span className={styles.rowText}>
         <span className={styles.rowName}>{asset.name}</span>
         <span className={[styles.rowMeta, problem && styles.rowError].filter(Boolean).join(" ")}>
@@ -430,18 +431,32 @@ function MediaRow({
   );
 }
 
-function Thumb({ asset }: { asset: MediaAsset }) {
-  const [broken, setBroken] = useState(false);
-  if (asset.kind === "audio") {
+function Thumb({ asset, duration }: { asset: MediaAsset; duration: string }) {
+  const poster = usePoster(asset);
+  const [broken, setBroken] = useState<string | null>(null);
+  if (poster.state === "audio") {
     return (
       <span className={[styles.thumb, styles.audioThumb].join(" ")} aria-hidden>
         <Music size={16} />
       </span>
     );
   }
+  const state = poster.state === "ready" && broken === poster.url ? "failed" : poster.state;
   return (
-    <span className={styles.thumb} aria-hidden>
-      {asset.thumbnailUrl && !broken && <img src={asset.thumbnailUrl} alt="" draggable={false} onError={() => setBroken(true)} />}
+    <span className={styles.thumb} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
+      {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
+      {state === "loading" && (
+        <>
+          <Film size={14} />
+          <span className={styles.thumbDuration}>{duration}</span>
+        </>
+      )}
+      {state === "failed" && (
+        <>
+          <ImageOff size={12} />
+          <span className={styles.thumbLabel}>No preview</span>
+        </>
+      )}
     </span>
   );
 }
@@ -493,9 +508,10 @@ function setDragImage(dt: DataTransfer, asset: MediaAsset, fps: number) {
   if (typeof dt.setDragImage !== "function") return;
   const card = document.createElement("div");
   card.className = styles.dragCard ?? "";
-  if (asset.thumbnailUrl && asset.kind !== "audio") {
+  const poster = posterUrl(asset);
+  if (poster) {
     const img = document.createElement("img");
-    img.src = asset.thumbnailUrl;
+    img.src = poster;
     img.alt = "";
     card.appendChild(img);
   }

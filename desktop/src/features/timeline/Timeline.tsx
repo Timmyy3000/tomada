@@ -75,6 +75,7 @@ import {
 import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
+import { ClipThumb } from "./ClipThumb";
 
 const RULER_HEIGHT = 26;
 const ROW_GAP = 6;
@@ -1161,7 +1162,6 @@ function ClipView({
   onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
   onSelect: () => void;
 }) {
-  const [thumbFailed, setThumbFailed] = useState(false);
   const name = clip.text ? "Title" : (asset?.name ?? "Missing media");
   const width = Math.max(2, timeToX(dur, ppf));
   const audio = isAudioTrack(t);
@@ -1206,9 +1206,7 @@ function ClipView({
         </>
       ) : (
         <>
-          {asset?.thumbnailUrl && !thumbFailed && width > 64 && (
-            <img className={styles.thumb} src={asset.thumbnailUrl} alt="" draggable={false} onError={() => setThumbFailed(true)} />
-          )}
+          {!clip.text && width > 64 && <ClipThumb asset={asset} />}
           {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
           <span className={styles.name}>{name}</span>
         </>

@@ -304,6 +304,7 @@
 .clip[data-locked] { cursor: not-allowed; }
 .clip[draggable="true"] { cursor: copy; }
 .thumb { width: 48px; height: 100%; object-fit: cover; flex: none; display: block; }
+.thumbEmpty { display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text-muted); }
 .clip:not([data-audio]) > :first-child:not(.thumb) { margin-left: var(--space-8); }
 .name { font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .audioName { display: flex; align-items: center; gap: var(--space-4); height: 14px; }
