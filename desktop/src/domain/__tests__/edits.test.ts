@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../adapter/fixtures";
-import { applyEdit, clipsAt, sequenceDuration, snapFrame, withLinked } from "../edits";
+import { applyEdit, clipsAt, removeTrackBlocked, sequenceDuration, snapFrame, withLinked } from "../edits";
 import { formatCompact, formatDuration, formatTimecode, parseClock } from "../time";
 
 const seq = () => demoProject().sequence;
@@ -86,5 +86,33 @@ describe("review fixes: split ids and overlap precedence", () => {
   it("on one track the clip added last is on top", () => {
     const s = applyEdit(seq(), { type: "insert", id: "late", clip: { trackId: "t-v1", assetId: "m-harbor", start: 300, sourceIn: 0, duration: 90 } }, dur);
     expect(clipsAt(s, 330).filter((c) => c.trackId === "t-v1")[0]!.id).toBe("late");
+  });
+});
+
+describe("removeTrack", () => {
+  it("deletes the row and its clips in one op; partners on other rows keep their clips and lose the link", () => {
+    const s = seq();
+    const out = applyEdit(s, { type: "removeTrack", trackId: "t-v1" }, dur);
+    expect(out.tracks.map((t) => t.id)).toEqual(["t-v2", "t-a1", "t-a2"]);
+    expect(out.clips.some((c) => c.trackId === "t-v1")).toBe(false);
+    // The interview sound on A1 stays where it was, unlinked.
+    const sound = out.clips.find((c) => c.id === "c-interview-a")!;
+    expect(sound).not.toHaveProperty("linkId");
+    expect(sound.start).toBe(s.clips.find((c) => c.id === "c-interview-a")!.start);
+    // Everything else is untouched.
+    expect(out.clips.filter((c) => c.trackId !== "t-a1")).toEqual(s.clips.filter((c) => c.trackId !== "t-v1" && c.trackId !== "t-a1"));
+  });
+
+  it("leaves a locked row, the last picture row and the last sound row alone, with a reason", () => {
+    const s = seq();
+    const locked = applyEdit(s, { type: "track", trackId: "t-v2", patch: { locked: true } }, dur);
+    expect(removeTrackBlocked(locked, "t-v2")).toBe("V2 is locked. Unlock it to delete it.");
+    expect(applyEdit(locked, { type: "removeTrack", trackId: "t-v2" }, dur)).toBe(locked);
+
+    const onePicture = applyEdit(s, { type: "removeTrack", trackId: "t-v2" }, dur);
+    expect(removeTrackBlocked(onePicture, "t-v1")).toBe("A timeline keeps at least one picture track.");
+    const oneSound = applyEdit(s, { type: "removeTrack", trackId: "t-a2" }, dur);
+    expect(removeTrackBlocked(oneSound, "t-a1")).toBe("A timeline keeps at least one sound track.");
+    expect(removeTrackBlocked(s, "t-v2")).toBeNull();
   });
 });

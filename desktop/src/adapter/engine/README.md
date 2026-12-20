@@ -78,6 +78,7 @@ The engine commits all of it or none of it, and one undo reverses it.
 | `delete` | `remove_clip`. |
 | `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
 | `track` | `set_track` for audio mute, solo and role. |
+| `removeTrack` | `remove_clip` for each clip on the track. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, solo or role isn't the default. A linked partner on another track keeps its clip; links come from ids, so it is unlinked. |
 | `batch` | All of the ops above, flattened into one `edit_apply`. |
 
 The engine refuses edits rather than clamping them. For example, it refuses
