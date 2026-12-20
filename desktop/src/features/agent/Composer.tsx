@@ -272,7 +272,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
         </div>
       )}
       <div
-        className={[styles.composer, "wrapped-field", dragging && styles.dropCue].filter(Boolean).join(" ")}
+        className={[styles.composer, dragging && styles.dropCue].filter(Boolean).join(" ")}
         onDragOver={onDragOver}
         onDragEnter={onDragOver}
         onDragLeave={onDragLeave}

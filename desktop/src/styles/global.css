@@ -39,28 +39,19 @@ button:disabled {
   cursor: default;
 }
 
-/* 2px focus ring with a 2px canvas gap, independent of hover and selection. */
-:focus-visible {
-  outline: var(--stroke-focus) solid var(--color-focus);
-  outline-offset: var(--space-focus-offset);
-  box-shadow: 0 0 0 var(--space-focus-offset) var(--color-canvas);
-}
-
 /*
- * A text field drawn inside a styled wrapper (search pills, the composer) shows one
- * ring on the wrapper, following its radius, and none on the field itself.
- * Text fields match :focus-visible on mouse focus too, so clicking in still shows it;
- * a focused button inside the wrapper keeps only its own ring.
- * A wrapper in a clipping container can set a negative --field-ring-offset to draw it inside.
+ * Focus (decision 0040). Nothing lights up after a click, drag or touch, and text
+ * fields never show a ring: the caret is their cue. While the user navigates with the
+ * keyboard (src/app/inputModality.ts sets <html data-input="keyboard">), the focused
+ * control gets one subtle ring. Components tune it only through the custom properties
+ * --focus-ring-color and --focus-ring-offset, never with their own :focus rules.
  */
-.wrapped-field:has(:is(input, textarea):focus-visible) {
-  outline: var(--stroke-focus) solid var(--color-focus);
-  outline-offset: var(--field-ring-offset, var(--space-focus-offset));
-  box-shadow: 0 0 0 var(--field-ring-offset, var(--space-focus-offset)) var(--color-canvas);
-}
-.wrapped-field :is(input, textarea):focus-visible {
+:focus {
   outline: none;
-  box-shadow: none;
+}
+:root[data-input="keyboard"] :focus-visible:not(input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="color"], [type="file"]), textarea, [contenteditable]:not([contenteditable="false"])) {
+  outline: var(--stroke-focus) solid var(--focus-ring-color, var(--color-focus));
+  outline-offset: var(--focus-ring-offset, var(--space-focus-offset));
 }
 
 .tabular {
@@ -122,9 +113,7 @@ html.theme-wave::view-transition-old(tomada-viewer) {
 }
 
 @media (forced-colors: active) {
-  :focus-visible,
-  .wrapped-field:has(:is(input, textarea):focus-visible) {
+  :root[data-input="keyboard"] :focus-visible {
     outline-color: Highlight;
-    box-shadow: none;
   }
 }

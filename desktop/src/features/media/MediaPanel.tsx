@@ -255,7 +255,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         </div>
       )}
 
-      <div className={`${styles.search} wrapped-field`}>
+      <div className={styles.search}>
         <Search size={16} aria-hidden className={styles.searchIcon} />
         <input
           ref={searchInput}

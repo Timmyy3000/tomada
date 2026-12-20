@@ -77,7 +77,7 @@ function ChatHistory() {
       }
     >
       <div className={styles.history}>
-        <label className={`${styles.historySearch} wrapped-field`}>
+        <label className={styles.historySearch}>
           <Search size={16} aria-hidden />
           <input
             autoFocus

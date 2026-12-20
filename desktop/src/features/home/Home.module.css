@@ -86,7 +86,7 @@
 
 .grid { display: flex; flex-wrap: wrap; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
 .card { position: relative; width: 314px; border-radius: var(--radius-dialog); }
-.card:hover, .card:focus-within { background: var(--color-hover); }
+.card:hover, :global(:root[data-input="keyboard"]) .card:focus-within { background: var(--color-hover); }
 .cardMain {
   display: flex;
   flex-direction: column;

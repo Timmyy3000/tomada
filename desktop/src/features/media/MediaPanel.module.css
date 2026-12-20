@@ -123,7 +123,7 @@
 }
 .row:hover { background: var(--color-hover); }
 .row[aria-selected="true"] { background: var(--color-selected); }
-.row:focus-visible { outline-offset: -2px; box-shadow: none; }
+.row { --focus-ring-offset: -2px; }
 .thumb {
   display: inline-flex;
   align-items: center;
