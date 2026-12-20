@@ -564,8 +564,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (!paths.length || get().busy) return;
         set({ busy: `Importing ${paths.length} ${paths.length === 1 ? "file" : "files"}…`, homeError: null });
         const mine = session;
-        // Characters a project name can't hold ("a: b?.mov") become "_".
-        const stem = safeFileName((paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "").trim() || "Untitled");
+        // Characters a project name can't hold become spaces ("Interview: take 2.mov" starts "Interview take 2");
+        // nothing usable left is "Untitled". safeFileName then covers Windows' reserved names.
+        const raw = (paths[0]!.split(/[\\/]/).pop() ?? "").replace(/\.[^.]*$/, "");
+        const spaced = raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
+        const stem = safeFileName(spaced || "Untitled");
         try {
           // Never replace a project file: take the next free "<name> 2", "<name> 3"…
           let project: Project | null = null;
@@ -652,7 +655,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           } catch {
             return false; // the next check tries again
           }
-          set({ toast: { id: ++toastId, text: "Updated from agent", undoable: false } });
+          // Never over an export in progress or a result with Details (where an export went, why it failed).
+          // A plain or Undo status is replaced: its Undo would now take back the agent's edit.
+          set((s) =>
+            s.toast && (s.toast.startedAt !== undefined || s.toast.detail) ? {} : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
+          );
           return true;
         }),
       undo: () => serial(runUndo),

@@ -106,6 +106,26 @@ describe("store.syncExternal", () => {
     expect(store.getState().frame).toBe(40);
   });
 
+  it("never replaces an export in progress or a result with Details; a plain or Undo status gives way", async () => {
+    vi.useRealTimers();
+    const client = new Watched();
+    client.elsewhere = true;
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const keep = [
+      { id: 90, text: "Exporting Walkthrough… Edits wait until it's done.", undoable: false, startedAt: 1 },
+      { id: 91, text: "Exported Walkthrough.mp4.", undoable: false, detail: "exports/Walkthrough.mp4", detailLabel: "Saved to:" },
+    ];
+    for (const toast of keep) {
+      store.setState({ toast });
+      expect(await store.getState().syncExternal()).toBe(true);
+      expect(store.getState().toast).toEqual(toast);
+    }
+    store.setState({ toast: { id: 92, text: "Deleted beach.mov", undoable: true } });
+    await store.getState().syncExternal();
+    expect(store.getState().toast).toMatchObject({ text: "Updated from agent", undoable: false });
+  });
+
   it("does nothing for a client that can't watch (demo mode)", async () => {
     vi.useRealTimers();
     const client = new FixtureClient();
