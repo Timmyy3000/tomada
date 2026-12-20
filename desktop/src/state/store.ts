@@ -107,6 +107,8 @@ export interface EditorActions {
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
   dismissToast(): void;
+  /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
+  notify(text: string): void;
 
   selectClips(ids: Id[], additive?: boolean): void;
   selectAsset(id: Id | null): void;
@@ -353,6 +355,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return true;
       },
       dismissToast: () => set({ toast: null }),
+      notify: (text) => set({ toast: { id: ++toastId, text, undoable: false } }),
 
       selectClips: (clipIds, additive = false) =>
         set((s) => ({

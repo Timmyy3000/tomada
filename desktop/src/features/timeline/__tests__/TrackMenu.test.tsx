@@ -6,7 +6,7 @@ import { isAudible } from "../../../domain/edits";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 import { DND_ASSET } from "../../../domain/dnd";
-import { chooseTrack } from "../editMath";
+import { planInsert } from "../editMath";
 import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
 
 async function setup() {
@@ -98,9 +98,12 @@ describe("Track role and colour menu", () => {
     expect(screen.getByRole("button", { name: "Solo A1" })).toBeInTheDocument();
     expect(clip(/^interview-b\.mp4, A1/)).toHaveAttribute("data-audio");
     // Audio drops still land on it, and picture drops don't.
-    const seq = store.getState().project!.sequence;
-    expect(chooseTrack(seq, "audio", 900, 960)?.id).toBe("t-a1");
-    expect(chooseTrack(seq, "video", 900, 960, "t-a1")?.id).not.toBe("t-a1");
+    const { sequence: seq, media } = store.getState().project!;
+    const music = media.find((m) => m.id === "m-music")!;
+    const product = media.find((m) => m.id === "m-product")!;
+    const sound = planInsert(seq, music, 900, 60);
+    expect(sound.ok && sound.rows.sound).toBe("t-a1");
+    expect(planInsert(seq, product, 900, 60, "t-a1").ok).toBe(false);
     act(() => store.getState().selectAsset("m-music"));
     fireEvent.dragOver(row, { clientX: 900, dataTransfer: { types: [DND_ASSET], dropEffect: "none" } });
     expect(row).not.toHaveAttribute("data-reject");

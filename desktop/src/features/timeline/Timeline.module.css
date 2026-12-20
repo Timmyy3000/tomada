@@ -100,6 +100,10 @@
   background: var(--color-panel);
 }
 .row[data-reject] { cursor: not-allowed; box-shadow: inset 0 0 0 1px var(--color-error); }
+/* A track a drop or move would create. It exists only in the preview. */
+.row[data-ghost] { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
+.row[data-ghost] .header { background: var(--color-canvas); }
+.newTag { font-size: 11px; line-height: 14px; color: var(--color-accent); }
 .header {
   position: sticky;
   left: 6px;
@@ -381,6 +385,7 @@
 .readout { display: inline-flex; align-items: center; height: 28px; }
 .dropReadout { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: var(--space-4) var(--space-12); transform: none; }
 .consequence { font-weight: 400; opacity: 0.8; }
+.dropReadout[data-blocked] { background: var(--color-error); }
 
 @media (prefers-reduced-motion: no-preference) {
   .clip { transition: box-shadow var(--motion-quick), opacity var(--motion-quick); }

@@ -35,15 +35,17 @@ import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import {
-  chooseTrack,
   clampTrim,
-  fitsTrack,
   formatSeconds,
   insertOps,
+  landingText,
   moveDelta,
   moveLabel,
   nearestSnap,
   placementConsequence,
+  planInsert,
+  planMove,
+  rowKind,
   snapTargets,
   splitTargets,
   trimDelta,
@@ -51,6 +53,9 @@ import {
   trimReadout,
   waveform,
   type DragContext,
+  type MovePlan,
+  type Placement,
+  type RowKind,
   type SnapTarget,
 } from "./editMath";
 import {
@@ -92,16 +97,46 @@ function namesOf(project: Project, ids: Id[]): string[] {
 const who = (names: string[]) => (names.length === 1 ? names[0]! : `${names.length} clips`);
 
 type Drag =
-  | { kind: "move"; ids: Id[]; delta: Frames; trackId?: Id; snap: SnapTarget | null }
+  /** `plan` is where everything lands (rows to create included); nothing is committed until the drop. */
+  | { kind: "move"; ids: Id[]; draggedId: Id; delta: Frames; snap: SnapTarget | null; plan: MovePlan | null }
   | { kind: "trim"; clipId: Id; partners: Id[]; edge: "start" | "end"; delta: Frames; snap: SnapTarget | null }
   | { kind: "range"; start: Frames; end: Frames };
 
 interface Slot {
-  trackId: Id;
+  /** The hovered row ("new" for a ghost row); the drop re-plans from it. */
+  target: Id | "new";
   start: Frames;
   duration: Frames;
   label: string;
   consequence: string | null;
+  placement: Extract<Placement, { ok: true }>;
+}
+
+/** Row under the pointer: a track id, "new" for a ghost row of `kind`, or undefined. */
+function rowAtPoint(x: number, y: number, kind: RowKind): Id | "new" | undefined {
+  const el = document.elementFromPoint?.(x, y)?.closest<HTMLElement>("[data-track-id]");
+  if (!el) return undefined;
+  if (el.dataset.ghost !== undefined) return el.dataset.kind === kind ? "new" : undefined;
+  return el.dataset.trackId;
+}
+
+/** Landing and "Shows over …" for a planned move, read from the would-be sequence. */
+function moveReadout(project: Project, plan: MovePlan, draggedId: Id): string {
+  if (!plan.ok) return plan.reason;
+  const seq = project.sequence;
+  const dragged = seq.clips.find((c) => c.id === draggedId);
+  if (!dragged) return "";
+  const kindOf = (c: Clip) => rowKind(seq.tracks.find((t) => t.id === c.trackId)!);
+  const moving = Object.keys(plan.placement.rows);
+  const partner = seq.clips.find((c) => c.id !== dragged.id && moving.includes(c.id) && c.linkId && c.linkId === dragged.linkId && kindOf(c) !== kindOf(dragged));
+  const picture = kindOf(dragged) === "picture" ? dragged : partner;
+  const sound = kindOf(dragged) === "sound" ? dragged : partner;
+  const rowsChanged = Object.keys(plan.tracks).length > 0;
+  const landing = rowsChanged ? landingText(plan.placement, { picture: picture && plan.placement.rows[picture.id], sound: sound && plan.placement.rows[sound.id] }) : "";
+  const consequence = picture
+    ? placementConsequence({ ...seq, tracks: plan.placement.tracks }, project.media, plan.placement.rows[picture.id]!, picture.start + plan.delta, clipEnd(picture) + plan.delta, moving)
+    : null;
+  return [landing, consequence].filter(Boolean).join(" · ");
 }
 
 /** Window-level pointer tracking with Escape to cancel. */
@@ -295,7 +330,12 @@ function TimelineBody({ project }: { project: Project }) {
       // Frame nudges ignore snapping.
       const { delta } = moveDelta({ ...ctx(), snapping: false }, s.selectedClipIds, dir);
       if (delta === 0) return;
-      await s.edit({ type: "move", clipIds: s.selectedClipIds, delta }, moveLabel(namesOf(s.project, s.selectedClipIds), delta, s.project.sequence.fps));
+      // A nudge into a neighbour is redirected to a free row like any move.
+      const plan = planMove(s.project.sequence, s.selectedClipIds, delta);
+      if (!plan.ok) return s.notify(plan.reason);
+      const first = Object.values(plan.tracks)[0];
+      const to = first ? plan.placement.tracks.find((t) => t.id === first) : undefined;
+      await s.edit(plan.op, moveLabel(namesOf(s.project, s.selectedClipIds), delta, s.project.sequence.fps, to));
     },
     [api],
   );
@@ -455,37 +495,35 @@ function TimelineBody({ project }: { project: Project }) {
       const c = p.sequence.clips.find((x) => x.id === id);
       return c && !trackOf(c.trackId)?.locked;
     });
-    const asset = p.media.find((m) => m.id === clip.assetId);
-    const canChangeTrack = ids.length === 1 && !clip.linkId;
+    const kind = rowKind(trackOf(clip.trackId)!);
     const startX = e.clientX;
     const startY = e.clientY;
     let moved = false;
-    let current: Extract<Drag, { kind: "move" }> = { kind: "move", ids, delta: 0, snap: null };
+    let current: Extract<Drag, { kind: "move" }> = { kind: "move", ids, draggedId: clip.id, delta: 0, snap: null, plan: null };
     track(
       (ev) => {
         if (!moved && Math.abs(ev.clientX - startX) < 3 && Math.abs(ev.clientY - startY) < 3) return;
         moved = true;
         const raw = Math.round((ev.clientX - startX) / scaleRef.current.pxPerFrame);
         const { delta, snap } = moveDelta(ctx(), ids, raw);
-        let trackId: Id | undefined;
-        if (canChangeTrack && asset) {
-          const el = document.elementFromPoint?.(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-track-id]");
-          const t = el ? trackOf(el.dataset.trackId ?? "") : undefined;
-          if (t && t.id !== clip.trackId && fitsTrack(t, asset.kind) && !t.locked) trackId = t.id;
-        }
-        current = { kind: "move", ids, delta, snap, ...(trackId ? { trackId } : {}) };
+        // Picture goes to the hovered video row, sound to the hovered audio row; the partner keeps sync.
+        const target = rowAtPoint(ev.clientX, ev.clientY, kind);
+        const plan = planMove(api.getState().project!.sequence, ids, delta, { clipId: clip.id, target });
+        current = { kind: "move", ids, draggedId: clip.id, delta, snap, plan };
         setDrag(current);
       },
       () => {
         setDrag(null);
-        if (!moved || (current.delta === 0 && !current.trackId)) return;
-        const to = current.trackId ? trackOf(current.trackId) : undefined;
-        void api
-          .getState()
-          .edit(
-            { type: "move", clipIds: ids, delta: current.delta, ...(current.trackId ? { trackId: current.trackId } : {}) },
-            moveLabel(namesOf(p, ids), current.delta, p.sequence.fps, to),
-          );
+        const plan = current.plan;
+        if (!moved || !plan) return;
+        if (!plan.ok) {
+          api.getState().notify(plan.reason);
+          return;
+        }
+        if (!plan.changed) return;
+        const toId = plan.tracks[clip.id];
+        const to = toId ? plan.placement.tracks.find((t) => t.id === toId) : undefined;
+        void api.getState().edit(plan.op, moveLabel(namesOf(p, ids), plan.delta, p.sequence.fps, to));
       },
       () => setDrag(null),
     );
@@ -529,7 +567,7 @@ function TimelineBody({ project }: { project: Project }) {
 
   /* Drop from the media list */
 
-  const onLaneDragOver = (e: ReactDragEvent<HTMLElement>, trackRow: Track) => {
+  const onLaneDragOver = (e: ReactDragEvent<HTMLElement>, trackRow: Track, ghost: boolean) => {
     if (!Array.from(e.dataTransfer.types).includes(DND_ASSET)) return;
     const s = api.getState();
     const p = s.project!;
@@ -545,8 +583,10 @@ function TimelineBody({ project }: { project: Project }) {
         snap = hit.target;
       }
     }
-    const target = chooseTrack(p.sequence, asset.kind, start, start + dur, trackRow.id);
-    if (!target) {
+    const kind: RowKind = asset.kind === "audio" ? "sound" : "picture";
+    const target: Id | "new" = ghost ? "new" : trackRow.id;
+    const placement = ghost && rowKind(trackRow) !== kind ? null : planInsert(p.sequence, asset, start, dur, target);
+    if (!placement?.ok) {
       setSlot(null);
       setRejectTrack(trackRow.id);
       e.dataTransfer.dropEffect = "none";
@@ -555,11 +595,13 @@ function TimelineBody({ project }: { project: Project }) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     setRejectTrack(null);
-    const label = `${snap ? snap.label : "Places"} · ${formatShort(start, fps)} – ${formatShort(start + dur, fps)}`;
-    const consequence = asset.kind === "audio" ? null : placementConsequence(p.sequence, p.media, target.id, start, start + dur);
-    if (!slot || slot.trackId !== target.id || slot.start !== start || slot.label !== label) {
-      setSlot({ trackId: target.id, start, duration: dur, label, consequence });
-    }
+    const where = landingText(placement, { picture: placement.rows.picture, sound: placement.rows.sound });
+    const label = `${snap ? snap.label : "Places"} · ${formatShort(start, fps)} – ${formatShort(start + dur, fps)} · ${where.replace(/^Lands on /, "")}`;
+    const pictureRow = placement.rows.picture;
+    const consequence = pictureRow ? placementConsequence({ ...p.sequence, tracks: placement.tracks }, p.media, pictureRow, start, start + dur) : null;
+    const key = (x: Slot | null) => (x ? `${x.target}|${x.start}|${x.label}|${x.placement.tracks.length}` : "");
+    const next: Slot = { target, start, duration: dur, label, consequence, placement };
+    if (key(slot) !== key(next)) setSlot(next);
   };
 
   const onDrop = async (e: ReactDragEvent<HTMLElement>) => {
@@ -579,10 +621,11 @@ function TimelineBody({ project }: { project: Project }) {
     const p = s.project!;
     const asset = p.media.find((m) => m.id === assetId);
     if (!asset) return;
-    const ops = insertOps(p.sequence, asset, placed.trackId, placed.start, 0, placed.duration);
-    const label = `Added ${asset.name} at ${formatCompact(placed.start, fps)}`;
-    await s.edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, label);
-    s.selectClips(ops.flatMap((op) => (op.type === "insert" ? [op.id] : [])));
+    // Re-plan against the current sequence: one undoable edit creates any rows and the clips.
+    const result = insertOps(p.sequence, asset, placed.start, 0, placed.duration, placed.target);
+    if (!result.ok) return s.notify(result.reason);
+    await s.edit(result.op, `Added ${asset.name} at ${formatCompact(placed.start, fps)}`);
+    s.selectClips(result.clipIds);
   };
 
   /* Track header actions */
@@ -626,8 +669,10 @@ function TimelineBody({ project }: { project: Project }) {
     let dur = c.duration;
     let trackId = c.trackId;
     if (drag?.kind === "move" && drag.ids.includes(c.id)) {
-      start += drag.delta;
-      if (drag.trackId) trackId = drag.trackId;
+      if (drag.plan?.ok) {
+        start += drag.plan.delta;
+        trackId = drag.plan.placement.rows[c.id] ?? trackId;
+      } else start += drag.delta;
     } else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
       const asset = project.media.find((m) => m.id === c.assetId);
       const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);
@@ -639,7 +684,13 @@ function TimelineBody({ project }: { project: Project }) {
     return { start, dur, trackId };
   };
 
-  const tracks = seq.tracks;
+  // While a drag or drop previews new rows, they are drawn as ghost rows; nothing exists until the drop.
+  const preview = drag?.kind === "move" && drag.plan?.ok ? drag.plan.placement : slot?.placement;
+  const tracks = preview?.tracks ?? seq.tracks;
+  const isGhost = (t: Track) => !seq.tracks.some((x) => x.id === t.id);
+  const slotRows = slot ? Object.values(slot.placement.rows) : [];
+  const dragged = drag?.kind === "move" ? seq.clips.find((c) => c.id === drag.draggedId) : undefined;
+  const moveText = drag?.kind === "move" && drag.plan && dragged ? moveReadout(project, drag.plan, drag.draggedId) : "";
   let y = RULER_HEIGHT;
   const rowTop = new Map<Id, number>();
   for (const t of tracks) {
@@ -806,15 +857,61 @@ function TimelineBody({ project }: { project: Project }) {
             const silent = audio && !isAudible(seq, t.id);
             const dimmed = t.hidden || silent;
             const rowClips = seq.clips.filter((c) => geom(c).trackId === t.id);
+            const slotHere = slot && slotRows.includes(t.id);
+            if (isGhost(t)) {
+              return (
+                <div
+                  key={t.id}
+                  className={styles.row}
+                  style={{ top, height: h }}
+                  data-track-id={t.id}
+                  data-kind={rowKind(t)}
+                  data-ghost=""
+                  data-reject={rejectTrack === t.id || undefined}
+                  aria-label={`New track ${t.ref}, added on drop`}
+                  onDragOver={(e) => onLaneDragOver(e, t, true)}
+                >
+                  <div className={styles.header} style={{ height: h }}>
+                    <span className={styles.ref}>{t.ref}</span>
+                    <span className={styles.newTag}>New</span>
+                  </div>
+                  <div className={styles.lane} style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}>
+                    {slotHere && <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) }} aria-hidden />}
+                    {rowClips.map((c) => (
+                      <ClipView
+                        key={c.id}
+                        clip={c}
+                        track={t}
+                        asset={project.media.find((m) => m.id === c.assetId)}
+                        start={geom(c).start}
+                        dur={geom(c).dur}
+                        ppf={ppf}
+                        fps={fps}
+                        height={h}
+                        selected={selected.includes(c.id)}
+                        dimmed={false}
+                        silent={false}
+                        picking={false}
+                        draggable={false}
+                        onPointerDown={() => {}}
+                        onTrimPointerDown={() => {}}
+                        onSelect={() => {}}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={t.id}
                 className={styles.row}
                 style={{ top, height: h }}
                 data-track-id={t.id}
+                data-kind={rowKind(t)}
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
-                onDragOver={(e) => onLaneDragOver(e, t)}
+                onDragOver={(e) => onLaneDragOver(e, t, false)}
               >
                 <div className={styles.header} style={{ height: h }}>
                   <button
@@ -906,7 +1003,7 @@ function TimelineBody({ project }: { project: Project }) {
                     if (e.target === e.currentTarget && e.button === 0 && !api.getState().picking) api.getState().selectClips([]);
                   }}
                 >
-                  {slot?.trackId === t.id && (
+                  {slotHere && (
                     <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) }} aria-hidden />
                   )}
                   {trimClip && trimAsset && drag?.kind === "trim" && (drag.clipId === trimClip.id ? t.id === trimClip.trackId : false) && (
@@ -973,6 +1070,16 @@ function TimelineBody({ project }: { project: Project }) {
           {trimClip && trimAsset && drag?.kind === "trim" && (
             <span className={styles.readout} style={{ left: X(drag.edge === "start" ? trimClip.start + drag.delta : clipEnd(trimClip) + drag.delta) }} role="status">
               {trimReadout(trimClip, drag.edge, drag.delta, trimAsset.duration, fps)}
+            </span>
+          )}
+          {moveText && dragged && (
+            <span
+              className={styles.dropReadout}
+              style={{ left: X(dragged.start + (drag?.kind === "move" && drag.plan?.ok ? drag.plan.delta : 0)) }}
+              data-blocked={drag?.kind === "move" && drag.plan && !drag.plan.ok ? "" : undefined}
+              role="status"
+            >
+              {moveText}
             </span>
           )}
           {slot && (

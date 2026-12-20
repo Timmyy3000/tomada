@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../../adapter/fixtures";
 import { applyEdit } from "../../../domain/edits";
+import type { Sequence } from "../../../domain/types";
 import {
-  chooseTrack,
   describeShift,
   insertOps,
+  landingText,
+  MAX_ROWS_PER_KIND,
+  nextRow,
+  planInsert,
+  planMove,
+  planPlacement,
+  type MovePlan,
+  type Placement,
   moveDelta,
   moveLabel,
   placementConsequence,
@@ -18,6 +26,16 @@ import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime } from "../t
 
 const FPS = 30;
 const project = () => demoProject();
+/**
+ * The demo without its Title, still and music bed, and without A2: street, interview and beach
+ * on V1, product on V2, the interview's sound on A1. The placement and move cases are written
+ * against these three rows, where V2 is free outside 0:12 to 0:20 and no A2 exists yet.
+ */
+const threeRows = () => {
+  const p = demoProject();
+  const clips = p.sequence.clips.filter((c) => !["c-title", "c-still", "c-music"].includes(c.id));
+  return { ...p, sequence: { ...p.sequence, tracks: p.sequence.tracks.filter((t) => t.id !== "t-a2"), clips } };
+};
 const ctx = (over: Partial<DragContext> = {}): DragContext => {
   const p = project();
   return { seq: p.sequence, media: p.media, playhead: 12 * FPS, snapping: true, threshold: 8, ...over };
@@ -103,35 +121,239 @@ describe("drag math", () => {
 });
 
 describe("placement", () => {
-  it("lifts new picture to the first free video track above an occupied V1", () => {
-    const p = project();
-    const t = chooseTrack(p.sequence, "video", 4 * FPS, 5 * FPS, "t-v1");
-    expect(t?.ref).toBe("V2");
-    // V2 is busy at 13 s, nothing above it: stays on the hovered track.
-    expect(chooseTrack(p.sequence, "video", 13 * FPS, 14 * FPS, "t-v1")?.ref).toBe("V1");
-    expect(chooseTrack(p.sequence, "video", 0, 10, "t-a1")).toBeNull();
-    expect(chooseTrack(p.sequence, "audio", 0, 10)?.ref).toBe("A1");
+  const project = threeRows;
+  const seqWith = (over: (s: Sequence) => Sequence) => over(project().sequence);
+  const asset = (id: string) => project().media.find((m) => m.id === id)!;
+  const ok = (p: Placement) => {
+    if (!p.ok) throw new Error(p.reason);
+    return p;
+  };
+  const refs = (p: Extract<Placement, { ok: true }>) => Object.fromEntries(Object.entries(p.rows).map(([k, id]) => [k, p.tracks.find((t) => t.id === id)!.ref]));
+
+  it("uses the explicit row when it is free there", () => {
+    const p = ok(planPlacement(project().sequence, [{ key: "x", kind: "picture", start: 0, end: 2 * FPS, target: "t-v2" }]));
+    expect(refs(p)).toEqual({ x: "V2" });
+    expect(p.created).toEqual([]);
+  });
+
+  it("goes up for picture to the nearest free row, and creates V3 when none is free", () => {
+    const seq = project().sequence;
+    // V1 busy at 2–4 s (street), V2 free: lifts to V2.
+    expect(refs(ok(planPlacement(seq, [{ key: "x", kind: "picture", start: 2 * FPS, end: 4 * FPS, target: "t-v1" }])))).toEqual({ x: "V2" });
+    // V1 and V2 busy at 13 s: a new V3 above V2.
+    const p = ok(planPlacement(seq, [{ key: "x", kind: "picture", start: 13 * FPS, end: 14 * FPS, target: "t-v1" }]));
+    expect(refs(p)).toEqual({ x: "V3" });
+    expect(p.created).toHaveLength(1);
+    expect(p.created[0]).toMatchObject({ index: 0, track: { id: "t-v3", ref: "V3", role: "video", initialRole: "video", locked: false, hidden: false } });
+    expect(p.tracks.map((t) => t.ref)).toEqual(["V3", "V2", "V1", "A1"]);
+  });
+
+  it("goes down for sound and creates A2 below the last sound row", () => {
+    const p = ok(planPlacement(project().sequence, [{ key: "s", kind: "sound", start: 10 * FPS, end: 12 * FPS }]));
+    expect(refs(p)).toEqual({ s: "A2" });
+    expect(p.created[0]!.index).toBe(3);
+    // Free A1 is used as the default.
+    expect(refs(ok(planPlacement(project().sequence, [{ key: "s", kind: "sound", start: 0, end: 3 * FPS }])))).toEqual({ s: "A1" });
+  });
+
+  it("treats clips that touch at an edge as not overlapping", () => {
+    // street ends at 6 s and interview starts there; 6–24 s only collides with interview.
+    expect(refs(ok(planPlacement(project().sequence, [{ key: "x", kind: "picture", start: 0, end: 6 * FPS, target: "t-v1" }])))).toEqual({ x: "V2" });
+    const edge = ok(planPlacement(project().sequence, [{ key: "x", kind: "picture", start: 20 * FPS, end: 24 * FPS, target: "t-v2" }]));
+    expect(refs(edge)).toEqual({ x: "V2" }); // product ends at 20 s
+    expect(refs(ok(planPlacement(project().sequence, [{ key: "s", kind: "sound", start: 24 * FPS, end: 30 * FPS }])))).toEqual({ s: "A1" });
+  });
+
+  it("never targets a locked row, and refuses an explicit locked or wrong-kind row", () => {
+    const locked = seqWith((s) => ({ ...s, tracks: s.tracks.map((t) => (t.id === "t-v2" ? { ...t, locked: true } : t)) }));
+    // Redirecting from V1 skips locked V2 and makes V3.
+    expect(refs(ok(planPlacement(locked, [{ key: "x", kind: "picture", start: 0, end: 30, target: "t-v1" }])))).toEqual({ x: "V3" });
+    expect(planPlacement(locked, [{ key: "x", kind: "picture", start: 0, end: 30, target: "t-v2" }])).toEqual({ ok: false, reason: "V2 is locked." });
+    expect(planPlacement(locked, [{ key: "x", kind: "picture", start: 0, end: 30, target: "t-a1" }])).toEqual({ ok: false, reason: "A1 holds sound, not pictures." });
+  });
+
+  it("refuses with a plain reason at the row limit", () => {
+    const full = seqWith((s) => {
+      let tracks = s.tracks;
+      for (let i = 0; i < MAX_ROWS_PER_KIND - 2; i++) {
+        const r = nextRow(tracks, "picture");
+        tracks = [...tracks.slice(0, r.index), r.track, ...tracks.slice(r.index)];
+      }
+      const clips = tracks.filter((t) => t.ref.startsWith("V")).map((t, i) => ({ id: `fill-${i}`, trackId: t.id, assetId: "m-street", start: 0, sourceIn: 0, duration: 60 }));
+      return { ...s, tracks, clips: [...s.clips, ...clips] };
+    });
+    expect(full.tracks.filter((t) => t.ref.startsWith("V"))).toHaveLength(MAX_ROWS_PER_KIND);
+    expect(planPlacement(full, [{ key: "x", kind: "picture", start: 0, end: 30, target: "t-v1" }])).toEqual({
+      ok: false,
+      reason: `No free video track there, and ${MAX_ROWS_PER_KIND} video tracks is the limit.`,
+    });
+    // Where a row is free it still places.
+    expect(planPlacement(full, [{ key: "x", kind: "picture", start: 90, end: 120, target: "t-v1" }]).ok).toBe(true);
+  });
+
+  it("places several items without stacking them on each other", () => {
+    const p = ok(
+      planPlacement(project().sequence, [
+        { key: "a", kind: "picture", start: 0, end: 30, target: "t-v2" },
+        { key: "b", kind: "picture", start: 10, end: 40, target: "t-v2" },
+      ]),
+    );
+    expect(refs(p)).toEqual({ a: "V2", b: "V3" });
+  });
+
+  it("beach repro: Add beach-01.mov at 0:02 lands on V3 with sound on A2, one undo", () => {
+    const seq = project().sequence;
+    const beach = asset("m-beach");
+    const r = insertOps(seq, beach, 2 * FPS, 0, beach.duration, "t-v2");
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.op.type).toBe("batch");
+    const after = applyEdit(seq, r.op, () => 20 * FPS);
+    expect(after.tracks.map((t) => t.ref)).toEqual(["V3", "V2", "V1", "A1", "A2"]);
+    const added = after.clips.filter((c) => r.clipIds.includes(c.id));
+    expect(added.map((c) => c.trackId)).toEqual(["t-v3", "t-a2"]);
+    expect(added[0]!.linkId).toBeDefined();
+    expect(added[0]!.linkId).toBe(added[1]!.linkId);
+    // Every original clip is unchanged.
+    expect(after.clips.filter((c) => !r.clipIds.includes(c.id))).toEqual(seq.clips);
+    // Source Add (no hovered row) lands the same way.
+    const viaAdd = insertOps(seq, beach, 2 * FPS, 0, beach.duration);
+    expect(viaAdd.ok && refs(viaAdd.placement)).toEqual({ picture: "V3", sound: "A2" });
   });
 
   it("explains what a drop covers", () => {
     const p = project();
     expect(placementConsequence(p.sequence, p.media, "t-v2", 8 * FPS, 10 * FPS)).toBe("Shows over interview-b.mp4. Its sound keeps playing.");
-    expect(placementConsequence(p.sequence, p.media, "t-v2", 4 * FPS, 5 * FPS)).toBe("Shows over street.mov.");
-    expect(placementConsequence(p.sequence, p.media, "t-v2", 0, 2 * FPS)).toBe("Covers part of Title on V2.");
+    expect(placementConsequence(p.sequence, p.media, "t-v2", 0, 2 * FPS)).toBe("Shows over street.mov.");
+    // On a would-be V3 over product.
+    const plan = planInsert(p.sequence, asset("m-beach"), 2 * FPS, 20 * FPS, "t-v2");
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(placementConsequence({ ...p.sequence, tracks: plan.tracks }, p.media, plan.rows.picture!, 2 * FPS, 22 * FPS)).toBe("Shows over product.mp4.");
+    expect(landingText(plan, { picture: plan.rows.picture, sound: plan.rows.sound })).toBe("Lands on V3 (new track) · sound on A2 (new track)");
   });
 
-  it("inserts a linked sound clip for video with audio", () => {
+  it("in the full demo, the Title on V2 and the music on A2 count as occupied", () => {
+    const p = demoProject();
+    expect(placementConsequence(p.sequence, p.media, "t-v2", 0, 2 * FPS)).toBe("Covers part of Title on V2.");
+    // 0:00 to 0:02 on V2 is under the Title: a new V3. Sound at 0:10 finds A1 and A2 busy: a new A3.
+    expect(refs(ok(planPlacement(p.sequence, [{ key: "x", kind: "picture", start: 0, end: 2 * FPS, target: "t-v2" }])))).toEqual({ x: "V3" });
+    const sound = ok(planPlacement(p.sequence, [{ key: "s", kind: "sound", start: 10 * FPS, end: 12 * FPS }]));
+    expect(refs(sound)).toEqual({ s: "A3" });
+    expect(sound.tracks.map((t) => t.ref)).toEqual(["V2", "V1", "A1", "A2", "A3"]);
+  });
+
+  it("inserts a linked sound clip for video with audio; picture-only and audio-only add one clip", () => {
     const p = project();
-    const interview = p.media.find((m) => m.id === "m-interview")!;
-    const ops = insertOps(p.sequence, interview, "t-v2", 0, 0, 60);
-    expect(ops).toHaveLength(2);
-    let seq = p.sequence;
-    for (const op of ops) seq = applyEdit(seq, op, () => 72 * FPS);
+    const r = insertOps(p.sequence, asset("m-interview"), 0, 0, 60, "t-v2");
+    if (!r.ok) throw new Error(r.reason);
+    const seq = applyEdit(p.sequence, r.op, () => 72 * FPS);
     const added = seq.clips.slice(-2);
     expect(added.map((c) => c.trackId)).toEqual(["t-v2", "t-a1"]);
-    expect(added[0]!.linkId).toBeDefined();
     expect(added[0]!.linkId).toBe(added[1]!.linkId);
-    const product = p.media.find((m) => m.id === "m-product")!;
-    expect(insertOps(p.sequence, product, "t-v2", 0, 0, 60)).toHaveLength(1);
+    const product = insertOps(p.sequence, asset("m-product"), 0, 0, 60, "t-v2");
+    expect(product.ok && product.op).toMatchObject({ type: "insert", clip: { trackId: "t-v2" } });
+    expect(product.ok && product.op.type === "insert" && product.op.clip.linkId).toBeFalsy();
+    const music = insertOps(p.sequence, asset("m-music"), 10 * FPS, 0, 60, "t-a1");
+    expect(music.ok && music.op).toMatchObject({ type: "batch", ops: [{ type: "addTrack", track: { ref: "A2" } }, { type: "insert", clip: { trackId: "t-a2" } }] });
+  });
+});
+
+describe("planned moves", () => {
+  const project = threeRows;
+  const apply = (seq: Sequence, plan: MovePlan) => {
+    if (!plan.ok) throw new Error(plan.reason);
+    return applyEdit(seq, plan.op, () => 72 * FPS);
+  };
+  const at = (seq: Sequence, id: string) => seq.clips.find((c) => c.id === id)!;
+  const linked = ["c-interview", "c-interview-a"];
+
+  it("moves linked picture from V1 to V2 with zero time delta; its sound stays on A1 in sync", () => {
+    // Make room on V2 under interview first.
+    const seq = { ...project().sequence, clips: project().sequence.clips.filter((c) => c.id !== "c-product") };
+    const plan = planMove(seq, linked, 0, { clipId: "c-interview", target: "t-v2" });
+    expect(plan.ok && plan.changed).toBe(true);
+    expect(plan.ok && plan.op).toEqual({ type: "move", clipIds: linked, delta: 0, tracks: { "c-interview": "t-v2" } });
+    const after = apply(seq, plan);
+    expect(at(after, "c-interview")).toMatchObject({ trackId: "t-v2", start: 6 * FPS });
+    expect(at(after, "c-interview-a")).toMatchObject({ trackId: "t-a1", start: 6 * FPS });
+  });
+
+  it("redirects a linked V1→V2 move to a new V3 when V2 is busy, in one op", () => {
+    const seq = project().sequence;
+    const plan = planMove(seq, linked, 0, { clipId: "c-interview", target: "t-v2" });
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.op).toMatchObject({ type: "batch", ops: [{ type: "addTrack", track: { id: "t-v3" }, index: 0 }, { type: "move", tracks: { "c-interview": "t-v3" } }] });
+    const after = apply(seq, plan);
+    expect(at(after, "c-interview").trackId).toBe("t-v3");
+    expect(at(after, "c-product").trackId).toBe("t-v2");
+  });
+
+  it("dragging the sound moves it A1→A2; the picture keeps its row and sync", () => {
+    const seq = project().sequence;
+    const plan = planMove(seq, linked, 30, { clipId: "c-interview-a", target: "new" });
+    const after = apply(seq, plan);
+    expect(at(after, "c-interview-a")).toMatchObject({ trackId: "t-a2", start: 6 * FPS + 30 });
+    // Picture moved 1 s later on V1 would hit beach at 24 s: redirected up, never stacked.
+    const pic = at(after, "c-interview");
+    expect(pic.start).toBe(6 * FPS + 30);
+    expect(pic.trackId).not.toBe("t-v1");
+  });
+
+  it("moves audio-only clips between sound rows", () => {
+    const base = project().sequence;
+    const seq = { ...base, clips: [...base.clips, { id: "c-music", trackId: "t-a1", assetId: "m-music", start: 25 * FPS, sourceIn: 0, duration: 4 * FPS }] };
+    const plan = planMove(seq, ["c-music"], -3 * FPS, { clipId: "c-music", target: "t-a1" });
+    // 22–26 s overlaps interview sound on A1: lands on a new A2.
+    const after = apply(seq, plan);
+    expect(at(after, "c-music")).toMatchObject({ trackId: "t-a2", start: 22 * FPS });
+    // A picture row is ignored as a target for sound.
+    const toV = planMove(seq, ["c-music"], 0, { clipId: "c-music", target: "t-v1" });
+    expect(toV.ok && toV.changed).toBe(false);
+  });
+
+  it("a no-op move changes nothing", () => {
+    const seq = project().sequence;
+    const plan = planMove(seq, linked, 0, { clipId: "c-interview", target: "t-v1" });
+    expect(plan.ok && plan.changed).toBe(false);
+    expect(apply(seq, plan)).toEqual(seq);
+  });
+
+  it("a horizontal move into a neighbour is redirected, not stacked", () => {
+    const seq = project().sequence;
+    // street 0–6 s nudged 1 frame later touches interview: goes to free V2.
+    const plan = planMove(seq, ["c-street"], 1);
+    expect(plan.ok && plan.tracks).toEqual({ "c-street": "t-v2" });
+  });
+
+  it("blocks a move onto a locked row or past the row limit", () => {
+    const seq = project().sequence;
+    const locked = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-v2" ? { ...t, locked: true } : t)) };
+    expect(planMove(locked, linked, 0, { clipId: "c-interview", target: "t-v2" })).toEqual({ ok: false, reason: "V2 is locked." });
+    let tracks = seq.tracks;
+    for (let i = 0; i < MAX_ROWS_PER_KIND - 2; i++) {
+      const r = nextRow(tracks, "picture");
+      tracks = [...tracks.slice(0, r.index), r.track, ...tracks.slice(r.index)];
+    }
+    const fill = tracks.filter((t) => t.ref.startsWith("V") && t.id !== "t-v1").map((t, i) => ({ id: `f${i}`, trackId: t.id, assetId: "m-street", start: 0, sourceIn: 0, duration: 40 * FPS }));
+    const full = { ...seq, tracks, clips: [...seq.clips, ...fill] };
+    const plan = planMove(full, ["c-street"], 0, { clipId: "c-street", target: "new" });
+    expect(plan).toEqual({ ok: false, reason: `No free video track there, and ${MAX_ROWS_PER_KIND} video tracks is the limit.` });
+  });
+
+  it("applyEdit ignores a move target that is missing or locked", () => {
+    const seq = project().sequence;
+    const locked = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-v2" ? { ...t, locked: true } : t)) };
+    const after = applyEdit(locked, { type: "move", clipIds: ["c-street"], delta: 0, tracks: { "c-street": "t-v2" } }, () => 999);
+    expect(at(after, "c-street").trackId).toBe("t-v1");
+    const gone = applyEdit(seq, { type: "move", clipIds: ["c-street"], delta: 0, tracks: { "c-street": "t-nope" } }, () => 999);
+    expect(at(gone, "c-street").trackId).toBe("t-v1");
+  });
+
+  it("addTrack inserts at its index once", () => {
+    const seq = project().sequence;
+    const row = nextRow(seq.tracks, "sound");
+    const op = { type: "addTrack" as const, track: row.track, index: row.index };
+    const once = applyEdit(seq, op, () => 0);
+    expect(once.tracks.map((t) => t.ref)).toEqual(["V2", "V1", "A1", "A2"]);
+    expect(applyEdit(once, op, () => 0)).toBe(once);
   });
 });

@@ -6,7 +6,7 @@ import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
-import { chooseTrack, formatSeconds, insertOps } from "../timeline/editMath";
+import { formatSeconds, insertOps } from "../timeline/editMath";
 import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
 import { usePlayableUrl } from "./playableUrl";
 import styles from "./Viewer.module.css";
@@ -271,16 +271,15 @@ function ViewerBody({ project }: { project: Project }) {
     const range = sourceRange(source.markIn, source.markOut, sourceAsset.duration);
     const duration = range.end - range.start;
     const at = s.frame;
-    const track = chooseTrack(s.project.sequence, sourceAsset.kind, at, at + duration);
-    if (!track) {
-      setNotice(`No unlocked ${sourceAsset.kind === "audio" ? "audio" : "video"} track can take ${sourceAsset.name}.`);
+    // Starts from V1 / A1 and takes the nearest free track, creating one if needed: never stacks.
+    const result = insertOps(s.project.sequence, sourceAsset, at, range.start, duration);
+    if (!result.ok) {
+      setNotice(result.reason);
       return;
     }
-    const ops = insertOps(s.project.sequence, sourceAsset, track.id, at, range.start, duration);
-    const label = `Added ${sourceAsset.name} at ${formatCompact(at, fps)}`;
-    await s.edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, label);
+    await s.edit(result.op, `Added ${sourceAsset.name} at ${formatCompact(at, fps)}`);
     s.backToTimeline();
-    s.selectClips(ops.flatMap((op) => (op.type === "insert" ? [op.id] : [])));
+    s.selectClips(result.clipIds);
   };
 
   const empty = !isSource && seq.clips.length === 0;

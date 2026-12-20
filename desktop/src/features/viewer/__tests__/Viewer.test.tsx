@@ -95,9 +95,10 @@ describe("Viewer", () => {
     expect(added).toHaveLength(harbor.hasAudio ? 2 : 1);
     const pic = added[0]!;
     expect(pic).toMatchObject({ assetId: "m-harbor", start: 12 * FPS, sourceIn: 4 * FPS, duration: 6 * FPS });
-    // V1 and V2 are busy at 0:12; nothing free above, so it lands on V1 as Source Add targets.
-    expect(pic.trackId).toBe("t-v1");
-    if (harbor.hasAudio) expect(added[1]).toMatchObject({ trackId: "t-a1", linkId: pic.linkId });
+    // V1 and V2 are busy at 0:12, and A1 and the music on A2 under it: new V3 and A3 are made, nothing stacks.
+    expect(pic.trackId).toBe("t-v3");
+    if (harbor.hasAudio) expect(added[1]).toMatchObject({ trackId: "t-a3", linkId: pic.linkId });
+    expect(s.project!.sequence.tracks.map((t) => t.ref)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]);
     expect(s.toast?.text).toBe("Added harbor.mp4 at 0:12");
     expect(s.selectedClipIds).toEqual(added.map((c) => c.id));
   });

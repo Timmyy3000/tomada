@@ -131,78 +131,236 @@ export function trimLabel(name: string, edge: "start" | "end", delta: Frames, fp
   return `${longer ? "Extended" : "Trimmed"} the ${edge} of ${name} by ${n}`;
 }
 
-/* Placement of new clips (drop from media, Add from Source). */
+/*
+ * Placement: where a picture or sound clip lands when it is inserted (drop,
+ * Add from Source) or moved. Two clips never share a row over the same frames.
+ *
+ * For each clip, in order:
+ *   1. the explicit target row, if it is free over the clip's range;
+ *   2. otherwise the nearest free row of the same kind, searching up from the
+ *      target for picture (V2, V3…) and down for sound (A2, A3…);
+ *   3. otherwise a new row (above the top picture row, or below the last sound
+ *      row) with the default role, up to MAX_ROWS_PER_KIND rows of that kind.
+ * Locked rows are never a target. A picture and its linked sound are placed
+ * independently by the same rule. Clips touching at an edge do not overlap.
+ */
 
+/** Most rows of one kind (picture or sound) a sequence may hold. Keeps the timeline readable and bounds auto-created rows. */
+export const MAX_ROWS_PER_KIND = 8;
+
+export type RowKind = "picture" | "sound";
+export const rowKind = (t: Pick<Track, "role">): RowKind => (isAudioTrack(t) ? "sound" : "picture");
 export const isPictureTrack = (t: Track) => !isAudioTrack(t);
 export const fitsTrack = (t: Track, kind: MediaAsset["kind"]) => (kind === "audio" ? isAudioTrack(t) : isPictureTrack(t));
+const kindLabel = (k: RowKind) => (k === "picture" ? "video" : "audio");
 
-const overlaps = (c: Clip, start: Frames, end: Frames) => c.start < end && clipEnd(c) > start;
+const overlaps = (c: Pick<Clip, "start" | "duration">, start: Frames, end: Frames) => c.start < end && c.start + c.duration > start;
 
-export function trackFree(seq: Sequence, trackId: Id, start: Frames, end: Frames, exclude: Id[] = []): boolean {
-  return !seq.clips.some((c) => c.trackId === trackId && !exclude.includes(c.id) && overlaps(c, start, end));
+export interface PlaceItem {
+  /** Clip id for a move, or any unique key for an insert. */
+  key: Id;
+  kind: RowKind;
+  start: Frames;
+  end: Frames;
+  /** Explicit target row; "new" asks for a new row; undefined starts from V1 (picture) or A1 (sound). */
+  target?: Id | "new" | undefined;
 }
 
-/**
- * Track for a new clip. `preferredId` is the hovered track (drop) or undefined
- * (Add from Source → V1 for picture, A1 for sound). When the preferred picture
- * track is occupied there, the first free unlocked picture track above it is
- * used so nothing is covered by accident. Returns null when the preferred track
- * is locked or can't hold this kind of media.
- */
-export function chooseTrack(seq: Sequence, kind: MediaAsset["kind"], start: Frames, end: Frames, preferredId?: Id): Track | null {
-  const usable = seq.tracks.filter((t) => fitsTrack(t, kind) && !t.locked);
-  let pref: Track | undefined;
-  if (preferredId !== undefined) {
-    pref = seq.tracks.find((t) => t.id === preferredId);
-    if (!pref || !fitsTrack(pref, kind) || pref.locked) return null;
+export interface NewRow {
+  track: Track;
+  /** Display index at the time the row is added (rows are added in order). */
+  index: number;
+}
+
+export type Placement =
+  | { ok: true; rows: Record<Id, Id>; created: NewRow[]; tracks: Track[] }
+  | { ok: false; reason: string };
+
+/** The next row of `kind`: "V3" above the top picture row, "A2" below the last sound row. */
+export function nextRow(tracks: Track[], kind: RowKind): NewRow {
+  const letter = kind === "picture" ? "V" : "A";
+  const n = Math.max(0, ...tracks.filter((t) => rowKind(t) === kind).map((t) => Number(/^[VA](\d+)$/.exec(t.ref)?.[1] ?? 0))) + 1;
+  const taken = new Set(tracks.map((t) => t.id));
+  let id = `t-${letter.toLowerCase()}${n}`;
+  for (let k = 2; taken.has(id); k++) id = `t-${letter.toLowerCase()}${n}-${k}`;
+  const role = kind === "picture" ? "video" : "audio";
+  const track: Track = { id, ref: `${letter}${n}`, role, initialRole: role, hidden: false, muted: false, locked: false, soloed: false, color: null };
+  let index: number;
+  if (kind === "picture") {
+    const top = tracks.findIndex(isPictureTrack);
+    index = top === -1 ? 0 : top;
   } else {
-    pref = kind === "audio" ? usable[0] : (usable.find((t) => t.role === "video") ?? usable[usable.length - 1]);
+    let last = -1;
+    tracks.forEach((t, i) => {
+      if (isAudioTrack(t)) last = i;
+    });
+    index = last === -1 ? tracks.length : last + 1;
   }
-  if (!pref) return null;
-  if (kind === "audio" || trackFree(seq, pref.id, start, end)) return pref;
-  const idx = seq.tracks.indexOf(pref);
-  for (let i = idx - 1; i >= 0; i--) {
-    const t = seq.tracks[i]!;
-    if (isPictureTrack(t) && !t.locked && trackFree(seq, t.id, start, end)) return t;
-  }
-  return pref;
+  return { track, index };
 }
 
-/** Plain consequence of placing picture on `trackId` over [start, end). */
-export function placementConsequence(seq: Sequence, media: MediaAsset[], trackId: Id, start: Frames, end: Frames): string | null {
-  const idx = seq.tracks.findIndex((t) => t.id === trackId);
-  const track = seq.tracks[idx];
-  if (!track) return null;
-  const same = seq.clips.find((c) => c.trackId === trackId && overlaps(c, start, end));
-  if (same) return `Covers part of ${nameOf(media, same)} on ${track.ref}.`;
-  if (!isPictureTrack(track)) return null;
-  for (const t of seq.tracks.slice(idx + 1)) {
-    if (!isPictureTrack(t) || t.hidden) continue;
-    const under = seq.clips.find((c) => c.trackId === t.id && overlaps(c, start, end));
-    if (!under) continue;
-    const name = nameOf(media, under);
-    const sound = seq.clips.some(
-      (c) => c.id !== under.id && c.linkId && c.linkId === under.linkId && !seq.tracks.find((x) => x.id === c.trackId)?.muted,
-    );
-    return `Shows over ${name}.${sound ? " Its sound keeps playing." : ""}`;
+/** Rows for `items`, ignoring the clips in `exclude` (the ones being moved). Pure: nothing is created until the ops are applied. */
+export function planPlacement(seq: Sequence, items: PlaceItem[], exclude: Id[] = []): Placement {
+  const busy = seq.clips.filter((c) => !exclude.includes(c.id)).map((c) => ({ trackId: c.trackId, start: c.start, duration: c.duration }));
+  const tracks = [...seq.tracks];
+  const created: NewRow[] = [];
+  const rows: Record<Id, Id> = {};
+  for (const item of items) {
+    const fits = (t: Track) => rowKind(t) === item.kind;
+    const free = (t: Track) => !t.locked && !busy.some((b) => b.trackId === t.id && overlaps(b, item.start, item.end));
+    let chosen: Track | undefined;
+    if (item.target !== "new") {
+      let from: Track | undefined;
+      if (item.target !== undefined) {
+        from = tracks.find((t) => t.id === item.target);
+        if (!from) return { ok: false, reason: "That track no longer exists." };
+        if (!fits(from)) return { ok: false, reason: `${from.ref} holds ${item.kind === "picture" ? "sound" : "pictures"}, not ${item.kind === "picture" ? "pictures" : "sound"}.` };
+        if (from.locked) return { ok: false, reason: `${from.ref} is locked.` };
+      } else {
+        // Default start: the lowest picture row (V1) or the top sound row (A1).
+        const same = tracks.filter(fits);
+        from = item.kind === "picture" ? same[same.length - 1] : same[0];
+      }
+      if (from && free(from)) chosen = from;
+      else if (from) {
+        const step = item.kind === "picture" ? -1 : 1;
+        for (let i = tracks.indexOf(from) + step; i >= 0 && i < tracks.length; i += step) {
+          const t = tracks[i]!;
+          if (fits(t) && free(t)) {
+            chosen = t;
+            break;
+          }
+        }
+      }
+    }
+    if (!chosen) {
+      if (tracks.filter(fits).length >= MAX_ROWS_PER_KIND) {
+        return { ok: false, reason: `No free ${kindLabel(item.kind)} track there, and ${MAX_ROWS_PER_KIND} ${kindLabel(item.kind)} tracks is the limit.` };
+      }
+      const row = nextRow(tracks, item.kind);
+      tracks.splice(row.index, 0, row.track);
+      created.push(row);
+      chosen = row.track;
+    }
+    rows[item.key] = chosen.id;
+    busy.push({ trackId: chosen.id, start: item.start, duration: item.end - item.start });
   }
-  return null;
+  return { ok: true, rows, created, tracks };
+}
+
+const addTrackOps = (created: NewRow[]): EditOp[] => created.map((r) => ({ type: "addTrack" as const, track: r.track, index: r.index }));
+const asOne = (ops: EditOp[]): EditOp => (ops.length === 1 ? ops[0]! : { type: "batch", ops });
+
+/** Where `asset` would land: keys "picture" and, for video with sound, "sound". */
+export function planInsert(seq: Sequence, asset: MediaAsset, start: Frames, duration: Frames, target?: Id | "new"): Placement {
+  const end = start + Math.max(1, duration);
+  const items: PlaceItem[] =
+    asset.kind === "audio"
+      ? [{ key: "sound", kind: "sound", start, end, target }]
+      : [
+          { key: "picture", kind: "picture", start, end, target },
+          ...(asset.kind === "video" && asset.hasAudio ? [{ key: "sound", kind: "sound" as const, start, end }] : []),
+        ];
+  return planPlacement(seq, items);
 }
 
 let seed = 0;
 export const newClipId = () => `c-${Date.now().toString(36)}-${(seed++).toString(36)}`;
 
+export type InsertResult = { ok: true; op: EditOp; clipIds: Id[]; placement: Extract<Placement, { ok: true }> } | { ok: false; reason: string };
+
 /**
- * Edits that add `asset` at `start`: the picture (or sound) clip, plus a linked
- * sound clip on the first unlocked audio track when a video has audio.
+ * One undoable edit that adds `asset` at `start`: any new rows, the picture
+ * (or sound) clip, and a linked sound clip when a video has audio.
  */
-export function insertOps(seq: Sequence, asset: MediaAsset, trackId: Id, start: Frames, sourceIn: Frames, duration: Frames): EditOp[] {
-  const audioTrack = asset.kind === "video" && asset.hasAudio ? seq.tracks.find((t) => isAudioTrack(t) && !t.locked) : undefined;
-  const linkId = audioTrack ? `l-${newClipId()}` : undefined;
+export function insertOps(seq: Sequence, asset: MediaAsset, start: Frames, sourceIn: Frames, duration: Frames, target?: Id | "new"): InsertResult {
+  const placement = planInsert(seq, asset, start, duration, target);
+  if (!placement.ok) return placement;
+  const pictureRow = placement.rows.picture;
+  const soundRow = placement.rows.sound;
+  const linkId = pictureRow && soundRow ? `l-${newClipId()}` : undefined;
   const base = { assetId: asset.id, start, sourceIn, duration };
-  const ops: EditOp[] = [{ type: "insert", id: newClipId(), clip: { ...base, trackId, ...(linkId ? { linkId } : {}) } }];
-  if (audioTrack && linkId) ops.push({ type: "insert", id: newClipId(), clip: { ...base, trackId: audioTrack.id, linkId } });
-  return ops;
+  const ops = addTrackOps(placement.created);
+  const clipIds: Id[] = [];
+  for (const trackId of [pictureRow, soundRow]) {
+    if (!trackId) continue;
+    const id = newClipId();
+    clipIds.push(id);
+    ops.push({ type: "insert", id, clip: { ...base, trackId, ...(linkId ? { linkId } : {}) } });
+  }
+  return { ok: true, op: asOne(ops), clipIds, placement };
+}
+
+export type MovePlan =
+  | { ok: true; op: EditOp; delta: Frames; tracks: Record<Id, Id>; placement: Extract<Placement, { ok: true }>; changed: boolean }
+  | { ok: false; reason: string };
+
+/**
+ * Move `clipIds` by `delta`. The dragged clip goes to `target` when it is a row
+ * of its kind (a row of the other kind is ignored); every other moving clip,
+ * including a linked partner, starts from its own row. Each is then redirected
+ * by the placement rule, so a move never stacks or overwrites.
+ */
+export function planMove(seq: Sequence, clipIds: Id[], delta: Frames, dragged?: { clipId: Id; target?: Id | "new" | undefined }): MovePlan {
+  const moving = seq.clips.filter((c) => clipIds.includes(c.id) && !isLocked(seq, c.trackId));
+  if (moving.length === 0) return { ok: false, reason: "Nothing to move there." };
+  const d = Math.max(delta, -Math.min(...moving.map((c) => c.start)));
+  const kindOf = (c: Clip): RowKind => rowKind(seq.tracks.find((t) => t.id === c.trackId)!);
+  const order = [...moving].sort((a, b) => Number(b.id === dragged?.clipId) - Number(a.id === dragged?.clipId));
+  const items: PlaceItem[] = order.map((c) => {
+    let target: Id | "new" = c.trackId;
+    if (c.id === dragged?.clipId && dragged.target !== undefined) {
+      if (dragged.target === "new") target = "new";
+      else {
+        const t = seq.tracks.find((x) => x.id === dragged.target);
+        if (t && rowKind(t) === kindOf(c)) target = t.id;
+      }
+    }
+    return { key: c.id, kind: kindOf(c), start: c.start + d, end: clipEnd(c) + d, target };
+  });
+  const placement = planPlacement(seq, items, moving.map((c) => c.id));
+  if (!placement.ok) return placement;
+  const tracks: Record<Id, Id> = {};
+  for (const c of moving) if (placement.rows[c.id] !== c.trackId) tracks[c.id] = placement.rows[c.id]!;
+  const changed = d !== 0 || Object.keys(tracks).length > 0;
+  const move: EditOp = { type: "move", clipIds: moving.map((c) => c.id), delta: d, ...(Object.keys(tracks).length ? { tracks } : {}) };
+  return { ok: true, op: asOne([...addTrackOps(placement.created), move]), delta: d, tracks, placement, changed };
+}
+
+/** "Lands on V3 (new track) · sound on A2 (new track)" for the planned picture and sound rows (track ids). */
+export function landingText(placement: Extract<Placement, { ok: true }>, rows: { picture?: Id | undefined; sound?: Id | undefined }): string {
+  const isNew = (id: Id) => placement.created.some((r) => r.track.id === id);
+  const ref = (id: Id) => {
+    const t = placement.tracks.find((x) => x.id === id);
+    return t ? `${t.ref}${isNew(id) ? " (new track)" : ""}` : "";
+  };
+  const { picture: pic, sound: snd } = rows;
+  if (pic && snd) return `Lands on ${ref(pic)} · sound on ${ref(snd)}`;
+  if (pic) return `Lands on ${ref(pic)}`;
+  if (snd) return `Lands on ${ref(snd)}`;
+  return "";
+}
+
+/** Plain consequence of placing picture on `trackId` over [start, end), ignoring the clips in `exclude`. */
+export function placementConsequence(seq: Sequence, media: MediaAsset[], trackId: Id, start: Frames, end: Frames, exclude: Id[] = []): string | null {
+  const clips = seq.clips.filter((c) => !exclude.includes(c.id));
+  const idx = seq.tracks.findIndex((t) => t.id === trackId);
+  const track = seq.tracks[idx];
+  if (!track) return null;
+  const same = clips.find((c) => c.trackId === trackId && overlaps(c, start, end));
+  if (same) return `Covers part of ${nameOf(media, same)} on ${track.ref}.`;
+  if (!isPictureTrack(track)) return null;
+  for (const t of seq.tracks.slice(idx + 1)) {
+    if (!isPictureTrack(t) || t.hidden) continue;
+    const under = clips.find((c) => c.trackId === t.id && overlaps(c, start, end));
+    if (!under) continue;
+    const name = nameOf(media, under);
+    const sound = clips.some(
+      (c) => c.id !== under.id && c.linkId && c.linkId === under.linkId && !seq.tracks.find((x) => x.id === c.trackId)?.muted,
+    );
+    return `Shows over ${name}.${sound ? " Its sound keeps playing." : ""}`;
+  }
+  return null;
 }
 
 /** Clips a split at `at` affects: the selection if any of it spans the playhead, else everything under it. */

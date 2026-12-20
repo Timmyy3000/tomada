@@ -8,7 +8,13 @@ import type { AnimatedProp, Clip, Easing, FrameSettings, Frames, Id, Sequence, T
  * previous sequence, which is how the store implements undo locally.
  */
 export type EditOp =
-  | { type: "move"; clipIds: Id[]; delta: Frames; trackId?: Id }
+  /**
+   * Shift clips in time by `delta` and, per clip, onto another row. `tracks`
+   * maps a clip id to its new track id; clips not listed keep their row. The
+   * UI only sends targets that are free and unlocked (see planPlacement), so
+   * nothing is ever stacked or overwritten.
+   */
+  | { type: "move"; clipIds: Id[]; delta: Frames; tracks?: Record<Id, Id> }
   | { type: "trim"; clipId: Id; edge: "start" | "end"; delta: Frames }
   | { type: "split"; clipIds: Id[]; at: Frames }
   | { type: "delete"; clipIds: Id[] }
@@ -22,7 +28,14 @@ export type EditOp =
   | { type: "keyframe"; clipId: Id; prop: AnimatedProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
   | { type: "reset"; clipIds: Id[]; section: "transform" | "sound" | "text" }
   | { type: "frame"; patch: Partial<FrameSettings> }
-  /** Several ops committed as one undoable step (e.g. picture + its linked sound). */
+  /**
+   * Add a row. `index` is its position in the top-to-bottom display order at
+   * the time it is applied; the id and ref ("V3", "A2") are chosen by the
+   * client so the ops that follow can target it. Adding an id that already
+   * exists changes nothing.
+   */
+  | { type: "addTrack"; track: Track; index: number }
+  /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
 export const clipEnd = (c: Clip): Frames => c.start + c.duration;
@@ -58,13 +71,14 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       if (moving.length === 0) return seq;
       const minStart = Math.min(...moving.map((c) => c.start));
       const delta = Math.max(op.delta, -minStart);
+      // A target row that is missing or locked is ignored: the clip keeps its row.
+      const rowFor = (c: Clip) => {
+        const to = op.tracks?.[c.id];
+        return to && seq.tracks.some((t) => t.id === to && !t.locked) ? to : c.trackId;
+      };
       return {
         ...seq,
-        clips: seq.clips.map((c) =>
-          moving.includes(c)
-            ? { ...c, start: c.start + delta, ...(op.trackId && moving.length === 1 ? { trackId: op.trackId } : {}) }
-            : c,
-        ),
+        clips: seq.clips.map((c) => (moving.includes(c) ? { ...c, start: c.start + delta, trackId: rowFor(c) } : c)),
       };
     }
     case "trim": {
@@ -128,6 +142,12 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
     }
     case "insert":
       return { ...seq, clips: [...seq.clips, { ...op.clip, id: op.id }] };
+    case "addTrack": {
+      if (seq.tracks.some((t) => t.id === op.track.id)) return seq;
+      const tracks = [...seq.tracks];
+      tracks.splice(Math.max(0, Math.min(op.index, tracks.length)), 0, op.track);
+      return { ...seq, tracks };
+    }
     case "batch":
       return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
     case "track":
