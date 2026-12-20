@@ -351,7 +351,7 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(failure(&id, -32602, "tools/call needs a tool name"));
             };
-            if !tools().as_array().unwrap().iter().any(|t| t["name"] == name) {
+            if !crate::contract::TOOLS.contains(&name) {
                 return Some(failure(&id, -32602, format!("unknown tool {name:?}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
