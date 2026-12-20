@@ -164,7 +164,9 @@ export function removeKeyframe(c: Clip, prop: AnimatedProp, at: Frames): Clip {
   const all = keyframesOf(c, prop);
   const gone = all.find((k) => k.at === at);
   if (!gone) return c;
-  const keys = all.filter((k) => k !== gone);
+  // The key after the removed one now ends a longer segment: its remembered curve part no longer applies.
+  const after = all.find((k) => k.at > at);
+  const keys = all.filter((k) => k !== gone).map((k) => (k === after && k.span ? withoutSpan(k) : k));
   const keyframes = { ...c.keyframes };
   if (keys.length) keyframes[prop] = keys;
   else delete keyframes[prop];

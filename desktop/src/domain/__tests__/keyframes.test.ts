@@ -100,5 +100,25 @@ describe("editing a cropped segment", () => {
     expect(s.clips[0]!.keyframes!.scale!.find((k) => k.at === 100)!.span).toBeUndefined();
     expect(s.clips[0]!.keyframes!.scale!.find((k) => k.at === 149)!.span).toBeDefined();
   });
+
+  it("removing a key lets the merged segment follow its full curve", () => {
+    // Keys at 0, 100 and 200, all smooth; the end trim cuts the last segment at 189.
+    let s = animated();
+    s = run(s, { type: "keyframe", clipId: "c", prop: "scale", at: 120, remove: true });
+    s = run(s, { type: "keyframe", clipId: "c", prop: "scale", at: 100, set: { value: 38 } });
+    s = run(s, { type: "trim", clipId: "c", edge: "end", delta: -50 });
+    expect(s.clips[0]!.keyframes!.scale!.map((k) => k.at)).toEqual([0, 100, 189]);
+    expect(s.clips[0]!.keyframes!.scale![2]!.span).toBeDefined();
+    s = run(s, { type: "keyframe", clipId: "c", prop: "scale", at: 100, remove: true });
+    const [a, b] = s.clips[0]!.keyframes!.scale!;
+    expect([a!.at, b!.at]).toEqual([0, 189]);
+    expect(b!.span).toBeUndefined();
+    const smooth = (t: number) => t * t * (3 - 2 * t);
+    const want = Array.from({ length: 190 }, (_, i) => a!.value + (b!.value - a!.value) * smooth(i / 189));
+    same(
+      want.map((_, i) => valueAt(s.clips[0]!, "scale", s.clips[0]!.start + i)),
+      want,
+    );
+  });
 });
 
