@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2021"
 publish = false
 rust-version = "1.91"
-description = "Headless editing engine with an MCP service and a typed SDK. M1: a first cut with video, audio and versions."
+description = "Headless editing engine with an MCP service and a typed SDK. M2a: shaped multilingual text and editable SVG paths."
 
 [[bin]]
 name = "tomada-mcp"
@@ -13,6 +13,11 @@ path = "src/bin/tomada-mcp.rs"
 [dependencies]
 wgpu = { version = "=24.0.5", default-features = false, features = ["wgsl", "dx12", "metal"] }
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
+harfrust = "=0.16.2"
+unicode-bidi = "0.3.18"
+unicode-segmentation = "1.14"
+unicode-script = "0.5.9"
+roxmltree = "0.21"
 pollster = "0.4"
 bytemuck = "1.23"
 serde = { version = "1", features = ["derive"] }

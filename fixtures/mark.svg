@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <title>Synthetic test mark: a ring, a play triangle, a dot and a bar</title>
+  <path id="ring" fill="#f4f1ea" fill-rule="evenodd" d="M60 8A52 52 0 1 1 60 112A52 52 0 1 1 60 8ZM60 22A38 38 0 1 1 60 98A38 38 0 1 1 60 22Z"/>
+  <path id="play" fill="#ff5a36" d="M50 40L84 60L50 80Z"/>
+  <g transform="translate(92 92) scale(0.5)" fill="#2bb673">
+    <path id="dot" d="M0 -16A16 16 0 1 1 0 16A16 16 0 1 1 0 -16Z"/>
+    <path d="M-28 24h56v8h-56z" fill-opacity="0.6"/>
+  </g>
+</svg>

@@ -115,6 +115,7 @@ struct CompOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) origin: vec4<f32>, // dst x, y, atlas x, y
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) rule: f32, // 0 non-zero winding, 1 even-odd
 };
 
 @group(0) @binding(1) var acc_tex: texture_2d<f32>;
@@ -129,12 +130,19 @@ fn vs_comp(@builtin(vertex_index) vi: u32,
     o.pos = vec4<f32>(p.x / atlas.size.z * 2.0 - 1.0, 1.0 - p.y / atlas.size.w * 2.0, 0.0, 1.0);
     o.origin = vec4<f32>(rect.xy, atlas_xy.xy);
     o.color = color;
+    o.rule = atlas_xy.z;
     return o;
 }
 
 @fragment
 fn fs_comp(i: CompOut) -> @location(0) vec4<f32> {
     let t = floor(i.pos.xy) - i.origin.xy + i.origin.zw;
-    let cov = min(abs(textureLoad(acc_tex, vec2<i32>(i32(t.x), i32(t.y)), 0).r), 1.0);
+    let winding = abs(textureLoad(acc_tex, vec2<i32>(i32(t.x), i32(t.y)), 0).r);
+    var cov = min(winding, 1.0);
+    if (i.rule > 0.5) {
+        // Parity: 0..1 rises, 1..2 falls, and so on.
+        let folded = winding - 2.0 * floor(winding * 0.5);
+        cov = 1.0 - abs(1.0 - folded);
+    }
     return vec4<f32>(i.color.rgb, i.color.a * cov);
 }

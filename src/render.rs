@@ -8,7 +8,8 @@
 //!    Each glyph gets its own atlas tile and all geometry is made relative to
 //!    the tile corner in f64 before the f32 cast, so a glyph rasterises the
 //!    same wherever it sits on the canvas or in the atlas.
-//! 3. Composite: one quad per tile, straight-alpha source-over.
+//! 3. Composite: one quad per tile, straight-alpha source-over. Coverage is
+//!    the winding sum clamped to one, or folded to parity for even-odd fills.
 //!
 //! All colour maths is on sRGB-encoded 8-bit values; targets are never *Srgb.
 
@@ -19,10 +20,12 @@ use crate::text::Shape;
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
 
-/// Shapes painted with one straight-alpha colour.
+/// Shapes painted with one straight-alpha colour. Each shape is filled on
+/// its own: glyphs and non-zero paths by winding, `even_odd` paths by parity.
 pub struct Paint<'a> {
-    pub shapes: &'a [Shape],
+    pub shapes: Vec<&'a Shape>,
     pub color: [f32; 4],
+    pub even_odd: bool,
 }
 
 pub struct Renderer {
@@ -215,7 +218,7 @@ impl Renderer {
             if paint.color[3] <= 0.0 {
                 continue;
             }
-            for shape in paint.shapes {
+            for shape in paint.shapes.iter().copied() {
                 let tx0 = shape.bounds.x0.floor().max(0.0);
                 let ty0 = shape.bounds.y0.floor().max(0.0);
                 let tx1 = shape.bounds.x1.ceil().min(w as f64);
@@ -265,7 +268,7 @@ impl Renderer {
                         ax, ay,
                     ]);
                 }
-                tiles.extend_from_slice(&[tx0 as f32, ty0 as f32, tx1 as f32, ty1 as f32, ax, ay, 0.0, 0.0]);
+                tiles.extend_from_slice(&[tx0 as f32, ty0 as f32, tx1 as f32, ty1 as f32, ax, ay, if paint.even_odd { 1.0 } else { 0.0 }, 0.0]);
                 tiles.extend_from_slice(&paint.color);
             }
         }

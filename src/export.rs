@@ -96,8 +96,13 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     if children.is_empty() {
         return Err(Error::new(Code::InvalidRequest, "the timeline has no clips to export"));
     }
-    for t in &state.layers {
-        note(&mut report.dropped, &t.id, format!("title {:?} is not part of a cuts-only export", t.text));
+    for layer in &state.layers {
+        let what = match layer {
+            Layer::Title(t) => format!("title {:?}", t.text),
+            Layer::Text(t) => format!("text {:?}", t.text),
+            Layer::Vector(_) => "the vector layer".to_string(),
+        };
+        note(&mut report.dropped, layer.id(), format!("{what} is not part of a cuts-only export"));
     }
     if state.background.is_some() {
         note(&mut report.dropped, "background", "the still background is not part of a cuts-only export".to_string());

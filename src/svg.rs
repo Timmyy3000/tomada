@@ -1,0 +1,766 @@
+//! A strict SVG subset: filled paths. Everything the renderer cannot draw
+//! exactly is refused by name, so an imported file never looks different from
+//! what it says.
+//!
+//! Accepted: `<svg>` with a `viewBox` (or unitless/px `width` and `height`),
+//! `<g>`, `<path>`, the attributes `id`, `d`, `transform`, `fill`,
+//! `fill-rule`, `fill-opacity`, `opacity` (on paths), and the same properties
+//! in a `style` attribute. `<title>`, `<desc>`, `<metadata>` and an empty
+//! `<defs>` are skipped.
+
+use crate::contract::{Code, Error, Rect, Result, Vector};
+use crate::text::{Cmd, Shape, Xf, FLATTEN_TOL};
+
+pub const MAX_SVG_BYTES: usize = 1024 * 1024;
+pub const MAX_PATHS: usize = 1000;
+/// Longest path data accepted in an edit.
+pub const MAX_PATH_DATA: usize = 64 * 1024;
+const MAX_DEPTH: usize = 32;
+/// Most commands in one path's data.
+const MAX_COMMANDS: usize = 100_000;
+/// Most line segments one path may flatten to at the scale it is placed at.
+pub const MAX_SEGMENTS: usize = 1_000_000;
+
+/// `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f.
+pub type Affine = [f64; 6];
+pub const IDENTITY: Affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `outer ∘ inner`: apply `inner` first.
+pub fn compose(outer: Affine, inner: Affine) -> Affine {
+    let (o, i) = (outer, inner);
+    [
+        o[0] * i[0] + o[2] * i[1],
+        o[1] * i[0] + o[3] * i[1],
+        o[0] * i[2] + o[2] * i[3],
+        o[1] * i[2] + o[3] * i[3],
+        o[0] * i[4] + o[2] * i[5] + o[4],
+        o[1] * i[4] + o[3] * i[5] + o[5],
+    ]
+}
+
+fn point(m: Affine, x: f64, y: f64) -> (f64, f64) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgPath {
+    /// The selector: the element's `id`, or `path-N` (1-based, document order).
+    pub id: String,
+    pub d: String,
+    /// The path's own coordinates to viewBox units.
+    pub transform: Affine,
+    /// `None` is `fill="none"`.
+    pub fill: Option<[u8; 3]>,
+    /// `fill-opacity` times the path's `opacity`.
+    pub opacity: f64,
+    pub even_odd: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doc {
+    /// min x, min y, width, height in user units.
+    pub view: [f64; 4],
+    /// In paint order.
+    pub paths: Vec<SvgPath>,
+}
+
+fn unsupported(msg: impl Into<String>) -> Error {
+    Error::new(Code::Unsupported, msg)
+}
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidRequest, msg)
+}
+
+// ------------------------------------------------------------------ numbers and lists
+
+struct Scan<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Scan<'a> {
+    fn new(s: &'a str) -> Scan<'a> {
+        Scan { s: s.as_bytes(), i: 0 }
+    }
+    fn skip(&mut self) {
+        while self.i < self.s.len() && (self.s[self.i].is_ascii_whitespace() || self.s[self.i] == b',') {
+            self.i += 1;
+        }
+    }
+    fn peek(&mut self) -> Option<u8> {
+        self.skip();
+        self.s.get(self.i).copied()
+    }
+    fn done(&mut self) -> bool {
+        self.peek().is_none()
+    }
+    /// An SVG number: sign, digits, fraction, exponent. Stops at the first byte that cannot continue it.
+    fn number(&mut self) -> Option<f64> {
+        self.skip();
+        let start = self.i;
+        let digits = |s: &[u8], mut i: usize| {
+            while i < s.len() && s[i].is_ascii_digit() {
+                i += 1;
+            }
+            i
+        };
+        let mut i = start;
+        if i < self.s.len() && (self.s[i] == b'+' || self.s[i] == b'-') {
+            i += 1;
+        }
+        let int_end = digits(self.s, i);
+        let mut end = int_end;
+        if end < self.s.len() && self.s[end] == b'.' {
+            end = digits(self.s, end + 1);
+            if end == int_end + 1 && int_end == i {
+                return None; // a lone "."
+            }
+        } else if int_end == i {
+            return None;
+        }
+        if end < self.s.len() && (self.s[end] == b'e' || self.s[end] == b'E') {
+            let mut j = end + 1;
+            if j < self.s.len() && (self.s[j] == b'+' || self.s[j] == b'-') {
+                j += 1;
+            }
+            let exp_end = digits(self.s, j);
+            if exp_end > j {
+                end = exp_end;
+            }
+        }
+        let v: f64 = std::str::from_utf8(&self.s[start..end]).ok()?.parse().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        self.i = end;
+        Some(v)
+    }
+    /// An arc flag: a single `0` or `1`, which may touch the next number.
+    fn flag(&mut self) -> Option<bool> {
+        match self.peek()? {
+            b'0' => {
+                self.i += 1;
+                Some(false)
+            }
+            b'1' => {
+                self.i += 1;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ path data
+
+/// Parse SVG path data into absolute move, line, quadratic, cubic and close
+/// commands. Arcs become cubics. Every SVG path command is accepted.
+pub(crate) fn parse_path(d: &str) -> Result<Vec<Cmd>> {
+    let bad = |at: usize, why: &str| invalid(format!("path data is not valid at byte {at}: {why}"));
+    let mut sc = Scan::new(d);
+    let mut out: Vec<Cmd> = Vec::new();
+    let (mut cur, mut start) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+    // The control point to reflect for S/T, valid only right after a curve of the same family.
+    let (mut last_cubic, mut last_quad): (Option<(f64, f64)>, Option<(f64, f64)>) = (None, None);
+    let mut command: Option<u8> = None;
+    while let Some(byte) = sc.peek() {
+        let at = sc.i;
+        let c = if byte.is_ascii_alphabetic() {
+            sc.i += 1;
+            byte
+        } else {
+            match command {
+                // After a move, further coordinate pairs are lines.
+                Some(b'M') => b'L',
+                Some(b'm') => b'l',
+                Some(b'Z') | Some(b'z') | None => return Err(bad(at, "expected a command letter")),
+                Some(c) => c,
+            }
+        };
+        if out.is_empty() && !matches!(c, b'M' | b'm') {
+            return Err(bad(at, "path data must start with M or m"));
+        }
+        command = Some(c);
+        let rel = c.is_ascii_lowercase();
+        let num = |sc: &mut Scan| sc.number().ok_or_else(|| bad(sc.i, "expected a number"));
+        let abs = |cur: (f64, f64), x: f64, y: f64| if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
+        let (mut cubic, mut quad) = (None, None);
+        match c.to_ascii_uppercase() {
+            b'M' => {
+                let p = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                out.push(Cmd::Move(p.0, p.1));
+                cur = p;
+                start = p;
+            }
+            b'L' => {
+                cur = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                out.push(Cmd::Line(cur.0, cur.1));
+            }
+            b'H' => {
+                let x = num(&mut sc)?;
+                cur = (if rel { cur.0 + x } else { x }, cur.1);
+                out.push(Cmd::Line(cur.0, cur.1));
+            }
+            b'V' => {
+                let y = num(&mut sc)?;
+                cur = (cur.0, if rel { cur.1 + y } else { y });
+                out.push(Cmd::Line(cur.0, cur.1));
+            }
+            b'C' | b'S' => {
+                let c1 = if c.eq_ignore_ascii_case(&b'C') {
+                    abs(cur, num(&mut sc)?, num(&mut sc)?)
+                } else {
+                    last_cubic.map_or(cur, |l| (2.0 * cur.0 - l.0, 2.0 * cur.1 - l.1))
+                };
+                let c2 = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                let p = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                out.push(Cmd::Cubic(c1.0, c1.1, c2.0, c2.1, p.0, p.1));
+                cubic = Some(c2);
+                cur = p;
+            }
+            b'Q' | b'T' => {
+                let c1 = if c.eq_ignore_ascii_case(&b'Q') {
+                    abs(cur, num(&mut sc)?, num(&mut sc)?)
+                } else {
+                    last_quad.map_or(cur, |l| (2.0 * cur.0 - l.0, 2.0 * cur.1 - l.1))
+                };
+                let p = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                out.push(Cmd::Quad(c1.0, c1.1, p.0, p.1));
+                quad = Some(c1);
+                cur = p;
+            }
+            b'A' => {
+                let (rx, ry, rotation) = (num(&mut sc)?, num(&mut sc)?, num(&mut sc)?);
+                let large = sc.flag().ok_or_else(|| bad(sc.i, "expected an arc flag (0 or 1)"))?;
+                let sweep = sc.flag().ok_or_else(|| bad(sc.i, "expected an arc flag (0 or 1)"))?;
+                let p = abs(cur, num(&mut sc)?, num(&mut sc)?);
+                arc(&mut out, cur, p, rx, ry, rotation, large, sweep);
+                cur = p;
+            }
+            b'Z' => {
+                out.push(Cmd::Close);
+                cur = start;
+            }
+            _ => return Err(bad(at, &format!("unknown command {:?}", c as char))),
+        }
+        (last_cubic, last_quad) = (cubic, quad);
+        if out.len() > MAX_COMMANDS {
+            return Err(invalid(format!("path data has more than {MAX_COMMANDS} commands")));
+        }
+    }
+    if out.is_empty() {
+        return Err(invalid("path data is empty"));
+    }
+    Ok(out)
+}
+
+/// An elliptical arc as cubics, by the endpoint-to-centre conversion of the SVG specification (appendix B.2.4).
+#[allow(clippy::too_many_arguments)]
+fn arc(out: &mut Vec<Cmd>, from: (f64, f64), to: (f64, f64), rx: f64, ry: f64, rotation_deg: f64, large: bool, sweep: bool) {
+    if from == to {
+        return;
+    }
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx == 0.0 || ry == 0.0 {
+        out.push(Cmd::Line(to.0, to.1));
+        return;
+    }
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
+    let (x1, y1) = (cos * dx + sin * dy, -sin * dx + cos * dy);
+    let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+    if lambda > 1.0 {
+        rx *= lambda.sqrt();
+        ry *= lambda.sqrt();
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let k = if large == sweep { -1.0 } else { 1.0 } * (num / den).sqrt();
+    let (cx1, cy1) = (k * rx * y1 / ry, -k * ry * x1 / rx);
+    let (cx, cy) = (cos * cx1 - sin * cy1 + (from.0 + to.0) / 2.0, sin * cx1 + cos * cy1 + (from.1 + to.1) / 2.0);
+    let angle = |ux: f64, uy: f64, vx: f64, vy: f64| (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
+    let (ux, uy) = ((x1 - cx1) / rx, (y1 - cy1) / ry);
+    let theta = angle(1.0, 0.0, ux, uy);
+    let mut delta = angle(ux, uy, (-x1 - cx1) / rx, (-y1 - cy1) / ry);
+    if !sweep && delta > 0.0 {
+        delta -= std::f64::consts::TAU;
+    } else if sweep && delta < 0.0 {
+        delta += std::f64::consts::TAU;
+    }
+    let pieces = (delta.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let step = delta / pieces as f64;
+    let handle = 4.0 / 3.0 * (step / 4.0).tan();
+    let on = |t: f64| {
+        let (s, c) = t.sin_cos();
+        ((cx + cos * rx * c - sin * ry * s, cy + sin * rx * c + cos * ry * s), (-cos * rx * s - sin * ry * c, -sin * rx * s + cos * ry * c))
+    };
+    for i in 0..pieces {
+        let (t0, t1) = (theta + step * i as f64, theta + step * (i + 1) as f64);
+        let ((p0, d0), (p1, d1)) = (on(t0), on(t1));
+        // The last piece ends on the given point exactly.
+        let end = if i + 1 == pieces { to } else { p1 };
+        out.push(Cmd::Cubic(p0.0 + handle * d0.0, p0.1 + handle * d0.1, p1.0 - handle * d1.0, p1.1 - handle * d1.1, end.0, end.1));
+    }
+}
+
+/// Path commands as one device-space shape. Open subpaths are closed, as fill
+/// does. Refuses a path that would flatten to more than [`MAX_SEGMENTS`].
+pub(crate) fn shape(cmds: &[Cmd], m: Affine) -> Result<Shape> {
+    let moved: Vec<Cmd> = cmds
+        .iter()
+        .map(|c| match *c {
+            Cmd::Move(x, y) => {
+                let p = point(m, x, y);
+                Cmd::Move(p.0, p.1)
+            }
+            Cmd::Line(x, y) => {
+                let p = point(m, x, y);
+                Cmd::Line(p.0, p.1)
+            }
+            Cmd::Quad(x1, y1, x, y) => {
+                let (c, p) = (point(m, x1, y1), point(m, x, y));
+                Cmd::Quad(c.0, c.1, p.0, p.1)
+            }
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => {
+                let (c1, c2, p) = (point(m, x1, y1), point(m, x2, y2), point(m, x, y));
+                Cmd::Cubic(c1.0, c1.1, c2.0, c2.1, p.0, p.1)
+            }
+            Cmd::Close => Cmd::Close,
+        })
+        .collect();
+    // Count before flattening, with the flattener's own step rule.
+    let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
+    let bend = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
+    let (mut cur, mut segments) = ((0.0, 0.0), 0usize);
+    for c in &moved {
+        match *c {
+            Cmd::Move(x, y) | Cmd::Line(x, y) => {
+                segments += 1;
+                cur = (x, y);
+            }
+            Cmd::Quad(x1, y1, x, y) => {
+                segments += steps(2.0 * bend(cur, (x1, y1), (x, y)));
+                cur = (x, y);
+            }
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => {
+                segments += steps(6.0 * bend(cur, (x1, y1), (x2, y2)).max(bend((x1, y1), (x2, y2), (x, y))));
+                cur = (x, y);
+            }
+            Cmd::Close => segments += 1,
+        }
+    }
+    if segments > MAX_SEGMENTS {
+        return Err(unsupported(format!("the path would need {segments} line segments at this size; the limit is {MAX_SEGMENTS}. Use a smaller scale or a simpler path")));
+    }
+    let mut shape = Shape::new();
+    shape.add_outline(&moved, Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
+    Ok(shape)
+}
+
+/// One path of a vector layer with the layer's edits applied, on the canvas.
+pub struct Placed {
+    pub id: String,
+    /// Path data in effect.
+    pub d: String,
+    pub edited: bool,
+    pub shape: Shape,
+    pub fill: Option<[u8; 3]>,
+    pub opacity: f64,
+    pub even_odd: bool,
+}
+
+/// Every path of `doc` as `v` places and edits it, in paint order.
+pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
+    let to_canvas = placement(doc, v.x, v.y, v.scale);
+    let mut out = Vec::with_capacity(doc.paths.len());
+    for p in &doc.paths {
+        let edit = v.paths.iter().find(|e| e.path == p.id);
+        let d = edit.and_then(|e| e.d.clone()).unwrap_or_else(|| p.d.clone());
+        let fill = match edit.and_then(|e| e.fill.as_deref()) {
+            Some(fill) => parse_fill(fill)?,
+            None => p.fill,
+        };
+        let shape = shape(&parse_path(&d)?, compose(to_canvas, p.transform)).map_err(|mut e| {
+            e.message = format!("path {:?}: {}", p.id, e.message);
+            e
+        })?;
+        out.push(Placed { id: p.id.clone(), d, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd });
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ attributes
+
+/// `#rgb`, `#rrggbb`, `rgb(r, g, b)` with whole numbers, `black`, `white`. `Ok(None)` is `none`.
+pub fn parse_fill(value: &str) -> Result<Option<[u8; 3]>> {
+    let v = value.trim();
+    let hex = |s: &str| u8::from_str_radix(s, 16).ok();
+    let color = match v.to_ascii_lowercase().as_str() {
+        "none" => return Ok(None),
+        "black" => Some([0, 0, 0]),
+        "white" => Some([255, 255, 255]),
+        s if s.starts_with('#') && s.len() == 7 && s.is_ascii() => hex(&s[1..3]).zip(hex(&s[3..5])).zip(hex(&s[5..7])).map(|((r, g), b)| [r, g, b]),
+        s if s.starts_with('#') && s.len() == 4 && s.is_ascii() => hex(&s[1..2]).zip(hex(&s[2..3])).zip(hex(&s[3..4])).map(|((r, g), b)| [r * 17, g * 17, b * 17]),
+        s if s.starts_with("rgb(") && s.ends_with(')') => {
+            let parts: Vec<Option<u8>> = s[4..s.len() - 1].split(',').map(|p| p.trim().parse::<u8>().ok()).collect();
+            match parts.as_slice() {
+                [Some(r), Some(g), Some(b)] => Some([*r, *g, *b]),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    color.map(Some).ok_or_else(|| unsupported(format!("fill {v:?} is not supported; use #rrggbb, #rgb, rgb(r, g, b), black, white or none")))
+}
+
+pub fn fill_text(fill: Option<[u8; 3]>) -> String {
+    match fill {
+        Some([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}"),
+        None => "none".into(),
+    }
+}
+
+fn parse_transform(value: &str) -> Result<Affine> {
+    let bad = || invalid(format!("transform {value:?} is not valid"));
+    let mut m = IDENTITY;
+    let mut rest = value.trim();
+    while !rest.is_empty() {
+        let open = rest.find('(').ok_or_else(bad)?;
+        let close = rest.find(')').ok_or_else(bad)?;
+        if close < open {
+            return Err(bad());
+        }
+        let name = rest[..open].trim();
+        let mut sc = Scan::new(&rest[open + 1..close]);
+        let mut args = Vec::new();
+        while !sc.done() {
+            args.push(sc.number().ok_or_else(bad)?);
+        }
+        let t = match (name, args.as_slice()) {
+            ("matrix", [a, b, c, d, e, f]) => [*a, *b, *c, *d, *e, *f],
+            ("translate", [x]) => [1.0, 0.0, 0.0, 1.0, *x, 0.0],
+            ("translate", [x, y]) => [1.0, 0.0, 0.0, 1.0, *x, *y],
+            ("scale", [s]) => [*s, 0.0, 0.0, *s, 0.0, 0.0],
+            ("scale", [x, y]) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
+            ("rotate", [a]) | ("rotate", [a, _, _]) => {
+                let (s, c) = a.to_radians().sin_cos();
+                let r = [c, s, -s, c, 0.0, 0.0];
+                match args.as_slice() {
+                    [_, cx, cy] => compose([1.0, 0.0, 0.0, 1.0, *cx, *cy], compose(r, [1.0, 0.0, 0.0, 1.0, -cx, -cy])),
+                    _ => r,
+                }
+            }
+            ("skewX", [a]) => [1.0, 0.0, a.to_radians().tan(), 1.0, 0.0, 0.0],
+            ("skewY", [a]) => [1.0, a.to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
+            _ => return Err(bad()),
+        };
+        m = compose(m, t);
+        rest = rest[close + 1..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    }
+    if m.iter().any(|v| !v.is_finite()) {
+        return Err(bad());
+    }
+    Ok(m)
+}
+
+/// Properties that pass from a group to what it contains.
+#[derive(Clone, Copy)]
+struct Inherited {
+    transform: Affine,
+    fill: Option<[u8; 3]>,
+    fill_opacity: f64,
+    even_odd: bool,
+}
+
+/// Presentation attributes and `style` properties that would change the
+/// picture and are not drawn. `(name, the one value that is harmless)`.
+const REFUSED: &[(&str, &str)] = &[
+    ("stroke", "none"),
+    ("clip-path", "none"),
+    ("mask", "none"),
+    ("filter", "none"),
+    ("marker", "none"),
+    ("marker-start", "none"),
+    ("marker-mid", "none"),
+    ("marker-end", "none"),
+    ("display", "inline"),
+    ("visibility", "visible"),
+    ("mix-blend-mode", "normal"),
+    ("isolation", "auto"),
+    ("vector-effect", "none"),
+    ("paint-order", "normal"),
+];
+
+fn is_selector(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Doc> {
+    if bytes.len() > MAX_SVG_BYTES {
+        return Err(invalid(format!("the SVG is {} bytes; the limit is {MAX_SVG_BYTES}", bytes.len())));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("the SVG is not UTF-8 text"))?;
+    let doc = roxmltree::Document::parse(text).map_err(|e| invalid(format!("the SVG is not well-formed XML: {e}")))?;
+    let root = doc.root_element();
+    let place = |node: roxmltree::Node| {
+        let p = doc.text_pos_at(node.range().start);
+        format!("line {}, column {}", p.row, p.col)
+    };
+    if root.tag_name().name() != "svg" {
+        return Err(invalid(format!("the root element is <{}>, not <svg>", root.tag_name().name())));
+    }
+    let view = match root.attribute("viewBox") {
+        Some(vb) => {
+            let mut sc = Scan::new(vb);
+            let v: Vec<f64> = std::iter::from_fn(|| sc.number()).collect();
+            match (v.as_slice(), sc.done()) {
+                ([x, y, w, h], true) if *w > 0.0 && *h > 0.0 => [*x, *y, *w, *h],
+                _ => return Err(invalid(format!("viewBox {vb:?} is not four numbers with a positive width and height"))),
+            }
+        }
+        None => {
+            let length = |name: &str| -> Result<f64> {
+                let raw = root.attribute(name).ok_or_else(|| unsupported(format!("the <svg> has no viewBox and no {name}; add viewBox=\"0 0 W H\"")))?;
+                let number = raw.trim().strip_suffix("px").unwrap_or(raw.trim());
+                match number.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+                    _ => Err(unsupported(format!("{name}={raw:?} needs a viewBox: only plain numbers and px are read as a size"))),
+                }
+            };
+            [0.0, 0.0, length("width")?, length("height")?]
+        }
+    };
+    if let Some(par) = root.attribute("preserveAspectRatio") {
+        if par.trim() != "xMidYMid meet" && par.trim() != "xMidYMid" {
+            return Err(unsupported(format!("preserveAspectRatio={par:?} is not supported; the layer's scale is always uniform")));
+        }
+    }
+
+    let mut paths: Vec<SvgPath> = Vec::new();
+    let mut unnamed: Vec<usize> = Vec::new();
+    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false };
+    // (node, what it inherits, depth); children are pushed in reverse to keep document order.
+    let mut stack: Vec<(roxmltree::Node, Inherited, usize)> = vec![(root, top, 0)];
+    while let Some((node, parent, depth)) = stack.pop() {
+        let name = node.tag_name().name();
+        let here = place(node);
+        if depth > MAX_DEPTH {
+            return Err(invalid(format!("elements are nested more than {MAX_DEPTH} deep at {here}")));
+        }
+        match name {
+            "svg" if depth == 0 => {}
+            "g" | "path" => {}
+            "title" | "desc" | "metadata" => continue,
+            "defs" if !node.children().any(|c| c.is_element()) => continue,
+            other => {
+                let hint = match other {
+                    "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => "; convert shapes to <path> before importing",
+                    "text" | "tspan" => "; convert text to outlines, or use a text layer",
+                    "defs" | "linearGradient" | "radialGradient" | "pattern" | "clipPath" | "mask" | "filter" | "use" | "symbol" | "style" | "image" => "; only plain filled paths are drawn",
+                    _ => "",
+                };
+                return Err(unsupported(format!("<{other}> at {here} is not supported{hint}")));
+            }
+        }
+        // Attributes first, then `style`, which wins as it does in a browser.
+        let mut props: Vec<(String, String)> = node.attributes().filter(|a| a.namespace().is_none()).map(|a| (a.name().to_string(), a.value().to_string())).collect();
+        if let Some(style) = node.attribute("style") {
+            for declaration in style.split(';').filter(|d| !d.trim().is_empty()) {
+                let (key, value) = declaration.split_once(':').ok_or_else(|| invalid(format!("style {style:?} at {here} is not valid")))?;
+                props.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        let mut own = parent;
+        let (mut transform, mut opacity) = (IDENTITY, 1.0f64);
+        let unit = |key: &str, value: &str| -> Result<f64> {
+            match value.trim().parse::<f64>() {
+                Ok(v) if (0.0..=1.0).contains(&v) => Ok(v),
+                _ => Err(unsupported(format!("{key}={value:?} at {here} is not a number from 0 to 1"))),
+            }
+        };
+        for (key, value) in &props {
+            let value = value.trim();
+            if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
+                if value != *harmless {
+                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; only filled paths are drawn")));
+                }
+                continue;
+            }
+            match key.as_str() {
+                "fill" => own.fill = parse_fill(value).map_err(|e| unsupported(format!("{} (on <{name}> at {here})", e.message)))?,
+                "fill-opacity" => own.fill_opacity = unit(key, value)?,
+                "fill-rule" => {
+                    own.even_odd = match value {
+                        "evenodd" => true,
+                        "nonzero" => false,
+                        _ => return Err(unsupported(format!("fill-rule={value:?} at {here} is not nonzero or evenodd"))),
+                    }
+                }
+                "opacity" => opacity = unit(key, value)?,
+                "transform" => transform = parse_transform(value).map_err(|e| invalid(format!("{} (at {here})", e.message)))?,
+                _ => {} // ids, classes, sizes on the root, editor metadata: nothing that changes a fill
+            }
+        }
+        own.transform = compose(parent.transform, transform);
+        if name == "path" {
+            if node.children().any(|c| c.is_element()) {
+                return Err(unsupported(format!("<path> at {here} has child elements (animation is not supported)")));
+            }
+            let d = node.attribute("d").ok_or_else(|| invalid(format!("<path> at {here} has no d attribute")))?;
+            parse_path(d).map_err(|e| invalid(format!("<path> at {here}: {}", e.message)))?;
+            if paths.len() == MAX_PATHS {
+                return Err(invalid(format!("the SVG has more than {MAX_PATHS} paths")));
+            }
+            let id = node.attribute("id").filter(|id| is_selector(id)).map(str::to_string);
+            if id.is_none() {
+                unnamed.push(paths.len());
+            }
+            paths.push(SvgPath { id: id.unwrap_or_default(), d: d.to_string(), transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd });
+        } else {
+            if opacity != 1.0 {
+                return Err(unsupported(format!("opacity={opacity} on <{name}> at {here} is not supported: group opacity needs its own compositing pass. Put opacity on the paths")));
+            }
+            let children: Vec<_> = node.children().filter(|c| c.is_element()).collect();
+            if node.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty())) {
+                return Err(unsupported(format!("<{name}> at {here} contains text")));
+            }
+            stack.extend(children.into_iter().rev().map(|c| (c, own, depth + 1)));
+        }
+    }
+    for index in unnamed {
+        paths[index].id = format!("path-{}", index + 1);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for p in &paths {
+        if !seen.insert(p.id.as_str()) {
+            return Err(invalid(format!("two paths share the id {:?}; path ids must be unique to be selectable", p.id)));
+        }
+    }
+    if paths.is_empty() {
+        return Err(invalid("the SVG has no <path> to draw"));
+    }
+    Ok(Doc { view, paths })
+}
+
+/// The viewBox on the canvas for a layer at `(x, y)` with `scale`.
+pub fn view_rect(doc: &Doc, x: f64, y: f64, scale: f64) -> Rect {
+    Rect { x0: x, y0: y, x1: x + doc.view[2] * scale, y1: y + doc.view[3] * scale }
+}
+
+/// viewBox units to canvas pixels.
+pub fn placement(doc: &Doc, x: f64, y: f64, scale: f64) -> Affine {
+    [scale, 0.0, 0.0, scale, x - doc.view[0] * scale, y - doc.view[1] * scale]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(d: &str) -> Rect {
+        shape(&parse_path(d).unwrap(), IDENTITY).unwrap().bounds
+    }
+
+    #[test]
+    fn path_data_grammar() {
+        // Relative commands, implicit repeats, numbers that touch, and H/V.
+        let a = parse_path("M10-20l5,5 5-5zm.5.5h1v1h-1z").unwrap();
+        assert_eq!(a[..4], [Cmd::Move(10.0, -20.0), Cmd::Line(15.0, -15.0), Cmd::Line(20.0, -20.0), Cmd::Close]);
+        assert_eq!(a[4..], [Cmd::Move(10.5, -19.5), Cmd::Line(11.5, -19.5), Cmd::Line(11.5, -18.5), Cmd::Line(10.5, -18.5), Cmd::Close]);
+        // Smooth curves reflect the previous control point, and only of the same family.
+        let s = parse_path("M0 0C0 10 10 10 10 0S20-10 20 0T30 0").unwrap();
+        assert_eq!(s[2], Cmd::Cubic(10.0, -10.0, 20.0, -10.0, 20.0, 0.0));
+        assert_eq!(s[3], Cmd::Quad(20.0, 0.0, 30.0, 0.0), "T after a cubic has nothing to reflect");
+        for bad in ["", "L1 1", "M1", "M1 1 2", "M0 0 X", "M0 0 A1 1 0 2 0 1 1", "M0 0 L1e999 0", "Z"] {
+            assert_eq!(parse_path(bad).unwrap_err().code, Code::InvalidRequest, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn arcs_trace_the_ellipse() {
+        // Two half circles of radius 50 around (50, 50), with flags packed against the numbers.
+        let b = bounds("M0 50A50 50 0 11100 50A50 50 0 110 50Z");
+        for (got, want) in [(b.x0, 0.0), (b.y0, 0.0), (b.x1, 100.0), (b.y1, 100.0)] {
+            assert!((got - want).abs() < 0.03, "{b:?}");
+        }
+        // Every flattened point is on the circle to well within the flattening tolerance.
+        let s = shape(&parse_path("M0 50A50 50 0 1 1 100 50A50 50 0 1 1 0 50Z").unwrap(), IDENTITY).unwrap();
+        for seg in &s.segs {
+            let r = (seg[0] - 50.0).hypot(seg[1] - 50.0);
+            assert!((r - 50.0).abs() < 0.03, "radius {r}");
+        }
+        // Radii too small to reach are scaled up, and a rotated ellipse keeps its end point.
+        let small = parse_path("M0 0A1 1 30 0 1 10 0").unwrap();
+        assert!(matches!(small.last(), Some(Cmd::Cubic(.., x, y)) if *x == 10.0 && *y == 0.0));
+    }
+
+    #[test]
+    fn groups_pass_on_transform_fill_and_rule() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+            <title>mark</title>
+            <g transform="translate(10 5) scale(2)" fill="#f00" fill-rule="evenodd">
+                <path id="a" d="M0 0h10v10h-10z"/>
+                <path d="M0 0h1v1z" style="fill: rgb(0, 128, 255); fill-opacity: 0.5" opacity="0.5"/>
+                <g fill="none"><path id="c.1" d="M0 0h1v1z"/></g>
+            </g>
+        </svg>"##;
+        let doc = parse(svg).unwrap();
+        assert_eq!(doc.view, [0.0, 0.0, 100.0, 50.0]);
+        assert_eq!(doc.paths.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "path-2", "c.1"]);
+        assert_eq!(doc.paths[0].transform, [2.0, 0.0, 0.0, 2.0, 10.0, 5.0]);
+        assert_eq!((doc.paths[0].fill, doc.paths[0].even_odd), (Some([255, 0, 0]), true));
+        assert_eq!((doc.paths[1].fill, doc.paths[1].opacity), (Some([0, 128, 255]), 0.25));
+        assert_eq!(doc.paths[2].fill, None);
+        let b = shape(&parse_path(&doc.paths[0].d).unwrap(), compose(placement(&doc, 100.0, 200.0, 3.0), doc.paths[0].transform)).unwrap().bounds;
+        assert_eq!(b, Rect { x0: 130.0, y0: 215.0, x1: 190.0, y1: 275.0 });
+    }
+
+    #[test]
+    fn what_cannot_be_drawn_is_refused_by_name() {
+        let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
+        let ok = r##"<path d="M0 0h1v1z"/>"##;
+        for (inner, needle) in [
+            (r##"<rect width="1" height="1"/>"##, "<rect>"),
+            (r##"<circle r="1"/>"##, "<circle>"),
+            (r##"<text>hi</text>"##, "<text>"),
+            (r##"<use href="#a"/>"##, "<use>"),
+            (r##"<style>path{fill:red}</style>"##, "<style>"),
+            (r##"<defs><linearGradient id="g"/></defs>"##, "<defs>"),
+            (r##"<image href="a.png"/>"##, "<image>"),
+            (r##"<path d="M0 0h1v1z" stroke="#000"/>"##, "stroke"),
+            (r##"<path d="M0 0h1v1z" style="stroke:#000;fill:none"/>"##, "stroke"),
+            (r##"<path d="M0 0h1v1z" fill="url(#g)"/>"##, "url(#g)"),
+            (r##"<path d="M0 0h1v1z" fill="currentColor"/>"##, "currentColor"),
+            (r##"<path d="M0 0h1v1z" clip-path="url(#c)"/>"##, "clip-path"),
+            (r##"<path d="M0 0h1v1z" filter="url(#f)"/>"##, "filter"),
+            (r##"<g opacity="0.5"><path d="M0 0h1v1z"/></g>"##, "group opacity"),
+            (r##"<path d="M0 0h1v1z"><animate attributeName="d"/></path>"##, "child elements"),
+            (r##"<g display="none"><path d="M0 0h1v1z"/></g>"##, "display"),
+        ] {
+            let e = parse(wrap(inner).as_bytes()).unwrap_err();
+            assert_eq!(e.code, Code::Unsupported, "{inner}: {e}");
+            assert!(e.message.contains(needle), "{inner}: {}", e.message);
+            assert!(e.message.contains("line 1"), "the error says where: {}", e.message);
+        }
+        for (svg, needle) in [
+            (wrap(""), "no <path>"),
+            (wrap(r##"<path id="a" d="M0 0h1v1z"/><path id="a" d="M0 0h1v1z"/>"##), "share the id"),
+            (wrap(r##"<path d="M0 0 L"/>"##), "path data is not valid"),
+            (wrap(r##"<path/>"##), "no d attribute"),
+            (wrap(r##"<path d="M0 0h1v1z" transform="spin(3)"/>"##), "transform"),
+            (r##"<svg viewBox="0 0 0 10"><path d="M0 0h1v1z"/></svg>"##.to_string(), "viewBox"),
+            ("<html/>".to_string(), "not <svg>"),
+            ("<svg".to_string(), "well-formed"),
+        ] {
+            let e = parse(svg.as_bytes()).unwrap_err();
+            assert_eq!(e.code, Code::InvalidRequest, "{svg}: {e}");
+            assert!(e.message.contains(needle), "{svg}: {}", e.message);
+        }
+        // Harmless values and sizes are fine.
+        parse(wrap(&format!(r##"<defs/><g stroke="none" display="inline">{ok}</g>"##)).as_bytes()).unwrap();
+        assert_eq!(parse(format!(r##"<svg width="24px" height="12">{ok}</svg>"##).as_bytes()).unwrap().view, [0.0, 0.0, 24.0, 12.0]);
+        assert_eq!(parse(format!(r##"<svg width="2cm" height="12">{ok}</svg>"##).as_bytes()).unwrap_err().code, Code::Unsupported);
+        let many = wrap(&ok.repeat(MAX_PATHS + 1));
+        assert!(parse(many.as_bytes()).unwrap_err().message.contains("more than 1000 paths"));
+    }
+}

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.2.0";
+pub const CONTRACT_VERSION: &str = "0.3.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -31,6 +31,9 @@ pub enum Code {
     Render,
     /// FFmpeg is missing or could not read or write a media file.
     Media,
+    /// The input uses something this build does not draw, such as an SVG
+    /// stroke or gradient. The message names it. Nothing was changed.
+    Unsupported,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -96,6 +99,165 @@ pub struct Title {
     pub tracking_px: f64,
 }
 
+/// Base direction of a line of text.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// From the first strongly directional character (Unicode rule P2/P3).
+    #[default]
+    Auto,
+    Ltr,
+    Rtl,
+}
+
+/// A named, half-open range of characters in a text layer: `start .. end`,
+/// counted in Unicode scalar values (code points). Both ends sit on
+/// grapheme boundaries, so a range never splits an accented letter.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TextRange {
+    pub id: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TextKind {
+    #[default]
+    Text,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorKind {
+    #[default]
+    Vector,
+}
+
+/// One line of shaped text: bidirectional order, script runs, font fallback,
+/// OpenType substitution and positioning. `x`, `y` position the baseline in
+/// canvas pixels, origin top-left, y down.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Text {
+    /// Always `text`. Tells this layer apart from a title and a vector.
+    pub kind: TextKind,
+    pub id: String,
+    pub text: String,
+    /// SHA-256 of an embedded font asset, tried first for every character.
+    pub font: String,
+    /// More font assets, tried in order for characters `font` cannot draw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+    pub size_px: f64,
+    pub x: f64,
+    pub y: f64,
+    /// Which point of the advance line sits at `x`. Physical, also for
+    /// right-to-left text.
+    pub align: Align,
+    pub direction: Direction,
+    /// `#rrggbb`, sRGB.
+    pub color: String,
+    pub opacity: f64,
+    /// Extra space between clusters, in pixels. Any value other than 0 also
+    /// turns optional ligatures off.
+    pub tracking_px: f64,
+    /// Named character ranges, sorted by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<TextRange>,
+}
+
+/// A change to one path of a vector layer. An absent field leaves the path as
+/// it is in the SVG.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PathEdit {
+    pub path: String,
+    /// Replacement SVG path data, in the path's own coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d: Option<String>,
+    /// `#rrggbb` or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+}
+
+impl PathEdit {
+    pub fn is_empty(&self) -> bool {
+        self.d.is_none() && self.fill.is_none() && self.opacity.is_none()
+    }
+}
+
+/// An imported SVG placed on the canvas. The SVG asset is never changed;
+/// edits to its paths are kept here, by path id.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Vector {
+    /// Always `vector`.
+    pub kind: VectorKind,
+    pub id: String,
+    /// SHA-256 of an embedded SVG asset.
+    pub svg: String,
+    /// Canvas position of the top-left corner of the SVG's viewBox.
+    pub x: f64,
+    pub y: f64,
+    /// Canvas pixels per viewBox unit.
+    pub scale: f64,
+    pub opacity: f64,
+    /// Edited paths, sorted by path id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathEdit>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    Title,
+    Text,
+    Vector,
+}
+
+/// One layer. In JSON a title has no `kind` field (as in every M0 and M1
+/// project); text and vector layers carry `kind`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Layer {
+    Title(Title),
+    Text(Text),
+    Vector(Vector),
+}
+
+impl Layer {
+    pub fn id(&self) -> &str {
+        match self {
+            Layer::Title(t) => &t.id,
+            Layer::Text(t) => &t.id,
+            Layer::Vector(v) => &v.id,
+        }
+    }
+    pub fn kind(&self) -> LayerKind {
+        match self {
+            Layer::Title(_) => LayerKind::Title,
+            Layer::Text(_) => LayerKind::Text,
+            Layer::Vector(_) => LayerKind::Vector,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Layer {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Layer, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(d)?;
+        let layer = match value.get("kind").and_then(|k| k.as_str()) {
+            None => serde_json::from_value(value).map(Layer::Title),
+            Some("text") => serde_json::from_value(value).map(Layer::Text),
+            Some("vector") => serde_json::from_value(value).map(Layer::Vector),
+            Some(other) => return Err(D::Error::custom(format!("unknown layer kind {other:?}"))),
+        };
+        layer.map_err(D::Error::custom)
+    }
+}
+
 /// The whole editable state at one revision. Its canonical JSON is hashed
 /// into `state_hash`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -104,7 +266,7 @@ pub struct State {
     /// SHA-256 of an embedded image asset, stretched to the canvas.
     pub background: Option<String>,
     /// Paint order: first is lowest.
-    pub layers: Vec<Title>,
+    pub layers: Vec<Layer>,
     /// Present when the project was created with a frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Timeline>,
@@ -156,6 +318,14 @@ fn one() -> f64 {
 }
 fn zero() -> Time {
     Time::ZERO
+}
+fn one_scale() -> f64 {
+    1.0
+}
+
+/// Tells an absent field (leave it) from `null` (clear it).
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// One edit. A batch of these commits atomically as one revision.
@@ -239,6 +409,132 @@ pub enum Op {
     RemoveClip {
         id: String,
     },
+    /// A line of shaped text. Every character must have a glyph in `font` or
+    /// in one of `fallback`; nothing is drawn as a missing-glyph box.
+    AddText {
+        /// Assigned by the engine when omitted.
+        #[serde(default)]
+        id: Option<String>,
+        /// Position in paint order. Top when omitted.
+        #[serde(default)]
+        index: Option<usize>,
+        text: String,
+        font: String,
+        #[serde(default)]
+        fallback: Vec<String>,
+        size_px: f64,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        align: Align,
+        #[serde(default)]
+        direction: Direction,
+        #[serde(default = "white")]
+        color: String,
+        #[serde(default = "one")]
+        opacity: f64,
+        #[serde(default)]
+        tracking_px: f64,
+        #[serde(default)]
+        ranges: Vec<TextRange>,
+    },
+    /// Changes only the fields that are present. A new `text` is applied as
+    /// the smallest replacement between the old and new text, and named
+    /// ranges follow it as they do for `edit_text`. Give `ranges` to replace
+    /// every range instead.
+    UpdateText {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_px: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<Align>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction: Option<Direction>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracking_px: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ranges: Option<Vec<TextRange>>,
+    },
+    /// Replaces characters `start .. end` of a text layer with `text`
+    /// (`start == end` inserts, an empty `text` deletes). Ranges before the
+    /// replaced span keep their numbers, ranges after it shift, and a range
+    /// that contains the span grows or shrinks with it. The edit is refused
+    /// if it would cut through a range or empty one.
+    EditText {
+        id: String,
+        start: u32,
+        end: u32,
+        text: String,
+    },
+    /// Names a range of a text layer, or moves an existing one.
+    SetRange {
+        layer: String,
+        range: String,
+        start: u32,
+        end: u32,
+    },
+    RemoveRange {
+        layer: String,
+        range: String,
+    },
+    /// Places an imported SVG. Its paths become selectable by id.
+    AddVector {
+        /// Assigned by the engine when omitted.
+        #[serde(default)]
+        id: Option<String>,
+        /// Position in paint order. Top when omitted.
+        #[serde(default)]
+        index: Option<usize>,
+        svg: String,
+        x: f64,
+        y: f64,
+        #[serde(default = "one_scale")]
+        scale: f64,
+        #[serde(default = "one")]
+        opacity: f64,
+        /// Path edits to start with. Empty unless restoring a removed layer.
+        #[serde(default)]
+        paths: Vec<PathEdit>,
+    },
+    /// Changes only the fields that are present.
+    UpdateVector {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f64>,
+    },
+    /// Edits one path of a vector layer. A field that is present replaces the
+    /// SVG's value; `null` returns that field to the SVG's value; an absent
+    /// field is left alone. Other paths are never touched.
+    UpdatePath {
+        layer: String,
+        path: String,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        d: Option<Option<String>>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        fill: Option<Option<String>>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        opacity: Option<Option<f64>>,
+    },
 }
 
 // ------------------------------------------------------------------ requests
@@ -248,6 +544,7 @@ pub enum Op {
 pub enum AssetKind {
     Image,
     Font,
+    Svg,
 }
 
 /// Every call the engine accepts. The variant name in snake_case is the MCP
@@ -307,6 +604,12 @@ pub enum Request {
         layer: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Measure only this named range of a text layer.
+        #[serde(default)]
+        range: Option<String>,
+        /// Measure only this path of a vector layer, and return its full path data.
+        #[serde(default)]
+        path: Option<String>,
     },
     ProjectReplay { project: String },
     TimelineInspect {
@@ -535,10 +838,104 @@ pub struct PixelRect {
     pub y1: u32,
 }
 
+/// One shaped cluster: the smallest group of characters the font draws as a
+/// unit. A ligature is one cluster covering several characters; a base letter
+/// and its combining marks are one cluster with several glyphs.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClusterInspection {
+    /// Characters `start .. end` of the layer's text.
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+    /// Glyph names in visual order, or `gid<N>` when the font has no names.
+    pub glyphs: Vec<String>,
+    /// SHA-256 of the font that drew it.
+    pub font: String,
+    /// Left and right edge of the cluster's advance, in canvas pixels.
+    pub x0: f64,
+    pub x1: f64,
+    pub rtl: bool,
+}
+
+/// A run of characters shaped together: one direction, one script, one font.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RunInspection {
+    pub start: u32,
+    pub end: u32,
+    /// ISO 15924 script code, such as `Latn` or `Arab`.
+    pub script: String,
+    pub rtl: bool,
+    pub font: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ShapingInspection {
+    /// The resolved base direction: `ltr` or `rtl`.
+    pub direction: Direction,
+    /// Width of the advance line in canvas pixels.
+    pub width: f64,
+    /// Runs in visual order, left to right.
+    pub runs: Vec<RunInspection>,
+    /// Clusters in visual order, left to right.
+    pub clusters: Vec<ClusterInspection>,
+}
+
+/// A named range as laid out and rendered.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RangeInspection {
+    pub id: String,
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+    /// Advance boxes covering the range, left to right. More than one when
+    /// bidirectional reordering splits the range on screen.
+    pub rects: Vec<Rect>,
+    /// False when the range covers only part of a cluster, such as one letter
+    /// of a ligature. The bounds below then include the whole cluster.
+    pub whole_clusters: bool,
+    pub outline_bounds: Option<Rect>,
+    /// Measured from pixels with the range drawn alone. Absent when the layer
+    /// has more than 64 ranges and this one was not asked for by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_bounds: Option<PixelRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_pixels: Option<u64>,
+}
+
+/// One path of a vector layer as placed and rendered.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PathInspection {
+    /// The selector: the SVG's own `id`, or `path-N` by document order.
+    pub id: String,
+    /// True when this layer holds an edit for the path.
+    pub edited: bool,
+    /// Path data in effect. Left out of a listing when longer than 1024
+    /// bytes; ask for the path by name to get it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d: Option<String>,
+    pub d_bytes: u64,
+    /// `#rrggbb` or `none`.
+    pub fill: String,
+    pub opacity: f64,
+    /// `nonzero` or `evenodd`.
+    pub fill_rule: String,
+    /// In canvas pixels.
+    pub outline_bounds: Option<Rect>,
+    /// Measured from pixels with the path drawn alone. Absent when the layer
+    /// has more than 64 paths and this one was not asked for by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_bounds: Option<PixelRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink_pixels: Option<u64>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Inspection {
     pub layer: String,
+    pub kind: LayerKind,
     pub revision: i64,
+    /// Empty for a vector layer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     pub canvas: Canvas,
     /// The layer rasterised alone at full opacity: the tight box around every
@@ -547,10 +944,20 @@ pub struct Inspection {
     pub ink_pixels: u64,
     /// Bounds of the glyph outlines before rasterising. May leave the canvas.
     pub outline_bounds: Option<Rect>,
-    /// The advance line from ascender to descender.
+    /// Text: the advance line from ascender to descender of the first font.
+    /// Vector: the SVG's viewBox on the canvas.
     pub line_box: Rect,
     /// True when the outlines extend past the canvas edge.
     pub clipped: bool,
+    /// How a text layer was shaped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shaping: Option<ShapingInspection>,
+    /// The named ranges of a text layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<RangeInspection>,
+    /// The paths of a vector layer, in paint order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathInspection>,
     pub adapter: Adapter,
 }
 

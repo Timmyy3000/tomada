@@ -4,10 +4,10 @@
 use crate::contract::{Align, Code, Error, Rect, Result, Title};
 
 /// Largest distance between a curve and its flattened polyline, in pixels.
-const FLATTEN_TOL: f64 = 0.02;
+pub(crate) const FLATTEN_TOL: f64 = 0.02;
 
-#[derive(Clone, Copy)]
-enum Cmd {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cmd {
     Move(f64, f64),
     Line(f64, f64),
     Quad(f64, f64, f64, f64),
@@ -15,7 +15,7 @@ enum Cmd {
     Close,
 }
 
-struct Outline(Vec<Cmd>);
+pub(crate) struct Outline(pub(crate) Vec<Cmd>);
 
 impl ttf_parser::OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
@@ -37,11 +37,11 @@ impl ttf_parser::OutlineBuilder for Outline {
 
 /// X = sx·x + tx, Y = sy·y + ty.
 #[derive(Clone, Copy)]
-struct Xf {
-    sx: f64,
-    sy: f64,
-    tx: f64,
-    ty: f64,
+pub(crate) struct Xf {
+    pub(crate) sx: f64,
+    pub(crate) sy: f64,
+    pub(crate) tx: f64,
+    pub(crate) ty: f64,
 }
 
 impl Xf {
@@ -58,7 +58,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    fn new() -> Shape {
+    pub(crate) fn new() -> Shape {
         Shape { segs: Vec::new(), bounds: Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY } }
     }
     pub fn is_empty(&self) -> bool {
@@ -82,7 +82,7 @@ impl Shape {
             *cur = q;
         }
     }
-    fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
+    pub(crate) fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
         let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
         let (mut start, mut cur, mut open) = ((0.0, 0.0), (0.0, 0.0), false);
         for c in cmds {
@@ -133,14 +133,16 @@ impl Shape {
     }
 }
 
-fn face(bytes: &[u8]) -> Result<ttf_parser::Face<'_>> {
+pub(crate) fn face(bytes: &[u8]) -> Result<ttf_parser::Face<'_>> {
     ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::new(Code::InvalidRequest, format!("not a usable OpenType font: {e}")))
 }
 
 pub fn validate_font(bytes: &[u8]) -> Result<()> {
     let f = face(bytes)?;
-    if f.units_per_em() == 0 || f.glyph_index('A').is_none() {
-        return Err(Error::new(Code::InvalidRequest, "the font has no usable Latin glyphs"));
+    // Any script will do: a font need not cover Latin.
+    let mapped = f.tables().cmap.is_some_and(|cmap| cmap.subtables.into_iter().any(|t| t.is_unicode()));
+    if f.units_per_em() == 0 || f.number_of_glyphs() < 2 || !mapped {
+        return Err(Error::new(Code::InvalidRequest, "the font has no usable glyphs or no Unicode character map"));
     }
     Ok(())
 }

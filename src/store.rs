@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::contract::*;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
-use crate::{image, media, text};
+use crate::{image, media, shape, svg, text};
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
 const APPLICATION_ID: i64 = 0x544F_4D41;
@@ -258,12 +258,31 @@ pub fn verify(conn: &Connection) -> Result<i64> {
     Ok(all.len() as i64)
 }
 
+fn kind_of(stored: &str) -> AssetKind {
+    match stored {
+        "font" => AssetKind::Font,
+        "svg" => AssetKind::Svg,
+        _ => AssetKind::Image,
+    }
+}
+
 struct Check<'a>(&'a Connection);
 
 impl AssetCheck for Check<'_> {
     fn kind(&self, hash: &str) -> Result<Option<AssetKind>> {
         let k: Option<String> = self.0.query_row("SELECT kind FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
-        Ok(k.map(|k| if k == "font" { AssetKind::Font } else { AssetKind::Image }))
+        Ok(k.map(|k| kind_of(&k)))
+    }
+    fn shape_text(&self, t: &Text) -> Result<()> {
+        let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset_bytes(self.0, hash)).collect::<Result<Vec<_>>>()?;
+        let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        shape::layout(&fonts, t).map(|_| ())
+    }
+    fn svg_paths(&self, hash: &str) -> Result<Vec<String>> {
+        Ok(svg::parse(&asset_bytes(self.0, hash)?)?.paths.into_iter().map(|p| p.id).collect())
+    }
+    fn place_vector(&self, v: &Vector) -> Result<()> {
+        svg::place(&svg::parse(&asset_bytes(self.0, &v.svg)?)?, v).map(|_| ())
     }
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)
@@ -430,7 +449,7 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
         .query_map([], |r| {
             Ok(AssetInfo {
                 hash: r.get(0)?,
-                kind: if r.get::<_, String>(1)? == "font" { AssetKind::Font } else { AssetKind::Image },
+                kind: kind_of(&r.get::<_, String>(1)?),
                 name: r.get(2)?,
                 bytes: r.get::<_, i64>(3)? as u64,
                 width: r.get(4)?,
@@ -465,11 +484,19 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
             text::validate_font(bytes)?;
             (None, None)
         }
+        AssetKind::Svg => {
+            let doc = svg::parse(bytes)?;
+            (Some(doc.view[2].ceil() as u32), Some(doc.view[3].ceil() as u32))
+        }
     };
     let hash = sha256_hex(bytes);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let known: Option<String> = tx.query_row("SELECT kind FROM assets WHERE hash = ?1", [&hash], |r| r.get(0)).optional().map_err(db)?;
-    let kind_name = if kind == AssetKind::Font { "font" } else { "image" };
+    let kind_name = match kind {
+        AssetKind::Font => "font",
+        AssetKind::Svg => "svg",
+        AssetKind::Image => "image",
+    };
     if known.is_none() {
         let used: i64 = tx.query_row("SELECT coalesce(sum(length(bytes)), 0) FROM assets", [], |r| r.get(0)).map_err(db)?;
         if used as u64 + bytes.len() as u64 > MAX_EMBEDDED_BYTES {

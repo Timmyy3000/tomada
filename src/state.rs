@@ -3,7 +3,8 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, MediaInfo, Op, Result, State, Stream, Time, Timeline, Title};
+use crate::contract::{AssetKind, Clip, Code, Error, Layer, MediaInfo, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind};
+use crate::{shape, svg};
 
 /// What validation needs to know about embedded assets. Absent during replay.
 pub trait AssetCheck {
@@ -12,6 +13,12 @@ pub trait AssetCheck {
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>>;
     /// An imported media file, by hash.
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>>;
+    /// Shape a text layer with its font chain. An error names what cannot be drawn.
+    fn shape_text(&self, text: &Text) -> Result<()>;
+    /// The selectable path ids of an imported SVG, in paint order.
+    fn svg_paths(&self, hash: &str) -> Result<Vec<String>>;
+    /// Place a vector layer's paths on the canvas. An error names a path that cannot be drawn at this size.
+    fn place_vector(&self, vector: &Vector) -> Result<()>;
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -74,12 +81,259 @@ fn validate_title(t: &Title, check: Option<&dyn AssetCheck>) -> Result<()> {
         if !missing.is_empty() {
             return Err(invalid(format!("the font has no glyph for {missing:?}")));
         }
+        // A title is drawn one character at a time. Text that only reads
+        // correctly when shaped would come out wrong without any error.
+        if let Some(c) = t.text.chars().find(|c| shape::needs_shaping(*c)) {
+            return Err(invalid(format!("{c:?} (U+{:04X}) needs shaping (a combining mark, a joining script or right-to-left text) and a title is not shaped; use add_text", c as u32)));
+        }
     }
     Ok(())
 }
 
 fn find(state: &State, id: &str) -> Result<usize> {
-    state.layers.iter().position(|l| l.id == id).ok_or_else(|| invalid(format!("no layer with id {id:?}")))
+    state.layers.iter().position(|l| l.id() == id).ok_or_else(|| {
+        let ids: Vec<&str> = state.layers.iter().map(|l| l.id()).collect();
+        invalid(format!("no layer with id {id:?}; layers are {ids:?}"))
+    })
+}
+
+fn find_title(state: &State, id: &str) -> Result<usize> {
+    let i = find(state, id)?;
+    match &state.layers[i] {
+        Layer::Title(_) => Ok(i),
+        other => Err(invalid(format!("layer {id:?} is a {:?} layer, not a title; use update_text, edit_text, update_vector or update_path", other.kind()))),
+    }
+}
+
+fn find_text(state: &State, id: &str) -> Result<(usize, Text)> {
+    let i = find(state, id)?;
+    match &state.layers[i] {
+        Layer::Text(t) => Ok((i, t.clone())),
+        other => Err(invalid(format!("layer {id:?} is a {:?} layer, not a text layer (ranges and text edits need one made with add_text)", other.kind()))),
+    }
+}
+
+fn find_vector(state: &State, id: &str) -> Result<(usize, Vector)> {
+    let i = find(state, id)?;
+    match &state.layers[i] {
+        Layer::Vector(v) => Ok((i, v.clone())),
+        other => Err(invalid(format!("layer {id:?} is a {:?} layer, not a vector layer", other.kind()))),
+    }
+}
+
+/// Where each range lands after characters `start .. end` are replaced by
+/// `inserted` characters. A range before the span stays, one after it shifts,
+/// one containing it grows or shrinks. `Err` lists the ranges the edit would
+/// cut through or empty. Pure arithmetic: replay needs no Unicode tables.
+pub fn remap_ranges(ranges: &[TextRange], start: u32, end: u32, inserted: u32) -> std::result::Result<Vec<TextRange>, Vec<TextRange>> {
+    let (mut kept, mut cut) = (Vec::new(), Vec::new());
+    for r in ranges {
+        let moved = |v: u32| v - (end - start) + inserted;
+        if r.end <= start {
+            kept.push(r.clone());
+        } else if r.start >= end {
+            kept.push(TextRange { id: r.id.clone(), start: moved(r.start), end: moved(r.end) });
+        } else if r.start <= start && r.end >= end && moved(r.end) > r.start {
+            kept.push(TextRange { id: r.id.clone(), start: r.start, end: moved(r.end) });
+        } else {
+            cut.push(r.clone());
+        }
+    }
+    if cut.is_empty() {
+        Ok(kept)
+    } else {
+        Err(cut)
+    }
+}
+
+fn cut_error(cut: &[TextRange], start: u32, end: u32) -> Error {
+    let list: Vec<String> = cut.iter().map(|r| format!("{:?} ({}..{})", r.id, r.start, r.end)).collect();
+    invalid(format!(
+        "replacing characters {start}..{end} would cut through or empty the named range{} {}. Edit only the characters that change with edit_text, or give update_text the new ranges, or remove_range first",
+        if cut.len() == 1 { "" } else { "s" },
+        list.join(", ")
+    ))
+}
+
+/// The smallest replacement that turns `old` into `new`, in whole graphemes:
+/// `(start, end, inserted)` in characters of `old`.
+fn smallest_edit(old: &str, new: &str) -> (u32, u32, u32) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.graphemes(true).collect(), new.graphemes(true).collect());
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let count = |g: &[&str]| g.iter().map(|s| s.chars().count() as u32).sum::<u32>();
+    (count(&a[..prefix]), count(&a[..a.len() - suffix]), count(&b[prefix..b.len() - suffix]))
+}
+
+fn sort_ranges(ranges: &mut [TextRange]) {
+    ranges.sort_by(|a, b| a.id.cmp(&b.id));
+}
+
+/// `live` is false during replay, which trusts what was committed and so
+/// needs neither the fonts nor this build's Unicode tables.
+fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
+    shape::check_string(&t.text)?;
+    if !(t.size_px.is_finite() && t.size_px >= 1.0 && t.size_px <= 4096.0) {
+        return Err(invalid("size_px must be between 1 and 4096"));
+    }
+    let coord = |v: f64| v.is_finite() && v.abs() <= 1.0e6;
+    if !coord(t.x) || !coord(t.y) || !coord(t.tracking_px) {
+        return Err(invalid("x, y and tracking_px must be finite numbers within ±1e6"));
+    }
+    if !(t.opacity >= 0.0 && t.opacity <= 1.0) {
+        return Err(invalid("opacity must be between 0 and 1"));
+    }
+    if parse_color(&t.color).is_none() {
+        return Err(invalid(format!("color must be #rrggbb, got {:?}", t.color)));
+    }
+    if t.fallback.len() > shape::MAX_FALLBACK {
+        return Err(invalid(format!("a text layer takes at most {} fallback fonts", shape::MAX_FALLBACK)));
+    }
+    if t.fallback.iter().enumerate().any(|(i, f)| *f == t.font || t.fallback[..i].contains(f)) {
+        return Err(invalid("fallback must not repeat a font"));
+    }
+    if t.ranges.len() > shape::MAX_RANGES {
+        return Err(invalid(format!("a text layer takes at most {} named ranges", shape::MAX_RANGES)));
+    }
+    let length = t.text.chars().count() as u32;
+    for (i, r) in t.ranges.iter().enumerate() {
+        if !valid_id(&r.id) {
+            return Err(invalid("a range id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+        }
+        if t.ranges[..i].iter().any(|o| o.id == r.id) {
+            return Err(invalid(format!("two ranges are named {:?}", r.id)));
+        }
+        if r.start >= r.end || r.end > length {
+            return Err(invalid(format!("range {:?} is {}..{}; it must hold at least one character and end by {length}, the length of the text", r.id, r.start, r.end)));
+        }
+    }
+    if let Some(check) = check {
+        let bounds = shape::boundaries(&t.text);
+        for r in &t.ranges {
+            for edge in [r.start, r.end] {
+                if bounds.binary_search(&edge).is_err() {
+                    return Err(invalid(format!("range {:?} would {}", r.id, splits(&t.text, &bounds, edge))));
+                }
+            }
+        }
+        for font in std::iter::once(&t.font).chain(&t.fallback) {
+            if check.kind(font)? != Some(AssetKind::Font) {
+                return Err(invalid(format!("font {font:?} is not an imported font asset; call asset_import first")));
+            }
+        }
+        check.shape_text(t)?;
+    }
+    Ok(())
+}
+
+/// Describes an offset that falls inside a grapheme.
+fn splits(text: &str, bounds: &[u32], at: u32) -> String {
+    let i = bounds.partition_point(|b| *b < at);
+    let (g0, g1) = (bounds[i - 1], bounds[i]);
+    format!("split {:?} at character {at}: characters {g0}..{g1} are drawn as one. Use {g0} or {g1}", shape::slice(text, g0, g1))
+}
+
+fn validate_path_edit(e: &PathEdit) -> Result<()> {
+    if !svg_selector(&e.path) {
+        return Err(invalid(format!("{:?} is not a path id", e.path)));
+    }
+    if let Some(d) = &e.d {
+        if d.len() > svg::MAX_PATH_DATA {
+            return Err(invalid(format!("path data is {} bytes; the limit for an edit is {}", d.len(), svg::MAX_PATH_DATA)));
+        }
+        svg::parse_path(d).map_err(|err| invalid(err.message))?;
+    }
+    if let Some(fill) = &e.fill {
+        if svg::parse_fill(fill).ok().map(svg::fill_text).as_deref() != Some(fill.as_str()) {
+            return Err(invalid(format!("fill must be #rrggbb in lower case or none, got {fill:?}")));
+        }
+    }
+    if e.opacity.is_some_and(|o| !(0.0..=1.0).contains(&o)) {
+        return Err(invalid("opacity must be between 0 and 1"));
+    }
+    Ok(())
+}
+
+fn svg_selector(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+fn known_path(check: &dyn AssetCheck, svg: &str, path: &str) -> Result<()> {
+    let ids = check.svg_paths(svg)?;
+    if ids.iter().any(|id| id == path) {
+        return Ok(());
+    }
+    let shown: Vec<&str> = ids.iter().take(24).map(String::as_str).collect();
+    let more = if ids.len() > shown.len() { format!(" and {} more; layer_inspect lists them all", ids.len() - shown.len()) } else { String::new() };
+    Err(invalid(format!("the SVG has no path {path:?}; its paths are {shown:?}{more}")))
+}
+
+fn validate_vector(v: &Vector, check: Option<&dyn AssetCheck>) -> Result<()> {
+    let coord = |c: f64| c.is_finite() && c.abs() <= 1.0e6;
+    if !coord(v.x) || !coord(v.y) {
+        return Err(invalid("x and y must be finite numbers within ±1e6"));
+    }
+    if !(v.scale.is_finite() && v.scale > 0.0 && v.scale <= 1.0e4) {
+        return Err(invalid("scale must be greater than 0 and at most 10000"));
+    }
+    if !(v.opacity >= 0.0 && v.opacity <= 1.0) {
+        return Err(invalid("opacity must be between 0 and 1"));
+    }
+    for (i, e) in v.paths.iter().enumerate() {
+        validate_path_edit(e)?;
+        if e.is_empty() || (i > 0 && v.paths[i - 1].path >= e.path) {
+            return Err(invalid("path edits must be sorted by path, one per path, each changing something"));
+        }
+    }
+    if let Some(check) = check {
+        if check.kind(&v.svg)? != Some(AssetKind::Svg) {
+            return Err(invalid(format!("svg {:?} is not an imported SVG asset; call asset_import with kind svg first", v.svg)));
+        }
+        for e in &v.paths {
+            known_path(check, &v.svg, &e.path)?;
+        }
+        check.place_vector(v).map_err(|e| invalid(e.message))?;
+    }
+    Ok(())
+}
+
+fn new_layer_id(state: &State, id: &Option<String>, prefix: &str, rev: i64, index_in_batch: usize, index: &Option<usize>) -> Result<(String, usize)> {
+    let id = id.clone().unwrap_or_else(|| format!("{prefix}-{rev}-{index_in_batch}"));
+    if !valid_id(&id) {
+        return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+    }
+    if state.layers.iter().any(|l| l.id() == id) {
+        return Err(invalid(format!("a layer with id {id:?} already exists")));
+    }
+    let index = index.unwrap_or(state.layers.len());
+    if index > state.layers.len() {
+        return Err(invalid(format!("index {index} is past the top of {} layers", state.layers.len())));
+    }
+    Ok((id, index))
+}
+
+fn add_text_op(t: &Text, index: usize) -> Op {
+    Op::AddText {
+        id: Some(t.id.clone()),
+        index: Some(index),
+        text: t.text.clone(),
+        font: t.font.clone(),
+        fallback: t.fallback.clone(),
+        size_px: t.size_px,
+        x: t.x,
+        y: t.y,
+        align: t.align,
+        direction: t.direction,
+        color: t.color.clone(),
+        opacity: t.opacity,
+        tracking_px: t.tracking_px,
+        ranges: t.ranges.clone(),
+    }
+}
+
+fn add_vector_op(v: &Vector, index: usize) -> Op {
+    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone() }
 }
 
 pub const MAX_TRACK: u32 = 63;
@@ -167,17 +421,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), Op::SetBackground { asset: before }))
         }
         Op::AddTitle { id, index, text, font, size_px, x, y, align, color, opacity, tracking_px } => {
-            let id = id.clone().unwrap_or_else(|| format!("title-{rev}-{index_in_batch}"));
-            if !valid_id(&id) {
-                return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
-            }
-            if state.layers.iter().any(|l| l.id == id) {
-                return Err(invalid(format!("a layer with id {id:?} already exists")));
-            }
-            let index = index.unwrap_or(state.layers.len());
-            if index > state.layers.len() {
-                return Err(invalid(format!("index {index} is past the top of {} layers", state.layers.len())));
-            }
+            let (id, index) = new_layer_id(state, id, "title", rev, index_in_batch, index)?;
             let title = Title {
                 id: id.clone(),
                 text: text.clone(),
@@ -204,12 +448,12 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 opacity: title.opacity,
                 tracking_px: title.tracking_px,
             };
-            state.layers.insert(index, title);
+            state.layers.insert(index, Layer::Title(title));
             Ok((stored, Op::RemoveLayer { id }))
         }
         Op::UpdateTitle { id, text, font, size_px, x, y, align, color, opacity, tracking_px } => {
-            let i = find(state, id)?;
-            let old = state.layers[i].clone();
+            let i = find_title(state, id)?;
+            let Layer::Title(old) = state.layers[i].clone() else { unreachable!() };
             let mut new = old.clone();
             // Set `field` when present and record the previous value for the inverse.
             macro_rules! set {
@@ -236,26 +480,236 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid("update_title changes nothing"));
             }
             validate_title(&new, check)?;
-            state.layers[i] = new;
+            state.layers[i] = Layer::Title(new);
             Ok((op.clone(), inverse))
         }
         Op::RemoveLayer { id } => {
             let i = find(state, id)?;
-            let t = state.layers.remove(i);
-            let inverse = Op::AddTitle {
-                id: Some(t.id),
-                index: Some(i),
-                text: t.text,
-                font: t.font,
-                size_px: t.size_px,
-                x: t.x,
-                y: t.y,
-                align: t.align,
-                color: t.color,
-                opacity: t.opacity,
-                tracking_px: t.tracking_px,
+            let inverse = match state.layers.remove(i) {
+                Layer::Title(t) => Op::AddTitle {
+                    id: Some(t.id),
+                    index: Some(i),
+                    text: t.text,
+                    font: t.font,
+                    size_px: t.size_px,
+                    x: t.x,
+                    y: t.y,
+                    align: t.align,
+                    color: t.color,
+                    opacity: t.opacity,
+                    tracking_px: t.tracking_px,
+                },
+                Layer::Text(t) => add_text_op(&t, i),
+                Layer::Vector(v) => add_vector_op(&v, i),
             };
             Ok((op.clone(), inverse))
+        }
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges } => {
+            let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
+            let mut t = Text {
+                kind: TextKind::Text,
+                id: id.clone(),
+                text: text.clone(),
+                font: font.clone(),
+                fallback: fallback.clone(),
+                size_px: *size_px,
+                x: *x,
+                y: *y,
+                align: *align,
+                direction: *direction,
+                color: color.to_ascii_lowercase(),
+                opacity: *opacity,
+                tracking_px: *tracking_px,
+                ranges: ranges.clone(),
+            };
+            sort_ranges(&mut t.ranges);
+            validate_text(&t, check)?;
+            let stored = add_text_op(&t, index);
+            state.layers.insert(index, Layer::Text(t));
+            Ok((stored, Op::RemoveLayer { id }))
+        }
+        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges } => {
+            let (i, old) = find_text(state, id)?;
+            let mut new = old.clone();
+            macro_rules! set {
+                ($field:ident, $value:expr) => {
+                    $field.as_ref().map(|v| {
+                        new.$field = ($value)(v);
+                        old.$field.clone()
+                    })
+                };
+            }
+            let mut inverse = Op::UpdateText {
+                id: id.clone(),
+                text: None,
+                font: set!(font, |v: &String| v.clone()),
+                fallback: set!(fallback, |v: &Vec<String>| v.clone()),
+                size_px: set!(size_px, |v: &f64| *v),
+                x: set!(x, |v: &f64| *v),
+                y: set!(y, |v: &f64| *v),
+                align: set!(align, |v: &crate::contract::Align| *v),
+                direction: set!(direction, |v: &crate::contract::Direction| *v),
+                color: set!(color, |v: &String| v.to_ascii_lowercase()),
+                opacity: set!(opacity, |v: &f64| *v),
+                tracking_px: set!(tracking_px, |v: &f64| *v),
+                ranges: None,
+            };
+            let mut stored = op.clone();
+            if let Some(text) = text {
+                new.text = text.clone();
+                if ranges.is_none() && !old.ranges.is_empty() {
+                    // Ranges follow the smallest replacement. The stored form holds
+                    // where they landed, so replay does not work it out again.
+                    let (start, end, inserted) = smallest_edit(&old.text, text);
+                    new.ranges = remap_ranges(&old.ranges, start, end, inserted).map_err(|cut| cut_error(&cut, start, end))?;
+                    if let Op::UpdateText { ranges, .. } = &mut stored {
+                        *ranges = Some(new.ranges.clone());
+                    }
+                }
+            }
+            if let Some(ranges) = ranges {
+                new.ranges = ranges.clone();
+                sort_ranges(&mut new.ranges);
+                if let Op::UpdateText { ranges, .. } = &mut stored {
+                    *ranges = Some(new.ranges.clone());
+                }
+            }
+            if let Op::UpdateText { text: inverse_text, ranges: inverse_ranges, .. } = &mut inverse {
+                *inverse_text = text.as_ref().map(|_| old.text.clone());
+                *inverse_ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
+            }
+            if new == old {
+                return Err(invalid("update_text changes nothing"));
+            }
+            validate_text(&new, check)?;
+            state.layers[i] = Layer::Text(new);
+            Ok((stored, inverse))
+        }
+        Op::EditText { id, start, end, text } => {
+            let (i, old) = find_text(state, id)?;
+            let length = old.text.chars().count() as u32;
+            if start > end || *end > length {
+                return Err(invalid(format!("edit_text replaces characters start..end; {start}..{end} is not inside 0..{length}, the length of the text")));
+            }
+            if check.is_some() {
+                let bounds = shape::boundaries(&old.text);
+                for edge in [*start, *end] {
+                    if bounds.binary_search(&edge).is_err() {
+                        return Err(invalid(format!("edit_text would {}", splits(&old.text, &bounds, edge))));
+                    }
+                }
+            }
+            if shape::slice(&old.text, *start, *end) == *text {
+                return Err(invalid("edit_text changes nothing"));
+            }
+            let mut new = old.clone();
+            new.text = format!("{}{}{}", shape::slice(&old.text, 0, *start), text, shape::slice(&old.text, *end, length));
+            new.ranges = remap_ranges(&old.ranges, *start, *end, text.chars().count() as u32).map_err(|cut| cut_error(&cut, *start, *end))?;
+            validate_text(&new, check)?;
+            let ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
+            let inverse =
+                Op::UpdateText { id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
+            state.layers[i] = Layer::Text(new);
+            Ok((op.clone(), inverse))
+        }
+        Op::SetRange { layer, range, start, end } => {
+            let (i, mut t) = find_text(state, layer)?;
+            let named = TextRange { id: range.clone(), start: *start, end: *end };
+            let before = t.ranges.iter().position(|r| r.id == *range).map(|at| t.ranges.remove(at));
+            if before.as_ref() == Some(&named) {
+                return Err(invalid("set_range changes nothing"));
+            }
+            t.ranges.push(named);
+            sort_ranges(&mut t.ranges);
+            validate_text(&t, check)?;
+            state.layers[i] = Layer::Text(t);
+            let inverse = match before {
+                Some(r) => Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end },
+                None => Op::RemoveRange { layer: layer.clone(), range: range.clone() },
+            };
+            Ok((op.clone(), inverse))
+        }
+        Op::RemoveRange { layer, range } => {
+            let (i, mut t) = find_text(state, layer)?;
+            let at = t.ranges.iter().position(|r| r.id == *range).ok_or_else(|| {
+                let ids: Vec<&str> = t.ranges.iter().map(|r| r.id.as_str()).collect();
+                invalid(format!("layer {layer:?} has no range {range:?}; its ranges are {ids:?}"))
+            })?;
+            let r = t.ranges.remove(at);
+            state.layers[i] = Layer::Text(t);
+            Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
+        }
+        Op::AddVector { id, index, svg, x, y, scale, opacity, paths } => {
+            let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone() };
+            validate_vector(&v, check)?;
+            let stored = add_vector_op(&v, index);
+            state.layers.insert(index, Layer::Vector(v));
+            Ok((stored, Op::RemoveLayer { id }))
+        }
+        Op::UpdateVector { id, x, y, scale, opacity } => {
+            let (i, old) = find_vector(state, id)?;
+            let mut new = old.clone();
+            macro_rules! set {
+                ($field:ident) => {
+                    $field.map(|v| {
+                        new.$field = v;
+                        old.$field
+                    })
+                };
+            }
+            let inverse = Op::UpdateVector { id: id.clone(), x: set!(x), y: set!(y), scale: set!(scale), opacity: set!(opacity) };
+            if new == old {
+                return Err(invalid("update_vector changes nothing"));
+            }
+            validate_vector(&new, check)?;
+            state.layers[i] = Layer::Vector(new);
+            Ok((op.clone(), inverse))
+        }
+        Op::UpdatePath { layer, path, d, fill, opacity } => {
+            let (i, mut v) = find_vector(state, layer)?;
+            if let Some(check) = check {
+                known_path(check, &v.svg, path)?;
+            }
+            let at = v.paths.iter().position(|e| e.path == *path);
+            let old = at.map(|at| v.paths.remove(at)).unwrap_or(PathEdit { path: path.clone(), d: None, fill: None, opacity: None });
+            let mut new = old.clone();
+            // Colours are stored in one spelling so equal fills hash equally.
+            let fill = match fill {
+                Some(Some(f)) => Some(Some(svg::parse_fill(f).map(svg::fill_text).map_err(|e| invalid(e.message))?)),
+                other => other.clone(),
+            };
+            if let Some(d) = d {
+                new.d = d.clone();
+            }
+            if let Some(fill) = &fill {
+                new.fill = fill.clone();
+            }
+            if let Some(opacity) = opacity {
+                new.opacity = *opacity;
+            }
+            if new == old {
+                return Err(invalid("update_path changes nothing"));
+            }
+            validate_path_edit(&new)?;
+            if !new.is_empty() {
+                v.paths.push(new);
+                v.paths.sort_by(|a, b| a.path.cmp(&b.path));
+            }
+            validate_vector(&v, check)?;
+            state.layers[i] = Layer::Vector(v);
+            let stored = Op::UpdatePath { layer: layer.clone(), path: path.clone(), d: d.clone(), fill, opacity: *opacity };
+            let inverse = Op::UpdatePath {
+                layer: layer.clone(),
+                path: path.clone(),
+                d: d.as_ref().map(|_| old.d.clone()),
+                fill: match &stored {
+                    Op::UpdatePath { fill: Some(_), .. } => Some(old.fill.clone()),
+                    _ => None,
+                },
+                opacity: opacity.map(|_| old.opacity),
+            };
+            Ok((stored, inverse))
         }
         Op::AddClip { id, media, stream, track, start, source_in, duration } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
@@ -359,7 +813,7 @@ mod tests {
             hashes.push(state_hash(&s));
         }
         assert_eq!(s.layers.len(), 1);
-        assert_eq!(s.layers[0].id, "title-1-1");
+        assert_eq!(s.layers[0].id(), "title-1-1");
         for (i, inverse) in inverses.iter().enumerate().rev() {
             apply(&mut s, inverse, 2, 0, None).unwrap();
             assert_eq!(state_hash(&s), hashes[i], "inverse of op {i}");
@@ -374,6 +828,116 @@ mod tests {
         assert!(apply(&mut s, &Op::RemoveLayer { id: "nope".into() }, 1, 0, None).is_err());
         let unknown: std::result::Result<Op, _> = serde_json::from_str(r#"{"op":"remove_layer","id":"a","extra":1}"#);
         assert!(unknown.is_err(), "unknown fields are refused");
+    }
+
+    #[test]
+    fn ranges_follow_a_replacement_or_refuse_it() {
+        let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
+        let ranges = [r("before", 0, 3), r("around", 2, 9), r("exact", 4, 7), r("inside", 5, 6), r("across", 6, 10), r("after", 7, 12), r("touch", 3, 4)];
+        // Replace 4..7 with five characters.
+        let (kept, cut) = (remap_ranges(&ranges[..3], 4, 7, 5).unwrap(), remap_ranges(&ranges, 4, 7, 5).unwrap_err());
+        assert_eq!(kept, [r("before", 0, 3), r("around", 2, 11), r("exact", 4, 9)]);
+        assert_eq!(cut, [r("inside", 5, 6), r("across", 6, 10)]);
+        assert_eq!(remap_ranges(&ranges[5..], 4, 7, 5).unwrap(), [r("after", 9, 14), r("touch", 3, 4)]);
+        // An insertion is before a range that starts there and after one that ends there.
+        assert_eq!(remap_ranges(&ranges[..3], 4, 4, 2).unwrap(), [r("before", 0, 3), r("around", 2, 11), r("exact", 6, 9)]);
+        assert_eq!(remap_ranges(&[r("exact", 4, 7)], 7, 7, 2).unwrap(), [r("exact", 4, 7)]);
+        // Deleting everything a range holds would empty it.
+        assert_eq!(remap_ranges(&[r("exact", 4, 7)], 4, 7, 0).unwrap_err(), [r("exact", 4, 7)]);
+        assert_eq!(remap_ranges(&[r("around", 2, 9)], 4, 7, 0).unwrap(), [r("around", 2, 6)]);
+        // The smallest replacement keeps whole graphemes: the accent goes with its letter.
+        assert_eq!(smallest_edit("Open the first cut", "Open the final cut"), (11, 14, 3));
+        assert_eq!(smallest_edit("cafe", "cafe\u{301}"), (3, 4, 2));
+        assert_eq!(smallest_edit("aaa", "aa"), (2, 3, 0));
+        assert_eq!(smallest_edit("same", "same"), (4, 4, 0));
+    }
+
+    #[test]
+    fn text_and_vector_ops_are_undone_by_their_inverses() {
+        let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
+        let mut s = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
+        let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText {
+            id: "t".into(),
+            text: text.map(str::to_string),
+            font: None,
+            fallback: None,
+            size_px: None,
+            x,
+            y: None,
+            align: None,
+            direction: None,
+            color: None,
+            opacity: None,
+            tracking_px: None,
+            ranges,
+        };
+        let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
+        let ops = [
+            Op::AddText {
+                id: Some("t".into()),
+                index: None,
+                text: "one two".into(),
+                font: "f".into(),
+                fallback: vec!["g".into()],
+                size_px: 20.0,
+                x: 1.0,
+                y: 2.0,
+                align: Align::Left,
+                direction: crate::contract::Direction::Auto,
+                color: "#ABCDEF".into(),
+                opacity: 1.0,
+                tracking_px: 0.0,
+                ranges: vec![r("two", 4, 7), r("one", 0, 3)],
+            },
+            Op::EditText { id: "t".into(), start: 0, end: 3, text: "".into() }, // refused below, replaced by the next
+            Op::EditText { id: "t".into(), start: 3, end: 4, text: " and ".into() },
+            update(Some("one or two"), None, Some(5.0)),
+            update(Some("x"), Some(vec![r("x", 0, 1)]), None),
+            Op::SetRange { layer: "t".into(), range: "x".into(), start: 0, end: 1 }, // changes nothing, refused
+            Op::SetRange { layer: "t".into(), range: "y".into(), start: 0, end: 1 },
+            Op::RemoveRange { layer: "t".into(), range: "x".into() },
+            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![] },
+            path(Some(Some("M0 0h1v1z")), Some(Some("#FF0000")), Some(Some(0.5))),
+            path(Some(None), Some(Some("none")), None),
+            path(None, Some(None), Some(None)),
+            Op::UpdateVector { id: "v".into(), x: Some(3.0), y: None, scale: Some(0.5), opacity: None },
+            Op::RemoveLayer { id: "v".into() },
+            Op::RemoveLayer { id: "t".into() },
+        ];
+        let mut replayed = s.clone();
+        let (mut inverses, mut hashes) = (Vec::new(), vec![state_hash(&s)]);
+        for (i, op) in ops.iter().enumerate() {
+            let mut next = s.clone();
+            let Ok((stored, inverse)) = apply(&mut next, op, 1, i, None) else {
+                assert!([1, 5].contains(&i), "op {i} should apply");
+                continue;
+            };
+            assert!(![1, 5].contains(&i), "op {i} should be refused");
+            s = next;
+            // The stored form replays to the same state, and survives the trip through JSON.
+            let through_json: Op = serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+            assert_eq!(through_json, stored);
+            apply(&mut replayed, &through_json, 99, 99, None).unwrap();
+            assert_eq!(state_hash(&replayed), state_hash(&s), "op {i}");
+            inverses.push(serde_json::from_str::<Op>(&serde_json::to_string(&inverse).unwrap()).unwrap());
+            hashes.push(state_hash(&s));
+        }
+        assert!(s.layers.is_empty());
+        for (i, inverse) in inverses.iter().enumerate().rev() {
+            apply(&mut s, inverse, 2, 0, None).unwrap();
+            assert_eq!(state_hash(&s), hashes[i], "inverse of applied op {i}");
+        }
+        // The state itself reads back from JSON, each layer as its own kind.
+        apply(&mut s, &ops[0], 1, 0, None).unwrap();
+        apply(&mut s, &ops[8], 1, 0, None).unwrap();
+        apply(&mut s, &ops[9], 1, 0, None).unwrap();
+        let back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert!(matches!((&back.layers[0], &back.layers[1]), (Layer::Vector(v), Layer::Text(t)) if v.paths[0].fill.as_deref() == Some("#ff0000") && t.ranges[0].id == "one" && t.color == "#abcdef"));
+        // null and absent are different things in update_path.
+        let cleared: Op = serde_json::from_str(r#"{"op":"update_path","layer":"v","path":"p","d":null}"#).unwrap();
+        assert_eq!(cleared, path(Some(None), None, None));
+        assert_eq!(serde_json::to_string(&cleared).unwrap(), r#"{"op":"update_path","layer":"v","path":"p","d":null}"#);
     }
 
     #[test]

@@ -10,9 +10,12 @@ use crate::Workspace;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Tomada edits stills and cuts video in a .toma project file. All paths are relative to the workspace root. \
+const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art and video cuts in a .toma project file. All paths are relative to the workspace root. \
 Every edit names the revision it expects; on stale_revision read project_status and retry. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
-Stills: project_create, asset_import (a PNG and an OTF/TTF font), edit_apply with set_background and add_title, render_png, then layer_inspect to check where the ink landed. \
+Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png, then layer_inspect to check where the ink landed. \
+Type: add_text shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
+Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
+Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. SVG features that cannot be drawn exactly (strokes, gradients, shapes other than path) are refused by name at import. \
 Video: project_create with frame_rate, media_import each file, edit_apply with add_clip (picture and sound are separate clips; leave out the audio clip for a muted insert), \
 timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
@@ -36,7 +39,7 @@ pub fn tools() -> Value {
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
     let title_fields = json!({
-        "text": { "type": "string", "description": "One line, 1 to 512 characters. Every character needs a glyph in the font." },
+        "text": { "type": "string", "description": "One line, 1 to 512 characters, drawn glyph by glyph with no shaping: no kerning, ligatures, combining accents, joining or right-to-left text. Use add_text for those." },
         "font": { "type": "string", "description": "hash of an imported font asset" },
         "size_px": { "type": "number", "description": "Font size (em) in canvas pixels" },
         "x": { "type": "number", "description": "Anchor x in canvas pixels from the left" },
@@ -52,6 +55,33 @@ pub fn tools() -> Value {
         p.insert("op".into(), json!({ "const": op }));
         json!({ "type": "object", "properties": p, "required": required, "additionalProperties": false })
     };
+    let text_fields = json!({
+        "text": { "type": "string", "description": "One line, 1 to 512 characters, any script and direction. Every character needs a glyph in font or a fallback." },
+        "font": { "type": "string", "description": "hash of an imported font asset, tried first for every character" },
+        "fallback": { "type": "array", "maxItems": 8, "items": { "type": "string" }, "description": "hashes of more font assets, tried in order for characters font cannot draw, such as Arabic beside a Latin font" },
+        "size_px": { "type": "number", "description": "Font size (em) in canvas pixels" },
+        "x": { "type": "number", "description": "Anchor x in canvas pixels from the left" },
+        "y": { "type": "number", "description": "Baseline y in canvas pixels from the top" },
+        "align": { "enum": ["left", "center", "right"], "description": "Which point of the advance line sits at x, for any text direction. Default left. With left, editing the end of a left-to-right line moves nothing before the edit." },
+        "direction": { "enum": ["auto", "ltr", "rtl"], "description": "Base direction. Default auto: from the first strongly directional character." },
+        "color": { "type": "string", "description": "#rrggbb. Default #ffffff." },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "tracking_px": { "type": "number", "description": "Extra space between clusters. Any value other than 0 turns optional ligatures off." },
+        "ranges": { "type": "array", "maxItems": 64, "description": "Named character ranges. In update_text this replaces every range.",
+            "items": { "type": "object", "properties": {
+                "id": { "type": "string", "description": "1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'" },
+                "start": { "type": "integer", "minimum": 0, "description": "First character, counted in Unicode code points from 0" },
+                "end": { "type": "integer", "minimum": 1, "description": "One past the last character" } },
+              "required": ["id", "start", "end"], "additionalProperties": false } }
+    });
+    let with_text = |extra: Value, op: &str, description: &str, required: &[&str]| {
+        let mut p = text_fields.as_object().unwrap().clone();
+        p.extend(extra.as_object().unwrap().clone());
+        p.insert("op".into(), json!({ "const": op }));
+        json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
+    };
+    let layer_id = |what: &str| json!({ "type": "string", "description": what });
+    let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
     let ops = json!({
         "type": "array",
         "minItems": 1,
@@ -80,7 +110,45 @@ pub fn tools() -> Value {
                 "start": time("New timeline position"),
                 "delta_frames": { "type": "integer", "description": "Timeline frames to move by. Negative is earlier: -6 moves the clip six frames earlier." } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false }
+            { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
+            with_text(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
+                              "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." } }),
+                 "add_text", "Add one line of shaped text: bidirectional order, joining scripts, ligatures, kerning and accents, with font fallback.",
+                 &["op", "text", "font", "size_px", "x", "y"]),
+            with_text(json!({ "id": layer_id("Text layer to change. Only the fields given are changed.") }),
+                 "update_text", "Change a text layer. A new text is applied as the smallest replacement between old and new, and named ranges follow as for edit_text; if that would cut through a range the edit is refused unless ranges is given too.",
+                 &["op", "id"]),
+            { "type": "object", "description": "Replace characters start..end of a text layer (end exclusive). start == end inserts; an empty text deletes. Ranges before the span keep their numbers, ranges after it shift by the change in length, a range containing the span grows or shrinks. Refused if it would cut through a range or empty one.",
+              "properties": { "op": { "const": "edit_text" }, "id": layer_id("Text layer"), "start": position, "end": position, "text": { "type": "string", "description": "What to put there" } },
+              "required": ["op", "id", "start", "end", "text"], "additionalProperties": false },
+            { "type": "object", "description": "Name characters start..end of a text layer, or move an existing range. Ranges are stable selectors for later edits and for layer_inspect.",
+              "properties": { "op": { "const": "set_range" }, "layer": layer_id("Text layer"), "range": layer_id("Range id"), "start": position, "end": position },
+              "required": ["op", "layer", "range", "start", "end"], "additionalProperties": false },
+            { "type": "object", "properties": { "op": { "const": "remove_range" }, "layer": layer_id("Text layer"), "range": layer_id("Range id") },
+              "required": ["op", "layer", "range"], "additionalProperties": false },
+            { "type": "object", "description": "Place an imported SVG. Its paths become selectable by id: the path's own id attribute, or path-N by document order.",
+              "properties": { "op": { "const": "add_vector" },
+                "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
+                "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
+                "svg": { "type": "string", "description": "hash of an imported SVG asset" },
+                "x": { "type": "number", "description": "Canvas x of the left edge of the SVG's viewBox" },
+                "y": { "type": "number", "description": "Canvas y of the top edge of the SVG's viewBox" },
+                "scale": { "type": "number", "exclusiveMinimum": 0, "description": "Canvas pixels per viewBox unit. Default 1." },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "paths": { "type": "array", "description": "Path edits to start with. Normally omitted; update_path is the way to edit.",
+                    "items": { "type": "object", "properties": { "path": { "type": "string" }, "d": { "type": "string" }, "fill": { "type": "string" }, "opacity": { "type": "number" } },
+                               "required": ["path"], "additionalProperties": false } } },
+              "required": ["op", "svg", "x", "y"], "additionalProperties": false },
+            { "type": "object", "description": "Move, scale or fade a vector layer. Only the fields given are changed.",
+              "properties": { "op": { "const": "update_vector" }, "id": layer_id("Vector layer"), "x": { "type": "number" }, "y": { "type": "number" },
+                "scale": { "type": "number", "exclusiveMinimum": 0 }, "opacity": { "type": "number", "minimum": 0, "maximum": 1 } },
+              "required": ["op", "id"], "additionalProperties": false },
+            { "type": "object", "description": "Edit one path of a vector layer and nothing else. A value replaces the SVG's own; null returns that field to the SVG's own; a field left out is not changed.",
+              "properties": { "op": { "const": "update_path" }, "layer": layer_id("Vector layer"), "path": layer_id("Path id from layer_inspect"),
+                "d": { "type": ["string", "null"], "description": "SVG path data in the path's own coordinates (before its transform), any path command. At most 65536 bytes." },
+                "fill": { "type": ["string", "null"], "description": "#rrggbb or none" },
+                "opacity": { "type": ["number", "null"], "minimum": 0, "maximum": 1 } },
+              "required": ["op", "layer", "path"], "additionalProperties": false }
         ] }
     });
     json!([
@@ -89,10 +157,10 @@ pub fn tools() -> Value {
                     "frame_rate": { "type": ["string", "integer"], "description": "Output frames per second, exact: 30, 24, or a fraction string such as \"30000/1001\". Fixed for the project." },
                     "audio_rate": { "type": "integer", "description": "Output samples per second. Default 48000. Only with frame_rate." } }),
             &["project", "width", "height"]),
-        tool("project_status", "Read a project: the state at a revision (background, titles in paint order, timeline clips), its hash, every branch with its tip, embedded assets and linked media. head_revision is the tip of main.",
+        tool("project_status", "Read a project: the state at a revision (background, layers in paint order with their text, named ranges and path edits, timeline clips), its hash, every branch with its tip, embedded assets and linked media. A layer with kind text or vector is one; a layer with no kind is a plain title. head_revision is the tip of main.",
             json!({ "project": project, "revision": revision }), &["project"]),
-        tool("asset_import", "Embed a PNG still or an OTF/TTF font from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change.",
-            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font"] } }),
+        tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be filled paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities); anything else, such as a stroke, gradient, rect or text element, is refused with an unsupported error that names it and where it is.",
+            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
         tool("edit_apply", "Commit a batch of operations as one new revision. All of them apply or none do. Returns the new revision and the operations as stored, including assigned layer ids. Repeating a call with the same batch_id returns the first result instead of editing twice.",
             json!({ "project": project, "expected_revision": expected, "ops": ops,
@@ -107,8 +175,10 @@ pub fn tools() -> Value {
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." } }),
             &["project", "output"]),
-        tool("layer_inspect", "Measure a title as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the title is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds.",
-            json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision }), &["project", "layer"]),
+        tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill and measured ink.",
+            json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision,
+                    "range": { "type": "string", "description": "Text layers: measure only this named range." },
+                    "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." } }), &["project", "layer"]),
         tool("project_replay", "Rebuild the project from its stored operations alone and verify every revision's state hash on every branch.", json!({ "project": project }), &["project"]),
         tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration. Not an edit: the revision does not change. Importing a moved file again relinks it.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),

@@ -1,6 +1,6 @@
 # Tomada
 
-A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, adds moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. No UI, effects, transitions or plugins yet.
+A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, adds shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. No UI, animation, effects, transitions or plugins yet.
 
 What works today:
 
@@ -10,7 +10,9 @@ What works today:
 - versions: branch from any saved revision and edit it without touching the others
 - range renders with sound, lossless for checking or H.264 for viewing, and a frame-by-frame, sample-by-sample comparison of two revisions
 - a cuts-only OpenTimelineIO export with a report of what survived, what was approximated and what was dropped
-- a Rust/wgpu renderer for stills, single-line titles and scaling, and inspection that measures where ink actually landed
+- text shaped with the font's own rules, in any direction: joining scripts, ligatures, kerning, combining accents and font fallback, with named character ranges that survive edits to the wording
+- SVG layers: filled paths, each selectable by id and editable on its own
+- a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
 - replay: the state at any revision is rebuilt from stored operations and checked against its hash
@@ -39,6 +41,15 @@ The tests start the real `tomada-mcp` binary and talk MCP to it.
 - the exported timeline has the same cut points, links that resolve, and a report that lists every loss
 
 It also covers a 30000/1001 fps timeline with clips that fall between frames, a clip smaller than the canvas, a title over moving video, and opening an M0 project.
+
+`tests/editable_type.rs` covers editable type. Over MCP alone, an agent lays out a logo, a headline and a right-to-left line, replaces one word of the headline and edits one path of the logo. The test checks that
+
+- the named ranges before the edit keep their numbers, their text and their exact pixels; the one after it still selects the same word
+- the other layers and the other paths report the same shaping, bounds and measured ink, and no pixel changes outside the edited word or path
+- an edit that would cut through a named range is refused and says which
+- undo restores each state and each frame byte for byte, and after a restart every revision replays through the SDK to the same pixels
+
+The SDK tests check combining accents (composed and decomposed spellings give the same ink; stacked marks sit over their letter), ligatures (one cluster, one glyph, and off under tracking), kerning, Arabic joining forms and right-to-left order, a mixed-direction line with font fallback, that rendered ink matches the outlines edge for edge with nothing clipped, that a missing glyph is an error, how ranges follow insertions and deletions, exact placement of SVG paths, even-odd fill, every refusal of the SVG subset, and every stated limit.
 
 ## Try it
 
@@ -74,6 +85,14 @@ To skip that import, `scripts/otio_to_kdenlive.py` writes a Kdenlive project str
 python3 scripts/otio_to_kdenlive.py out/first-cut/v2.otio out/first-cut/v2.kdenlive
 ```
 
+Editable type:
+
+```
+python3 scripts/editable_type.py --server target/debug/tomada-mcp --root out/editable-type --check docs/editable-type
+```
+
+`editable_type.py` builds a card with a logo, a headline and an Arabic line over MCP, replaces one word, edits one path, undoes both, and compares its four PNGs with the ones in `docs/editable-type`. [docs/editable-type.md](docs/editable-type.md) explains text layers, ranges, vector layers, the SVG subset and the limits.
+
 To connect an agent, register the server with a workspace directory:
 
 ```json
@@ -88,9 +107,9 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | --- | --- |
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
 | `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
-| `asset_import` | Embed a PNG or an OTF/TTF font. Returns its SHA-256, which edits refer to. |
+| `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
+| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
@@ -98,7 +117,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `render_png` | Render a still revision to a PNG inside the workspace. |
 | `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
-| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. |
+| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
 
@@ -138,7 +157,9 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 - 8-bit sRGB-encoded values, straight-alpha source-over, no linearisation.
 - The still is stretched to the canvas with exact bilinear weights. At equal size it is copied unchanged.
 - Glyph outlines are flattened to 0.02 px and filled by exact area coverage. No hinting, no gamma adjustment. Each glyph is rasterised relative to its own tile, so moving a title by whole pixels changes no pixel values.
-- Titles use the character map and advance widths only: one line, no shaping, kerning, ligatures or right-to-left text.
+- Titles (`add_title`) use the character map and advance widths only: one line, no shaping. They render exactly as in M0, and refuse text that needs shaping.
+- Text layers (`add_text`) are ordered by the Unicode bidirectional algorithm and shaped by HarfRust 0.16.2 with each font's default OpenType features. Positions stay in f64 until rasterising; there is no hinting and no pixel snapping.
+- Vector paths are flattened to the same 0.02 px and filled by the same area coverage. Non-zero fills clamp the winding sum to one; even-odd fills fold it to parity. Each path is one tile, so a path's pixels do not depend on the other paths.
 - Video is converted to RGB8 by FFmpeg with `scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24`, using the file's own colour tags. Rotation tags and non-square pixels are ignored and reported at import.
 - A video frame the size of the canvas with no title over it is passed through unchanged, without the compositor.
 - Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
@@ -148,7 +169,9 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
 - No redo and no merging of versions.
-- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. Titles stay on screen for the whole timeline.
+- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. Titles, text and vector layers stay on screen for the whole timeline and do not move.
+- Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
+- M0 and M1 projects open unchanged and render the same pixels. A project that uses text or vector layers needs this build or a later one: older builds do not know those operations.
 - A clip's audio must be mono or stereo at the timeline's sample rate. There is no resampling yet.
 - Decoding starts from the beginning of a file for every run of frames, so a cut deep into a long file is slow to reach. Each render mixes its whole audio range in memory.
 - Media with video timestamps that do not increase is refused.
@@ -162,4 +185,8 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 
 - `fixtures/still.png` is synthetic, generated by `examples/make_fixture.rs`.
 - No video or audio is checked in. `examples/make_media.rs` generates the test media from FFmpeg's built-in test patterns and tone generators, with the same bytes on every run of one FFmpeg build.
+- `fixtures/mark.svg` is synthetic and written by hand for the tests.
 - `fixtures/fonts/Inter-Bold.otf` is Inter 4.1 by The Inter Project Authors, from <https://github.com/rsms/inter/releases/tag/v4.1>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-Inter.txt`.
+- `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
+- `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.
+- The fonts are unmodified. Shaping uses [HarfRust](https://github.com/harfbuzz/harfrust) (MIT), with `unicode-bidi`, `unicode-script` and `unicode-segmentation` (MIT or Apache-2.0); SVG is read with `roxmltree` (MIT or Apache-2.0).

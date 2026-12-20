@@ -15,7 +15,7 @@ use crate::paths::Root;
 use crate::render::{Paint, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Shown};
-use crate::{export, image, media, store, text};
+use crate::{export, image, media, shape, store, svg, text};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -29,12 +29,68 @@ pub struct Workspace {
     hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
 }
 
-/// Everything that stays the same from frame to frame: titles laid out once
+/// Most ranges or paths of one layer that are each measured from pixels in a
+/// listing. Past this, ask for one by name.
+const MAX_MEASURED_PARTS: usize = 64;
+/// Longest path data shown in a listing of paths.
+const MAX_LISTED_PATH_DATA: usize = 1024;
+
+/// Everything that stays the same from frame to frame: layers laid out once
 /// and the still background.
 struct Scene {
     canvas: Canvas,
-    layouts: Vec<(text::Layout, [f32; 4])>,
+    layers: Vec<Drawn>,
     background: Option<image::Rgba>,
+}
+
+/// A layer laid out in device space.
+enum Laid {
+    Title(text::Layout),
+    Text(shape::Line),
+    Vector(svg::Doc, Vec<svg::Placed>),
+}
+
+struct Drawn {
+    laid: Laid,
+    /// The layer's own colour and opacity. Vector paths bring their own colour.
+    color: [f32; 4],
+}
+
+fn rgba(rgb: [u8; 3], alpha: f64) -> [f32; 4] {
+    [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, alpha as f32]
+}
+
+const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+impl Drawn {
+    /// The layer as it appears in a frame.
+    fn paints(&self) -> Vec<Paint<'_>> {
+        match &self.laid {
+            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false }],
+            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false }],
+            Laid::Vector(_, paths) => paths
+                .iter()
+                .filter_map(|p| p.fill.map(|fill| Paint { shapes: vec![&p.shape], color: rgba(fill, p.opacity * self.color[3] as f64), even_odd: p.even_odd }))
+                .collect(),
+        }
+    }
+
+    /// The layer, or the listed glyphs or paths of it, alone in opaque white:
+    /// what `layer_inspect` rasterises to find where ink lands.
+    fn mask(&self, parts: Option<&[usize]>) -> Vec<Paint<'_>> {
+        let wanted = |i: usize| parts.is_none_or(|p| p.contains(&i));
+        match &self.laid {
+            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false }],
+            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false }],
+            Laid::Vector(_, paths) => {
+                paths.iter().enumerate().filter(|(i, p)| wanted(*i) && p.fill.is_some()).map(|(_, p)| Paint { shapes: vec![&p.shape], color: MASK, even_odd: p.even_odd }).collect()
+            }
+        }
+    }
+}
+
+fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
+    Some(a.map_or(b, |u| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }))
 }
 
 fn file_sha256(file: &Path) -> std::io::Result<String> {
@@ -110,7 +166,11 @@ impl Workspace {
     pub fn asset_import(&mut self, project: &str, path: &str, kind: AssetKind) -> Result<AssetInfo> {
         let mut conn = self.open(project)?;
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let allowed: &[&str] = if kind == AssetKind::Image { &["png"] } else { &["otf", "ttf"] };
+        let allowed: &[&str] = match kind {
+            AssetKind::Image => &["png"],
+            AssetKind::Font => &["otf", "ttf"],
+            AssetKind::Svg => &["svg"],
+        };
         if !allowed.contains(&extension.as_str()) {
             return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}")));
         }
@@ -220,30 +280,56 @@ impl Workspace {
         Ok(self.renderer.as_mut().unwrap())
     }
 
-    fn scene(&mut self, conn: &Connection, state: &State, only: Option<&Title>) -> Result<Scene> {
-        let background = match (&state.background, only) {
-            (Some(hash), None) => Some(image::decode_png(&store::asset_bytes(conn, hash)?)?),
-            _ => None,
+    /// Lay one layer out in device space: shape its text, or place its paths.
+    fn lay(conn: &Connection, layer: &Layer) -> Result<Drawn> {
+        let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
+        Ok(match layer {
+            Layer::Title(t) => Drawn { laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)? },
+            Layer::Text(t) => {
+                let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
+                let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+                Drawn { laid: Laid::Text(shape::layout(&fonts, t)?), color: stored(&t.color, t.opacity)? }
+            }
+            Layer::Vector(v) => {
+                let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
+                let paths = svg::place(&doc, v)?;
+                Drawn { laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32] }
+            }
+        })
+    }
+
+    fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
+        let background = match &state.background {
+            Some(hash) => Some(image::decode_png(&store::asset_bytes(conn, hash)?)?),
+            None => None,
         };
-        let mut layouts = Vec::new();
-        for t in state.layers.iter().filter(|t| only.is_none_or(|o| o.id == t.id)) {
-            let rgb = parse_color(&t.color).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"))?;
-            let (color, opacity) = if only.is_some() { ([255; 3], 1.0) } else { (rgb, t.opacity as f32) };
-            let layout = text::layout(&store::asset_bytes(conn, &t.font)?, t)?;
-            layouts.push((layout, [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0, opacity]));
-        }
-        Ok(Scene { canvas: state.canvas, layouts, background })
+        let layers = state.layers.iter().map(|l| Self::lay(conn, l)).collect::<Result<Vec<_>>>()?;
+        Ok(Scene { canvas: state.canvas, layers, background })
     }
 
     /// Composite the scene over `picture`, or over the still background when there is none.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>) -> Result<Vec<u8>> {
-        let paints: Vec<Paint> = scene.layouts.iter().map(|(l, color)| Paint { shapes: &l.shapes, color: *color }).collect();
+        let paints: Vec<Paint> = scene.layers.iter().flat_map(Drawn::paints).collect();
         self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &paints)
     }
 
-    fn draw(&mut self, conn: &Connection, state: &State, only: Option<&Title>) -> Result<Vec<u8>> {
-        let scene = self.scene(conn, state, only)?;
+    fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
+        let scene = self.scene(conn, state)?;
         self.composite(&scene, None)
+    }
+
+    /// Rasterise a mask on an empty canvas and box the pixels that got ink.
+    fn ink(&mut self, canvas: Canvas, mask: &[Paint]) -> Result<(Option<PixelRect>, u64)> {
+        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, mask)?;
+        let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
+        for (i, px) in rgb.chunks_exact(3).enumerate() {
+            if px[0] > 0 {
+                let (x, y) = (i as u32 % canvas.width, i as u32 / canvas.width);
+                pixels += 1;
+                b = PixelRect { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x + 1), y1: b.y1.max(y + 1) };
+            }
+        }
+        Ok(((pixels > 0).then_some(b), pixels))
     }
 
     /// Render output frames `first .. end` of a timeline, handing each to
@@ -254,9 +340,9 @@ impl Workspace {
     fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<(Vec<Shown>, bool)> {
         let tl = timeline::of(state)?;
         let shown = timeline::video(tl, library, first, end)?;
-        let scene = self.scene(conn, state, None)?;
+        let scene = self.scene(conn, state)?;
         let Canvas { width, height } = scene.canvas;
-        let plain = scene.layouts.is_empty();
+        let plain = scene.layers.is_empty();
         let mut composited = false;
         // Frames with no clip all look the same: the still under the titles, or black.
         let mut empty: Option<Vec<u8>> = None;
@@ -529,13 +615,13 @@ impl Workspace {
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.draw(&conn, &state, None)?))
+        Ok((state.canvas, self.draw(&conn, &state)?))
     }
 
     pub fn render_png(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let rgb = self.draw(&conn, &state, None)?;
+        let rgb = self.draw(&conn, &state)?;
         let Canvas { width, height } = state.canvas;
         let png = image::encode_png(width, height, &rgb)?;
         let path = self.root.write_png(output, &png, overwrite)?;
@@ -551,38 +637,130 @@ impl Workspace {
         })
     }
 
-    /// Measure one title: rasterise it alone and report where ink actually landed.
+    /// Measure one layer: rasterise it alone and report where ink actually
+    /// landed. A text layer also reports how it was shaped and where each
+    /// named range sits; a vector layer lists its paths.
     pub fn layer_inspect(&mut self, project: &str, layer: &str, revision: Option<i64>) -> Result<Inspection> {
+        self.layer_inspect_part(project, layer, revision, None, None)
+    }
+
+    /// [`Workspace::layer_inspect`], narrowed to one named range of a text
+    /// layer or one path of a vector layer.
+    pub fn layer_inspect_part(&mut self, project: &str, layer: &str, revision: Option<i64>, range: Option<&str>, path: Option<&str>) -> Result<Inspection> {
         let conn = self.open(project)?;
         let (revision, state, _) = store::replay(&conn, revision)?;
-        let title = state.layers.iter().find(|t| t.id == layer).ok_or_else(|| {
-            let ids: Vec<&str> = state.layers.iter().map(|t| t.id.as_str()).collect();
+        let found = state.layers.iter().find(|l| l.id() == layer).ok_or_else(|| {
+            let ids: Vec<&str> = state.layers.iter().map(|l| l.id()).collect();
             Error::new(Code::NotFound, format!("no layer {layer:?} at revision {revision}; layers are {ids:?}"))
         })?;
-        let layout = text::layout(&store::asset_bytes(&conn, &title.font)?, title)?;
-        let rgb = self.draw(&conn, &state, Some(title))?;
-        let Canvas { width, height } = state.canvas;
-        let (mut ink_pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
-        for (i, px) in rgb.chunks_exact(3).enumerate() {
-            if px[0] > 0 {
-                let (x, y) = (i as u32 % width, i as u32 / width);
-                ink_pixels += 1;
-                b = PixelRect { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x + 1), y1: b.y1.max(y + 1) };
-            }
+        match (found.kind(), range, path) {
+            (kind, Some(_), _) if kind != LayerKind::Text => return Err(Error::new(Code::InvalidRequest, format!("range selects part of a text layer; {layer:?} is a {kind:?} layer"))),
+            (kind, _, Some(_)) if kind != LayerKind::Vector => return Err(Error::new(Code::InvalidRequest, format!("path selects part of a vector layer; {layer:?} is a {kind:?} layer"))),
+            _ => {}
         }
-        let clipped = layout.outline_bounds.is_some_and(|o| o.x0 < 0.0 || o.y0 < 0.0 || o.x1 > width as f64 || o.y1 > height as f64);
-        Ok(Inspection {
-            layer: title.id.clone(),
+        let canvas = state.canvas;
+        let drawn = Self::lay(&conn, found)?;
+        let (ink_bounds, ink_pixels) = self.ink(canvas, &drawn.mask(None))?;
+        let mut seen = Inspection {
+            layer: layer.to_string(),
+            kind: found.kind(),
             revision,
-            text: title.text.clone(),
-            canvas: state.canvas,
-            ink_bounds: (ink_pixels > 0).then_some(b),
+            text: String::new(),
+            canvas,
+            ink_bounds,
             ink_pixels,
-            outline_bounds: layout.outline_bounds,
-            line_box: layout.line_box,
-            clipped,
+            outline_bounds: None,
+            line_box: Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
+            clipped: false,
+            shaping: None,
+            ranges: Vec::new(),
+            paths: Vec::new(),
             adapter: self.renderer()?.adapter().clone(),
-        })
+        };
+        match (&drawn.laid, found) {
+            (Laid::Title(layout), Layer::Title(t)) => {
+                seen.text = t.text.clone();
+                seen.outline_bounds = layout.outline_bounds;
+                seen.line_box = layout.line_box;
+            }
+            (Laid::Text(line), Layer::Text(t)) => {
+                seen.text = t.text.clone();
+                seen.outline_bounds = line.outline_bounds;
+                seen.line_box = line.line_box;
+                let font = |index: usize| if index == 0 { t.font.clone() } else { t.fallback[index - 1].clone() };
+                seen.shaping = Some(ShapingInspection {
+                    direction: if line.rtl_base { Direction::Rtl } else { Direction::Ltr },
+                    width: line.width,
+                    runs: line.runs.iter().map(|r| RunInspection { start: r.start, end: r.end, script: r.script.clone(), rtl: r.rtl, font: font(r.font) }).collect(),
+                    clusters: line
+                        .clusters
+                        .iter()
+                        .map(|c| ClusterInspection {
+                            start: c.start,
+                            end: c.end,
+                            text: shape::slice(&t.text, c.start, c.end),
+                            glyphs: line.glyphs[c.glyphs.clone()].iter().map(|g| g.name.clone()).collect(),
+                            font: font(c.font),
+                            x0: c.x0,
+                            x1: c.x1,
+                            rtl: c.rtl,
+                        })
+                        .collect(),
+                });
+                if let Some(wanted) = range {
+                    if !t.ranges.iter().any(|r| r.id == wanted) {
+                        let ids: Vec<&str> = t.ranges.iter().map(|r| r.id.as_str()).collect();
+                        return Err(Error::new(Code::NotFound, format!("layer {layer:?} has no range {wanted:?}; its ranges are {ids:?}")));
+                    }
+                }
+                let measure_all = t.ranges.len() <= MAX_MEASURED_PARTS;
+                for r in t.ranges.iter().filter(|r| range.is_none_or(|wanted| wanted == r.id)) {
+                    let span = shape::span(line, &t.text, r.start, r.end);
+                    let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
+                    let ink = if measure_all || range.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&glyphs)))?) } else { None };
+                    seen.ranges.push(RangeInspection {
+                        id: r.id.clone(),
+                        start: r.start,
+                        end: r.end,
+                        text: shape::slice(&t.text, r.start, r.end),
+                        rects: span.rects,
+                        whole_clusters: span.whole_clusters,
+                        outline_bounds: span.outline_bounds,
+                        ink_bounds: ink.and_then(|i| i.0),
+                        ink_pixels: ink.map(|i| i.1),
+                    });
+                }
+            }
+            (Laid::Vector(doc, paths), Layer::Vector(v)) => {
+                seen.line_box = svg::view_rect(doc, v.x, v.y, v.scale);
+                seen.outline_bounds = paths.iter().filter(|p| !p.shape.is_empty()).fold(None, |u, p| union(u, p.shape.bounds));
+                if let Some(wanted) = path {
+                    if !paths.iter().any(|p| p.id == wanted) {
+                        let ids: Vec<&str> = paths.iter().take(24).map(|p| p.id.as_str()).collect();
+                        return Err(Error::new(Code::NotFound, format!("layer {layer:?} has no path {wanted:?}; its first paths are {ids:?}")));
+                    }
+                }
+                let measure_all = paths.len() <= MAX_MEASURED_PARTS;
+                for (index, p) in paths.iter().enumerate().filter(|(_, p)| path.is_none_or(|wanted| wanted == p.id)) {
+                    let ink = if measure_all || path.is_some() { Some(self.ink(canvas, &drawn.mask(Some(&[index])))?) } else { None };
+                    seen.paths.push(PathInspection {
+                        id: p.id.clone(),
+                        edited: p.edited,
+                        d: (path.is_some() || p.d.len() <= MAX_LISTED_PATH_DATA).then(|| p.d.clone()),
+                        d_bytes: p.d.len() as u64,
+                        fill: svg::fill_text(p.fill),
+                        opacity: p.opacity,
+                        fill_rule: if p.even_odd { "evenodd" } else { "nonzero" }.into(),
+                        outline_bounds: (!p.shape.is_empty()).then_some(p.shape.bounds),
+                        ink_bounds: ink.and_then(|i| i.0),
+                        ink_pixels: ink.map(|i| i.1),
+                    });
+                }
+            }
+            _ => unreachable!("a layer is laid out as its own kind"),
+        }
+        seen.clipped = seen.outline_bounds.is_some_and(|o| o.x0 < 0.0 || o.y0 < 0.0 || o.x1 > canvas.width as f64 || o.y1 > canvas.height as f64);
+        Ok(seen)
     }
 
     /// Run any contract request. This is the single entry point the MCP service uses.
@@ -610,7 +788,7 @@ impl Workspace {
             Request::RenderCompare { project, a, b, start, end } => out(self.render_compare(&project, a, b, start, end)?),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::RenderPng { project, output, revision, overwrite } => out(self.render_png(&project, &output, revision, overwrite)?),
-            Request::LayerInspect { project, layer, revision } => out(self.layer_inspect(&project, &layer, revision)?),
+            Request::LayerInspect { project, layer, revision, range, path } => out(self.layer_inspect_part(&project, &layer, revision, range.as_deref(), path.as_deref())?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
         }
     }
