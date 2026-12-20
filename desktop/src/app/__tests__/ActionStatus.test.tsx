@@ -15,7 +15,7 @@ beforeEach(() => {
   return () => vi.restoreAllMocks();
 });
 
-const RAW = `ops[1]: "DocsydeRelaunch.mp4" has 96000 Hz audio and the timeline is 48000 Hz; resampling is not supported yet. Nothing was committed; branch "main" is still at revision 0`;
+const RAW = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mono and stereo can be placed; there is no downmix, so make a stereo copy of the file and import that. Nothing was committed; branch "main" is still at revision 0`;
 
 async function setup(client = new FixtureClient()) {
   const store = createEditorStore(client);
@@ -65,7 +65,7 @@ describe("Action status (decision 0037)", () => {
     const user = userEvent.setup({ delay: null });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
-    expect(status()).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound is 96 kHz and this project is 48 kHz.");
+    expect(status()).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(status()).not.toHaveTextContent(/revision|ops\[/);
     expect(within(status()).queryByRole("button", { name: "Undo" })).toBeNull();
     const details = within(status()).getByRole("button", { name: "Details" });
@@ -74,7 +74,7 @@ describe("Action status (decision 0037)", () => {
     expect(details).toHaveAttribute("aria-expanded", "true");
     const dialog = screen.getByRole("dialog", { name: "Details from the engine" });
     // The whole plain sentence, then the engine's own words.
-    expect(dialog).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound is 96 kHz and this project is 48 kHz.");
+    expect(dialog).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(dialog).toHaveTextContent(RAW);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Details from the engine" })).toBeNull();
