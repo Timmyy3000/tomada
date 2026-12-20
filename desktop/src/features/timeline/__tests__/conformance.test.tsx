@@ -79,14 +79,34 @@ describe("timeline matches 10D", () => {
     expect(path).toMatch(/^M[\d.]+ 18 Q/);
     expect(path.endsWith(" Z")).toBe(true);
     expect(Number(/^M([\d.]+)/.exec(path)![1])).toBeGreaterThan(8 + 12);
-    expect(music.querySelector(".name")).not.toHaveAttribute("hidden");
+    expect(music.querySelector(".name")).not.toHaveAttribute("data-hidden");
     // whoosh.wav is 1.4 s (about 39 px): no room for "who…", so the name hides, the waveform spans the clip
     // 4 px in from each end, and the name stays in the label and on hover.
     const whoosh = clipEl("c-whoosh");
-    expect(whoosh.querySelector(".name")).toHaveAttribute("hidden");
+    expect(whoosh.querySelector(".name")).toHaveAttribute("data-hidden");
     expect(whoosh).toHaveAttribute("title", "whoosh.wav");
     expect(whoosh.getAttribute("aria-label")).toMatch(/^whoosh\.wav, A3/);
     expect(whoosh.querySelector("svg.wave path")!.getAttribute("d")).toMatch(/^M4 18 /);
+  });
+
+  it("measures a hidden sound name at its real width, so it never flickers or stays hidden when it fits", () => {
+    // As a browser does: display:none measures 0, visibility:hidden keeps the real width. Here "whoosh.wav" is 20 px.
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth")!;
+    Object.defineProperty(Element.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("name") && !this.hidden ? 20 : 0;
+      },
+    });
+    try {
+      setup();
+      const name = clipEl("c-whoosh").querySelector(".name")!;
+      // 3 characters and "…" at its real 2 px a character fit in the clip's 23 px, so the name shows.
+      expect(name).not.toHaveAttribute("data-hidden");
+      expect(name).not.toHaveAttribute("hidden");
+    } finally {
+      Object.defineProperty(Element.prototype, "scrollWidth", real);
+    }
   });
 
   it("puts the playhead at 16 s (x 610), its shaft from y 47 to the bottom of the panel", () => {

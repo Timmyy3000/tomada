@@ -91,7 +91,7 @@
 /* "Tracks +" (10D): the label at x 11 on the tick-label line, add at x 122. */
 .tracksLabel { position: absolute; left: 11px; top: 5px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-muted); }
 /* The Popover anchor wraps the button. */
-.rulerCover > :last-child { position: absolute; left: 111px; top: 3px; }
+.rulerCover > :last-child:not(.tracksLabel) { position: absolute; left: 111px; top: 3px; }
 .addTrack { width: 22px; height: 22px; }
 .ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
 /* 10D: no rule under the toolbar; labels at the band's top, ticks from y 14 (4 px each second, 8 px majors). */
@@ -405,6 +405,7 @@
 .clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
 /* Sound: name at (8, 3), ellipsised when it doesn't fit, the waveform to its right (10D, decision 04). */
 .clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; }
+.clip[data-audio] > .name[data-hidden] { visibility: hidden; position: absolute; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
 .wave path { fill: var(--color-text-muted); fill-opacity: 0.6; }
 .keyframe {
