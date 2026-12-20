@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { pictureAt, shouldSeek, soundAt, sourceRange } from "../playback";
+import { isCut, pictureAt, shouldSeek, soundAt, sourceRange } from "../playback";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -193,11 +193,15 @@ describe("playback model", () => {
 });
 
 describe("review fix: playback across cuts", () => {
-  it("skips a short removed stretch but plays through a contiguous joint", () => {
-    // 5 frames removed at 30 fps is ~0.17 s: below drift tolerance, above the cut tolerance.
+  it("tells a source jump from a plain split joint", () => {
+    const a = { assetId: "m", start: 180, sourceIn: 300, duration: 90 };
+    expect(isCut(a, { assetId: "m", start: 270, sourceIn: 390, duration: 90 })).toBe(false); // razor joint
+    expect(isCut(a, { assetId: "m", start: 270, sourceIn: 391, duration: 90 })).toBe(true); // one frame removed
+    expect(isCut(a, { assetId: "n", start: 270, sourceIn: 390, duration: 90 })).toBe(true); // another file
+    expect(isCut(a, { ...a })).toBe(false); // same clip, new object
+    // While playing, a cut always seeks; otherwise drift under 0.25 s is tolerated.
+    expect(shouldSeek(true, true, 13.0, 13.01)).toBe(true);
     expect(shouldSeek(false, true, 10.0, 10.17)).toBe(false);
-    expect(shouldSeek(true, true, 10.0, 10.17)).toBe(true);
-    expect(shouldSeek(true, true, 13.0, 13.01)).toBe(false);
     expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
   });
 
@@ -245,5 +249,11 @@ describe("review fix: playback across cuts", () => {
 
   it("seeks past a removed stretch shorter than the drift tolerance", async () => {
     expect(await playAcross(3)).toEqual([13.1]);
+  });
+
+  it("seeks past a single removed frame", async () => {
+    const seeks = await playAcross(1);
+    expect(seeks).toHaveLength(1);
+    expect(seeks[0]).toBeCloseTo(391 / 30, 5);
   });
 });

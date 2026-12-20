@@ -62,13 +62,37 @@ export function mediaErrorMessage(asset: MediaAsset): string {
 
 /**
  * Whether a media element must seek to `target`. While playing, small drift is
- * tolerated so playback stays smooth. At a cut (a different clip, even from the
- * same file) the tolerance drops to about a frame: a removed stretch is skipped,
- * but a razor joint over contiguous source plays straight through.
+ * tolerated so playback stays smooth. A cut that jumps in the source (a removed
+ * stretch, however short, or a different file) always seeks; a joint over
+ * contiguous source (a plain split) is not a cut and plays straight through.
  */
 export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number): boolean {
-  if (!playing) return true;
-  return Math.abs(current - target) > (cut ? CUT_TOLERANCE : DRIFT_TOLERANCE);
+  return cut || !playing || Math.abs(current - target) > DRIFT_TOLERANCE;
 }
 const DRIFT_TOLERANCE = 0.25;
-const CUT_TOLERANCE = 0.05;
+
+/** What a media element is showing, for telling a real cut from a split joint. */
+export interface Shown {
+  assetId: string;
+  /** Timeline start and source in of the clip; absent when previewing a source file. */
+  start?: Frames;
+  sourceIn?: Frames;
+  duration?: Frames;
+}
+
+/** True when `next` carries straight on from `prev`: same file, adjacent on the timeline, contiguous in the source. */
+export function continues(prev: Shown | undefined, next: Shown | undefined): boolean {
+  if (!prev || !next || prev.assetId !== next.assetId) return false;
+  if (prev.start === undefined || next.start === undefined) return prev.start === next.start;
+  return prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! === next.sourceIn;
+}
+
+/** Whether the change from `prev` to `next` is a cut that needs a seek. */
+export function isCut(prev: Shown | undefined, next: Shown | undefined): boolean {
+  if (prev === next) return false;
+  if (prev && next && prev.assetId === next.assetId && prev.start === next.start && prev.sourceIn === next.sourceIn && prev.duration === next.duration) return false;
+  return !continues(prev, next);
+}
+
+export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames } } | null | undefined): Shown | undefined =>
+  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration } : {}) } : undefined;
