@@ -73,6 +73,24 @@ describe("OS file drops on Home (desktop app)", () => {
     expect(store.getState().project!.name).toBe("one");
   });
 
+  it("opening a Recent project while a drop is still creating one waits: exactly one project, Home dimmed meanwhile", async () => {
+    const client = new DropClient();
+    const { store, drop } = await renderHome(client);
+    const open = vi.spyOn(client, "openProject");
+    const recent = store.getState().recents[0]!;
+    drop(["C:\\clips\\one.mov"]);
+    expect(store.getState().busy).toMatch(/^Importing/);
+    expect(document.querySelector('section[aria-labelledby="recent-heading"]')).toHaveAttribute("inert");
+    await act(async () => {
+      await store.getState().openProject(recent.id);
+      await store.getState().createFromFiles([new File(["x"], "two.mp4", { type: "video/mp4" })]);
+    });
+    await waitFor(() => expect(store.getState().busy).toBeNull());
+    expect(open).not.toHaveBeenCalled();
+    expect(client.names).toEqual(["one"]);
+    expect(store.getState().project!.name).toBe("one");
+  });
+
   it.each([
     ["C:\\clips\\Interview: take 2.mov", "Interview take 2"],
     ["C:\\clips\\Take 1: what? \"best\".mov", "Take 1 what best"],

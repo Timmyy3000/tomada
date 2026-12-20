@@ -527,7 +527,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ screen: "home", playing: false });
         void get().loadHome();
       },
+      // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.
       openProject: async (id) => {
+        if (get().busy) return;
         set({ busy: "Opening project…", homeError: null });
         try {
           await enterProject(await client.openProject(id));
@@ -542,6 +544,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         await enterProject(await client.createProject({ name, folder }));
       },
       createFromFiles: async (files) => {
+        if (get().busy) return;
         set({ busy: `Importing ${files.length} ${files.length === 1 ? "file" : "files"}…`, homeError: null });
         const mine = session;
         try {
