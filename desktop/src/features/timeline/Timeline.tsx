@@ -22,6 +22,8 @@ import {
   VolumeX,
   ZoomIn,
   ZoomOut,
+  Film,
+  AudioLines,
 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
@@ -1001,10 +1003,13 @@ function TimelineBody({ project }: { project: Project }) {
                 }
               >
                 <div className={styles.menu}>
-                  <button type="button" className={styles.menuRow} onClick={() => addTrack("picture")}>
+                  {/* dark-headers.png: the kind's icon before each row. */}
+                  <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("picture")}>
+                    <Film size={16} aria-hidden />
                     Add video track
                   </button>
-                  <button type="button" className={styles.menuRow} onClick={() => addTrack("sound")}>
+                  <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("sound")}>
+                    <AudioLines size={16} aria-hidden />
                     Add audio track
                   </button>
                 </div>
