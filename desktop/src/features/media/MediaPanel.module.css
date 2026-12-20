@@ -111,8 +111,14 @@
 
 .empty { margin: 0; padding: var(--space-8); font-size: var(--type-meta-size); color: var(--color-text-muted); }
 
-.list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.list { flex: 1; min-height: 0; overflow-y: auto; }
+/* Windowed: the list is as tall as every row; only rows near the viewport are drawn, each at its offset. */
+.window { position: relative; }
 .row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 56px;
   display: flex;
   align-items: center;
   gap: var(--space-12);

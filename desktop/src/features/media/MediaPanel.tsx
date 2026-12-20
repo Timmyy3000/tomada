@@ -9,6 +9,7 @@ import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import { ImportTiles } from "./ImportTiles";
+import { ROW_PITCH, useRowWindow } from "./useRowWindow";
 import styles from "./MediaPanel.module.css";
 
 type TypeFilter = "all" | MediaKind;
@@ -75,6 +76,20 @@ export function MediaPanel() {
     return [...list].sort(cmp[sort]);
   }, [media, folderId, type, query, sort]);
 
+  // Only rows near the viewport are drawn (decision 0043: virtualise long lists).
+  const rows = useRowWindow(listRef, visible.length);
+  /** A row to focus once it's drawn (keyboard moves can land outside the drawn window). */
+  const pendingFocus = useRef<Id | null>(null);
+  useLayoutEffect(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`);
+    if (el) {
+      pendingFocus.current = null;
+      el.focus();
+    }
+  });
+
   // Linked selection: a clip picked on the timeline highlights its source here. A pick made
   // while the panel was hidden is scrolled to on reopen (after the restored offset); an
   // unchanged selection leaves the restored offset alone.
@@ -82,8 +97,8 @@ export function MediaPanel() {
   useEffect(() => {
     if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
     scrolledTo.current = selectedAssetId;
-    const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
-    row?.scrollIntoView?.({ block: "nearest" });
+    const idx = visible.findIndex((m) => m.id === selectedAssetId);
+    if (idx >= 0) rows.scrollToRow(idx);
   }, [selectedAssetId, open]);
 
   const hasTiles = useEditor((s) => (s.importTiles ?? []).some((t) => t.projectId === s.project?.id));
@@ -134,7 +149,6 @@ export function MediaPanel() {
     s.previewSource(id);
   };
 
-  const focusRow = (id: Id) => listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus();
 
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!visible.length) return;
@@ -157,7 +171,8 @@ export function MediaPanel() {
     const target = visible[next];
     if (!target) return;
     api.getState().selectAsset(target.id);
-    focusRow(target.id);
+    rows.scrollToRow(next);
+    pendingFocus.current = target.id;
   };
 
   const onDragStart = (e: DragEvent<HTMLDivElement>, asset: MediaAsset) => {
@@ -188,6 +203,10 @@ export function MediaPanel() {
   if (!project) return null;
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
   const tabStop = activeIdx >= 0 ? activeIdx : 0;
+  // The drawn window, plus the roving tab stop so Tab always finds a row.
+  const drawn: number[] = [];
+  for (let i = rows.start; i < rows.end; i++) drawn.push(i);
+  if (visible.length > 0 && (tabStop < rows.start || tabStop >= rows.end)) drawn.push(tabStop);
   const heading = folderId === null ? "All media" : (folders.find((f) => f.id === folderId)?.name ?? "All media");
 
   return (
@@ -350,21 +369,30 @@ export function MediaPanel() {
           onKeyDown={onListKey}
           onScroll={(e) => {
             if (open) listScroll.current = e.currentTarget.scrollTop;
+            rows.onScroll();
           }}
         >
-          {visible.map((m, i) => (
-            <MediaRow
-              key={m.id}
-              asset={m}
-              fps={fps}
-              selected={m.id === selectedAssetId}
-              inSource={playTarget === "source" && sourceAssetId === m.id}
-              used={used.has(m.id)}
-              tabIndex={i === tabStop ? 0 : -1}
-              onClick={() => preview(m.id)}
-              onDragStart={(e) => onDragStart(e, m)}
-            />
-          ))}
+          <div className={styles.window} style={{ height: rows.totalHeight }}>
+            {drawn.map((i) => {
+              const m = visible[i]!;
+              return (
+                <MediaRow
+                  key={m.id}
+                  top={i * ROW_PITCH}
+                  position={i + 1}
+                  setSize={visible.length}
+                  asset={m}
+                  fps={fps}
+                  selected={m.id === selectedAssetId}
+                  inSource={playTarget === "source" && sourceAssetId === m.id}
+                  used={used.has(m.id)}
+                  tabIndex={i === tabStop ? 0 : -1}
+                  onClick={() => preview(m.id)}
+                  onDragStart={(e) => onDragStart(e, m)}
+                />
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -374,6 +402,9 @@ export function MediaPanel() {
 }
 
 function MediaRow({
+  top,
+  position,
+  setSize,
   asset,
   fps,
   selected,
@@ -383,6 +414,9 @@ function MediaRow({
   onClick,
   onDragStart,
 }: {
+  top: number;
+  position: number;
+  setSize: number;
   asset: MediaAsset;
   fps: number;
   selected: boolean;
@@ -402,6 +436,9 @@ function MediaRow({
     <div
       role="option"
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={setSize}
+      style={{ top }}
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[styles.row, problem && styles.problem].filter(Boolean).join(" ")}
