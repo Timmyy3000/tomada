@@ -103,5 +103,8 @@ export function usePlayableUrl(url: string | undefined): string | undefined {
     };
   }, [url]);
   if (!blob) return url;
-  return ready?.url === url ? ready.playable : undefined;
+  // Trust `ready` only while its object URL is still the live one: after a release revoked it
+  // (the url went away for longer than the delay), a stale `ready` must not reach an element.
+  const live = ready?.url === url && (ready.playable === url || cache.get(url)?.objectUrl === ready.playable);
+  return live ? ready.playable : undefined;
 }

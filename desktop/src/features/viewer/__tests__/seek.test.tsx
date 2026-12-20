@@ -59,6 +59,23 @@ describe("usePlayableUrl (packaged app serves bundled files without Range)", () 
     expect(revoke).toHaveBeenCalledWith("blob:demo-2");
   });
 
+  it("never hands back a revoked object URL when a clip returns after the release delay", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(okBlob());
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:first").mockReturnValueOnce("blob:second");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const view = renderHook(({ url }: { url: string | undefined }) => usePlayableUrl(url), { initialProps: { url: "/demo/interview.mp4" as string | undefined } });
+    await waitFor(() => expect(view.result.current).toBe("blob:first"));
+    // The playhead leaves for a gap or a still, for longer than the release delay.
+    vi.useFakeTimers();
+    view.rerender({ url: undefined });
+    vi.advanceTimersByTime(30_000);
+    vi.useRealTimers();
+    view.rerender({ url: "/demo/interview.mp4" });
+    expect(view.result.current).toBeUndefined();
+    await waitFor(() => expect(view.result.current).toBe("blob:second"));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to the plain URL when the fetch fails, so the usual error shows", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status: 404 }));
     const view = renderHook(() => usePlayableUrl("/demo/harbor.mp4"));
