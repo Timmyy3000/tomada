@@ -6,6 +6,7 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
 import { ShortcutsButton } from "../ShortcutsSheet";
 import { SHORTCUT_GROUPS } from "../shortcuts";
+import { isPlaySpace } from "../../../app/spaceKey";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -60,6 +61,13 @@ describe("Keyboard shortcuts sheet", () => {
       fireEvent.keyDown(document.body, { key: "Delete" });
       fireEvent.keyDown(document.body, { key: "s" });
       expect(editorKey).not.toHaveBeenCalled();
+      // The editor's Space handler is a window capture listener registered earlier, so it must check for the modal itself.
+      const plays: boolean[] = [];
+      const space = (e: KeyboardEvent) => plays.push(isPlaySpace(e));
+      window.addEventListener("keydown", space, true);
+      fireEvent.keyDown(document.body, { key: " " });
+      window.removeEventListener("keydown", space, true);
+      expect(plays).toEqual([false]);
       expect(dialog).toBeInTheDocument();
       fireEvent.keyDown(document.body, { key: "Escape" });
       expect(screen.queryByRole("dialog")).toBeNull();
