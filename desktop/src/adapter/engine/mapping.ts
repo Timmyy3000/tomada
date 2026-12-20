@@ -146,6 +146,26 @@ export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
+/**
+ * Why the engine can't delete this row, or null. Engine tracks are numbered and
+ * exist while clips are on them, with no renumbering: removing the clips of the
+ * top picture track or the bottom sound track removes that row, but a track
+ * between others would leave a gap the engine can't close.
+ */
+export function removeTrackUnsupported(seq: Sequence, trackId: Id): string | null {
+  const ref = parseTrackId(trackId);
+  if (!ref) return "That track isn't in the project any more.";
+  const same = seq.tracks.map((t) => parseTrackId(t.id)).filter((r): r is TrackRef => r !== null && r.stream === ref.stream);
+  const last = Math.max(...same.map((r) => r.track));
+  if (ref.track !== last) return "The engine can't remove a track between others yet";
+  const t = seq.tracks.find((x) => x.id === trackId);
+  // Sound settings live on the engine track and would keep the row after its clips are gone.
+  if (t && ref.stream === "audio" && (t.muted || t.soloed || t.role !== "audio")) {
+    return `The engine keeps ${t.ref}'s mute, solo and role. Set them back to the defaults first.`;
+  }
+  return null;
+}
+
 export interface EditContext {
   seq: Sequence;
   clips: Map<string, EngineClip>;
@@ -351,6 +371,17 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
       }
       return Object.keys(out).length ? [{ op: "set_track", track: ref.track, ...out }] : [];
+    }
+
+    case "removeTrack": {
+      // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
+      // Linked partners elsewhere keep their clips; links are derived from ids, so they unlink on their own.
+      const why = removeTrackUnsupported(ctx.seq, op.trackId);
+      if (why) throw unsupported(why);
+      const ref = trackRef(plan, op.trackId)!;
+      return [...ctx.clips.values()]
+        .filter((c) => c.stream === ref.stream && c.track === ref.track)
+        .map((c) => ({ op: "remove_clip" as const, id: c.id }));
     }
 
     case "props":

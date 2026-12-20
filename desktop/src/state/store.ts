@@ -107,6 +107,8 @@ export interface EditorActions {
   edit(op: EditOp, label: string): Promise<void>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
   unsupported(cap: Capability): string | null;
+  /** The same for one specific edit on the open project, when the client's answer depends on its target. */
+  unsupportedEdit(op: EditOp): string | null;
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
@@ -352,7 +354,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Picking is never an edit; ignore stray edit requests until it ends.
         if (!p || get().picking) return;
         // Never pretend: an edit this client can't do is refused with its reason.
-        const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null);
+        const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
         if (why) {
           set({ toast: { id: ++toastId, text: why, undoable: false } });
           return;
@@ -417,6 +419,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       dismissToast: () => set({ toast: null }),
       unsupported: (cap) => client.unsupported(cap),
+      unsupportedEdit: (op) => {
+        const p = get().project;
+        return (p && client.unsupportedEdit?.(op, p.sequence)) ?? null;
+      },
       notify: (text) => set({ toast: { id: ++toastId, text, undoable: false } }),
 
       selectClips: (clipIds, additive = false) =>

@@ -7,6 +7,7 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 import { DND_ASSET } from "../../../domain/dnd";
 import { planInsert } from "../editMath";
+import type { EditOp } from "../../../domain/edits";
 import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
 
 // @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
@@ -134,8 +135,10 @@ describe("Track role and colour menu", () => {
     await user.keyboard("{Enter}");
     expect(trackOf(store, "t-v2").color).toBe("blue");
     await user.keyboard("{End}");
+    expect(screen.getByRole("menuitem", { name: /^Delete track/ })).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
     expect(screen.getByRole("menuitem", { name: "Reset to automatic" })).toHaveFocus();
-    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(screen.getByRole("menuitemradio", { name: "Video" })).toHaveFocus();
 
     const selectedBefore = store.getState().selectedClipIds;
@@ -288,5 +291,95 @@ describe("Track menu colour swatches", () => {
     // Focus is the focus colour, outside the ring.
     expect(rule(".swatch:focus-visible")).toMatch(/outline:\s*2px solid var\(--color-focus\)/);
     expect(rule('.swatch[aria-checked="true"]:focus-visible')).toMatch(/outline-offset:\s*6px/);
+  });
+});
+
+describe("Delete track", () => {
+  const openMenu = (ref: string) => fireEvent.click(screen.getByRole("button", { name: `Track ${ref} role and colour` }));
+  const tracks = (store: Awaited<ReturnType<typeof setup>>) => store.getState().project!.sequence.tracks.map((t) => t.ref);
+
+  it("sits at the bottom after Reset and a separator, destructive, and in the keyboard order", async () => {
+    await setup();
+    openMenu("V2");
+    const menu = screen.getByRole("menu");
+    const del = within(menu).getByRole("menuitem", { name: "Delete track and 3 clips" });
+    const reset = within(menu).getByRole("menuitem", { name: "Reset to automatic" });
+    expect(reset.nextElementSibling).toHaveAttribute("role", "separator");
+    expect(reset.nextElementSibling!.nextElementSibling).toBe(del);
+    expect(del).toHaveClass("deleteRow");
+    expect(del).toHaveAttribute("data-menu-item");
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(del).toHaveFocus();
+  });
+
+  it("deletes the track and its clips in one edit; one undo restores track, clips, settings and position", async () => {
+    const store = await setup();
+    await act(async () => store.getState().edit({ type: "track", trackId: "t-v2", patch: { color: "rose", hidden: true } }, "set"));
+    const before = store.getState().project!.sequence;
+    openMenu("V2");
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete track and 3 clips" })));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(tracks(store)).toEqual(["V1", "A1", "A2"]);
+    expect(store.getState().project!.sequence.clips.some((c) => c.trackId === "t-v2")).toBe(false);
+    expect(store.getState().toast?.text).toBe("Deleted V2 and 3 clips");
+    // Focus stays in the timeline, on the next track's icon.
+    expect(screen.getByRole("button", { name: "Track V1 role and colour" })).toHaveFocus();
+    await act(async () => void (await store.getState().undo()));
+    expect(store.getState().project!.sequence).toEqual(before);
+  });
+
+  it("keeps a linked partner's clip on its own track and removes the link", async () => {
+    const store = await setup();
+    openMenu("V1");
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete track and 3 clips" })));
+    const sound = store.getState().project!.sequence.clips.find((c) => c.id === "c-interview-a")!;
+    expect(sound.trackId).toBe("t-a1");
+    expect(sound).not.toHaveProperty("linkId");
+  });
+
+  it("deletes an empty track immediately", async () => {
+    const store = await setup();
+    await act(async () => store.getState().edit({ type: "delete", clipIds: ["c-product", "c-title", "c-still"] }, "clear"));
+    openMenu("V2");
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete track" })));
+    expect(tracks(store)).toEqual(["V1", "A1", "A2"]);
+  });
+
+  it("is unavailable on a locked track, with the reason", async () => {
+    const store = await setup();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    openMenu("V2");
+    const del = screen.getByRole("menuitem", { name: "Delete track and 3 clips" });
+    expect(del).toHaveAttribute("aria-disabled", "true");
+    expect(del).toHaveAccessibleDescription("V2 is locked. Unlock it to delete it.");
+    await act(async () => fireEvent.click(del));
+    expect(tracks(store)).toEqual(["V2", "V1", "A1", "A2"]);
+  });
+
+  it("shows the client's reason when the client can't delete that track (engine: tracks between others)", async () => {
+    const why = "The engine can't remove a track between others yet";
+    class MiddleRefused extends FixtureClient {
+      unsupportedEdit(op: EditOp) {
+        return op.type === "removeTrack" && op.trackId === "t-v1" ? why : null;
+      }
+    }
+    const store = createEditorStore(new MiddleRefused());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    openMenu("V1");
+    const del = screen.getByRole("menuitem", { name: "Delete track and 3 clips" });
+    expect(del).toHaveAttribute("aria-disabled", "true");
+    expect(del).toHaveAccessibleDescription(why);
+    // The store refuses it too, whoever asks.
+    await act(async () => store.getState().edit({ type: "removeTrack", trackId: "t-v1" }, "x"));
+    expect(store.getState().toast?.text).toBe(why);
+    expect(tracks(store)).toEqual(["V2", "V1", "A1", "A2"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    openMenu("V2");
+    expect(screen.getByRole("menuitem", { name: "Delete track and 3 clips" })).not.toHaveAttribute("aria-disabled");
   });
 });

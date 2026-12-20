@@ -1,6 +1,7 @@
 import type { EditOp } from "../../../domain/edits";
-import { canUndoFrom } from "../engineClient";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, toEngineOps, toSequence, type EditContext } from "../mapping";
+import { canUndoFrom, EngineClient } from "../engineClient";
+import { FakeTransport } from "./fakeTransport";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toSequence, type EditContext } from "../mapping";
 import { normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
@@ -235,5 +236,61 @@ describe("new rows from placement", () => {
   it("refuses a row the engine can't number", () => {
     const c = ctx([clip("x", "video", 0, "0", "1")]);
     expect(() => toEngineOps({ type: "addTrack", track: row("t-v5", "V5"), index: 0 }, c)).toThrow(/only add a track/);
+  });
+});
+
+describe("removeTrack (engine tracks are implicit and numbered)", () => {
+  const clips = [
+    clip("top", "video", 2, "0", "1"),
+    clip("mid", "video", 1, "0", "1"),
+    clip("x", "video", 0, "0", "1"),
+    clip("x-sound", "audio", 0, "0", "1"),
+    clip("last", "audio", 1, "0", "1"),
+    clip("last2", "audio", 1, "2", "1"),
+  ];
+
+  it("deletes the topmost picture track by removing its clips, with no renumbering", () => {
+    const c = ctx(clips);
+    expect(removeTrackUnsupported(c.seq, "V3")).toBeNull();
+    expect(toEngineOps({ type: "removeTrack", trackId: "V3" }, c)).toEqual([{ op: "remove_clip", id: "top" }]);
+  });
+
+  it("deletes the bottommost sound track the same way", () => {
+    const c = ctx(clips);
+    expect(removeTrackUnsupported(c.seq, "A2")).toBeNull();
+    expect(toEngineOps({ type: "removeTrack", trackId: "A2" }, c)).toEqual([
+      { op: "remove_clip", id: "last" },
+      { op: "remove_clip", id: "last2" },
+    ]);
+  });
+
+  it("refuses a track between others, with the reason the UI shows", () => {
+    const c = ctx(clips);
+    const why = "The engine can't remove a track between others yet";
+    expect(removeTrackUnsupported(c.seq, "V2")).toBe(why);
+    expect(removeTrackUnsupported(c.seq, "A1")).toBe(why);
+    expect(() => toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toThrow(why);
+    expect(() => toEngineOps({ type: "removeTrack", trackId: "A1" }, c)).toThrow(why);
+  });
+
+  it("unlinks a partner on another track by removing only this track's clip (links come from ids)", () => {
+    const c = ctx([clip("x", "video", 1, "0", "1"), clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]);
+    expect(toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toEqual([{ op: "remove_clip", id: "x" }]);
+    // What the engine then holds: the sound stays, no longer linked.
+    expect(deriveLinks([clip("y", "video", 0, "0", "1"), clip("x-sound", "audio", 0, "0", "1")]).size).toBe(0);
+  });
+
+  it("the engine client reports the reason per track, so the menu shows the item as unavailable", () => {
+    const client = new EngineClient(new FakeTransport(), "/ws");
+    const { seq } = ctx(clips);
+    expect(client.unsupported("removeTrack")).toBeNull();
+    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V3" }, seq)).toBeNull();
+    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V2" }, seq)).toBe("The engine can't remove a track between others yet");
+    expect(client.unsupportedEdit({ type: "batch", ops: [{ type: "removeTrack", trackId: "A1" }] }, seq)).toBe("The engine can't remove a track between others yet");
+  });
+
+  it("refuses the bottom sound track while the engine holds its settings", () => {
+    const c = ctx(clips, { audio_tracks: [{ track: 1, role: "music", muted: false, solo: false }] });
+    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute, solo and role/);
   });
 });

@@ -29,7 +29,7 @@ import {
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { DND_ASSET, setReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
-import { clipEnd, isAudible, sequenceDuration, withLinked } from "../../domain/edits";
+import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, withLinked } from "../../domain/edits";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -672,6 +672,29 @@ function TimelineBody({ project }: { project: Project }) {
   };
   const closeTrackMenu = useCallback(() => setTrackMenu(null), []);
 
+  /* Delete track: one edit, one undo. */
+  const deleteTrackInfo = (t: Track) => {
+    const p = api.getState().project!;
+    const count = p.sequence.clips.filter((c) => c.trackId === t.id).length;
+    const clips = `${count} clip${count === 1 ? "" : "s"}`;
+    return {
+      label: count === 0 ? "Delete track" : `Delete track and ${clips}`,
+      done: count === 0 ? `Deleted ${t.ref}` : `Deleted ${t.ref} and ${clips}`,
+      reason: removeTrackBlocked(p.sequence, t.id) ?? api.getState().unsupportedEdit({ type: "removeTrack", trackId: t.id }),
+    };
+  };
+  const deleteTrack = async (t: Track) => {
+    const info = deleteTrackInfo(t);
+    if (info.reason) return;
+    const order = api.getState().project!.sequence.tracks.map((x) => x.id);
+    const at = order.indexOf(t.id);
+    setTrackMenu(null);
+    await api.getState().edit({ type: "removeTrack", trackId: t.id }, info.done);
+    // Keep focus in the timeline: the next track's role icon, or the one above.
+    const next = order[at + 1] ?? order[at - 1];
+    if (next) roleButtons.current.get(next)?.focus();
+  };
+
   /* Geometry with live drag preview */
 
   const geom = (c: Clip) => {
@@ -1052,6 +1075,9 @@ function TimelineBody({ project }: { project: Project }) {
                       onRole={(role) => setRole(t, role)}
                       onColor={(c) => setColor(t, c)}
                       onReset={() => resetTrack(t)}
+                      deleteLabel={deleteTrackInfo(t).label}
+                      deleteReason={deleteTrackInfo(t).reason}
+                      onDelete={() => void deleteTrack(t)}
                     />
                   )}
                 </div>

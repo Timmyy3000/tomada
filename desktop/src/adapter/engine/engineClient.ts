@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "../client";
-import { newPlan, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { newPlan, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
@@ -112,6 +112,12 @@ export class EngineClient implements TomadaClient {
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
+  }
+
+  unsupportedEdit(op: EditOp, seq: Sequence): string | null {
+    if (op.type === "batch") return op.ops.map((o) => this.unsupportedEdit(o, seq)).find((r) => r !== null) ?? null;
+    if (op.type === "removeTrack") return removeTrackUnsupported(seq, op.trackId);
+    return this.unsupported(op.type);
   }
 
   /* ---------------------------------------------------------- projects */

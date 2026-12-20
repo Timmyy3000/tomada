@@ -35,10 +35,31 @@ export type EditOp =
    * exists changes nothing.
    */
   | { type: "addTrack"; track: Track; index: number }
+  /**
+   * Delete a row and every clip on it, as one undoable step. Clips on other
+   * rows that were linked to them keep their place and lose the link. A locked
+   * row, or the last picture or sound row, is left alone (see removeTrackBlocked).
+   */
+  | { type: "removeTrack"; trackId: Id }
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
 export const clipEnd = (c: Clip): Frames => c.start + c.duration;
+
+const SOUND_ROLES: Track["role"][] = ["audio", "dialogue", "voiceover", "music", "effects"];
+const isSoundTrack = (t: Track) => SOUND_ROLES.includes(t.role);
+
+/** Why a row can't be deleted in any client, or null. A timeline keeps at least one picture and one sound row. */
+export function removeTrackBlocked(seq: Sequence, trackId: Id): string | null {
+  const t = seq.tracks.find((x) => x.id === trackId);
+  if (!t) return "That track isn't in the project any more.";
+  if (t.locked) return `${t.ref} is locked. Unlock it to delete it.`;
+  const sound = isSoundTrack(t);
+  if (seq.tracks.filter((x) => isSoundTrack(x) === sound).length === 1) {
+    return `A timeline keeps at least one ${sound ? "sound" : "picture"} track.`;
+  }
+  return null;
+}
 
 export function sequenceDuration(seq: Sequence): Frames {
   return seq.clips.reduce((max, c) => Math.max(max, clipEnd(c)), 0);
@@ -147,6 +168,19 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       const tracks = [...seq.tracks];
       tracks.splice(Math.max(0, Math.min(op.index, tracks.length)), 0, op.track);
       return { ...seq, tracks };
+    }
+    case "removeTrack": {
+      if (removeTrackBlocked(seq, op.trackId)) return seq;
+      const gone = seq.clips.filter((c) => c.trackId === op.trackId);
+      const links = new Set(gone.map((c) => c.linkId).filter((l): l is Id => !!l));
+      const clips = seq.clips
+        .filter((c) => c.trackId !== op.trackId)
+        .map((c) => {
+          if (!c.linkId || !links.has(c.linkId)) return c;
+          const { linkId: _unlinked, ...rest } = c;
+          return rest;
+        });
+      return { ...seq, tracks: seq.tracks.filter((t) => t.id !== op.trackId), clips };
     }
     case "batch":
       return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);

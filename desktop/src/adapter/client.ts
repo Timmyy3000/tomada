@@ -42,6 +42,11 @@ export interface TomadaClient {
 
   /** Null when supported; otherwise a short reason shown with the unavailable control. */
   unsupported(cap: Capability): string | null;
+  /**
+   * Like `unsupported`, for one specific edit when the answer depends on its target
+   * (the engine can only delete the edge tracks). Optional: absent means `unsupported(op.type)` decides.
+   */
+  unsupportedEdit?(op: EditOp, seq: Sequence): string | null;
 
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
