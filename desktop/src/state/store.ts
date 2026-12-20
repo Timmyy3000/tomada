@@ -540,8 +540,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       createProject: async (name, folder) => {
-        // Errors propagate so the dialog can show them inline and keep the input.
-        await enterProject(await client.createProject({ name, folder }));
+        // Errors propagate so the dialog can show them inline and keep the input. One at a time, like
+        // every Home entry: the dialog (Ctrl+N) sits outside Home's inert sections, so a create during a
+        // slow open would be replaced when the open lands, and left in Recent.
+        if (get().busy) throw new Error("A project is still opening. Try again when it's done.");
+        set({ busy: "Creating project…", homeError: null });
+        try {
+          await enterProject(await client.createProject({ name, folder }));
+        } finally {
+          set({ busy: null });
+        }
       },
       createFromFiles: async (files) => {
         if (get().busy) return;
