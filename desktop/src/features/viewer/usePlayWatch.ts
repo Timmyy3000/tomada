@@ -32,8 +32,14 @@ export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: Med
       // It played: the clock ran and, for video, a picture with a size decoded. A remembered finding about
       // what this element plays no longer holds. A sound element clears only sound (the whole file when the
       // file is only sound): another clip of the same file can play its sound while its picture can't decode.
+      // The picture also clears sound once its own sound decodes: it is the only watcher of the sound it carries.
       else if (advanced >= 0.1 && (element === "sound" || asset.kind !== "video" || (el instanceof HTMLVideoElement && el.videoWidth > 0)))
-        clearUnplayable(asset, element === "picture" ? ["picture", "file"] : asset.kind === "audio" ? ["sound", "file"] : ["sound"]);
+        clearUnplayable(
+          asset,
+          element === "sound"
+            ? asset.kind === "audio" ? ["sound", "file"] : ["sound"]
+            : asset.hasAudio && (sample.audioBytes ?? 0) > 0 ? ["picture", "sound", "file"] : ["picture", "file"],
+        );
       clearInterval(timer);
     }, TICK_MS);
     return () => clearInterval(timer);

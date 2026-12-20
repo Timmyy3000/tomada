@@ -178,6 +178,25 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(unplayableOf(shown)).toBeNull();
   });
 
+  it("the picture clears a sound finding once its own sound decodes: it is the only watcher of that sound", async () => {
+    vi.useFakeTimers();
+    const { store, video, shown } = await setup();
+    expect(shown.hasAudio).toBe(true);
+    act(() => reportUnplayable(shown, { part: "sound", reason: "r", fix: "f" }));
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1920 });
+    Object.defineProperty(video, "webkitVideoDecodedByteCount", { configurable: true, value: 9000 });
+    Object.defineProperty(video, "webkitAudioDecodedByteCount", { configurable: true, value: 500 });
+    let t = 0;
+    Object.defineProperty(video, "currentTime", { configurable: true, get: () => t, set: () => {} });
+    act(() => store.getState().setPlaying(true));
+    for (let i = 0; i < 8; i++) {
+      t += 0.5;
+      await act(async () => vi.advanceTimersByTime(500));
+    }
+    expect(unplayableOf(shown)).toBeNull();
+  });
+
   it("clean sound from another clip of the same file keeps its picture finding", async () => {
     // HEVC picture that doesn't decode, its sound on a second, slipped clip: the <audio> playing
     // that sound cleanly must not wipe the picture finding, or the overlay flaps.
