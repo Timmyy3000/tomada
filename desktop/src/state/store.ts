@@ -268,7 +268,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       edit: async (op, label) => {
         const p = get().project;
-        if (!p) return;
+        // Picking is never an edit; ignore stray edit requests until it ends.
+        if (!p || get().picking) return;
         const sequence = await client.applyEdit(p.id, op);
         const live = new Set(sequence.clips.map((c) => c.id));
         set((s) => ({
@@ -308,6 +309,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       seek: (frame) => {
         const s = get();
+        if (s.picking) return;
         if (s.playTarget === "source" && s.source) {
           const asset = s.project?.media.find((m) => m.id === s.source?.assetId);
           set({ source: { ...s.source, frame: clampFrame(frame, 0, Math.max(0, (asset?.duration ?? 1) - 1)) } });
@@ -315,11 +317,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       step: (n) => {
         const s = get();
+        if (s.picking) return;
         set({ playing: false });
         s.seek((s.playTarget === "source" && s.source ? s.source.frame : s.frame) + n);
       },
       setPlaying: (playing) => set({ playing }),
-      togglePlay: () => set((s) => ({ playing: !s.playing })),
+      togglePlay: () => set((s) => (s.picking ? {} : { playing: !s.playing })),
       previewSource: (assetId) =>
         set((s) => ({
           playTarget: "source",
@@ -358,7 +361,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ modelId: id, effort: model.efforts.length ? (effort && model.efforts.includes(effort) ? effort : (model.defaultEffort ?? model.efforts[0] ?? null)) : null });
       },
       setEffort: (effort) => set({ effort }),
-      startPick: () => set((s) => (s.activeChatId ? { picking: { chatId: s.activeChatId }, dockTab: "agent", dockCollapsed: false } : {})),
+      startPick: () =>
+        set((s) => (s.activeChatId ? { picking: { chatId: s.activeChatId }, playing: false, dockTab: "agent", dockCollapsed: false } : {})),
       cancelPick: () => set({ picking: null }),
       completePick: (target) =>
         set((s) => {

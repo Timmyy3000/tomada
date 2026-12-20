@@ -134,3 +134,24 @@ describe("pick on timeline", () => {
     expect(isAudible(seq, "t-v1")).toBe(false);
   });
 });
+
+describe("pick mode guards", () => {
+  it("pauses playback and ignores seek, step, play and edits while picking", async () => {
+    const store = await opened();
+    const s = store.getState;
+    s().seek(100);
+    s().setPlaying(true);
+    s().startPick();
+    expect(s().playing).toBe(false);
+    s().seek(500);
+    s().step(1);
+    s().togglePlay();
+    await s().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov");
+    expect(s().frame).toBe(100);
+    expect(s().playing).toBe(false);
+    expect(s().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(true);
+    s().cancelPick();
+    s().seek(500);
+    expect(s().frame).toBe(500);
+  });
+});
