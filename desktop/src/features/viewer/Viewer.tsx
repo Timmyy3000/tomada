@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { sequenceDuration } from "../../domain/edits";
@@ -79,7 +79,21 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
   }, [api, playing, target, direction]);
 }
 
-/** Keeps a media element on the playhead: seeks when paused or drifting, plays when playing. */
+/**
+ * Stops a media element and drops its resource. Removing the `src` attribute
+ * alone does not stop an element that already loaded a file: it keeps playing
+ * (and stays audible) from its old resource until `load()` resets it.
+ */
+export function unload(el: HTMLMediaElement) {
+  el.pause();
+  el.removeAttribute("src");
+  el.load();
+}
+
+/**
+ * Keeps a media element on the playhead: seeks when paused or drifting, plays when playing.
+ * Without a url the element is paused, muted and unloaded, so nothing it held stays audible.
+ */
 function useMediaSync(
   ref: RefObject<HTMLMediaElement | null>,
   url: string | undefined,
@@ -90,6 +104,8 @@ function useMediaSync(
   shown: Shown | undefined,
 ) {
   const last = useRef(shown);
+  /** Whether the element should be playing right now; a late play() resolve checks it. */
+  const wanted = useRef(false);
   useEffect(() => {
     const el = ref.current;
     if (!el || !url) return;
@@ -101,15 +117,40 @@ function useMediaSync(
       /* not seekable yet */
     }
   }, [ref, url, time, playing, shown]);
-  useEffect(() => {
-    if (ref.current) ref.current.muted = muted;
+  // Layout effect: mute lands in the same commit as a source switch, before anything can be heard.
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.muted = muted || !url;
   }, [ref, muted, url]);
   useEffect(() => {
     const el = ref.current;
-    if (!el || !url) return;
-    if (playing) void el.play()?.catch(() => {});
-    else el.pause();
+    wanted.current = playing && !!url;
+    if (!el) return;
+    if (!url) {
+      last.current = undefined;
+      unload(el);
+      return;
+    }
+    if (!playing) {
+      el.pause();
+      return;
+    }
+    const started = el.play();
+    // A play() that resolves after a pause, a gap or an unmount must not leave the element running.
+    started?.then(
+      () => {
+        if (!wanted.current) el.pause();
+      },
+      () => {},
+    );
   }, [ref, url, playing]);
+  // Pause on unmount. Not unload: React set `src` as a prop and would not set it again after a StrictMode remount.
+  useEffect(() => {
+    const el = ref.current;
+    return () => {
+      wanted.current = false;
+      el?.pause();
+    };
+  }, [ref]);
 }
 
 function ViewerBody({ project }: { project: Project }) {
