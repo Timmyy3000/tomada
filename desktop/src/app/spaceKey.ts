@@ -1,0 +1,28 @@
+/** Input types that take typed text. Range, checkbox, button and the like do not, so Space plays there. */
+const NON_TEXT_INPUTS = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+
+/** Whether Space types into this element: text fields, textareas, selects and contenteditable. */
+export function isEditable(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(el.type);
+  return el.isContentEditable || !!el.closest('[contenteditable]:not([contenteditable="false"])');
+}
+
+/**
+ * Whether the focused element sits in a popup that uses Space itself: an open
+ * menu (Space checks a radio item) or a popover dialog (Space presses its
+ * buttons). Both are short-lived and opened on purpose, so they keep the
+ * platform behaviour. Listboxes are not exempt: the Media list selects on
+ * focus and previews on Enter or click, so Space is free to play there.
+ */
+export function ownsSpace(el: EventTarget | null): boolean {
+  return el instanceof Element && !!el.closest('[role="menu"], [role="menubar"], [role="dialog"]');
+}
+
+/** An unmodified Space that the editor takes for play/pause, rather than the focused control or field. */
+export function isPlaySpace(e: KeyboardEvent): boolean {
+  if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (e.isComposing || e.keyCode === 229) return false;
+  return !isEditable(e.target) && !ownsSpace(e.target);
+}

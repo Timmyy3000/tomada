@@ -9,6 +9,7 @@ import { Timeline } from "../features/timeline/Timeline";
 import { AgentHeaderActions, AgentPanel } from "../features/agent/AgentPanel";
 import { PropertiesPanel } from "../features/properties/PropertiesPanel";
 import styles from "./EditorShell.module.css";
+import { isPlaySpace } from "./spaceKey";
 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
@@ -52,15 +53,35 @@ export function EditorShell() {
       } else if (mod && e.key.toLowerCase() === "y") {
         e.preventDefault();
         void s.redo();
-      } else if (e.key === " " && !(e.target instanceof HTMLButtonElement)) {
-        e.preventDefault();
-        s.togglePlay();
       } else if (e.key === "Escape" && s.expanded) {
         s.setExpanded(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [api]);
+
+  // Space plays and pauses wherever focus is, once per press. Capture phase, so the
+  // focused control never sees it: a button would click on keyup, a slider would step,
+  // the page would scroll. Text fields, IME composition and open menus keep their Space.
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (!isPlaySpace(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) api.getState().togglePlay();
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (!isPlaySpace(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onDown, true);
+    window.addEventListener("keyup", onUp, true);
+    return () => {
+      window.removeEventListener("keydown", onDown, true);
+      window.removeEventListener("keyup", onUp, true);
+    };
   }, [api]);
 
   useEffect(() => {

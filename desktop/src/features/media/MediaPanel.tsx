@@ -100,7 +100,8 @@ export function MediaPanel() {
     else if (e.key === "ArrowUp") next = Math.max(0, idx - 1);
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = visible.length - 1;
-    else if (e.key === "Enter" || e.key === " ") {
+    // Space is the editor's play/pause, even here; Enter (or a click) previews.
+    else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
       const target = visible[idx];

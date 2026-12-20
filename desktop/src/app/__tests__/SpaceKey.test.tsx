@@ -1,0 +1,269 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../state/store";
+import { EditorShell } from "../EditorShell";
+
+vi.setConfig({ testTimeout: 30_000 });
+const FPS = 30;
+
+beforeEach(() => {
+  // Playback is observed through the store; the clock itself must not run.
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  return () => vi.restoreAllMocks();
+});
+
+async function setup() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  // 0:13: the playhead is over clips, so Split is enabled.
+  store.setState({ frame: 13 * FPS });
+  render(
+    <StoreContext.Provider value={store}>
+      <EditorShell />
+    </StoreContext.Provider>,
+  );
+  const user = userEvent.setup({ delay: null });
+  /** Every playing change, to prove Space toggled exactly once. */
+  const toggles: boolean[] = [];
+  store.subscribe((s, prev) => s.playing !== prev.playing && toggles.push(s.playing));
+  return { store, user, toggles };
+}
+
+const clipEl = () => document.querySelector<HTMLElement>('[data-clip-id="c-product"]')!;
+
+describe("Space plays and pauses wherever focus is", () => {
+  it("on the timeline Split button: toggles once and does not split", async () => {
+    const { store, user, toggles } = await setup();
+    const split = screen.getByRole("button", { name: "Split at playhead" });
+    expect(split).toBeEnabled();
+    const clips = store.getState().project!.sequence.clips.length;
+    split.focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true, false]);
+    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+  });
+
+  it("after clicking Mute A1: Space pauses and leaves A1 muted", async () => {
+    const { store, user, toggles } = await setup();
+    act(() => store.getState().setPlaying(true));
+    toggles.length = 0;
+    await user.click(screen.getByRole("button", { name: "Mute A1" }));
+    const a1 = () => store.getState().project!.sequence.tracks.find((t) => t.id === "t-a1")!;
+    expect(a1().muted).toBe(true);
+    const unmute = screen.getByRole("button", { name: "Unmute A1" });
+    expect(unmute).toHaveFocus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([false]);
+    expect(a1().muted).toBe(true);
+    expect(unmute).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("on the other track header buttons: no solo, hide or lock", async () => {
+    const { store, user, toggles } = await setup();
+    for (const name of ["Solo A1", "Hide V2", "Lock V1"]) {
+      screen.getByRole("button", { name }).focus();
+      await user.keyboard(" ");
+    }
+    expect(toggles).toEqual([true, false, true]);
+    expect(store.getState().project!.sequence.tracks.some((t) => t.soloed || t.hidden || t.locked)).toBe(false);
+  });
+
+  it("on the track role button: the menu stays closed", async () => {
+    const { user, toggles } = await setup();
+    const role = screen.getByRole("button", { name: "Track V1 role and colour" });
+    role.focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+    expect(role).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("on a clip: toggles once and the selection is unchanged", async () => {
+    const { store, user, toggles } = await setup();
+    clipEl().focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+    expect(store.getState().selectedClipIds).toEqual([]);
+  });
+
+  it("on the scrub and zoom sliders: toggles once and neither value moves", async () => {
+    const { store, user, toggles } = await setup();
+    const scrub = screen.getByRole("slider", { name: "Playhead" });
+    const zoom = screen.getByRole("slider", { name: "Zoom" }) as HTMLInputElement;
+    const zoomValue = zoom.value;
+    scrub.focus();
+    await user.keyboard(" ");
+    expect(store.getState().frame).toBe(13 * FPS);
+    zoom.focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true, false]);
+    expect(zoom.value).toBe(zoomValue);
+    expect(store.getState().zoom).toBe(1);
+    expect(store.getState().frame).toBe(13 * FPS);
+  });
+
+  it("on the preview mute, rail and dock buttons: none of them activates", async () => {
+    const { store, user, toggles } = await setup();
+    const mute = screen.getByRole("button", { name: "Mute preview" });
+    mute.focus();
+    await user.keyboard(" ");
+    expect(mute).toHaveAttribute("aria-pressed", "false");
+
+    screen.getByRole("button", { name: "Audio" }).focus();
+    await user.keyboard(" ");
+    expect(store.getState().railTool).toBe("media");
+
+    const dockTab = store.getState().dockTab;
+    const other = screen.getByRole("tab", { name: dockTab === "agent" ? "Properties" : "Agent" });
+    other.focus();
+    await user.keyboard(" ");
+    expect(store.getState().dockTab).toBe(dockTab);
+
+    screen.getByRole("button", { name: "Collapse right panel" }).focus();
+    await user.keyboard(" ");
+    expect(store.getState().dockCollapsed).toBe(false);
+
+    expect(toggles).toEqual([true, false, true, false]);
+  });
+
+  it("on the Play button itself: toggles once, not twice", async () => {
+    const { user, toggles } = await setup();
+    screen.getByRole("button", { name: "Play" }).focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+    expect(screen.getByRole("button", { name: "Pause" })).toHaveFocus();
+  });
+
+  it("in the Media list: plays instead of previewing", async () => {
+    const { store, user, toggles } = await setup();
+    const row = within(screen.getByRole("listbox")).getAllByRole("option")[0]!;
+    row.focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+    expect(store.getState().playTarget).toBe("timeline");
+    // Enter still previews.
+    await user.keyboard("{Enter}");
+    expect(store.getState().playTarget).toBe("source");
+  });
+
+  it("with nothing focused, and on the page body", async () => {
+    const { user, toggles } = await setup();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([true]);
+  });
+
+  it("held down with key repeat: toggles once and the button still doesn't fire", async () => {
+    const { store, user, toggles } = await setup();
+    const clips = store.getState().project!.sequence.clips.length;
+    const downs: boolean[] = [];
+    const count = (e: KeyboardEvent) => downs.push(e.repeat);
+    window.addEventListener("keydown", count, true);
+    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    await user.keyboard("[Space>5/]");
+    window.removeEventListener("keydown", count, true);
+    expect(downs).toEqual([false, true, true, true, true]);
+    expect(toggles).toEqual([true]);
+    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+  });
+
+  it("stops the page from scrolling and the control from seeing the key", async () => {
+    await setup();
+    const split = screen.getByRole("button", { name: "Split at playhead" });
+    const seen = vi.fn();
+    split.addEventListener("keydown", seen);
+    split.addEventListener("keyup", seen);
+    const down = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    const up = new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    split.dispatchEvent(down);
+    split.dispatchEvent(up);
+    expect(down.defaultPrevented).toBe(true);
+    expect(up.defaultPrevented).toBe(true);
+    expect(seen).not.toHaveBeenCalled();
+  });
+});
+
+describe("Space keeps its meaning where it is typed or chosen", () => {
+  it("Enter still activates a focused button", async () => {
+    const { store, user, toggles } = await setup();
+    const clips = store.getState().project!.sequence.clips.length;
+    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    await user.keyboard("{Enter}");
+    await act(async () => {});
+    expect(store.getState().project!.sequence.clips.length).toBeGreaterThan(clips);
+    expect(toggles).toEqual([]);
+  });
+
+  it("typing in the Agent composer inserts a space and does not play", async () => {
+    const { store, user, toggles } = await setup();
+    act(() => store.getState().setDockTab("agent"));
+    const draft = screen.getByRole("textbox", { name: "Request" });
+    await user.click(draft);
+    await user.keyboard("trim the intro");
+    expect(draft).toHaveValue("trim the intro");
+    expect(toggles).toEqual([]);
+  });
+
+  it("typing in Media search inserts a space and does not play", async () => {
+    const { user, toggles } = await setup();
+    const search = screen.getByRole("searchbox", { name: "Search media" });
+    await user.click(search);
+    await user.keyboard("a b");
+    expect(search).toHaveValue("a b");
+    expect(toggles).toEqual([]);
+  });
+
+  it("in a contenteditable element Space is left alone", async () => {
+    const { toggles } = await setup();
+    const box = document.createElement("div");
+    box.setAttribute("contenteditable", "true");
+    document.body.append(box);
+    const e = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    box.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+    expect(toggles).toEqual([]);
+    box.remove();
+  });
+
+  it("IME composition is never taken", async () => {
+    const { toggles } = await setup();
+    const split = screen.getByRole("button", { name: "Split at playhead" });
+    fireEvent.keyDown(split, { key: " ", isComposing: true });
+    fireEvent.keyDown(split, { key: " ", keyCode: 229 });
+    expect(toggles).toEqual([]);
+  });
+
+  it("modified Space is not play/pause", async () => {
+    const { toggles } = await setup();
+    const split = screen.getByRole("button", { name: "Split at playhead" });
+    for (const mod of ["shiftKey", "ctrlKey", "altKey", "metaKey"]) fireEvent.keyDown(split, { key: " ", [mod]: true });
+    expect(toggles).toEqual([]);
+  });
+
+  it("in an open menu Space chooses the item and does not play", async () => {
+    const { store, user, toggles } = await setup();
+    await user.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    const menu = screen.getByRole("menu", { name: "Track V1 role and colour" });
+    within(menu).getByRole("menuitemradio", { name: "B-roll" }).focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([]);
+    expect(store.getState().project!.sequence.tracks.find((t) => t.id === "t-v1")!.role).toBe("broll");
+  });
+
+  it("does not start playback while picking, and the focused button still doesn't fire", async () => {
+    const { store, user, toggles } = await setup();
+    act(() => store.getState().startPick());
+    expect(store.getState().picking).not.toBeNull();
+    const clips = store.getState().project!.sequence.clips.length;
+    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    await user.keyboard(" ");
+    expect(toggles).toEqual([]);
+    expect(store.getState().playing).toBe(false);
+    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+  });
+});
