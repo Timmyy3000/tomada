@@ -28,6 +28,22 @@ uv run --with numpy python scripts/audio_mix.py --server target/release/tomada-m
 
 What does not change: every sample of that clip outside the interval, and every sample of every other clip. They are the same bits as before the edit. The tests compare them.
 
+## Fades
+
+```json
+{ "op": "set_fade", "clip": "music-1", "fade_in": "1/2", "fade_out": 2 }
+```
+
+- `fade_in` is how long the clip takes to come up from silence at its start, `fade_out` how long it takes to go down at its end, in exact seconds. Only the fields given change; 0 removes a fade.
+- A fade of `n` whole samples (`floor(seconds × rate)`) is a straight line of amplitude in `n + 1` equal steps. The clip's first sample is at `1 / (n + 1)` of its level and sample `n` is the first at full level. The end mirrors it. No sample of the clip is silenced outright, and no sample outside the fades changes. A fade shorter than one sample changes nothing.
+- The two fades must fit in the clip. They may fill it.
+- Where a fade and a level change cover the same sample, the two factors are multiplied first and the sample is scaled and rounded once.
+- Fades belong to the clip: they move with it, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
+- Clips cannot overlap on one track. A crossfade is a clip fading out on one track under a clip fading in on another.
+- The line is linear only. There is no equal-power curve yet, so a crossfade between unrelated sounds dips by up to 3 dB in the middle.
+
+`timeline_inspect` and `render_audio` list the samples under each fade in `fades`.
+
 ## Hearing it
 
 `render_audio` writes a range of the mix as a 32-bit float stereo `.wav`, cut at exact samples.
@@ -67,9 +83,9 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels only. No fades across clips, crossfades, roles, buses, mute or solo, ducking, equalisers, compressors or limiters.
+- Levels and linear fades only. No fade curves, roles, buses, mute or solo, ducking, equalisers, compressors or limiters.
 - A clip's sound must be mono or stereo at the timeline's sample rate. Mono is copied to both sides at full level. There is no resampling.
-- A level change is not written to the OpenTimelineIO export; the export report lists it as dropped.
+- Level changes and fades are not written to the OpenTimelineIO export; the export report lists them as dropped.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.
 - Rendering a short range at a loudness target costs as much as the whole programme, because the whole programme is mixed and measured on every call.
