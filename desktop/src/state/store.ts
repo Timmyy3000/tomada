@@ -134,8 +134,12 @@ export interface EditorActions {
    * each from the state the one before left, so the engine never sees a
    * stale revision.
    */
-  /** Resolves true when the edit was applied. */
-  edit(op: EditOp, label: string): Promise<boolean>;
+  /**
+   * Resolves true when the edit was applied. `label` is the past-tense status
+   * ("Deleted beach.mov"); `undoLabel` is the imperative name the engine keeps
+   * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
+   */
+  edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
   /**
    * Add media to the timeline as one undoable edit and select it (the picture
    * clip and its linked sound). The single entry point for Add from Source and
@@ -297,7 +301,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
-    const runEdit = async (op: EditOp, label: string): Promise<boolean> => {
+    const runEdit = async (op: EditOp, label: string, undoLabel?: string): Promise<boolean> => {
       const p = get().project;
       // Picking is never an edit; ignore stray edit requests until it ends.
       if (!p || get().picking) return false;
@@ -310,7 +314,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const mine = session;
       let r: EditResult;
       try {
-        r = await client.applyEdit(p.id, op, label);
+        r = await client.applyEdit(p.id, op, undoLabel);
       } catch (e) {
         if (sameSession(mine, p.id)) await failed(p.id, e);
         return false;
@@ -346,7 +350,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         s.notify(result.reason);
         return false;
       }
-      if (!(await runEdit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`))) return false;
+      if (!(await runEdit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`, `Add ${asset.name}`))) return false;
       // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
       const seq = get().project?.sequence;
       const first = result.clipIds[0];
@@ -407,7 +411,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       const what = assets.length === 1 ? assets[0]!.name : `${assets.length} clips`;
       const before = p.sequence;
-      if (!(await runEdit(plan.op, `Added ${what} at ${formatCompact(start, p.sequence.fps)}`))) return null;
+      if (!(await runEdit(plan.op, `Added ${what} at ${formatCompact(start, p.sequence.fps)}`, `Add ${what}`))) return null;
       const after = get().project?.sequence;
       if (!after || after === before || get().project?.id !== p.id) return null;
       // The engine may rename clip ids, so select what is new rather than the planned ids.
@@ -567,7 +571,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: (op, label) => serial(() => runEdit(op, label)),
+      edit: (op, label, undoLabel) => serial(() => runEdit(op, label, undoLabel)),
       placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;

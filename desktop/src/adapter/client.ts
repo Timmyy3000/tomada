@@ -88,7 +88,7 @@ export interface TomadaClient {
    * entry point for dropped files, so a faster import pipeline can replace its body.
    */
   importDroppedPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
-  /** `label` is the plain description the toast shows ("Deleted street.mov"); the engine keeps it as the edit's undo label. */
+  /** `label` is the imperative name the engine keeps for Undo ("Delete street.mov"). */
   applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;

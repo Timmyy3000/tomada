@@ -87,8 +87,8 @@ describe("edits run one at a time", () => {
       return r;
     });
     const { store } = await setup(client as DropClient);
-    const first = store.getState().edit({ type: "delete", clipIds: ["c-beach"] }, "first");
-    const second = store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "second");
+    const first = store.getState().edit({ type: "delete", clipIds: ["c-beach"] }, "first", "first");
+    const second = store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "second", "second");
     await Promise.resolve();
     expect(order).toEqual(["start first"]);
     release();

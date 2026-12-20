@@ -63,7 +63,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
     const dir = (edge === "start") === delta < 0 ? "Extended" : "Shortened";
     // Picture and its linked sound are shown as one clip, so they trim together (one undo step).
     const ops = ids.map((id) => ({ type: "trim" as const, clipId: id, edge, delta }));
-    void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `${dir} ${name} by 1 frame at the ${where}`);
+    void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `${dir} ${name} by 1 frame at the ${where}`, `Trim ${name}`);
   };
 
   return (
@@ -118,7 +118,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
         <Button
           compact
           disabled={locked}
-          onClick={() => void api.getState().edit({ type: "delete", clipIds: ids }, ids.length > 1 ? `Deleted ${name} and its sound` : `Deleted ${name}`)}
+          onClick={() => void api.getState().edit({ type: "delete", clipIds: ids }, ids.length > 1 ? `Deleted ${name} and its sound` : `Deleted ${name}`, `Delete ${name}`)}
         >
           <Trash2 size={16} aria-hidden />
           Delete clip
@@ -177,7 +177,7 @@ function MultiProperties({ project, clips, count }: { project: Project; clips: C
         </dl>
       </section>
       <div className={styles.actions}>
-        <Button compact onClick={() => void api.getState().edit({ type: "delete", clipIds: clips.map((c) => c.id) }, `Deleted ${count} clips`)}>
+        <Button compact onClick={() => void api.getState().edit({ type: "delete", clipIds: clips.map((c) => c.id) }, `Deleted ${count} clips`, `Delete ${count} clips`)}>
           <Trash2 size={16} aria-hidden />
           Delete clips
         </Button>

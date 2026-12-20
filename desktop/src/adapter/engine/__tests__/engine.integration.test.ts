@@ -1,9 +1,13 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
+import { EditorShell } from "../../../app/EditorShell";
 import { sequenceDuration, withLinked } from "../../../domain/edits";
 import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
+import { createEditorStore, StoreContext } from "../../../state/store";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /*
@@ -136,11 +140,31 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   it("moves a linked pair together, and Undo names the move by its label", async () => {
     const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
     expect(ids).toHaveLength(2);
-    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 }, "Moved clip.mp4");
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 }, "Move clip.mp4");
     expect(r.sequence.clips.map((c) => c.start)).toEqual([15, 15]);
-    expect(r.undoLabel).toBe("Moved clip.mp4");
-    expect(await a.historyState(project.id)).toMatchObject({ undoLabel: "Moved clip.mp4" });
+    expect(r.undoLabel).toBe("Move clip.mp4");
+    expect(await a.historyState(project.id)).toMatchObject({ undoLabel: "Move clip.mp4" });
     project = { ...project, sequence: r.sequence };
+  });
+
+  it("names the edit in the Undo tooltip imperatively, while the status stays past tense", async () => {
+    const store = createEditorStore(a);
+    await store.getState().openProject(project.id);
+    const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
+    try {
+      act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      // The engine answers over a real pipe, so wait for it.
+      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
+      // The top-bar Undo (the status's own Undo has no tooltip).
+      const undo = within(screen.getByRole("banner")).getAllByRole("button", { name: "Undo" }).find((el) => el.hasAttribute("title"))!;
+      expect(undo).toHaveAttribute("title", "Undo Delete clip.mp4  Ctrl+Z");
+      fireEvent.click(undo);
+      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2));
+    } finally {
+      view.unmount();
+    }
+    project = await a.openProject(project.id);
   });
 
   it("trims both ends of a pair in one batch, and passes refusals through verbatim", async () => {
