@@ -1,0 +1,167 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Home } from "../Home";
+import { classifyFiles, relativeDay } from "../homeLogic";
+
+let store: ReturnType<typeof createEditorStore>;
+const renderHome = (client = new FixtureClient()) => {
+  store = createEditorStore(client);
+  void store.getState().loadHome();
+  return render(
+    <StoreContext.Provider value={store}>
+      <Home />
+    </StoreContext.Provider>,
+  );
+};
+
+describe("Home", () => {
+  it("lists recents newest first and opens one on Enter", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    const list = await screen.findByRole("list", { name: "Recent projects" });
+    const names = within(list).getAllByRole("listitem").map((li) => li.querySelector(".cardName")?.textContent);
+    expect(names.slice(0, 3)).toEqual(["First walkthrough", "Launch teaser", "Harbor recap"]);
+    within(list).getAllByRole("listitem")[0]!.querySelector("button")!.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(store.getState().screen).toBe("editor"));
+    expect(store.getState().project?.id).toBe("p-walkthrough");
+  });
+
+  it("filters recents and Escape clears the search", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("Launch teaser");
+    const search = screen.getByRole("searchbox", { name: "Search projects" });
+    await user.type(search, "launch");
+    expect(screen.queryByText("First walkthrough")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear search" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(screen.getByText("First walkthrough")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
+  });
+
+  it("removes a recent and undoes it", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("Launch teaser");
+    await user.click(screen.getByRole("button", { name: "More for Launch teaser" }));
+    await user.click(screen.getByRole("button", { name: "Remove from recent" }));
+    await waitFor(() => expect(screen.queryByText("Launch teaser")).not.toBeInTheDocument());
+    expect(screen.getByText(/Removed “Launch teaser” from Recent/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Launch teaser")).toBeInTheDocument();
+  });
+
+  it("menu opens with Shift+F10 and Reveal is disabled with a reason in demo", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("Launch teaser");
+    screen.getByText("Launch teaser").closest("button")!.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const reveal = screen.getByRole("button", { name: "Reveal in folder" });
+    expect(reveal).toBeDisabled();
+    expect(reveal).toHaveAccessibleDescription(/not available in demo mode/i);
+  });
+
+  it("a missing project offers Locate and explains demo limits", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("Can't find the project file");
+    await user.click(screen.getByRole("button", { name: "Locate Harbor recap" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("needs the Tomada engine");
+  });
+
+  it("first run shows the drop-target empty state", async () => {
+    renderHome(new FixtureClient({ empty: true }));
+    expect(await screen.findByText("No projects yet")).toBeInTheDocument();
+  });
+
+  it("Open project explains .toma files need the engine in demo", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await screen.findByText("Launch teaser");
+    await user.upload(screen.getByTestId("home-project-input"), new File(["x"], "Other.toma"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Opening .toma files needs the Tomada engine.");
+  });
+
+  it("mixing a project with media names the rejection", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    renderHome();
+    await screen.findByText("Launch teaser");
+    await user.upload(screen.getByTestId("home-media-input"), [new File(["x"], "a.toma"), new File(["x"], "b.mp4", { type: "video/mp4" })]);
+    expect(screen.getByRole("alert")).toHaveTextContent("Open one project or choose media files.");
+  });
+
+  describe("new project dialog", () => {
+    it("Ctrl+N opens it with a default name and Escape cancels", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.keyboard("{Control>}n{/Control}");
+      const dialog = screen.getByRole("dialog", { name: "New project" });
+      expect(within(dialog).getByLabelText("Project name")).toHaveValue("Untitled project");
+      expect(within(dialog).getByText("Saves as Untitled project.toma", { exact: false })).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "New project" })).not.toBeInTheDocument();
+    });
+
+    it("rejects an empty name and a duplicate, keeping the input", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      const input = screen.getByLabelText("Project name");
+      await user.clear(input);
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      expect(screen.getByRole("alert")).toHaveTextContent("Enter a project name.");
+      expect(input).toHaveFocus();
+
+      await user.type(input, "First walkthrough");
+      await user.click(screen.getByRole("button", { name: "Create" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("A project with this name is already in this folder.");
+      expect(input).toHaveValue("First walkthrough");
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      await waitFor(() => expect(input).toHaveFocus());
+    });
+
+    it("creates a project and enters the editor", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      const input = screen.getByLabelText("Project name");
+      await user.clear(input);
+      await user.type(input, "Fresh cut{Enter}");
+      await waitFor(() => expect(store.getState().project?.name).toBe("Fresh cut"));
+    expect(store.getState().screen).toBe("editor");
+    });
+  });
+
+  it("settings popover changes the theme", async () => {
+    const user = userEvent.setup();
+    renderHome();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("radio", { name: "Dark" }));
+    expect(store.getState().theme).toBe("dark");
+    await user.click(screen.getByRole("radio", { name: "System" }));
+    expect(store.getState().theme).toBe("system");
+  });
+});
+
+describe("homeLogic", () => {
+  it("classifies files", () => {
+    expect(classifyFiles([{ name: "a.mp4", type: "video/mp4" }, { name: "b.mov", type: "" }])).toMatchObject({ kind: "media", count: 2, noun: "videos" });
+    expect(classifyFiles([{ name: "a.toma", type: "" }, { name: "b.toma", type: "" }])).toMatchObject({ kind: "invalid" });
+    expect(classifyFiles([{ name: "a.toma", type: "" }])).toEqual({ kind: "project" });
+  });
+  it("formats relative days", () => {
+    const now = new Date(2026, 11, 20, 15).getTime();
+    expect(relativeDay(now - 3600_000, now)).toBe("Today");
+    expect(relativeDay(now - 86_400_000, now)).toBe("Yesterday");
+    expect(relativeDay(now - 3 * 86_400_000, now)).toBe("3 days ago");
+  });
+});
