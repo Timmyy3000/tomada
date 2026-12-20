@@ -267,7 +267,10 @@ impl FrameReader {
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64) -> Result<FrameReader> {
         let mut c = ffmpeg();
         c.arg("-noautorotate").arg("-i").arg(file);
-        c.args(["-map", "0:v:0", "-vf", &format!("select='between(n\\,{first}\\,{last})',{TO_RGB}"), "-fps_mode", "passthrough", "-f", "rawvideo", "-"]);
+        // The count matters: without it FFmpeg holds the last selected frame
+        // until another arrives, which is the end of the file.
+        let count = (last - first + 1).max(1).to_string();
+        c.args(["-map", "0:v:0", "-vf", &format!("select='between(n\\,{first}\\,{last})',{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
