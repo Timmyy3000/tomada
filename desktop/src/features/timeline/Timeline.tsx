@@ -1289,7 +1289,8 @@ function ClipView({
           ))}
         </>
       )}
-      {selected && !t.locked && !picking && (
+      {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
+      {!t.locked && !picking && (
         <>
           <span className={styles.handle} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
           <span className={styles.handle} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />

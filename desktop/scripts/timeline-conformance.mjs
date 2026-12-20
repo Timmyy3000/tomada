@@ -99,7 +99,8 @@ if (redline) {
       name: "lanes V3–V1 (thumbs masked)",
       x: 112, y: 63, w: W - 112, h: 130,
       // Thumbnails: the app fixture uses flat grey frames, the redline real footage.
-      mask: [{ x: 112, y: 149, w: 48, h: 44 }, { x: 353, y: 149, w: 48, h: 44 }, { x: 895, y: 149, w: 48, h: 44 }, { x: 473, y: 99, w: 49, h: 44 }],
+      // The app's bed ends 8 px from the edge (item 31), 10D's 20 px, so later clips sit a little right of 10D's.
+      mask: [{ x: 112, y: 149, w: 48, h: 44 }, { x: 353, y: 149, w: 52, h: 44 }, { x: 895, y: 149, w: 60, h: 44 }, { x: 473, y: 99, w: 54, h: 44 }],
     },
     { name: "headers A1–A3", x: 0, y: 199, w: 112, h: 120, dy: 32 },
     { name: "lanes A1–A3", x: 112, y: 199, w: W - 112, h: 120, dy: 32 },

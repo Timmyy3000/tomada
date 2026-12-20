@@ -1,13 +1,15 @@
 import type { Frames } from "../../domain/types";
 
 /**
- * Timeline geometry (design 10D, redline v2). Headers occupy x 6–106, beds start
- * at 112 and stop 20 px before the right edge, so the bed width is W − 132.
+ * Timeline geometry (design 10D, redline v2). Headers occupy x 6–106 and beds
+ * start at 112. Beds stop 8 px before the right edge (W − 120): at Fit the cut
+ * ends there, leaving a small grab margin after the last clip (feedback item 31;
+ * 10D drew 20 px).
  */
 export const TRACK_AREA_LEFT = 112;
 /** Ruler band under the 37 px toolbar: labels at its top, ticks from y 14, rows from 26. */
 export const RULER_HEIGHT = 26;
-export const TRACK_AREA_RIGHT_INSET = 20;
+export const TRACK_AREA_RIGHT_INSET = 8;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
 export const MIN_ZOOM = 1;

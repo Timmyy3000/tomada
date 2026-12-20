@@ -45,11 +45,10 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    // 10D: B = 1096 panel − 112 header column − 20 right inset = 964, 30.125 px/s.
-    expect(sc.usable).toBe(964);
-    expect(sc.pxPerFrame * FPS).toBeCloseTo(30.125, 6);
+    // B = 1096 panel − 112 header column − 8 px grab margin (item 31) = 976.
+    expect(sc.usable).toBe(976);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(964, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(976, 6);
   });
 
   it("fits a short cut to the full width, and an empty timeline to 60 s", () => {
@@ -75,7 +74,7 @@ describe("ruler math", () => {
         expect(Number.isInteger(sc.usable)).toBe(true);
         expect(Number.isInteger(sc.contentWidth)).toBe(true);
         // The scroller content at Fit is TRACK_AREA_LEFT + contentWidth + right inset.
-        if (z === 1) expect(112 + sc.contentWidth + 20).toBeLessThanOrEqual(w);
+        if (z === 1) expect(112 + sc.contentWidth + 8).toBeLessThanOrEqual(w);
       }
       // The same whole-pixel width gives the same scale, so sub-pixel resizes don't re-layout.
       expect(timelineScale(w, 32 * FPS, 1, FPS)).toEqual(timelineScale(Math.floor(w), 32 * FPS, 1, FPS));

@@ -631,7 +631,7 @@ describe("Timeline split", () => {
     expect([...sound.querySelector(".header")!.children].slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Mute A1", "Solo A1"]);
     // Sound clips: the name top-left over the bars, which span the clip's height.
     const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
-    expect(soundClip.lastElementChild).toHaveClass("name");
+    expect(soundClip.querySelector(":scope > svg.wave + .name")).not.toBeNull();
     expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "36");
   });
 

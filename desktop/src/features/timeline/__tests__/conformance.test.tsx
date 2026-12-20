@@ -15,7 +15,7 @@ function setup() {
   );
 }
 const TOOLBAR = 37;
-const PPS = 964 / 32;
+const PPS = (1096 - 112 - 8) / 32;
 const row = (ref: string) => screen.getByText(ref).closest<HTMLElement>("[data-track-id]")!;
 const clipEl = (id: string) => document.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)!;
 const px = (v: string) => Number.parseFloat(v);
@@ -33,7 +33,7 @@ describe("timeline matches 10D", () => {
     expect(px(row("A1").style.height)).toBe(36);
   });
 
-  it("projects clips at 30.125 px/s with a 2 px trailing gap", () => {
+  it("projects clips across the bed (Fit ends 8 px from the edge) with a 2 px trailing gap", () => {
     setup();
     const v2 = clipEl("c-product");
     expect(px(v2.style.left)).toBeCloseTo(12 * PPS, 6);
@@ -41,6 +41,18 @@ describe("timeline matches 10D", () => {
     expect(v2).toHaveAttribute("data-selected");
     // No persistent trim handles: the edge zones draw nothing.
     expect(v2.querySelectorAll("[data-edge]")).toHaveLength(2);
+  });
+
+  it("gives every unlocked clip invisible edge trim zones with the resize cursor (item 29)", async () => {
+    setup();
+    // An unselected clip has them too, so hovering any clip edge shows the cursor.
+    expect(clipEl("c-street")).not.toHaveAttribute("data-selected");
+    expect(clipEl("c-street").querySelectorAll("[data-edge]")).toHaveLength(2);
+    // @ts-expect-error node:fs has no types in the browser tsconfig
+    const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
+    const handle = /^\.handle\s*{([^}]*)}/m.exec(readFileSync("src/features/timeline/Timeline.module.css", "utf8"))![1]!;
+    expect(handle).toMatch(/cursor:\s*ew-resize/);
+    expect(handle).not.toMatch(/background/);
   });
 
   it("labels the title clip and draws its keyframe diamonds at their times", () => {
