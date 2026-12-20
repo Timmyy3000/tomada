@@ -36,9 +36,14 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         tracks.entry((c.stream, c.track)).or_default().push(c);
     }
     let mut children = Vec::new();
-    for ((stream, _), clips) in &tracks {
+    // What each audio track of the project is called in the exported file.
+    let mut audio_labels: BTreeMap<u32, String> = BTreeMap::new();
+    for ((stream, track), clips) in &tracks {
         let number = children.iter().filter(|t: &&Value| t["kind"] == if *stream == Stream::Video { "Video" } else { "Audio" }).count() + 1;
         let (kind, label) = if *stream == Stream::Video { ("Video", format!("V{number}")) } else { ("Audio", format!("A{number}")) };
+        if *stream == Stream::Audio {
+            audio_labels.insert(*track, label.clone());
+        }
         let mut items = Vec::new();
         let mut cursor = 0i64;
         for c in clips {
@@ -117,7 +122,12 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         if t.duck.is_some() {
             set.push("its duck");
         }
-        note(&mut report.dropped, &format!("audio track {}", t.track), format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
+        // A track with a setting and no clips is not in the file and has no name there.
+        let item = match audio_labels.get(&t.track) {
+            Some(label) => format!("audio track {} ({label})", t.track),
+            None => format!("audio track {}", t.track),
+        };
+        note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
     }
     for layer in &state.layers {
         let what = match layer {

@@ -135,6 +135,7 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
     assert_eq!((measured.silent_tracks.as_slice(), measured.levels.clone()), (&[1u32][..], audio::levels(&sum(&[true, false, true]), 48000)));
     let muted = ws.render_range(P, "muted.mkv", None, None, None, false, true).unwrap();
     assert_eq!(muted.frames_sha256, frames.frames_sha256, "the picture does not change");
+    assert_eq!((muted.silent_tracks.as_slice(), frames.silent_tracks.is_empty()), (&[1u32][..], true), "a render with picture says which tracks it left out");
     let heard: Vec<u8> = sum(&[true, false, true]).iter().flat_map(|v| v.to_le_bytes()).collect();
     assert!(decoded(Path::new(&muted.path)) == heard, "the file holds the mix without the muted track");
     let compared = ws.render_compare(P, labelled.revision, head, None, None).unwrap();
@@ -167,6 +168,32 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
     assert!(serde_json::from_value::<Op>(serde_json::json!({ "op": "set_track", "track": 0, "role": "drums" })).is_err(), "an unknown role is refused");
     let export = ws.timeline_export(P, "cut.otio", None, false, false).unwrap();
     let dropped: Vec<(&str, &str)> = export.report.dropped.iter().filter(|n| n.item.starts_with("audio track")).map(|n| (n.item.as_str(), n.note.as_str())).collect();
-    assert_eq!(dropped.iter().map(|d| d.0).collect::<Vec<_>>(), ["audio track 0", "audio track 1", "audio track 2"]);
+    assert_eq!(dropped.iter().map(|d| d.0).collect::<Vec<_>>(), ["audio track 0 (A1)", "audio track 1 (A2)", "audio track 2 (A3)"]);
     assert!(dropped[1].1.starts_with("its role and mute are not part"), "{dropped:?}");
+
+    // A muted track far up, with its one clip after everything else, and a soloed track with no clip.
+    let tone = ws.media_import(P, "0.wav").unwrap().hash;
+    let late = Op::AddClip { id: Some("late".into()), media: tone, stream: Stream::Audio, track: 7, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![] };
+    let sparse = ws.edit_apply(P, back.revision, &[late, set(7, None, Some(true), None), set(1, None, Some(false), None), set(2, None, Some(true), None), set(30, Some(Role::Effects), None, None)], None, None).unwrap();
+    // silent_tracks is about the range asked for, with a loudness target or without.
+    let half = |start: i64| (Some(Time::new(start * 2, 2).unwrap()), Some(Time::new(start * 2 + 1, 2).unwrap()));
+    for (start, silent) in [(0, vec![2u32]), (1, vec![7u32])] {
+        let (from, to) = half(start);
+        let fixed = mix(&mut ws, MixOptions { start: from, end: to, ..MixOptions::default() }).0;
+        let levelled = mix(&mut ws, MixOptions { start: from, end: to, loudness_target: Some(-20.0), ..MixOptions::default() }).0;
+        assert_eq!((&fixed.silent_tracks, &levelled.silent_tracks), (&silent, &silent), "from {start} s");
+        assert_eq!(levelled.audio.iter().map(|s| s.clip.as_str()).collect::<Vec<_>>(), fixed.audio.iter().map(|s| s.clip.as_str()).collect::<Vec<_>>());
+    }
+    let (from, to) = half(0);
+    let named = mix(&mut ws, MixOptions { start: from, end: to, tracks: Some(vec![0, 1]), loudness_target: Some(-20.0), ..MixOptions::default() }).0;
+    assert!(named.silent_tracks.is_empty(), "a muted track that was not named is not reported: {:?}", named.silent_tracks);
+    let part = ws.render_range(P, "part.mkv", None, Some(Time::int(1)), None, false, true).unwrap();
+    assert_eq!(part.silent_tracks, [7]);
+    // The export names a track both ways; one with no clips is not in the file.
+    let export = ws.timeline_export(P, "sparse.otio", None, false, false).unwrap();
+    let items: Vec<&str> = export.report.dropped.iter().filter(|n| n.item.starts_with("audio track")).map(|n| n.item.as_str()).collect();
+    assert_eq!(items, ["audio track 0 (A1)", "audio track 1 (A2)", "audio track 2 (A3)", "audio track 7 (A4)", "audio track 30"]);
+    let written = std::fs::read_to_string(&export.path).unwrap();
+    assert!(written.contains("\"A4\"") && !written.contains("\"A5\""));
+    assert_eq!(ws.project_replay(P).unwrap().head_revision, sparse.revision);
 }

@@ -407,7 +407,7 @@ pub struct Clip {
     pub media: String,
     pub stream: Stream,
     /// Video: the highest track with a clip at a given time is shown, filling
-    /// the canvas. Audio: all tracks are summed.
+    /// the canvas. Audio: all heard tracks are summed; see [`AudioTrack`].
     pub track: u32,
     /// Timeline seconds.
     pub start: Time,
@@ -1754,6 +1754,10 @@ pub struct RangeRender {
     pub file_sha256: String,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
+    /// Audio tracks with a clip in this range that are not in the sound
+    /// because they are muted or another track is soloed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
     pub warnings: Vec<String>,
     /// The adapter that drew the composited frames, now or when they were
     /// cached. Absent when no frame needed the compositor.

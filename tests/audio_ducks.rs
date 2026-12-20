@@ -285,6 +285,6 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
     let short: Op = serde_json::from_value(serde_json::json!({ "op": "set_duck", "track": 5, "by": ["voiceover"], "depth_db": -9 })).unwrap();
     assert_eq!(short, Op::SetDuck { track: 5, by: vec![Role::Voiceover], depth_db: -9.0, attack: t(1, 5), recovery: t(1, 2) });
     let export = ws.timeline_export(P, "cut.otio", None, false, false).unwrap();
-    let note = export.report.dropped.iter().find(|n| n.item == "audio track 1").expect("the music track is noted");
+    let note = export.report.dropped.iter().find(|n| n.item == "audio track 1 (A2)").expect("the music track is noted");
     assert!(note.note.starts_with("its role and its duck are not part"), "{}", note.note);
 }

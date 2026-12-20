@@ -1132,7 +1132,13 @@ impl Workspace {
                     }
                 };
                 whole.pcm = whole.pcm[(first - whole_first) as usize * 2..(end - whole_first) as usize * 2].to_vec();
-                whole.spans = timeline::audio_spans(tl, &library, first, end)?.into_iter().filter(|s| whole.spans.iter().any(|w| w.clip == s.clip)).collect();
+                // The whole programme was mixed; what is reported is the range that was asked for.
+                let (heard, unheard): (Vec<AudioSpan>, Vec<AudioSpan>) = timeline::audio_spans(tl, &library, first, end)?.into_iter().partition(|s| whole.spans.iter().any(|w| w.clip == s.clip));
+                whole.spans = heard;
+                let track_of = |clip: &str| tl.clips.iter().find(|c| c.id == clip).map(|c| c.track);
+                whole.silent_tracks = unheard.iter().filter_map(|s| track_of(&s.clip)).filter(|t| options.tracks.as_ref().is_none_or(|named| named.contains(t))).collect();
+                whole.silent_tracks.sort();
+                whole.silent_tracks.dedup();
                 whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
                 whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
                 whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
@@ -1259,7 +1265,7 @@ impl Workspace {
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
-        let Mixed { pcm, spans: audio, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
+        let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
@@ -1297,6 +1303,7 @@ impl Workspace {
             audio_sha256: sha256_hex(&pcm),
             frame_hashes: each,
             file_sha256,
+            silent_tracks,
             warnings: timeline::warnings(tl, &library, &clips, &video),
             video,
             audio,
