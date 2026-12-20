@@ -3,6 +3,7 @@ import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ImportResult } from "../adapter/client";
+import { plainError } from "../adapter/engine/errors";
 import { clampFrame } from "../domain/time";
 import { sequenceDuration, type EditOp } from "../domain/edits";
 import type {
@@ -29,11 +30,15 @@ export interface SourcePreview {
   markOut: Frames | null;
 }
 
+/** The editor's one transient action status (decision 0037): what the last action did, or why it was refused. */
 export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
+  /** The engine's own words for a refusal, behind a Details disclosure. */
+  detail?: string;
 }
+
 
 export interface EditorState {
   client: TomadaClient;
@@ -106,7 +111,8 @@ export interface EditorActions {
   /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
   nativeImport(): boolean;
 
-  edit(op: EditOp, label: string): Promise<void>;
+  /** Resolves true when the edit was applied. */
+  edit(op: EditOp, label: string): Promise<boolean>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
   unsupported(cap: Capability): string | null;
   /** The same for one specific edit on the open project, when the client's answer depends on its target. */
@@ -206,10 +212,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /**
      * An edit or history step the client refused. A stale revision means the
      * project changed elsewhere (another client, an agent): show the latest
-     * version rather than guess. Anything else is said as the client said it.
+     * version rather than guess. Anything else is said in plain words
+     * (adapter/engine/errors.ts), with the engine's own text under Details.
      */
     const failed = async (projectId: Id, e: unknown) => {
       const err = e as { code?: string; message?: string };
+      console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
         try {
           const [fresh, history] = await Promise.all([client.openProject(projectId), client.historyState(projectId)]);
@@ -222,7 +230,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ toast: { id: ++toastId, text: "This project changed elsewhere. Showing the latest version; your change wasn't applied.", undoable: false } });
         return;
       }
-      set({ toast: { id: ++toastId, text: err.message || "That didn't work.", undoable: false } });
+      const plain = plainError(e);
+      set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
     const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
@@ -357,12 +366,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       edit: async (op, label) => {
         const p = get().project;
         // Picking is never an edit; ignore stray edit requests until it ends.
-        if (!p || get().picking) return;
+        if (!p || get().picking) return false;
         // Never pretend: an edit this client can't do is refused with its reason.
         const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
         if (why) {
           set({ toast: { id: ++toastId, text: why, undoable: false } });
-          return;
+          return false;
         }
         const mine = session;
         let r: EditResult;
@@ -370,18 +379,19 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           r = await client.applyEdit(p.id, op);
         } catch (e) {
           if (sameSession(mine, p.id)) await failed(p.id, e);
-          return;
+          return false;
         }
-        if (!sameSession(mine, p.id)) return;
+        if (!sameSession(mine, p.id)) return false;
         if (r.changed === false) {
           set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
-          return;
+          return false;
         }
         applyResult(r, {
           // The engine commits each edit to the project file before answering.
           saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
           toast: { id: ++toastId, text: label, undoable: true },
         });
+        return true;
       },
       undo: async () => {
         const p = get().project;

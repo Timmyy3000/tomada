@@ -11,6 +11,7 @@ engine didn't do.
 | --- | --- |
 | `transport.ts` | `LineTransport`: one JSON message per line. The host implements it over its child process. |
 | `mcp.ts` | `McpClient`: runs `initialize` and `tools/call` one call at a time, with timeouts, and maps errors to `EngineError`. |
+| `errors.ts` | `plainEngineError`: turns an `EngineError` into a plain sentence for the action status, keeping the engine's text as detail. |
 | `time.ts` | Converts between exact engine times and UI frames. |
 | `mapping.ts` | Maps engine state to UI types, and UI edits to engine ops. Pure functions. |
 | `paths.ts` | Handles workspace-relative paths and strips the Windows `\\?\` prefix. |
@@ -30,9 +31,18 @@ exits with code 0. Run one engine process per workspace.
 Errors are `EngineError { code, message, headRevision? }`. When the engine
 refuses something, the error carries the engine's code (`stale_revision`,
 `invalid_op`, `not_found`, `unsafe_path`, `media`, `unsupported`, and so on)
-and its message word for word, because the UI shows that message. The client
-adds three codes of its own: `timeout`, `engine_exited` (the message carries
-the end of the engine's stderr) and `protocol`.
+and its message word for word. The client adds three codes of its own:
+`timeout`, `engine_exited` (the message carries the end of the engine's
+stderr) and `protocol`.
+
+The UI never shows the engine's message raw. `errors.ts` rephrases known
+refusals ("x.mp4 can't be added yet: its sound is 96 kHz and this project is
+48 kHz."), gives a fixed sentence for codes whose text isn't meant for people
+(`stale_revision`, `io`, `corrupt`, `timeout`, …), and otherwise shows the
+message without the `ops[N]: ` prefix and the "Nothing was committed; branch …
+revision N" footer. The original text stays under Details in the action status
+and in `console.warn`. Messages this client writes itself are already plain and
+pass through unchanged.
 
 ## Mapping rules
 
