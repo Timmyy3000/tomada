@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { DND_ASSET } from "../../../domain/dnd";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
+import { DEFAULT_PANEL_WIDTH, timelineScale, timeToX } from "../timelineMath";
 
 const FPS = 30;
 
@@ -148,5 +150,175 @@ describe("Timeline", () => {
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "false");
     fireEvent.keyDown(document.body, { key: "Z", shiftKey: true });
     expect(store.getState().zoom).toBe(1);
+  });
+});
+
+/* Placement: drags and drops never stack two clips on one track. */
+
+const row = (id: string) => document.querySelector<HTMLElement>(`[data-track-id="${id}"]`)!;
+const refs = (store: Awaited<ReturnType<typeof setup>>) => store.getState().project!.sequence.tracks.map((t) => t.ref);
+const clipById = (store: Awaited<ReturnType<typeof setup>>, id: string) => store.getState().project!.sequence.clips.find((c) => c.id === id)!;
+/** jsdom has no layout: say which track row the pointer is over. */
+const hover = (id: string | (() => HTMLElement)) => {
+  const el = () => (typeof id === "string" ? row(id) : id());
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => el() });
+};
+/** jsdom drag events carry no clientX; set it on the event. */
+const dragOverAt = (el: Element, clientX: number, dataTransfer: object) => {
+  const ev = createEvent.dragOver(el, { dataTransfer });
+  Object.defineProperty(ev, "clientX", { value: clientX });
+  fireEvent(el, ev);
+};
+/** Press a clip and move the pointer vertically only (zero time delta). */
+const startDrag = (el: Element) => {
+  fireEvent.pointerDown(el, { button: 0, clientX: 100, clientY: 100 });
+  act(() => {
+    fireEvent.pointerMove(window, { clientX: 100, clientY: 140 });
+  });
+};
+
+describe("Timeline placement", () => {
+  afterEach(() => {
+    delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+  });
+
+  it("drags linked picture V1 → V2 with no time change: V2 is busy, so it previews and lands on a new V3; sound stays on A1; one undo", async () => {
+    const store = await setup();
+    const before = store.getState().project!.sequence;
+    hover("t-v2");
+    startDrag(clip(/^interview-b\.mp4, V1/));
+    // Exact landing previewed: a ghost V3 and the readout; nothing is created yet.
+    expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Lands on V3 (new track) · sound on A1 · Shows over product.mp4.");
+    expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2"]));
+    expect(clipById(store, "c-interview")).toMatchObject({ trackId: "t-v3", start: 6 * FPS });
+    expect(clipById(store, "c-interview-a")).toMatchObject({ trackId: "t-a1", start: 6 * FPS });
+    expect(clipById(store, "c-product").trackId).toBe("t-v2");
+    expect(store.getState().toast?.text).toBe("Moved interview-b.mp4 to V3");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    expect(store.getState().project!.sequence).toEqual(before);
+  });
+
+  it("drags linked picture to a free V2 when there is room", async () => {
+    const store = await setup();
+    await act(async () => store.getState().edit({ type: "delete", clipIds: ["c-product"] }, "Deleted"));
+    hover("t-v2");
+    startDrag(clip(/^interview-b\.mp4, V1/));
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    await waitFor(() => expect(clipById(store, "c-interview").trackId).toBe("t-v2"));
+    expect(clipById(store, "c-interview-a").trackId).toBe("t-a1");
+    expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
+  });
+
+  it("drags linked sound A1 → A3; the picture keeps its track and sync", async () => {
+    const store = await setup();
+    // The demo's A2 holds the music bed, so the free sound track to drag to is a new A3.
+    const a3 = { id: "t-a3", ref: "A3", role: "audio" as const, initialRole: "audio" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+    await act(async () => store.getState().edit({ type: "addTrack", track: a3, index: 4 }, "Added A3"));
+    hover("t-a3");
+    startDrag(clip(/^interview-b\.mp4, A1/));
+    expect(screen.getByRole("status")).toHaveTextContent("Lands on V1 · sound on A3");
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    await waitFor(() => expect(clipById(store, "c-interview-a").trackId).toBe("t-a3"));
+    expect(clipById(store, "c-interview")).toMatchObject({ trackId: "t-v1", start: 6 * FPS });
+    // Back up to A1 the same way.
+    hover("t-a1");
+    startDrag(clip(/^interview-b\.mp4, A3/));
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    await waitFor(() => expect(clipById(store, "c-interview-a").trackId).toBe("t-a1"));
+  });
+
+  it("Esc during a drag cancels with no change and no new tracks", async () => {
+    const store = await setup();
+    const before = store.getState().project!.sequence;
+    hover("t-v2");
+    startDrag(clip(/^interview-b\.mp4, V1/));
+    expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(screen.queryByLabelText("New track V3, added on drop")).toBeNull();
+    fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 });
+    expect(store.getState().project!.sequence).toBe(before);
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("a release where nothing changed is not an edit", async () => {
+    const store = await setup();
+    hover("t-v1");
+    startDrag(clip(/^interview-b\.mp4, V1/));
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    expect(store.getState().canUndo).toBe(false);
+    expect(store.getState().toast).toBeNull();
+  });
+
+  it("blocks a move onto a locked track and says why", async () => {
+    const store = await setup();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    const before = store.getState().project!.sequence;
+    hover("t-v2");
+    startDrag(clip(/^interview-b\.mp4, V1/));
+    expect(screen.getByRole("status")).toHaveTextContent("V2 is locked.");
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    expect(store.getState().project!.sequence).toEqual(before);
+    expect(store.getState().toast?.text).toBe("V2 is locked.");
+  });
+
+  it("beach repro: dropping beach-01.mov at 0:02 lands on V3 with its sound on A3; originals unchanged; one undo removes the tracks", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().selectAsset("m-beach");
+    });
+    const before = store.getState().project!.sequence;
+    const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
+    const clientX = timeToX(2 * FPS, ppf);
+    const data = { types: [DND_ASSET], dropEffect: "none", getData: (t: string) => (t === DND_ASSET ? JSON.stringify({ assetId: "m-beach" }) : "") };
+    dragOverAt(row("t-v2"), clientX, data);
+    expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
+    // A1 holds the interview's sound and A2 the music bed: the sound gets a new A3.
+    expect(screen.getByLabelText("New track A3, added on drop")).toBeInTheDocument();
+    const readout = screen.getByRole("status");
+    expect(readout).toHaveTextContent("Places · 0:02:00 – 0:22:00 · V3 (new track) · sound on A3 (new track)");
+    expect(readout).toHaveTextContent("Shows over product.mp4.");
+    expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
+    await act(async () => {
+      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
+    });
+    await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
+    const seq = store.getState().project!.sequence;
+    const added = seq.clips.filter((c) => c.assetId === "m-beach" && !before.clips.some((b) => b.id === c.id));
+    expect(added.map((c) => [c.trackId, c.start])).toEqual([
+      ["t-v3", 2 * FPS],
+      ["t-a3", 2 * FPS],
+    ]);
+    expect(added[0]!.linkId).toBe(added[1]!.linkId);
+    expect(seq.clips.filter((c) => !added.includes(c))).toEqual(before.clips);
+    expect(store.getState().toast?.text).toBe("Added beach-01.mov at 0:02");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })));
+    expect(store.getState().project!.sequence).toEqual(before);
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("a drop on a ghost track lands on that new track", async () => {
+    const store = await setup();
+    act(() => {
+      store.getState().toggleSnapping();
+      store.getState().selectAsset("m-music");
+    });
+    const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
+    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-music" }) };
+    // A1 and A2 (the music bed) are busy at 0:10: the audio-only clip previews on a new A3.
+    dragOverAt(row("t-a1"), timeToX(10 * FPS, ppf), data);
+    const ghost = screen.getByLabelText("New track A3, added on drop");
+    dragOverAt(ghost, timeToX(10 * FPS, ppf), data);
+    expect(screen.getByRole("status")).toHaveTextContent("A3 (new track)");
+    await act(async () => {
+      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
+    });
+    await waitFor(() => expect(refs(store)).toEqual(["V2", "V1", "A1", "A2", "A3"]));
+    expect(store.getState().project!.sequence.clips.find((c) => c.assetId === "m-music" && c.id !== "c-music")!.trackId).toBe("t-a3");
   });
 });
