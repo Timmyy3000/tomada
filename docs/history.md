@@ -22,7 +22,8 @@ Every revision after the starting point is applied and checked as always. A snap
 - They are not history. Deleting the table, or any row in it, loses nothing. The next commit far enough from a snapshot writes a new one.
 - They are not written by reads. Only a commit or an undo writes one, in the same transaction as its revision.
 - They do not grow without bound. The file keeps the 8 newest. Reading an old revision far from all of them replays from an older snapshot on its ancestry, or from the start.
-- They are not a defence against someone who rewrites the file on purpose and recomputes every hash. Neither are the state hashes. They catch damage and edits made outside the engine.
+- They are not a defence against someone who rewrites the file on purpose. The history hash has no secret in it. A person who changes an old operation and then rewrites the snapshots' history hashes to match gets a file whose newest revisions read without complaint, while `project_replay` and any read from before the snapshot still refuse it. Without snapshots the same person would have to recompute every later state hash instead. Both catch damage and edits made outside the engine, not forgery; run `project_replay` when a file comes from somewhere you do not trust.
+- A snapshot whose stored state is damaged can delay the next snapshot by up to 32 revisions in a process that already holds a newer state. It is passed over either way.
 
 ## Compatibility
 
