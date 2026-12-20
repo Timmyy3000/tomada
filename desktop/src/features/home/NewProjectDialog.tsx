@@ -111,7 +111,7 @@ export function NewProjectDialog({
             </span>
             <div className={styles.folderRow} aria-labelledby={`${titleId}-folder`} role="group">
               <Folder size={16} aria-hidden />
-              <span className={styles.folderPath}>{folder}</span>
+              <span className={styles.folderPath} title={folder}>{folder}</span>
               <Button
                 compact
                 variant="quiet"

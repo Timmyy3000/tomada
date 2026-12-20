@@ -14,6 +14,7 @@ const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(coun
  */
 export class FixtureClient implements TomadaClient {
   readonly mode = "demo" as const;
+  readonly defaultFolder = "~/Tomada";
 
   unsupported(cap: Capability): string | null {
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";

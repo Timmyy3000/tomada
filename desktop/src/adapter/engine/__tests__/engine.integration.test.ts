@@ -65,7 +65,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("creates a project at 1920x1080, 30 fps", async () => {
-    project = await a.createProject({ name: "First Cut", folder: root });
+    // Home's New project passes the client's default folder; it must land at the root.
+    expect(a.defaultFolder).toBe(root);
+    project = await a.createProject({ name: "First Cut", folder: a.defaultFolder });
     expect(project.id).toBe("First Cut.toma");
     expect(project.path).toBe(`${root}/First Cut.toma`);
     expect(project.sequence).toMatchObject({ fps: 30, frame: { width: 1920, height: 1080 }, clips: [] });

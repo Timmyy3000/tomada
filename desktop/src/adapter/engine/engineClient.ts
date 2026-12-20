@@ -263,9 +263,16 @@ export class EngineClient implements TomadaClient {
 
   /* ----------------------------------------------------------- private */
 
+  /** New projects go in the workspace root, the folder the engine was started with. */
+  get defaultFolder(): string {
+    return this.root;
+  }
+
   private folderInRoot(folder: string): string {
     const f = folder.trim();
     if (!f || f === ".") return "";
+    // "~" is a shell shorthand the engine doesn't expand; it would name a folder called "~".
+    if (f === "~" || /^~[\\/]/.test(f)) throw new EngineError("unsafe_path", `Choose a folder inside the workspace (${this.root}).`);
     if (!isAbsolute(f)) {
       const rel = normalize(f);
       if (rel.split("/").includes("..")) throw new EngineError("unsafe_path", `Choose a folder inside the workspace (${this.root}).`);

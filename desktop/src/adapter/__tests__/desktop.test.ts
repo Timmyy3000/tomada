@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { startClient } from "..";
 import { DesktopEngineClient, startDesktopEngine } from "../desktop";
 import type { Host } from "../host/host";
-import { FakeTransport, initResult } from "../engine/__tests__/fakeTransport";
+import { FakeTransport, initResult, toolResult } from "../engine/__tests__/fakeTransport";
 
 const ROOT = "/home/ana/Tomada Test";
 
@@ -40,7 +40,7 @@ describe("startDesktopEngine", () => {
     const os = fakeHost();
     const spawn = vi.fn(async () => engine());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const client = await startDesktopEngine(os, spawn, undefined);
+    const client = await startDesktopEngine(os, spawn, null);
     expect(client.mode).toBe("engine");
     expect(spawn).toHaveBeenCalledWith(ROOT);
     expect(os.ensureWorkspace).toHaveBeenCalledWith(ROOT);
@@ -51,7 +51,7 @@ describe("startDesktopEngine", () => {
 
   // The host grants file access to the default workspace only, so any other folder would fail at start.
   it.each([
-    ["remembered", "/data/My Work", undefined],
+    ["remembered", "/data/My Work", null],
     ["given at launch", null, "/data/Launch"],
   ])("ignores a %s workspace other than the default, with a warning", async (_what, last, given) => {
     const os = fakeHost({ lastWorkspace: () => last });
@@ -76,7 +76,7 @@ describe("startDesktopEngine", () => {
 
   it("stops the engine and explains when its contract doesn't match the pin", async () => {
     const t = engine("0.9.0");
-    await expect(startDesktopEngine(fakeHost(), async () => t, undefined)).rejects.toThrow(/needs engine contract 0\.10\.0.*reports 0\.9\.0/);
+    await expect(startDesktopEngine(fakeHost(), async () => t, null)).rejects.toThrow(/needs engine contract 0\.10\.0.*reports 0\.9\.0/);
     expect(t.closed).toBe(true);
   });
 
@@ -87,7 +87,7 @@ describe("startDesktopEngine", () => {
         async () => {
           throw new Error("Tomada's engine is missing from this build.");
         },
-        undefined,
+        null,
       ),
     ).rejects.toThrow(/missing from this build/);
   });
@@ -107,6 +107,28 @@ describe("DesktopEngineClient", () => {
     const r = await client.pickAndImport("p.toma");
     expect(importPaths).toHaveBeenCalledWith("p.toma", [`${ROOT}/media/a.mp4`]);
     expect(r!.rejected).toEqual([{ name: "b.mov", reason: "Couldn't copy it into the workspace: disk full" }]);
+  });
+
+  // New project passes the client's own default folder back; the engine must get a path at the workspace root.
+  it("creates a project in its default folder at the workspace root", async () => {
+    const t = engine();
+    const responder = t.responder!;
+    t.responder = (m) =>
+      m.method === "tools/call" && (m.params as { name: string }).name === "project_create"
+        ? toolResult(m.id!, { code: "stop", message: "stop here" }, true)
+        : responder(m);
+    const client = new DesktopEngineClient(t, ROOT, fakeHost());
+    expect(client.defaultFolder).toBe(ROOT);
+    await client.createProject({ name: "Untitled project", folder: client.defaultFolder }).catch(() => {});
+    const call = t.sent.find((m) => m.method === "tools/call" && (m.params as { name: string }).name === "project_create");
+    expect((call!.params as { arguments: { project: string } }).arguments.project).toBe("Untitled project.toma");
+  });
+
+  it("refuses a ~ folder, which the engine would take as a folder named ~", async () => {
+    const t = engine();
+    const client = new DesktopEngineClient(t, ROOT, fakeHost());
+    await expect(client.createProject({ name: "A", folder: "~/Tomada" })).rejects.toThrow(`Choose a folder inside the workspace (${ROOT}).`);
+    expect(t.sent.some((m) => m.method === "tools/call")).toBe(false);
   });
 
   it("returns null when the dialog is cancelled", async () => {

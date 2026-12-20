@@ -5,7 +5,7 @@ import { host, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
-const launchWorkspace = (): string | undefined => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || undefined;
+const launchWorkspace = (): string | null => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || null;
 
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 /** The same folder whatever the separators, a trailing one or, for a Windows drive path, the letter case. */
@@ -110,8 +110,8 @@ export class DesktopEngineClient extends EngineClient {
 export async function startDesktopEngine(
   os: Host = host,
   spawn: (root: string) => Promise<LineTransport> = spawnEngine,
-  /** A workspace given at launch (VITE_TOMADA_WORKSPACE); wins over the remembered one. */
-  given: string | undefined = launchWorkspace(),
+  /** A workspace given at launch (VITE_TOMADA_WORKSPACE); wins over the remembered one. Null means none (undefined would fall back to the env). */
+  given: string | null = launchWorkspace(),
 ): Promise<DesktopEngineClient> {
   const root = await os.defaultWorkspace();
   const wanted = given || os.lastWorkspace();

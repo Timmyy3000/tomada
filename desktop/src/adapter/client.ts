@@ -37,6 +37,8 @@ export interface AgentSendResult {
 export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
+  /** Where New project saves by default, as shown to the user and passed back to createProject. */
+  readonly defaultFolder: string;
 
   /** Null when supported; otherwise a short reason shown with the unavailable control. */
   unsupported(cap: Capability): string | null;

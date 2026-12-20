@@ -13,7 +13,6 @@ import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./ho
 import styles from "./Home.module.css";
 
 const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
-const DEFAULT_FOLDER = "~/Tomada";
 
 export function Home() {
   const api = useEditorApi();
@@ -21,6 +20,7 @@ export function Home() {
   const busy = useEditor((s) => s.busy);
   const homeError = useEditor((s) => s.homeError);
   const mode = useEditor((s) => s.client.mode);
+  const defaultFolder = useEditor((s) => s.client.defaultFolder);
 
   const [query, setQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -344,9 +344,9 @@ export function Home() {
 
       {dialogOpen && (
         <NewProjectDialog
-          folder={DEFAULT_FOLDER}
+          folder={defaultFolder}
           demo={mode === "demo"}
-          onCreate={(name) => api.getState().createProject(name, DEFAULT_FOLDER)}
+          onCreate={(name) => api.getState().createProject(name, defaultFolder)}
           onClose={() => {
             setDialogOpen(false);
             document.getElementById("home-new-project")?.focus();
