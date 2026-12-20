@@ -278,7 +278,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
   return (
     <div className={styles.thread} ref={scrollRef} data-scroll-end data-testid="agent-thread">
       {lead}
-      <div className={styles.log} role="log" aria-label="Conversation">
+      <div className={`${styles.log} selectable`} role="log" aria-label="Conversation">
       {messages.map((m) => {
         if (m.role === "user") {
           return (

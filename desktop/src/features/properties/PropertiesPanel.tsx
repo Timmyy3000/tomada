@@ -36,7 +36,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className={styles.row}>
       <dt>{label}</dt>
-      <dd>{children}</dd>
+      <dd className="selectable">{children}</dd>
     </div>
   );
 }
@@ -64,7 +64,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   return (
     <>
       <header className={styles.header}>
-        <h2 className={styles.name} title={name}>
+        <h2 className={`${styles.name} selectable`} title={name}>
           {name}
         </h2>
         <span className={styles.meta}>
@@ -186,7 +186,7 @@ function AssetProperties({ project, asset }: { project: Project; asset: MediaAss
   return (
     <>
       <header className={styles.header}>
-        <h2 className={styles.name} title={asset.name}>
+        <h2 className={`${styles.name} selectable`} title={asset.name}>
           {asset.name}
         </h2>
         <span className={styles.meta}>{asset.kind === "audio" ? "Audio" : asset.kind === "image" ? "Image" : "Video"} in the media list</span>

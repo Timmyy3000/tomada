@@ -7,7 +7,7 @@ export function EngineStartError({ message, onRetry, onDemo }: { message: string
     <main className={styles.screen}>
       <div className={styles.card} role="alert">
         <h1 className={styles.title}>Tomada couldn't start its engine</h1>
-        <p className={styles.message}>{message}</p>
+        <p className={`${styles.message} selectable`}>{message}</p>
         <div className={styles.actions}>
           <Button variant="primary" onClick={onRetry}>
             Try again

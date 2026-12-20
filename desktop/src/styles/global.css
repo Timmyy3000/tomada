@@ -21,6 +21,22 @@ body {
   line-height: var(--type-ui-leading);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  /* Native feel: labels, headers, buttons, tabs, rows, the timeline and menus aren't selectable. */
+  user-select: none;
+}
+
+/*
+ * Text the user may want to copy stays selectable: fields, the Agent conversation,
+ * Properties values and error messages. Controls inside it still aren't.
+ */
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]),
+.selectable {
+  user-select: text;
+}
+.selectable :is(button, [role="button"], [role="menu"]) {
+  user-select: none;
 }
 
 button,

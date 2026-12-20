@@ -242,7 +242,7 @@ export function Home() {
                     </p>
                   )}
                   {errorText && (
-                    <div role="alert" className={styles.error}>
+                    <div role="alert" className={`${styles.error} selectable`}>
                       <CircleAlert size={16} aria-hidden />
                       <span>
                         {errorText}
