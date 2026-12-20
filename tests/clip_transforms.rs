@@ -496,4 +496,22 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert_eq!(ws.project_replay(P).unwrap().head_revision, refilled.revision);
     let export = serde_json::to_string(&ws.timeline_export(P, "cut.otio", None, false, false).unwrap()).unwrap();
     assert!(export.contains("the framing of this clip"), "{export}");
+    // No clip that is framed is also said to be stretched.
+    fn notes(v: &serde_json::Value, out: &mut Vec<(String, String)>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let (Some(item), Some(note)) = (o.get("item").and_then(|i| i.as_str()), o.get("note").and_then(|n| n.as_str())) {
+                    out.push((item.to_string(), note.to_string()));
+                }
+                o.values().for_each(|v| notes(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| notes(v, out)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    notes(&serde_json::from_str(&export).unwrap(), &mut all);
+    let framed: Vec<String> = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips.into_iter().filter(|c| c.framing.is_some()).map(|c| c.id).collect();
+    assert!(!framed.is_empty() && all.iter().any(|(item, _)| framed.contains(item)));
+    assert!(!all.iter().any(|(item, note)| framed.contains(item) && note.contains("stretches")), "{all:?}");
 }

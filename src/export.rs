@@ -89,7 +89,8 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             } else {
                 note(&mut report.survived, &c.id, format!("{place}; exact"));
             }
-            if let Some(v) = media.info.video.as_ref().filter(|v| *stream == Stream::Video && (v.width, v.height) != (state.canvas.width, state.canvas.height)) {
+            // A clip framed fit or fill is not stretched; its framing has a note of its own.
+            if let Some(v) = media.info.video.as_ref().filter(|v| *stream == Stream::Video && c.framing.is_none() && (v.width, v.height) != (state.canvas.width, state.canvas.height)) {
                 note(&mut report.dropped, &c.id, format!("the engine stretches this {}x{} picture to the {}x{} canvas; the exported clip carries no scaling", v.width, v.height, state.canvas.width, state.canvas.height));
             }
         }
