@@ -239,32 +239,52 @@ fn a_snapshot_never_hides_a_changed_history() {
     };
     let mut ws = Workspace::without_cache(root.path()).unwrap();
 
-    // Change one stored operation anywhere on main's line, before or after
-    // the snapshots: a new process and this one both refuse, and so does an
-    // edit. Put back, the file is good again.
-    let edits: Vec<i64> = main_line.iter().copied().filter(|r| db.query_row("SELECT ops LIKE '%\"t%' FROM revisions WHERE id = ?1", [r], |row| row.get(0)).unwrap()).collect();
-    for r in [edits[0], edits[edits.len() / 2], *edits.last().unwrap()] {
+    // The newest snapshot on main's line: a new process starts from it.
+    let snap = *snapshot_revisions(&db).iter().rev().find(|r| main_line.contains(r)).expect("main has a snapshot");
+    let (out, applied) = cold(&conn, None);
+    assert!(out.unwrap() == good && applied < SNAPSHOT_EVERY as u64 && applied as i64 <= good.0 - snap, "{applied} applied, snapshot at {snap}");
+
+    // Change the text one stored operation sets, leaving the row as readable
+    // as it was, anywhere on main's line: long before the snapshot, just
+    // before it and after it. The snapshot itself is untouched and still
+    // hashes to what its revision committed; only the history hash can tell
+    // that what lies behind it changed. A new process and this one both
+    // refuse, and so do an edit and an undo. Put back, the file is good again.
+    let edits: Vec<i64> = main_line.iter().copied().filter(|r| db.query_row("SELECT ops LIKE '%\"text\":\"t%' FROM revisions WHERE id = ?1", [r], |row| row.get(0)).unwrap()).collect();
+    let before_snap = *edits.iter().rev().find(|r| **r < snap).unwrap();
+    let after_snap = *edits.iter().find(|r| **r > snap).expect("an edit after the snapshot");
+    assert!(edits[0] < before_snap);
+    for r in [edits[0], before_snap, after_snap] {
         let ops: String = db.query_row("SELECT ops FROM revisions WHERE id = ?1", [r], |row| row.get(0)).unwrap();
         store::replay(&conn, None).unwrap(); // this process has checked the good history
-        db.execute("UPDATE revisions SET ops = replace(ops, '\"t', '\"z') WHERE id = ?1", [r]).unwrap();
-        assert_eq!(store::replay(&conn, None).unwrap_err().code, Code::Corrupt, "revision {r}, same process");
-        assert_eq!(cold(&conn, None).0.unwrap_err().code, Code::Corrupt, "revision {r}, new process");
-        assert_eq!(ws.edit_apply(P, good.0, &[title(&font, "no")], None, None).unwrap_err().code, Code::Corrupt);
-        assert_eq!(ws.edit_undo(P, good.0).unwrap_err().code, Code::Corrupt);
+        assert_eq!(db.execute("UPDATE revisions SET ops = replace(ops, '\"text\":\"t', '\"text\":\"z') WHERE id = ?1", [r]).unwrap(), 1);
+        let changed: String = db.query_row("SELECT ops FROM revisions WHERE id = ?1", [r], |row| row.get(0)).unwrap();
+        assert!(changed != ops && serde_json::from_str::<Vec<Op>>(&changed).is_ok(), "the changed row still reads as operations");
+        let refused = |e: tomada::Error, who: &str| {
+            assert_eq!(e.code, Code::Corrupt, "revision {r}, {who}");
+            assert!(e.message.contains(&format!("revision {r} replays to a different state")), "revision {r}, {who}: {}", e.message);
+        };
+        refused(store::replay(&conn, None).unwrap_err(), "same process");
+        refused(cold(&conn, None).0.unwrap_err(), "new process");
+        refused(ws.edit_apply(P, good.0, &[title(&font, "no")], None, None).unwrap_err(), "an edit");
+        refused(ws.edit_undo(P, good.0).unwrap_err(), "an undo");
         db.execute("UPDATE revisions SET ops = ?1 WHERE id = ?2", rusqlite::params![ops, r]).unwrap();
         assert_eq!(cold(&conn, None).0.unwrap(), good);
     }
 
-    // A changed state hash, with the snapshot of that very revision changed to match it.
-    let snap = *snapshot_revisions(&db).iter().rev().find(|r| main_line.contains(r)).expect("main has a snapshot");
+    // The state hash of the snapshot's own revision changed: neither the snapshot nor a replay is believed.
     let hash: String = db.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [snap], |row| row.get(0)).unwrap();
     db.execute("UPDATE revisions SET state_hash = ?1 WHERE id = ?2", rusqlite::params!["0".repeat(64), snap]).unwrap();
     assert_eq!(cold(&conn, None).0.unwrap_err().code, Code::Corrupt);
     db.execute("UPDATE revisions SET state_hash = ?1 WHERE id = ?2", rusqlite::params![hash, snap]).unwrap();
 
-    // A snapshot whose state was edited is not believed, and the true state comes back.
-    let n = db.execute("UPDATE snapshots SET state = replace(state, '\"t', '\"z') WHERE revision = ?1", [snap]).unwrap();
-    assert_eq!(n, 1);
-    assert_eq!(cold(&conn, None).0.unwrap(), good);
+    // A snapshot holding another state, as readable as the true one, is not
+    // believed: the true state comes back, by the longer way.
+    let kept: String = db.query_row("SELECT state FROM snapshots WHERE revision = ?1", [snap], |row| row.get(0)).unwrap();
+    let other = kept.replacen("\"text\":\"t", "\"text\":\"z", 1);
+    assert!(other != kept && serde_json::from_str::<tomada::State>(&other).is_ok());
+    db.execute("UPDATE snapshots SET state = ?1 WHERE revision = ?2", rusqlite::params![other, snap]).unwrap();
+    let (out, longer) = cold(&conn, None);
+    assert!(out.unwrap() == good && longer > applied, "{longer} applied against {applied}");
     assert_eq!(store::verify(&conn).unwrap(), 151);
 }
