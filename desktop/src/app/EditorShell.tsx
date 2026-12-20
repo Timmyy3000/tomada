@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
@@ -46,6 +46,7 @@ export function EditorShell() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
+  const canUndo = useEditor((s) => s.canUndo);
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
   const toast = useEditor((s) => s.toast);
@@ -200,6 +201,10 @@ export function EditorShell() {
               </>
             )}
           </span>
+          {/* Undo lives in the top bar (decision 0037), not the timeline toolbar. */}
+          <IconButton label="Undo" title="Undo  Ctrl+Z" aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+            <Undo2 size={16} />
+          </IconButton>
           <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
             <DemoBadge />

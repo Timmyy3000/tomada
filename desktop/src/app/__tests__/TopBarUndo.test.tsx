@@ -1,0 +1,35 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../state/store";
+import { EditorShell } from "../EditorShell";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+describe("Undo in the editor top bar (decision 0037)", () => {
+  it("sits in the top bar after the save state, is disabled until there is an edit, and undoes it", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <EditorShell />
+      </StoreContext.Provider>,
+    );
+    const top = screen.getByRole("banner");
+    const undo = within(top).getByRole("button", { name: "Undo" });
+    expect(undo).toHaveAttribute("title", "Undo  Ctrl+Z");
+    expect(undo).toBeDisabled();
+    // Right after the save status, so the toolbar positions stay fixed.
+    expect(within(top).getByRole("status").nextElementSibling).toBe(undo);
+    // The timeline toolbar no longer carries it.
+    expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryByRole("button", { name: "Undo" })).toBeNull();
+
+    const before = store.getState().project!.sequence.clips.length;
+    act(() => store.getState().selectClips(["c-beach"]));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete" })));
+    expect(store.getState().project!.sequence.clips.length).toBeLessThan(before);
+    expect(undo).toBeEnabled();
+    await act(async () => fireEvent.click(undo));
+    expect(store.getState().project!.sequence.clips.length).toBe(before);
+  });
+});
