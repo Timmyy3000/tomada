@@ -65,8 +65,9 @@
    scrolls sideways. Vertical scroll only appears when the shell gives the timeline less height
    than its tracks. */
 .scrollWrap { flex: 1 1 auto; }
-.scroller { position: relative; padding-bottom: var(--space-4); }
-.content { position: relative; }
+.scroller { position: relative; }
+/* At least as tall as the scroller, so full-height marks (the playhead line) reach the panel bottom. */
+.content { position: relative; min-height: 100%; }
 
 /* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
 .rulerBand { position: sticky; top: 0; z-index: 4; height: 28px; background: var(--color-hover); }
