@@ -780,6 +780,10 @@ describe("10D approved changes", () => {
     const store = await setup();
     const before = store.getState().project!.sequence.tracks.map((t) => t.ref);
     fireEvent.click(screen.getByRole("button", { name: "Add track" }));
+    // Only the two kinds (captions start from Text → Captions), each with its icon (dark-headers.png).
+    const items = [screen.getByRole("button", { name: "Add video track" }), screen.getByRole("button", { name: "Add audio track" })];
+    expect(items[0]!.parentElement!.children).toHaveLength(2);
+    expect(items.map((b) => b.querySelector("svg")!.getAttribute("class"))).toEqual([expect.stringContaining("lucide-film"), expect.stringContaining("lucide-audio-lines")]);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add audio track" })));
     const after = store.getState().project!.sequence.tracks;
     expect(after).toHaveLength(before.length + 1);
