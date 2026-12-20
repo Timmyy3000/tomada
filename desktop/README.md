@@ -27,6 +27,18 @@ bun run build       # production bundle in dist/
 node scripts/screenshots.mjs   # with `bun run dev` running: 1440×900 light/dark captures in screenshots/
 ```
 
+### Timeline visual checks
+
+`conformance.html` (dev server only, not in the build) renders the timeline alone at 1096 × 363 with a project shaped like design 10D.
+
+```sh
+BASELINE_DIR=scripts/visual-baseline/timeline node scripts/timeline-conformance.mjs out/
+```
+
+This captures it in dark and light at @1x and @2x, compares each with the committed baseline, and exits 1 when more than 0.02% of pixels differ. The baselines were captured with Chrome on Windows; font rasterising differs on other systems, so recapture there rather than compare. After an intended visual change, run the script with `scripts/visual-baseline/timeline` as the output folder and commit the new PNGs.
+
+Set `REDLINE_DIR` to a local copy of the timeline redline (not in the repo) to also get per-region diffs against 10D and a `compare.html` with side by side, overlay and diff views. Set `URL` when the dev server isn't on port 5173.
+
 ## Native host
 
 The UI is a Vite + React app in `src/`. The native shell is a standalone Tauri 2 project in `src-tauri/`. It is not part of the root `app/Cargo.toml` workspace. It bundles the engine as a sidecar; the UI starts it for the workspace and talks MCP over stdio (`src/adapter/host/tauriTransport.ts`, `src/adapter/desktop.ts`).
