@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
-import type { Frames, MediaAsset, Project } from "../../domain/types";
+import type { Frames, MediaAsset, Project, Sequence } from "../../domain/types";
+import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { assignSlots, isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, sourceRange, voicesAt, type Shown } from "./playback";
+import { assignSlots, isCut, MAX_LAYERS, mediaErrorMessage, picturesAt, shouldSeek, shownOf, sourceRange, voicesAt, type Layer, type Shown } from "./playback";
 import { MAX_VOICES } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -197,7 +198,7 @@ function ViewerBody({ project }: { project: Project }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
-  const pictureRef = useRef<HTMLVideoElement>(null);
+  const layerIds = useRef<(string | null)[]>(Array<string | null>(MAX_LAYERS).fill(null));
   const slotIds = useRef<(string | null)[]>(Array<string | null>(MAX_VOICES).fill(null));
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -221,12 +222,19 @@ function ViewerBody({ project }: { project: Project }) {
     rootRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.error && el.load());
   }, [forward]);
 
-  // What to show and hear.
-  const picture = isSource
+  // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
+  const layers: ShownLayer[] = isSource
     ? sourceAsset.kind === "audio"
-      ? null
-      : { asset: sourceAsset, time: source.frame / fps }
-    : pictureAt(seq, project.media, frame);
+      ? []
+      : [{ asset: sourceAsset, time: source.frame / fps }]
+    : picturesAt(seq, project.media, frame);
+  const shownLayers = layers.slice(-MAX_LAYERS);
+  const hiddenLayers = layers.length - shownLayers.length;
+  const picture = shownLayers.at(-1) ?? null;
+  // An element per track: a clip running on across a split keeps its element, and one above coming or going moves nothing.
+  const layerKey = (l: ShownLayer) => (onTimeline(l) ? l.clip.trackId : "source");
+  layerIds.current = assignSlots(layerIds.current, shownLayers.map(layerKey));
+  const layerSlots = layerIds.current.map((id) => shownLayers.find((l) => layerKey(l) === id));
   // What to hear: every heard sound at the engine's level. The picture element carries its own file's sound.
   const mix: { carried: { gain: number } | null; others: SlotVoice[]; dropped: number } = isSource
     ? {
@@ -235,30 +243,20 @@ function ViewerBody({ project }: { project: Project }) {
         dropped: 0,
       }
     : (() => {
-        const v = voicesAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
+        const v = voicesAt(seq, project.media, frame, onTimeline(picture) ? picture : null);
         return { ...v, others: v.others.map((o) => ({ ...o, key: o.clip.id })) };
       })();
   slotIds.current = assignSlots(slotIds.current, mix.others.map((v) => v.key));
   const slots = slotIds.current.map((id) => mix.others.find((v) => v.key === id));
-  const pictureAssetUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
-  // What the elements play: the asset URL, or an object URL for bundled demo media in the packaged app.
-  const pictureUrl = usePlayableUrl(pictureAssetUrl);
-  const pictureShown = shownOf(picture);
   const silent = previewMuted || reverse;
-  useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, silent || !mix.carried, pictureShown);
-  const pictureGain = mix.carried?.gain ?? 0;
-  useLayoutEffect(() => {
-    if (pictureRef.current) setLevel(pictureRef.current, pictureGain);
-  }, [pictureGain]);
   useEffect(() => {
     if (forward) resumeMix();
   }, [forward]);
 
-  const failedAsset: MediaAsset | undefined = [picture?.asset, ...slots.map((v) => v?.asset)].find((a) => a?.url && a.url === failedUrl);
+  const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.map((v) => v?.asset)].find((a) => a?.url && a.url === failedUrl);
 
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
-  usePlayWatch(pictureRef, pictureVideo, pictureUrl, forward, "picture");
   const pictureProblem = useUnplayable(pictureVideo);
   const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
@@ -365,24 +363,21 @@ function ViewerBody({ project }: { project: Project }) {
 
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>Timeline</span>}
-        <div className={styles.frame} data-gap={!picture || undefined}>
-          <video
-            ref={pictureRef}
-            className={styles.video}
-            src={pictureUrl}
-            crossOrigin="anonymous"
-            hidden={!pictureUrl}
-            playsInline
-            preload="auto"
-            onError={(e) => onElementError(e.currentTarget, pictureVideo, pictureAssetUrl, "picture")}
-            onLoadedMetadata={(e) => {
-              const v = pictureVideo && metadataVerdict(e.currentTarget, pictureVideo);
-              if (v && pictureVideo) reportUnplayable(pictureVideo, v);
-            }}
-            onLoadedData={() => loaded(pictureAssetUrl)}
-            aria-hidden
-          />
-          {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
+        <div className={styles.frame} data-gap={!picture || undefined} style={{ "--frame-ar": seq.frame.width / seq.frame.height } as CSSProperties}>
+          {layerSlots.map((l, i) => (
+            <PictureLayer
+              key={i}
+              layer={l}
+              z={l ? shownLayers.indexOf(l) : 0}
+              seq={seq}
+              frame={frame}
+              forward={forward}
+              muted={silent || l !== picture || !mix.carried}
+              gain={l === picture ? (mix.carried?.gain ?? 0) : 0}
+              onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
+              onLoaded={loaded}
+            />
+          ))}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
               <Music size={32} aria-hidden />
@@ -405,7 +400,14 @@ function ViewerBody({ project }: { project: Project }) {
               <span>{cantShow.problem.fix}</span>
             </div>
           )}
-          {!cantShow && !cantHear && mix.dropped > 0 && (
+          {!cantShow && hiddenLayers > 0 && (
+            <div className={styles.cantHear} role="status" data-layers-hidden={hiddenLayers}>
+              <span>
+                Preview shows the top {MAX_LAYERS} picture layers here. {hiddenLayers} more {hiddenLayers === 1 ? "is" : "are"} in the export.
+              </span>
+            </div>
+          )}
+          {!cantShow && !cantHear && !hiddenLayers && mix.dropped > 0 && (
             <div className={styles.cantHear} role="status">
               <Volume2 size={14} aria-hidden />
               <span>
@@ -510,6 +512,88 @@ function ViewerBody({ project }: { project: Project }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** A picture the viewer shows: a timeline clip's layer, or the source file on its own (whole, fitted). */
+type ShownLayer = Layer | { asset: MediaAsset; time: number };
+const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
+
+/** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number): CSSProperties {
+  if (!onTimeline(layer)) return { zIndex: z };
+  const p = placedAt(seq.frame, layer.clip, layer.asset, frame);
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  return {
+    left: pct(p.left, seq.frame.width),
+    top: pct(p.top, seq.frame.height),
+    width: pct(p.width, seq.frame.width),
+    height: pct(p.height, seq.frame.height),
+    transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
+    opacity: p.opacity,
+    zIndex: z,
+  };
+}
+
+/**
+ * One pooled picture element: a layer kept on the playhead, drawn where the engine draws it. Only the top
+ * layer carries its file's sound (`gain`); the others are muted, and their sound clips play in the sound pool.
+ */
+function PictureLayer({
+  layer,
+  z,
+  seq,
+  frame,
+  forward,
+  muted,
+  gain,
+  onError,
+  onLoaded,
+}: {
+  layer: ShownLayer | undefined;
+  z: number;
+  seq: Sequence;
+  frame: Frames;
+  forward: boolean;
+  muted: boolean;
+  gain: number;
+  onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
+  onLoaded: (url: string | undefined) => void;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const video = layer?.asset.kind === "video" ? layer.asset : undefined;
+  const assetUrl = video?.url;
+  // What the element plays: the asset URL, or an object URL for bundled demo media in the packaged app.
+  const url = usePlayableUrl(assetUrl);
+  useMediaSync(ref, url, layer?.time ?? 0, forward, muted, shownOf(layer));
+  useLayoutEffect(() => {
+    if (ref.current) setLevel(ref.current, gain);
+  }, [gain]);
+  usePlayWatch(ref, video, url, forward, "picture");
+  const placed = onTimeline(layer);
+  const className = placed ? styles.layer : styles.video;
+  const style = layer ? layerStyle(layer, seq, frame, z) : undefined;
+  return (
+    <>
+      <video
+        ref={ref}
+        className={className}
+        style={style}
+        src={url}
+        crossOrigin="anonymous"
+        hidden={!url}
+        playsInline
+        preload="auto"
+        onError={(e) => onError(e.currentTarget, video, assetUrl)}
+        onLoadedMetadata={(e) => {
+          const v = video && metadataVerdict(e.currentTarget, video);
+          if (v && video) reportUnplayable(video, v);
+        }}
+        onLoadedData={() => onLoaded(assetUrl)}
+        aria-hidden
+      />
+      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" />}
+    </>
   );
 }
 

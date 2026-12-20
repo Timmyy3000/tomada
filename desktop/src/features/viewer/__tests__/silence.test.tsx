@@ -93,9 +93,11 @@ async function playingOverProduct() {
   act(() => env.store.getState().setPlaying(true));
   expect(env.audio.getAttribute("src")).toContain("interview");
   expect(env.audio.paused).toBe(false);
-  expect(env.video.getAttribute("src")).toContain("product");
-  expect(env.video.muted).toBe(true);
-  return env;
+  // The product is a 38 % inset over the interview: both show, each in its own element. The inset is on top.
+  const video = [...document.querySelectorAll("video")].find((v) => v.getAttribute("src")?.includes("product"))!;
+  expect(video).toBeDefined();
+  expect(video.muted).toBe(true);
+  return { ...env, video };
 }
 
 describe("viewer silence", () => {

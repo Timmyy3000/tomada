@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../adapter/fixtures";
 import { applyEdit } from "../edits";
-import { boxSize, keyframeAt, transformOf, valueAt } from "../properties";
+import { boxSize, covers, framedSize, keyframeAt, placedAt, transformOf, valueAt } from "../properties";
 import type { Sequence } from "../types";
 
 const seq = () => demoProject().sequence;
@@ -66,6 +66,29 @@ describe("clip properties", () => {
 
   it("sizes a 16:9 clip like the design (38 % of 1920 × 1080)", () => {
     expect(boxSize({ width: 1920, height: 1080, backdrop: "#000000" }, { width: 1280, height: 720 }, 38)).toEqual({ width: 730, height: 410 });
+  });
+
+  it("frames a picture like the engine's Framing::size: stretch by default, fit and fill by one factor", () => {
+    const hd = { width: 1920, height: 1080 };
+    const sd = { width: 640, height: 480 };
+    expect(framedSize(hd, sd, "stretch")).toEqual(hd);
+    expect(framedSize(hd, sd, "fit")).toEqual({ width: 1440, height: 1080 });
+    expect(framedSize(hd, sd, "fill")).toEqual({ width: 1920, height: 1440 });
+    // The frame's own shape is the frame exactly, whatever the framing.
+    expect(framedSize(hd, { width: 1280, height: 720 }, "fit")).toEqual(hd);
+  });
+
+  it("places a picture as the engine does, and only an untransformed picture over the whole frame covers it", () => {
+    const hd = { width: 1920, height: 1080 };
+    const base = { id: "c", trackId: "V1", assetId: "m", start: 0, sourceIn: 0, duration: 30 };
+    const sd = { width: 640, height: 480 };
+    const inset = placedAt(hd, { ...base, framing: "fit", transform: { x: 480, y: -240, scale: 25 } }, sd, 0);
+    expect(inset).toEqual({ left: 720, top: -240, width: 1440, height: 1080, x: 480, y: -240, scale: 0.25, rotation: 0, opacity: 1 });
+    expect(covers(hd, inset)).toBe(false);
+    expect(covers(hd, placedAt(hd, base, sd, 0))).toBe(true); // stretch
+    expect(covers(hd, placedAt(hd, { ...base, framing: "fill" }, sd, 0))).toBe(true);
+    expect(covers(hd, placedAt(hd, { ...base, framing: "fit" }, sd, 0))).toBe(false); // bars show the track below
+    expect(covers(hd, placedAt(hd, { ...base, transform: { opacity: 50 } }, sd, 0))).toBe(false);
   });
 
   it("changes the project frame", () => {

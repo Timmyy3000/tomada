@@ -63,9 +63,11 @@
 }
 .frame {
   position: relative;
-  width: min(100cqw, 100cqh * 16 / 9);
-  aspect-ratio: 16 / 9;
+  width: min(100cqw, 100cqh * var(--frame-ar, 1.7778));
+  aspect-ratio: var(--frame-ar, 16 / 9);
   overflow: hidden;
+  /* Layer z-indexes stay inside the frame. */
+  isolation: isolate;
   /* Footage keeps square corners; only the well panel is rounded. */
   border-radius: 0;
   background: var(--color-viewer-black);
@@ -80,8 +82,19 @@
   display: block;
 }
 .video[hidden] { display: none; }
+/* A timeline layer: its box is placed in frame percentages; the picture fills it (framing already sized it). */
+.layer {
+  position: absolute;
+  object-fit: fill;
+  transform-origin: center;
+  border-radius: 0;
+  display: block;
+}
+.layer[hidden] { display: none; }
+/* Messages sit above every picture layer (z-index 0 up to MAX_LAYERS - 1). */
 .placeholder {
   position: absolute;
+  z-index: 10;
   inset: 0;
   display: flex;
   flex-direction: column;
@@ -97,6 +110,7 @@
 .cantTitle { color: inherit; font-size: var(--type-ui-size); font-weight: 600; }
 .cantHear {
   position: absolute;
+  z-index: 10;
   left: var(--space-8);
   right: var(--space-8);
   bottom: var(--space-8);

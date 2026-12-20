@@ -2,8 +2,9 @@ import type { AnimatedProp, Clip, ClipSound, Easing, FrameSettings, Frames, Fram
 
 /*
  * Clip properties as the Properties panel and viewer see them. Defaults live
- * here so a clip only stores what was changed. These are demo-only: the engine
- * has no clip transform, framing, per-clip ducking or clip keyframes yet.
+ * here so a clip only stores what was changed. The engine (0.14) has clip
+ * transform and framing, read only here; per-clip ducking and clip keyframes
+ * are demo-only.
  */
 
 export const DEFAULT_TRANSFORM: Transform = { x: 0, y: 0, scale: 100, rotation: 0, opacity: 100 };
@@ -35,7 +36,7 @@ export const isText = (c: Clip) => c.text !== undefined;
 
 export const transformOf = (c: Clip): Transform => ({ ...DEFAULT_TRANSFORM, ...c.transform });
 export const soundOf = (c: Clip): ClipSound => ({ ...DEFAULT_SOUND, ...c.sound, duck: { ...DEFAULT_SOUND.duck, ...c.sound?.duck } });
-export const framingOf = (c: Clip): Framing => c.framing ?? "fit";
+export const framingOf = (c: Clip): Framing => c.framing ?? "stretch";
 
 /** The stored (un-animated) value of a property. */
 export function baseValue(c: Clip, prop: AnimatedProp): number {
@@ -93,13 +94,59 @@ export const keyframeAt = (c: Clip, prop: AnimatedProp, frame: Frames): Keyframe
 
 export const clamp = (prop: AnimatedProp, v: number) => Math.min(RANGE[prop].max, Math.max(RANGE[prop].min, v));
 
-/** Size of the clip's box in frame pixels at a scale: the asset fitted into the frame, then scaled. */
-export function boxSize(frame: FrameSettings, asset: { width?: number; height?: number } | undefined, scale: number, framing: Framing = "fit") {
+/**
+ * The engine's `Framing::size`: a picture's size in frame pixels before its transform. A source of the
+ * frame's shape is the frame exactly, whatever the framing; stretch is the frame; fit and fill scale by one factor.
+ */
+export function framedSize(frame: { width: number; height: number }, asset: { width?: number; height?: number } | undefined, framing: Framing) {
   const aw = asset?.width ?? frame.width;
   const ah = asset?.height ?? frame.height;
-  const fit = framing === "fill" ? Math.max(frame.width / aw, frame.height / ah) : Math.min(frame.width / aw, frame.height / ah);
-  return { width: Math.round(aw * fit * (scale / 100)), height: Math.round(ah * fit * (scale / 100)) };
+  if (aw * frame.height === ah * frame.width || framing === "stretch") return { width: frame.width, height: frame.height };
+  const by = framing === "fill" ? Math.max(frame.width / aw, frame.height / ah) : Math.min(frame.width / aw, frame.height / ah);
+  return { width: aw * by, height: ah * by };
 }
+
+/** Size of the clip's box in frame pixels at a scale, rounded. */
+export function boxSize(frame: FrameSettings, asset: { width?: number; height?: number } | undefined, scale: number, framing: Framing = "stretch") {
+  const s = framedSize(frame, asset, framing);
+  return { width: Math.round(s.width * (scale / 100)), height: Math.round(s.height * (scale / 100)) };
+}
+
+/** A picture on the frame as the engine composites it: its framed box, centred and then moved, scaled and turned about its centre. */
+export interface Placed {
+  /** Box before scale and rotation, in frame pixels from the frame's top left. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** The transform: centre offset from the frame's centre (frame pixels), scale factor, degrees clockwise, 0..1. */
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+}
+
+/** Where `c` draws at timeline `frame` (keyframes included). */
+export function placedAt(seqFrame: { width: number; height: number }, c: Clip, asset: { width?: number; height?: number } | undefined, frame: Frames): Placed {
+  const size = framedSize(seqFrame, asset, framingOf(c));
+  const v = (p: "x" | "y" | "scale" | "rotation" | "opacity") => valueAt(c, p, frame);
+  return {
+    left: seqFrame.width / 2 + v("x") - size.width / 2,
+    top: seqFrame.height / 2 + v("y") - size.height / 2,
+    width: size.width,
+    height: size.height,
+    x: v("x"),
+    y: v("y"),
+    scale: v("scale") / 100,
+    rotation: v("rotation"),
+    opacity: v("opacity") / 100,
+  };
+}
+
+/** The engine's `Placed::covers`: no transform and a box over the whole frame, so nothing below shows. */
+export const covers = (seqFrame: { width: number; height: number }, p: Placed) =>
+  p.scale === 1 && p.rotation === 0 && p.opacity === 1 && p.x === 0 && p.y === 0 && p.width >= seqFrame.width && p.height >= seqFrame.height;
 
 /** Patch carried by the "props" edit op. Nested groups merge; keyframes are edited with the "keyframe" op. */
 export interface ClipPatch {

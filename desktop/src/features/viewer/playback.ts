@@ -1,5 +1,6 @@
 import { clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
+import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
 import type { Clip, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
 
@@ -16,16 +17,28 @@ const layerFor = (clip: Clip, asset: MediaAsset, frame: Frames, fps: number): La
   time: (frame - clip.start + clip.sourceIn) / fps,
 });
 
-/** Topmost picture under the playhead on a visible track, or null for a gap. */
-export function pictureAt(seq: Sequence, media: MediaAsset[], frame: Frames): Layer | null {
+/** Picture layers preview decodes at once (each is a decoding element); the export composites them all. */
+export const MAX_LAYERS = 3;
+
+/**
+ * The pictures the engine composites at `frame`, bottom first: from the top visible track down to the
+ * first picture that covers the frame (no transform, framed over the whole frame), which hides the rest.
+ */
+export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): Layer[] {
+  const out: Layer[] = [];
   for (const clip of clipsAt(seq, frame)) {
     const track = seq.tracks.find((t) => t.id === clip.trackId);
     if (!track || isAudioTrack(track) || track.hidden) continue;
     const asset = media.find((m) => m.id === clip.assetId);
-    if (asset && asset.kind !== "audio") return layerFor(clip, asset, frame, seq.fps);
+    if (!asset || asset.kind === "audio") continue;
+    out.push(layerFor(clip, asset, frame, seq.fps));
+    if (covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
   }
-  return null;
+  return out.reverse();
 }
+
+/** Topmost picture under the playhead on a visible track, or null for a gap. */
+export const pictureAt = (seq: Sequence, media: MediaAsset[], frame: Frames): Layer | null => picturesAt(seq, media, frame).at(-1) ?? null;
 
 /**
  * What to hear: every heard sound clip under the playhead at the level the

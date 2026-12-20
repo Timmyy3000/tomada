@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { assignSlots, isCut, pictureAt, shouldSeek, sourceRange, voicesAt } from "../playback";
+import { assignSlots, isCut, MAX_LAYERS, pictureAt, picturesAt, shouldSeek, sourceRange, voicesAt } from "../playback";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -174,6 +174,52 @@ describe("preview mix", () => {
     const { video, sounding } = await cutaway(false);
     expect(video.muted).toBe(false);
     expect(sounding).toHaveLength(2);
+  });
+});
+
+describe("picture layers", () => {
+  const videos = () => [...document.querySelectorAll("video")].filter((v) => v.hasAttribute("src"));
+
+  it("shows an inset over the picture below it, each where the engine draws it", async () => {
+    const store = await setup();
+    act(() => store.getState().seek(13 * FPS));
+    // c-product: 16:9 at 38 %, 520 px right of centre, over the interview.
+    const [under, inset] = ["interview", "product"].map((n) => videos().find((v) => v.getAttribute("src")!.includes(n))!);
+    expect(under!.style.zIndex).toBe("0");
+    expect(under!.style.left).toBe("0%");
+    expect(under!.style.width).toBe("100%");
+    expect(inset!.style.zIndex).toBe("1");
+    expect(parseFloat(inset!.style.left)).toBeCloseTo((520 / 1920) * 100, 3);
+    expect(inset!.style.width).toBe("100%");
+    expect(inset!.style.transform).toBe("rotate(0deg) scale(0.38)");
+    // Only the top layer could carry sound; the product is silent, so both are muted.
+    expect(under!.muted).toBe(true);
+    expect(inset!.muted).toBe(true);
+  });
+
+  it("keeps a layer's element when the layer above it comes and goes", async () => {
+    const store = await setup();
+    act(() => store.getState().seek(11 * FPS));
+    const before = videos().find((v) => v.getAttribute("src")!.includes("interview"));
+    act(() => store.getState().seek(13 * FPS));
+    expect(videos().find((v) => v.getAttribute("src")!.includes("interview"))).toBe(before);
+  });
+
+  it(`decodes the top ${MAX_LAYERS} layers and says the rest are in the export`, async () => {
+    const store = await setup();
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        const at = 13 * FPS;
+        const extra = [3, 4, 5].map((k) => ({ id: `t-v${k}`, ref: `V${k}`, role: "video" as const, initialRole: "video" as const, hidden: false, muted: false, locked: false, soloed: false, color: null }));
+        const insets = extra.map((t, i) => ({ id: `c-in${i}`, trackId: t.id, assetId: "m-product", start: at, sourceIn: 0, duration: 30, transform: { x: -400 + 200 * i, scale: 20 } }));
+        return { project: { ...s.project!, sequence: { ...seq, tracks: [...extra.reverse(), ...seq.tracks], clips: [...seq.clips, ...insets] } }, frame: at };
+      }),
+    );
+    const p = store.getState().project!;
+    expect(picturesAt(p.sequence, p.media, 13 * FPS)).toHaveLength(5);
+    expect(videos()).toHaveLength(MAX_LAYERS);
+    expect(screen.getByText(/Preview shows the top 3 picture layers here\. 2 more are in the export\./)).toBeInTheDocument();
   });
 });
 

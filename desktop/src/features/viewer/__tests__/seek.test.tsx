@@ -122,9 +122,12 @@ describe("Viewer seeking", () => {
   }
 
   it("seeks to the playhead once when metadata arrives, even while paused", async () => {
-    const { store, video } = await setup();
-    // 0:15 is three seconds into product.mp4 on V2.
+    const { store } = await setup();
+    // 0:15 is three seconds into product.mp4 on V2, an inset over the interview in its own element.
     act(() => store.getState().seek(15 * 30));
+    const video = [...document.querySelectorAll("video")].find((v) => v.getAttribute("src")?.includes("product"))!;
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(video, "videoHeight", { configurable: true, value: 720 });
     const time = trackTime(video);
     // The element dropped the earlier seek (still loading) and sits at 0.
     time.reset(0);

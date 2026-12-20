@@ -97,7 +97,7 @@ export interface Clip {
    * or clip keyframes (see the desktop README).
    */
   transform?: Partial<Transform>;
-  /** Still images: how the picture meets the frame. */
+  /** How the picture is sized to the frame before the transform. Absent: stretch, as in the engine. */
   framing?: Framing;
   sound?: Partial<ClipSound>;
   /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
@@ -116,7 +116,7 @@ export interface Transform {
   opacity: number;
 }
 
-export type Framing = "fit" | "fill";
+export type Framing = "fit" | "fill" | "stretch";
 
 export interface ClipSound {
   volumeDb: number;

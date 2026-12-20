@@ -145,7 +145,7 @@ export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
     if (t.opacity !== undefined) tr.opacity = t.opacity * 100;
     if (Object.keys(tr).length) out.transform = tr;
   }
-  if (c.framing === "fit" || c.framing === "fill") out.framing = c.framing;
+  if (c.framing === "fit" || c.framing === "fill") out.framing = c.framing; // stretch is the default, left out
   return out;
 }
 
