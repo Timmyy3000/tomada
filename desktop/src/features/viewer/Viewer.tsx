@@ -11,6 +11,8 @@ import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sour
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, useUnplayable } from "../../adapter/playability";
+import { posterCache } from "../media/posters";
+import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -207,6 +209,13 @@ function ViewerBody({ project }: { project: Project }) {
   const total = isSource ? sourceAsset.duration : sequenceDuration(seq);
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
+  // A file that failed is tried again on the next play: it may have been put back. Before the media sync
+  // below, so its play() lands on the reloaded element.
+  useEffect(() => {
+    if (!forward) return;
+    setFailedUrl(null);
+    rootRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.error && el.load());
+  }, [forward]);
 
   // What to show and hear.
   const picture = isSource
@@ -252,6 +261,14 @@ function ViewerBody({ project }: { project: Project }) {
     // Code 4 also means "couldn't open the file": a missing or unreadable file is the "may have moved" case, never a decode verdict.
     if (asset.status === "missing" || !url) return void (url && setFailedUrl(url));
     void reachable(url).then((ok) => (ok ? report() : setFailedUrl(url)));
+  };
+
+  /** The file plays here: forget a failure for it, and let its poster and waveform try again (a moved file put back). */
+  const loaded = (url: string | undefined) => {
+    if (!url) return;
+    if (failedUrl === url) setFailedUrl(null);
+    posterCache.retry(url);
+    peaksCache.retry(url);
   };
 
   // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.
@@ -343,7 +360,7 @@ function ViewerBody({ project }: { project: Project }) {
               const v = pictureVideo && metadataVerdict(e.currentTarget, pictureVideo);
               if (v && pictureVideo) reportUnplayable(pictureVideo, v);
             }}
-            onLoadedData={() => failedUrl === pictureAssetUrl && setFailedUrl(null)}
+            onLoadedData={() => loaded(pictureAssetUrl)}
             aria-hidden
           />
           {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
@@ -376,7 +393,14 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
         </div>
-        <audio ref={soundRef} src={soundUrl} preload="auto" onError={(e) => onElementError(e.currentTarget, extraSound, soundAssetUrl, "sound")} aria-hidden />
+        <audio
+          ref={soundRef}
+          src={soundUrl}
+          preload="auto"
+          onError={(e) => onElementError(e.currentTarget, extraSound, soundAssetUrl, "sound")}
+          onLoadedData={() => loaded(soundAssetUrl)}
+          aria-hidden
+        />
       </div>
 
       <div className={styles.strip}>
