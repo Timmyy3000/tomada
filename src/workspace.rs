@@ -50,6 +50,8 @@ struct Mixed {
     spans: Vec<AudioSpan>,
     /// Level changes that touch the run.
     gains: Vec<GainTiming>,
+    /// Clips with a fade that are in the run.
+    fades: Vec<FadeTiming>,
     sources: AudioReuse,
 }
 
@@ -946,6 +948,7 @@ impl Workspace {
         let on = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
         let spans: Vec<AudioSpan> = timeline::audio_spans(tl, library, first, end)?.into_iter().filter(|s| on(&s.clip)).collect();
         let gains: Vec<GainTiming> = timeline::gain_timings(tl)?.into_iter().filter(|g| on(&g.clip) && g.first_sample < end && g.end_sample > first).collect();
+        let fades: Vec<FadeTiming> = timeline::fade_timings(tl)?.into_iter().filter(|f| on(&f.clip) && f.first_sample < end && f.end_sample > first).collect();
         let count = (end - first).max(0) as usize;
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
         let (mut reused, mut decoded) = (0, 0);
@@ -964,13 +967,24 @@ impl Workspace {
                 reused += 1;
             }
             let start = span.first_sample + skip;
-            for g in gains.iter().filter(|g| g.clip == span.clip) {
-                let shape = audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples };
-                for n in g.first_sample.max(start)..g.end_sample.min(start + length) {
-                    let (at, factor) = ((n - start) as usize * 2, shape.at(n));
-                    pcm[at] = audio::scaled(pcm[at], factor);
-                    pcm[at + 1] = audio::scaled(pcm[at + 1], factor);
+            // Each sample of the clip is multiplied once, by the product of
+            // its fades and of the level change over it. Where that is 1 the
+            // sample is not touched.
+            let shapes: Vec<audio::Shape> =
+                gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples }).collect();
+            let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
+            let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
+            stretches.extend(fade.iter().flat_map(|f| f.touched()));
+            stretches.sort();
+            let mut done = start;
+            for (a, b) in stretches {
+                for n in a.max(done)..b.min(start + length) {
+                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n));
+                    let at = (n - start) as usize * 2;
+                    pcm[at] = audio::scaled(pcm[at], level);
+                    pcm[at + 1] = audio::scaled(pcm[at + 1], level);
                 }
+                done = done.max(b.min(start + length));
             }
             let at = (start - first) as usize;
             for (i, frame) in pcm.chunks_exact(2).enumerate() {
@@ -986,7 +1000,7 @@ impl Workspace {
             }
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, sources })
+        Ok(Mixed { pcm: out, spans, gains, fades, sources })
     }
 
     /// The sample range a request names: the first sample at or after each
@@ -1090,6 +1104,7 @@ impl Workspace {
                 whole.pcm = whole.pcm[(first - whole_first) as usize * 2..(end - whole_first) as usize * 2].to_vec();
                 whole.spans = timeline::audio_spans(tl, &library, first, end)?.into_iter().filter(|s| whole.spans.iter().any(|w| w.clip == s.clip)).collect();
                 whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
+                whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
                 (whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result }))
             }
         };
@@ -1113,6 +1128,7 @@ impl Workspace {
             tracks: options.tracks.clone(),
             audio: mixed.spans,
             gains: mixed.gains,
+            fades: mixed.fades,
             sources: mixed.sources,
             normalization,
         })
@@ -1166,6 +1182,7 @@ impl Workspace {
             video,
             audio,
             gains: timeline::gain_timings(tl)?,
+            fades: timeline::fade_timings(tl)?,
         })
     }
 

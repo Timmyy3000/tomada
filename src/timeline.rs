@@ -189,6 +189,23 @@ pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
     Ok(out)
 }
 
+/// Where the fades of every clip that has one land on the output samples, in clip order.
+pub fn fade_timings(tl: &Timeline) -> Result<Vec<FadeTiming>> {
+    let mut out = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio && !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
+        let t = clip_timing(tl, c)?;
+        out.push(FadeTiming {
+            clip: c.id.clone(),
+            track: c.track,
+            first_sample: t.first,
+            end_sample: t.end_index,
+            fade_in_samples: crate::audio::ramp_samples(c.fade_in, tl.audio_rate),
+            fade_out_samples: crate::audio::ramp_samples(c.fade_out, tl.audio_rate),
+        });
+    }
+    Ok(out)
+}
+
 /// Half-open runs of the indices where `hit` holds, offset by `first`.
 pub fn runs(first: i64, hit: impl Iterator<Item = bool>) -> Vec<[i64; 2]> {
     let mut out: Vec<[i64; 2]> = Vec::new();
@@ -252,7 +269,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![] }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], fade_in: Time::ZERO, fade_out: Time::ZERO }
     }
 
     #[test]

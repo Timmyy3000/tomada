@@ -410,6 +410,22 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
     Ok(())
 }
 
+fn valid_fades(clip: &Clip) -> Result<()> {
+    if clip.fade_in.is_zero() && clip.fade_out.is_zero() {
+        return Ok(());
+    }
+    if clip.stream != Stream::Audio {
+        return Err(invalid(format!("clip {:?} is a video clip; a fade needs an audio clip", clip.id)));
+    }
+    if clip.fade_in.is_negative() || clip.fade_out.is_negative() {
+        return Err(invalid("fade_in and fade_out must not be negative"));
+    }
+    if clip.fade_in.plus(clip.fade_out)? > clip.duration {
+        return Err(invalid(format!("the fades of clip {:?} ({} s in, {} s out) must fit inside its {} s", clip.id, clip.fade_in, clip.fade_out, clip.duration)));
+    }
+    Ok(())
+}
+
 /// Validates every level change of a clip and puts them in order.
 fn place_gains(clip: &mut Clip) -> Result<()> {
     if clip.gains.len() > MAX_GAINS {
@@ -816,7 +832,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone() };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO };
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
@@ -848,10 +864,50 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let moved = |start| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None };
             Ok((moved(new), moved(old)))
         }
+        Op::RestoreClip { clip } => {
+            if !valid_id(&clip.id) {
+                return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+            }
+            let tl = timeline(state)?;
+            if tl.clips.iter().any(|c| c.id == clip.id) {
+                return Err(invalid(format!("a clip with id {:?} already exists", clip.id)));
+            }
+            let mut clip = clip.clone();
+            place_gains(&mut clip)?;
+            valid_fades(&clip)?;
+            if let Some(check) = check {
+                check_media(tl, &clip, check)?;
+            }
+            let id = clip.id.clone();
+            place_clip(tl, clip.clone())?;
+            Ok((Op::RestoreClip { clip }, Op::RemoveClip { id }))
+        }
+        Op::SetFade { clip, fade_in, fade_out } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            let before = (c.fade_in, c.fade_out);
+            if fade_in.is_none() && fade_out.is_none() {
+                return Err(invalid("set_fade needs fade_in, fade_out or both"));
+            }
+            c.fade_in = fade_in.unwrap_or(c.fade_in);
+            c.fade_out = fade_out.unwrap_or(c.fade_out);
+            if (c.fade_in, c.fade_out) == before {
+                return Err(invalid("set_fade changes nothing"));
+            }
+            valid_fades(c)?;
+            let stored = Op::SetFade { clip: clip.clone(), fade_in: Some(c.fade_in), fade_out: Some(c.fade_out) };
+            Ok((stored, Op::SetFade { clip: clip.clone(), fade_in: Some(before.0), fade_out: Some(before.1) }))
+        }
         Op::RemoveClip { id } => {
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
-            let inverse = Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains };
+            // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() {
+                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains }
+            } else {
+                Op::RestoreClip { clip: c }
+            };
             Ok((op.clone(), inverse))
         }
         Op::SetGain { clip, id, start, end, offset, duration, gain_db, ramp } => {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.6.0";
+pub const CONTRACT_VERSION: &str = "0.7.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -418,6 +418,12 @@ pub struct Clip {
     /// never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gains: Vec<Gain>,
+    /// Audio clips: how long the clip takes to come up from silence at its
+    /// start, and to go down to silence at its end. See [`Op::SetFade`].
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub fade_in: Time,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub fade_out: Time,
 }
 
 /// A change of level over part of an audio clip. It belongs to the clip and
@@ -577,6 +583,32 @@ pub enum Op {
     RemoveGain {
         clip: String,
         id: String,
+    },
+    /// Sets how an audio clip comes up from silence at its start and goes
+    /// down to silence at its end. Only the fields given change; 0 removes a fade.
+    ///
+    /// A fade of `n` whole samples (`floor(seconds * audio_rate)`) is a
+    /// straight line of amplitude in `n + 1` equal steps: the clip's first
+    /// sample is at `1 / (n + 1)` of its level and sample `n` is the first at
+    /// full level; the end mirrors it, so the clip's last sample is at
+    /// `1 / (n + 1)`. No sample of the clip is silenced outright and no
+    /// sample outside the fades changes. The two fades must fit in the clip.
+    /// A fade shorter than one sample is kept as given and changes nothing.
+    /// A fade and a level change over the same sample multiply.
+    ///
+    /// Two clips cannot overlap on one track, so a crossfade is a clip fading
+    /// out on one track under a clip fading in on another.
+    SetFade {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_in: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_out: Option<Time>,
+    },
+    /// Puts a clip back exactly as it was, with everything it held. This is
+    /// what undoing `remove_clip` stores; `add_clip` is the way to make one.
+    RestoreClip {
+        clip: Clip,
     },
     /// Moves a clip on the timeline. Its source in-point and duration do not
     /// change. Give `start` or `delta_frames`; the stored form has `start`.
@@ -1413,6 +1445,20 @@ pub struct GainTiming {
     pub ramp_samples: i64,
 }
 
+/// Where a clip's fades land on the output samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FadeTiming {
+    pub clip: String,
+    pub track: u32,
+    /// The clip's output samples, `first_sample .. end_sample`.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// Samples under full level at the start: `first_sample .. first_sample + fade_in_samples`.
+    pub fade_in_samples: i64,
+    /// Samples under full level at the end: `end_sample - fade_out_samples .. end_sample`.
+    pub fade_out_samples: i64,
+}
+
 /// Where the source samples of a mix came from.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AudioReuse {
@@ -1494,6 +1540,9 @@ pub struct AudioRender {
     pub audio: Vec<AudioSpan>,
     /// Level changes that touch this range.
     pub gains: Vec<GainTiming>,
+    /// Clips with a fade that are in this range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeTiming>,
     pub sources: AudioReuse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalization: Option<Normalization>,
@@ -1518,6 +1567,9 @@ pub struct TimelineInspection {
     /// Every level change of the revision, wherever it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gains: Vec<GainTiming>,
+    /// Every clip that has a fade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeTiming>,
     pub warnings: Vec<String>,
 }
 

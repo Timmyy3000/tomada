@@ -42,6 +42,31 @@ impl Shape {
     }
 }
 
+/// A clip's fades resolved to output samples: the clip covers `first .. end`,
+/// under full level for `fade_in` samples at the start and `fade_out` at the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fades {
+    pub first: i64,
+    pub end: i64,
+    pub fade_in: i64,
+    pub fade_out: i64,
+}
+
+impl Fades {
+    /// What sample `n` of the clip is multiplied by. A fade of `k` samples
+    /// climbs in `k + 1` equal steps, so its first sample is one step up
+    /// from silence and the sample after it is at full level.
+    pub fn at(&self, n: i64) -> f64 {
+        let step = |into: i64, length: i64| if into < length { (into + 1) as f64 / (length + 1) as f64 } else { 1.0 };
+        step(n - self.first, self.fade_in) * step(self.end - 1 - n, self.fade_out)
+    }
+
+    /// The samples the fades touch: `first .. first + fade_in` and `end - fade_out .. end`.
+    pub fn touched(&self) -> [(i64, i64); 2] {
+        [(self.first, (self.first + self.fade_in).min(self.end)), ((self.end - self.fade_out).max(self.first), self.end)]
+    }
+}
+
 /// How many samples a ramp of `ramp` seconds takes at `rate`.
 pub fn ramp_samples(ramp: Time, rate: u32) -> i64 {
     ramp.times(Time::int(rate as i64)).map(|t| t.floor()).unwrap_or(0).max(0)
