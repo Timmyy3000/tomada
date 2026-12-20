@@ -25,7 +25,7 @@ function fakeEngine(harborRate = 48000) {
   ];
   const applied: EngineOp[][] = [];
   const status = (): EngineStatus => ({
-    contract: "0.13.0",
+    contract: "0.14.0",
     revision: head,
     head_revision: head,
     state_hash: String(head),

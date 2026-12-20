@@ -19,7 +19,22 @@ export interface EngineClip {
   gains?: unknown[];
   fade_in?: Time;
   fade_out?: Time;
+  /** Video only (0.14.0): placement over the canvas, present when set. */
+  transform?: EngineTransform;
+  /** Video only (0.14.0): absent is "stretch". */
+  framing?: EngineFraming;
 }
+
+/** Canvas pixels from the centre (y down), scale 1 = the framing's size, degrees clockwise, opacity 0..1. */
+export interface EngineTransform {
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+}
+
+export type EngineFraming = "fit" | "fill" | "stretch";
 
 export type AudioRole = "dialogue" | "voiceover" | "music" | "effects" | "audio";
 

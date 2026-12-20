@@ -1,5 +1,5 @@
 import type { EditOp } from "../../domain/edits";
-import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole } from "../../domain/types";
+import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import { EngineError } from "./mcp";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
@@ -91,10 +91,32 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       sourceIn: frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
+      ...placement(c),
     };
   });
   const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
   return { fps: toNumber(fps), frame, tracks, clips };
+}
+
+/**
+ * The engine's transform and framing (0.14.0) in the app's terms, read only:
+ * the app can't change them yet (props stays unsupported). Scale and opacity
+ * become percentages; "stretch" is the engine default and is left out.
+ */
+export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
+  const out: Pick<Clip, "transform" | "framing"> = {};
+  const t = c.transform;
+  if (t) {
+    const tr: Partial<Transform> = {};
+    if (t.x !== undefined) tr.x = t.x;
+    if (t.y !== undefined) tr.y = t.y;
+    if (t.scale !== undefined) tr.scale = t.scale * 100;
+    if (t.rotation !== undefined) tr.rotation = t.rotation;
+    if (t.opacity !== undefined) tr.opacity = t.opacity * 100;
+    if (Object.keys(tr).length) out.transform = tr;
+  }
+  if (c.framing === "fit" || c.framing === "fill") out.framing = c.framing;
+  return out;
 }
 
 /**
@@ -139,8 +161,8 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
 
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
-  props: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
-  value: "The engine has no clip position, scale, opacity or per-clip sound settings yet.",
+  props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
+  value: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   keyframe: "The engine has no clip keyframes yet.",
   reset: "The engine has no clip properties to reset yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",

@@ -297,3 +297,15 @@ describe("insert at the playhead through the shared placement rule", () => {
     ]);
   });
 });
+
+describe("clip placement from the engine (0.14.0), read only", () => {
+  it("reads transform and framing in the app's units and leaves stretch and unset fields out", () => {
+    const placed = { ...clip("p", "video", 0, "0", "1"), transform: { x: 12, y: -4, scale: 0.5, opacity: 0.25 }, framing: "fill" as const };
+    const plain = { ...clip("q", "video", 0, "1", "1"), framing: "stretch" as const };
+    const [a, b] = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [placed, plain] }, { width: 1920, height: 1080 }, fps).clips;
+    expect(a).toMatchObject({ transform: { x: 12, y: -4, scale: 50, opacity: 25 }, framing: "fill" });
+    expect(a!.transform).not.toHaveProperty("rotation");
+    expect(b).not.toHaveProperty("transform");
+    expect(b).not.toHaveProperty("framing");
+  });
+});

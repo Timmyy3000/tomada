@@ -251,6 +251,37 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     project = { ...project, sequence: undone!.sequence };
   });
 
+  it("opens a clip another client placed (0.14.0 transform and framing) and keeps it through the app's edits", async () => {
+    const pic = project.sequence.clips.find((c) => c.trackId.startsWith("V"))!;
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", {
+      project: project.id,
+      expected_revision: head_revision,
+      batch_id: "integration-placement",
+      ops: [{ op: "set_transform", clip: pic.id, x: 100, y: -50, scale: 0.5, rotation: 15, opacity: 0.75, framing: "fit" }],
+    });
+    mcp.close();
+    const placed = { transform: { x: 100, y: -50, scale: 50, rotation: 15, opacity: 75 }, framing: "fit" };
+    let p = await a.openProject(project.id);
+    expect(p.sequence.clips.find((c) => c.id === pic.id)).toMatchObject(placed);
+    // The sound partner has no placement, and the pair is still linked.
+    expect(p.sequence.clips.find((c) => c.linkId === pic.linkId && c.id !== pic.id)).not.toHaveProperty("transform");
+    const moved = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(p.sequence, [pic.id]), delta: 6 });
+    expect(moved.sequence.clips.find((c) => c.id === pic.id)).toMatchObject({ ...placed, start: pic.start + 6 });
+    const split = await a.applyEdit(project.id, { type: "split", clipIds: [pic.id], at: pic.start + 6 + Math.floor(pic.duration / 2) });
+    const halves = split.sequence.clips.filter((c) => c.trackId === pic.trackId);
+    expect(halves).toHaveLength(2);
+    for (const h of halves) expect(h).toMatchObject(placed);
+    // Undo walks back the app's edits and then the other client's, newest first.
+    for (let i = 0; i < 3; i++) await a.undo(project.id);
+    p = await a.openProject(project.id);
+    expect(p.sequence.clips).toEqual(project.sequence.clips);
+  });
+
   it("shows media as missing when its file is gone", async () => {
     await fs.rename(`${root}/media/clip.mp4`, `${root}/media/moved.mp4`);
     try {

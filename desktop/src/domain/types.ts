@@ -81,8 +81,9 @@ export interface Clip {
   linkId?: Id;
   /*
    * Properties below are absent until set; read them through domain/properties.ts,
-   * which supplies defaults. Demo-only: the engine has no clip transform, framing,
-   * per-clip ducking or clip keyframes yet (see the desktop README).
+   * which supplies defaults. In engine mode, transform and framing are read from
+   * the engine (0.14.0) but not yet changed; the engine has no per-clip ducking
+   * or clip keyframes (see the desktop README).
    */
   transform?: Partial<Transform>;
   /** Still images: how the picture meets the frame. */
