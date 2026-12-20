@@ -1,0 +1,30 @@
+.tiles { flex: none; max-height: 40%; overflow-y: auto; }
+.list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.tile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding: var(--space-8);
+  border-radius: var(--radius-control);
+}
+.tile[data-stage="failed"] { align-items: flex-start; flex-wrap: wrap; }
+.thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--radius-tag);
+  background: var(--color-pressed);
+  color: var(--color-text-muted);
+}
+.tile[data-stage="failed"] .thumb { color: var(--color-error); }
+.text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.name { font-size: var(--type-ui-size); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
+.error { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-error); overflow-wrap: anywhere; }
+.actions { display: flex; gap: var(--space-4); margin-left: calc(56px + var(--space-12)); }
+.spin { animation: import-spin 1.2s linear infinite; }
+@keyframes import-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

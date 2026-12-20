@@ -131,6 +131,24 @@ describe("DesktopEngineClient", () => {
     expect(t.sent.some((m) => m.method === "tools/call")).toBe(false);
   });
 
+  it("imports one picked file in two traced steps: copy in, then media_import", async () => {
+    const client = new DesktopEngineClient(engine(), ROOT, fakeHost());
+    const read = vi.spyOn(client as unknown as { importPath: (p: string, a: string) => Promise<unknown> }, "importPath").mockResolvedValue({ id: "h1" });
+    const steps: string[] = [];
+    const got = await client.importOne("p.toma", { name: "a.mp4", path: "/Users/ana/Desktop/a.mp4" }, async (stage, fn) => {
+      steps.push(stage);
+      return fn();
+    });
+    expect(steps).toEqual(["copying", "reading"]);
+    expect(read).toHaveBeenCalledWith("p.toma", `${ROOT}/media/a.mp4`);
+    expect(got).toEqual({ id: "h1" });
+  });
+
+  it("says a failed copy in plain words", async () => {
+    const client = new DesktopEngineClient(engine(), ROOT, fakeHost({ ensureInWorkspace: async () => Promise.reject(new Error("disk full")) }));
+    await expect(client.importOne("p.toma", { name: "b.mov", path: "/x/b.mov" }, (_s, fn) => fn())).rejects.toThrow("Couldn't copy it into the workspace: disk full");
+  });
+
   it("returns null when the dialog is cancelled", async () => {
     const client = new DesktopEngineClient(engine(), ROOT, fakeHost());
     expect(await client.pickAndImport("p.toma")).toBeNull();

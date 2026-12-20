@@ -1,4 +1,5 @@
 import type { EditOp } from "../domain/edits";
+import type { ImportOne } from "./importQueue";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
 export interface ImportResult {
@@ -57,6 +58,14 @@ export interface TomadaClient {
   importPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
   /** Desktop app: choose files in the native dialog and import them. Null when cancelled. */
   pickAndImport?(projectId: Id): Promise<ImportResult | null>;
+  /**
+   * One file's import, for the background queue (`importQueue.ts`): the client
+   * runs each of its steps through `step` so the tile shows it and the queue
+   * limits concurrency. Throws with a plain-words reason.
+   */
+  importOne?: ImportOne;
+  /** Desktop app: choose files in the native dialog. Empty when cancelled. */
+  pickImportPaths?(): Promise<string[]>;
   applyEdit(projectId: Id, op: EditOp): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;

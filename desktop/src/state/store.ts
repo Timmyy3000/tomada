@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import type { Capability, EditResult, ImportResult } from "../adapter/client";
+import { ImportQueue, LIMITS, type ImportEvent, type ImportSource, type ImportTile } from "../adapter/importQueue";
 import { afterPaint, now, record, span } from "../app/perf";
 import { clampFrame } from "../domain/time";
 import { sequenceDuration, type EditOp } from "../domain/edits";
@@ -46,6 +47,8 @@ export interface EditorState {
   recents: RecentProject[];
   homeError: string | null;
   lastImport: ImportResult | null;
+  /** Files being imported in the background, and failed ones, for every project (filter by projectId). */
+  importTiles: ImportTile[];
   busy: string | null;
 
   /* Project */
@@ -106,6 +109,17 @@ export interface EditorActions {
   pickAndImport(): Promise<ImportResult | null>;
   /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
   nativeImport(): boolean;
+  /**
+   * Background import into the open project: a tile per file at once, the work
+   * in parallel behind it (`adapter/importQueue.ts`). Returns the tile keys.
+   */
+  enqueueFiles(files: File[]): string[];
+  /** Desktop app: native dialog, then background import. Resolves with the tile keys (empty when cancelled). */
+  pickAndEnqueue(): Promise<string[]>;
+  retryImport(key: string): void;
+  dismissImport(key: string): void;
+  /** Ready, failed and batch events from background imports; the hook for thumbnails and notices. Returns unsubscribe. */
+  onImportEvent(fn: (e: ImportEvent) => void): () => void;
 
   edit(op: EditOp, label: string): Promise<void>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
@@ -170,6 +184,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      */
     let session = 0;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
+    /** Background imports (clients that import one file at a time). */
+    const queue = client.importOne ? new ImportQueue(client.importOne, LIMITS[client.mode]) : null;
+    queue?.onChange(() => set({ importTiles: queue.tiles() }));
+    queue?.subscribe((e) => {
+      if (e.type !== "ready") return;
+      set((s) => {
+        if (s.project?.id !== e.projectId || s.project.media.some((m) => m.id === e.asset.id)) return {};
+        return { project: { ...s.project, media: [...s.project.media, e.asset] } };
+      });
+    });
     let homeShown = false;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
@@ -265,6 +289,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       recents: [],
       homeError: null,
       lastImport: null,
+      importTiles: [],
       busy: null,
       project: null,
       saveState: { kind: "unsaved" },
@@ -353,7 +378,22 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (!p) return null;
         return mergeImport(p.id, await client.importFiles(p.id, files));
       },
-      nativeImport: () => client.pickAndImport !== undefined,
+      nativeImport: () => client.pickAndImport !== undefined || client.pickImportPaths !== undefined,
+      enqueueFiles: (files) => {
+        const p = get().project;
+        if (!p || !queue) return [];
+        return queue.enqueue(p.id, files.map((file): ImportSource => ({ name: file.name, file })));
+      },
+      pickAndEnqueue: async () => {
+        const p = get().project;
+        if (!p || !queue || !client.pickImportPaths) return [];
+        const paths = await client.pickImportPaths();
+        const base = (path: string) => path.split(/[\\/]/).pop() || path;
+        return queue.enqueue(p.id, paths.map((path): ImportSource => ({ name: base(path), path })));
+      },
+      retryImport: (key) => queue?.retry(key),
+      dismissImport: (key) => queue?.dismiss(key),
+      onImportEvent: (fn) => queue?.subscribe(fn) ?? (() => {}),
       pickAndImport: async () => {
         const p = get().project;
         if (!p || !client.pickAndImport) return null;

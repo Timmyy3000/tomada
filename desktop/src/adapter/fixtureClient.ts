@@ -4,6 +4,7 @@ import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "./client";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
+import { ImportRefused, LIMITS, Limiter, type ImportOne } from "./importQueue";
 
 let counter = 0;
 const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`;
@@ -104,25 +105,39 @@ export class FixtureClient implements TomadaClient {
     return { project: structuredClone(project), result };
   }
 
+  /** Probes run in parallel (light browser work); results keep the order given. */
   async importFiles(projectId: Id, files: File[]): Promise<ImportResult> {
     const project = this.require(projectId);
-    const imported: MediaAsset[] = [];
-    const rejected: ImportResult["rejected"] = [];
-    for (const file of files) {
-      const reason = rejectReason(file);
-      if (reason) {
-        rejected.push({ name: file.name, reason });
-        continue;
-      }
-      try {
-        imported.push(await probeFile(file, project.sequence.fps, nextId("m")));
-      } catch (e) {
-        rejected.push({ name: file.name, reason: (e as Error).message });
-      }
-    }
+    const limit = new Limiter(LIMITS.demo.reading);
+    const settled = await Promise.all(
+      files.map(async (file): Promise<MediaAsset | { name: string; reason: string }> => {
+        const reason = rejectReason(file);
+        if (reason) return { name: file.name, reason };
+        try {
+          return await limit.run(() => probeFile(file, project.sequence.fps, nextId("m")));
+        } catch (e) {
+          return { name: file.name, reason: (e as Error).message };
+        }
+      }),
+    );
+    const imported = settled.filter((r): r is MediaAsset => "id" in r);
+    const rejected = settled.filter((r): r is { name: string; reason: string } => !("id" in r));
     project.media.push(...imported);
     return structuredClone({ imported, rejected });
   }
+
+  /** One file for the background queue: a browser probe, nothing copied. */
+  readonly importOne: ImportOne = async (projectId, source, step) => {
+    const project = this.require(projectId);
+    const file = source.file;
+    if (!file) throw new ImportRefused("Demo mode imports files chosen in the browser.");
+    const reason = rejectReason(file);
+    if (reason) throw new ImportRefused(reason);
+    const asset = await step("reading", () => probeFile(file, project.sequence.fps, nextId("m")));
+    // The project may have been left and reopened meanwhile; it is the same object here.
+    project.media.push(asset);
+    return structuredClone(asset);
+  };
 
   async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1]) {
     const project = this.require(projectId);

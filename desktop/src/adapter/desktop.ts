@@ -1,5 +1,6 @@
 import type { RecentProject } from "../domain/types";
 import type { ImportResult } from "./client";
+import { ImportRefused, type ImportOne } from "./importQueue";
 import { EngineClient } from "./engine/engineClient";
 import { host, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
@@ -79,6 +80,25 @@ export class DesktopEngineClient extends EngineClient {
     // A card that came from the workspace scan (never opened this session) comes back from the scan.
     if (recent.openedAt !== 0) await super.restoreRecent(recent);
   }
+
+  /** The native file dialog; empty when cancelled. */
+  async pickImportPaths(): Promise<string[]> {
+    return this.os.pickMedia();
+  }
+
+  /** One picked file: copy it into the workspace if it's outside (`copying`), then media_import (`reading`). */
+  override readonly importOne: ImportOne = async (projectId, source, step) => {
+    if (source.path === undefined) throw new ImportRefused("The desktop app can't import dropped files yet. Use Import to choose them.");
+    const picked = source.path;
+    let rel: string;
+    try {
+      rel = await step("copying", () => this.os.ensureInWorkspace(this.workspace, picked));
+    } catch (e) {
+      throw new Error(`Couldn't copy it into the workspace: ${messageOf(e)}`);
+    }
+    const abs = this.os.resolveInWorkspace(this.workspace, rel);
+    return step("reading", () => this.importPath(projectId, abs));
+  };
 
   /** Native Import: null when the dialog was cancelled. */
   async pickAndImport(projectId: string): Promise<ImportResult | null> {

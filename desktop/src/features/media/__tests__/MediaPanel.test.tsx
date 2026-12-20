@@ -92,32 +92,39 @@ describe("MediaPanel", () => {
     expect(options()[0]).toHaveAttribute("data-asset-id", "m-beach");
   });
 
-  it("shows why a file was rejected and offers Retry", async () => {
+  it("a refused file gets a tile that says why, with Dismiss but no pointless Retry", async () => {
     const user = userEvent.setup({ applyAccept: false });
     const input = screen.getByTestId("media-import-input") as HTMLInputElement;
     await user.upload(input, new File(["x"], "x.toma"));
-    expect(await screen.findByText(/x\.toma/)).toBeInTheDocument();
-    expect(screen.getByText(/Open one project or choose media files\./)).toBeInTheDocument();
-    const click = vi.spyOn(input, "click");
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(click).toHaveBeenCalled();
+    const tile = (await screen.findByText("x.toma")).closest("li")!;
+    expect(within(tile).getByText(/Open one project or choose media files\./)).toBeInTheDocument();
+    expect(within(tile).queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
+    await user.click(within(tile).getByRole("button", { name: "Dismiss x.toma" }));
+    expect(screen.queryByText("x.toma")).not.toBeInTheDocument();
   });
 
-  it("imports files and shows progress", async () => {
+  it("imports files in the background: a tile at once, then the row", async () => {
     const user = userEvent.setup();
     let finish!: () => void;
-    vi.spyOn(client, "importFiles").mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = () =>
-            resolve({ imported: [{ id: "m-new", name: "new.mp4", kind: "video", duration: 90, hasAudio: true, status: "ready", addedAt: Date.now() + 1 }], rejected: [] });
-        }),
-    );
+    const url = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:new");
+    const dur = vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(3);
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    const gate = new Promise<void>((res) => (finish = res));
+    // The browser probe finishes when the test says so.
+    const src = vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (this: HTMLMediaElement) {
+      void gate.then(() => this.onloadedmetadata?.(new Event("loadedmetadata")));
+    });
     await user.upload(screen.getByTestId("media-import-input"), [new File(["x"], "new.mp4", { type: "video/mp4" })]);
-    expect(screen.getByText("Importing 1 file…")).toBeInTheDocument();
+    const tile = screen.getByText("new.mp4").closest("li")!;
+    expect(within(tile).getByText(/Reading…|Waiting…/)).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /new\.mp4/ })).not.toBeInTheDocument();
     await act(async () => finish());
-    expect(row("new.mp4")).toBeInTheDocument();
-    expect(screen.getByText("Imported 1 file.")).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /new\.mp4/ })).toBeInTheDocument();
+    expect(screen.queryByText("Reading…")).not.toBeInTheDocument();
+    src.mockRestore();
+    load.mockRestore();
+    url.mockRestore();
+    dur.mockRestore();
   });
 
   it("rows drag an asset payload", () => {

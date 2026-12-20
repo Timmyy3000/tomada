@@ -6,6 +6,10 @@ const fake = vi.hoisted(() => ({
   dirs: new Set<string>(),
   copies: [] as [string, string][],
   dialog: null as unknown,
+  /** When set, copies wait for it; `live`/`peak` count copies in flight. */
+  copyGate: null as Promise<void> | null,
+  live: 0,
+  peak: 0,
 }));
 
 const norm = (p: string) => p.replace(/\\/g, "/");
@@ -16,6 +20,9 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   copyFile: async (from: string, to: string) => {
     const data = fake.files.get(norm(from));
     if (!data) throw new Error(`no such file ${from}`);
+    fake.peak = Math.max(fake.peak, ++fake.live);
+    if (fake.copyGate) await fake.copyGate;
+    fake.live--;
     if (fake.files.has(norm(to))) throw new Error(`test: would overwrite ${to}`);
     fake.files.set(norm(to), data);
     fake.copies.push([norm(from), norm(to)]);
@@ -66,6 +73,9 @@ beforeEach(() => {
   fake.dirs.clear();
   fake.copies = [];
   fake.dialog = null;
+  fake.copyGate = null;
+  fake.live = 0;
+  fake.peak = 0;
   localStorage.clear();
 });
 
@@ -94,7 +104,29 @@ describe("ensureInWorkspace", () => {
     expect(fake.copies).toHaveLength(3);
   });
 
-  it("runs concurrent imports one at a time so names don't collide", async () => {
+  it("copies different files in parallel", async () => {
+    let open!: () => void;
+    fake.copyGate = new Promise((r) => (open = r));
+    for (const n of ["a", "b", "c"]) fake.files.set(`D:/in/${n}.mp4`, bytes(n));
+    const all = Promise.all(["a", "b", "c"].map((n) => host.ensureInWorkspace(ROOT, `D:\\in\\${n}.mp4`)));
+    await vi.waitFor(() => expect(fake.live).toBe(3));
+    open();
+    expect(await all).toEqual(["media/a.mp4", "media/b.mp4", "media/c.mp4"]);
+    expect(fake.peak).toBe(3);
+  });
+
+  it("copies the same file picked twice at once only once", async () => {
+    let open!: () => void;
+    fake.copyGate = new Promise((r) => (open = r));
+    fake.files.set("D:/in/a.mp4", bytes("same"));
+    const both = Promise.all([host.ensureInWorkspace(ROOT, "D:\\in\\a.mp4"), host.ensureInWorkspace(ROOT, "D:\\in\\a.mp4")]);
+    await vi.waitFor(() => expect(fake.live).toBe(1));
+    open();
+    expect(await both).toEqual(["media/a.mp4", "media/a.mp4"]);
+    expect(fake.copies).toHaveLength(1);
+  });
+
+  it("never lets concurrent imports pick the same name", async () => {
     fake.files.set("D:/a/clip.mp4", bytes("one"));
     fake.files.set("D:/b/clip.mp4", bytes("two"));
     const got = await Promise.all([

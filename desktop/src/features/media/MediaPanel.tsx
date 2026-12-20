@@ -8,6 +8,7 @@ import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
+import { ImportTiles } from "./ImportTiles";
 import styles from "./MediaPanel.module.css";
 
 type TypeFilter = "all" | MediaKind;
@@ -85,10 +86,14 @@ export function MediaPanel() {
     row?.scrollIntoView?.({ block: "nearest" });
   }, [selectedAssetId, open]);
 
+  const hasTiles = useEditor((s) => (s.importTiles ?? []).some((t) => t.projectId === s.project?.id));
+
   const runImport = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
       dismiss();
+      // Background import: a tile per file now, the work behind it.
+      if (api.getState().enqueueFiles(files).length > 0) return;
       setImporting(`Importing ${plural(files.length, "file", "files")}…`);
       try {
         setResult(await api.getState().importFiles(files));
@@ -107,6 +112,13 @@ export function MediaPanel() {
       return;
     }
     dismiss();
+    if (api.getState().client.pickImportPaths) {
+      void api
+        .getState()
+        .pickAndEnqueue()
+        .catch((e: unknown) => setResult({ imported: [], rejected: [{ name: "Import", reason: e instanceof Error ? e.message : String(e) }] }));
+      return;
+    }
     setImporting("Importing…");
     void api
       .getState()
@@ -323,8 +335,10 @@ export function MediaPanel() {
         </span>
       </div>
 
+      <ImportTiles />
+
       {visible.length === 0 ? (
-        <p className={styles.empty}>
+        hasTiles ? null : <p className={styles.empty}>
           {media.length === 0 ? "No media yet. Import files or drop them here." : query ? `Nothing matches “${query.trim()}”.` : "Nothing here with these filters."}
         </p>
       ) : (

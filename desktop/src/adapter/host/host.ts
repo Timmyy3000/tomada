@@ -76,31 +76,61 @@ export async function listProjects(root: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b));
 }
 
-let importQueue: Promise<unknown> = Promise.resolve();
+/** Serialises name choice only; copies run outside it, in parallel. */
+let nameLock: Promise<unknown> = Promise.resolve();
+/** Copies in flight, by lower-cased destination: who is writing it and when it's done. */
+const copying = new Map<string, { src: string; done: Promise<boolean> }>();
+const fileKey = (p: string) => p.replace(/\\/g, "/").toLowerCase();
 
 /**
  * Engine-relative path (forward slashes) for a file the user picked. A file
  * already inside the workspace is used where it is. One outside is copied into
  * `media/`: an existing file with the same name and identical bytes is reused,
  * otherwise the first free name ("clip-1.mp4", ...) is taken. Nothing is
- * overwritten. Calls run one at a time so two imports can't pick the same name.
+ * overwritten.
+ *
+ * Choosing the name runs one call at a time, so two imports can't pick the
+ * same one; a name being written by another import counts as taken (or, for
+ * the same source file, is reused once that copy ends). The copies themselves
+ * run in parallel.
  */
-export function ensureInWorkspace(root: string, absPath: string): Promise<string> {
-  const run = importQueue.then(() => importOne(stripVerbatimPrefix(root), stripVerbatimPrefix(absPath)));
-  importQueue = run.catch(() => {});
-  return run;
-}
-
-async function importOne(root: string, src: string): Promise<string> {
-  const inside = relativeToRoot(root, src);
+export async function ensureInWorkspace(root: string, absPath: string): Promise<string> {
+  const r = stripVerbatimPrefix(root);
+  const src = stripVerbatimPrefix(absPath);
+  const inside = relativeToRoot(r, src);
   if (inside !== null) return toEngineRelative(inside);
 
+  const chosen = nameLock.then(() => chooseName(r, src));
+  nameLock = chosen.catch(() => {});
+  const { name, dest, wait, release } = await chosen;
+  if (wait && !(await wait)) throw new Error(`Copying ${baseName(src)} into the workspace failed.`);
+  if (release) {
+    let ok = false;
+    try {
+      await copyFile(src, dest);
+      ok = true;
+    } finally {
+      release(ok);
+    }
+  }
+  return toEngineRelative(`${MEDIA_DIR}/${name}`);
+}
+
+async function chooseName(root: string, src: string) {
   const mediaDir = joinNative(root, MEDIA_DIR);
   await mkdir(mediaDir, { recursive: true });
 
   let reuse = false;
+  let wait: Promise<boolean> | undefined;
   const name = await uniqueName(safeFileName(baseName(src)), async (candidate) => {
     const dest = joinNative(mediaDir, candidate);
+    const busy = copying.get(fileKey(dest));
+    if (busy) {
+      if (fileKey(busy.src) !== fileKey(src)) return true;
+      reuse = true;
+      wait = busy.done;
+      return false;
+    }
     if (!(await exists(dest))) return false;
     if (await sameContent(src, dest)) {
       reuse = true;
@@ -108,8 +138,18 @@ async function importOne(root: string, src: string): Promise<string> {
     }
     return true;
   });
-  if (!reuse) await copyFile(src, joinNative(mediaDir, name));
-  return toEngineRelative(`${MEDIA_DIR}/${name}`);
+  const dest = joinNative(mediaDir, name);
+  if (reuse) return { name, dest, wait };
+  // Reserve the name before the lock is released.
+  let finish!: (ok: boolean) => void;
+  const done = new Promise<boolean>((res) => (finish = res));
+  const key = fileKey(dest);
+  copying.set(key, { src, done });
+  const release = (ok: boolean) => {
+    copying.delete(key);
+    finish(ok);
+  };
+  return { name, dest, release };
 }
 
 const CHUNK = 4 * 1024 * 1024;

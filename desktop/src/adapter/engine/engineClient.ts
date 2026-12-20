@@ -9,6 +9,7 @@ import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
 import type { EngineClip, EngineCommit, EngineHistory, EngineMedia, EngineStatus, EngineUndo } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
+import { ImportRefused, type ImportOne } from "../importQueue";
 
 /** The only engine contract this client speaks. */
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
@@ -173,26 +174,38 @@ export class EngineClient implements TomadaClient {
    * returns the asset already there.
    */
   async importPaths(projectId: Id, paths: string[]): Promise<ImportResult> {
-    const p = await this.require(projectId);
     const imported: MediaAsset[] = [];
     const rejected: ImportResult["rejected"] = [];
     for (const path of paths) {
-      const name = basename(path);
-      const rel = isAbsolute(path) ? relativeTo(this.root, path) : null;
-      if (!rel) {
-        rejected.push({ name, reason: `It's outside the project workspace (${this.root}). Copy it into the workspace first.` });
-        continue;
-      }
       try {
-        const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-        p.media.set(m.hash, m);
-        if (imported.some((a) => a.id === m.hash)) continue;
-        imported.push(await this.asset(m, p.fps));
+        const asset = await this.importPath(projectId, path);
+        if (!imported.some((a) => a.id === asset.id)) imported.push(asset);
       } catch (e) {
-        rejected.push({ name, reason: (e as Error).message });
+        rejected.push({ name: basename(path), reason: (e as Error).message });
       }
     }
     return { imported, rejected };
+  }
+
+  /**
+   * One file for the background queue. The engine serves one request at a
+   * time, so parallel files queue at the MCP pipe; `reading` is the engine's
+   * media_import (hash, probe, frame index).
+   */
+  readonly importOne: ImportOne = async (projectId, source, step) => {
+    if (source.path === undefined) throw new ImportRefused(this.unsupported("importFiles") ?? "Choose files with Import.");
+    const path = source.path;
+    return step("reading", () => this.importPath(projectId, path));
+  };
+
+  /** media_import for one absolute path inside the workspace. Throws with a readable reason. */
+  protected async importPath(projectId: Id, path: string): Promise<MediaAsset> {
+    const p = await this.require(projectId);
+    const rel = isAbsolute(path) ? relativeTo(this.root, path) : null;
+    if (!rel) throw new ImportRefused(`It's outside the project workspace (${this.root}). Copy it into the workspace first.`);
+    const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+    p.media.set(m.hash, m);
+    return this.asset(m, p.fps);
   }
 
   /* ------------------------------------------------------------- edits */
