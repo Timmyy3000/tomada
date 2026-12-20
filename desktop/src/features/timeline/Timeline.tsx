@@ -170,6 +170,26 @@ function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => voi
   window.addEventListener("keydown", key, true);
 }
 
+/**
+ * Timecode with every digit in a 1ch cell. DM Sans has no tabular figures (the
+ * font ignores tabular-nums), so without this the toolbar shifted as the time ran.
+ */
+function Digits({ text }: { text: string }) {
+  return (
+    <span>
+      {[...text].map((c, i) =>
+        c >= "0" && c <= "9" ? (
+          <span key={i} className={styles.digit}>
+            {c}
+          </span>
+        ) : (
+          c
+        ),
+      )}
+    </span>
+  );
+}
+
 export function Timeline() {
   const project = useEditor((s) => s.project);
   if (!project) return null;
@@ -210,13 +230,15 @@ function TimelineBody({ project }: { project: Project }) {
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
 
-  // Panel width drives the Fit scale.
+  // The scroller's width drives the Fit scale. Its scrollbars take no layout space,
+  // so this width never depends on whether the content overflows; floor keeps the
+  // content inside it at fractional widths.
   useLayoutEffect(() => {
-    const el = rootRef.current;
+    const el = scrollerRef.current;
     if (!el) return;
     const measure = () => {
-      const w = el.getBoundingClientRect().width;
-      if (w > 0) setPanelWidth(w);
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 0) setPanelWidth((prev) => (prev === w ? prev : w));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -782,7 +804,7 @@ function TimelineBody({ project }: { project: Project }) {
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
-            {formatTimecode(frame, fps)} <span className={styles.muted}>/ {formatTimecode(duration, fps)}</span>
+            <Digits text={formatTimecode(frame, fps)} /> <span className={styles.muted}>/ <Digits text={formatTimecode(duration, fps)} /></span>
           </span>
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
@@ -897,7 +919,7 @@ function TimelineBody({ project }: { project: Project }) {
               )}
             </div>
             {/* The playhead's head and the live readouts ride with the ruler. */}
-            <div className={styles.playhead} style={{ left: X(frame) - 1, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
+            <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
               <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
             </div>
             {pickDrag && (
@@ -1147,7 +1169,7 @@ function TimelineBody({ project }: { project: Project }) {
             />
           )}
           {/* The line runs from under the ruler to the panel's bottom edge, even below the last track. */}
-          <div className={styles.playhead} style={{ left: X(frame) - 1, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+          <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
         </div>
       </OverlayScroll>
     </div>

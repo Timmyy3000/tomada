@@ -51,6 +51,20 @@ describe("ruler math", () => {
     expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(962, 6);
   });
 
+  it("fits in whole pixels: a fractional panel width never makes the content wider than the panel", () => {
+    for (const w of [1095.2, 1095.6, 1095.99, 1384.8, 1817.6, 1100.5, 879.33, 1536.75]) {
+      for (const z of [1, 1.37, 2.5, 4]) {
+        const sc = timelineScale(w, 32 * FPS, z, FPS);
+        expect(Number.isInteger(sc.usable)).toBe(true);
+        expect(Number.isInteger(sc.contentWidth)).toBe(true);
+        // The scroller content at Fit is TRACK_AREA_LEFT + contentWidth + right inset.
+        if (z === 1) expect(112 + sc.contentWidth + 20).toBeLessThanOrEqual(w);
+      }
+      // The same whole-pixel width gives the same scale, so sub-pixel resizes don't re-layout.
+      expect(timelineScale(w, 32 * FPS, 1, FPS)).toEqual(timelineScale(Math.floor(w), 32 * FPS, 1, FPS));
+    }
+  });
+
   it("round-trips x and time and clamps", () => {
     const sc = timelineScale(1096, 32 * FPS, 4, FPS);
     expect(xToTime(timeToX(361, sc.pxPerFrame), sc.pxPerFrame, 960)).toBe(361);

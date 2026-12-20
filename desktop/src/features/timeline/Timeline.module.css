@@ -26,6 +26,8 @@
 .group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
 .toolbar :global(button[aria-pressed="true"]) { background: var(--color-selected); }
 .timecode { margin-left: var(--space-8); font-size: var(--type-meta-size); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* "0" is DM Sans's widest digit, so a 1ch cell fits any digit. */
+.digit { display: inline-block; width: 1ch; text-align: center; }
 .muted { color: var(--color-text-muted); }
 .note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
 
@@ -390,6 +392,8 @@
 .playhead {
   position: absolute;
   top: 10px;
+  left: 0;
+  will-change: transform;
   width: 2px;
   border-radius: 1px;
   background: var(--color-playhead);
