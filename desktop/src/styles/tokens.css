@@ -1,0 +1,139 @@
+/*
+ * Semantic design tokens. Slashes in token names map to hyphens.
+ * Components reference meaning (--color-accent), never raw hex.
+ * Light is the default; [data-theme="dark"] or the OS preference switches mode.
+ */
+:root {
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --radius-control: 10px;
+  --radius-panel: 14px;
+  --radius-dialog: 18px;
+  --radius-media: 14px;
+  --size-target-compact: 32px;
+  --size-target-standard: 40px;
+  --size-icon-sm: 16px;
+  --size-icon-md: 20px;
+  --type-meta-size: 13px;
+  --type-meta-leading: 18px;
+  --type-ui-size: 14px;
+  --type-ui-leading: 20px;
+  --type-title-size: 16px;
+  --type-title-leading: 22px;
+  --type-heading-size: 24px;
+  --type-heading-leading: 32px;
+  --type-display-size: 34px;
+  --type-display-leading: 42px;
+  --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Manrope", "DM Sans", system-ui, sans-serif;
+  --weight-regular: 400;
+  --weight-semibold: 600;
+  --weight-display: 700;
+  --stroke-control: 1px;
+  --stroke-focus: 2px;
+  --space-focus-offset: 2px;
+
+  /* Viewer matte stays neutral in every theme. */
+  --color-viewer: #151619;
+  --color-viewer-label: #fafaf8;
+  --color-viewer-muted: #bfc1c8;
+  --color-viewer-focus: #a8beff;
+  --color-viewer-playhead: #ff918a;
+
+  /* Editor geometry (11L at 1440 × 900). */
+  --toolbar-height: 56px;
+  --rail-width: 44px;
+  --media-width: 240px;
+  --dock-width: 320px;
+  --timeline-min-height: 193px;
+  --radius-small: 8px;
+  --radius-tag: 6px;
+  --radius-thumb: 4px;
+
+  /* Viewer well: identical in both themes. */
+  --color-well-raised: #24262b;
+  --color-well-rule: #34363d;
+  --color-well-text-muted: #b4b7c2;
+
+  --motion-quick: 140ms;
+  color-scheme: light;
+}
+
+:root,
+:root[data-theme="light"] {
+  --color-canvas: #fafaf8;
+  --color-panel: #f4f4f1;
+  --color-raised: #ffffff;
+  --color-hover: #edeeeb;
+  --color-pressed: #dadbd8;
+  --color-selected: #e8edff;
+  --color-rule: #e4e5e3;
+  --color-control-border: #767b85;
+  --color-text: #191a1e;
+  --color-text-muted: #585e69;
+  --color-accent: #324de4;
+  --color-accent-hover: #273bcd;
+  --color-accent-pressed: #202fa8;
+  --color-on-accent: #ffffff;
+  --color-focus: #3548cc;
+  --color-warning: #884600;
+  --color-error: #bd2938;
+  --color-playhead: #d43330;
+
+  /* Track tints apply to clip bodies only (overlay at 24%); beds stay neutral. */
+  --tint-video: #5b8dd9;
+  --tint-overlay: #3fa7a0;
+  --tint-audio: #5fa873;
+  --tint-title: #a86fc4;
+  --tint-opacity: 0.24;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-canvas: #151619;
+    --color-panel: #1c1d21;
+    --color-raised: #24262b;
+    --color-hover: #2c2e34;
+    --color-pressed: #383a42;
+    --color-selected: #262f50;
+    --color-rule: #34363d;
+    --color-control-border: #818595;
+    --color-text: #f5f5f6;
+    --color-text-muted: #b4b7c2;
+    --color-accent: #a5baff;
+    --color-accent-hover: #bccbff;
+    --color-accent-pressed: #8faaff;
+    --color-on-accent: #111a36;
+    --color-focus: #c1d0ff;
+    --color-warning: #ffcb83;
+    --color-error: #ff9b9b;
+    --color-playhead: #ff918a;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: #151619;
+  --color-panel: #1c1d21;
+  --color-raised: #24262b;
+  --color-hover: #2c2e34;
+  --color-pressed: #383a42;
+  --color-selected: #262f50;
+  --color-rule: #34363d;
+  --color-control-border: #818595;
+  --color-text: #f5f5f6;
+  --color-text-muted: #b4b7c2;
+  --color-accent: #a5baff;
+  --color-accent-hover: #bccbff;
+  --color-accent-pressed: #8faaff;
+  --color-on-accent: #111a36;
+  --color-focus: #c1d0ff;
+  --color-warning: #ffcb83;
+  --color-error: #ff9b9b;
+  --color-playhead: #ff918a;
+}

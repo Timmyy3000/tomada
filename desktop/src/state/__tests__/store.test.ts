@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import { createEditorStore, selectActiveChat } from "../store";
+
+async function opened() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  return store;
+}
+
+describe("editor store", () => {
+  it("opens the demo project into the editor", async () => {
+    const store = await opened();
+    expect(store.getState().screen).toBe("editor");
+    expect(store.getState().project?.name).toBe("First walkthrough");
+  });
+
+  it("reports a missing project instead of opening it", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-harbor");
+    expect(store.getState().screen).toBe("home");
+    expect(store.getState().homeError).toMatch(/isn't at/);
+  });
+
+  it("links clip selection to its media asset", async () => {
+    const store = await opened();
+    store.getState().selectClips(["c-product"]);
+    expect(store.getState().selectedAssetId).toBe("m-product");
+  });
+
+  it("edits are undoable and redoable through the client", async () => {
+    const store = await opened();
+    await store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov");
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
+    expect(store.getState().toast?.text).toBe("Deleted street.mov");
+    await store.getState().undo();
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(true);
+    await store.getState().redo();
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
+  });
+
+  it("source preview and return keep the timeline position", async () => {
+    const store = await opened();
+    store.getState().seek(360);
+    store.getState().previewSource("m-harbor");
+    store.getState().seek(60);
+    expect(store.getState().source?.frame).toBe(60);
+    store.getState().backToTimeline();
+    expect(store.getState().frame).toBe(360);
+    expect(store.getState().project!.sequence.clips).toHaveLength(5);
+  });
+
+  it("keeps a draft per chat and freezes references on send", async () => {
+    const store = await opened();
+    const s = store.getState;
+    s().setDraft("first draft");
+    const firstId = s().activeChatId!;
+    s().newChat();
+    expect(selectActiveChat(s())?.draft).toBe("");
+    s().switchChat(firstId);
+    expect(selectActiveChat(s())?.draft).toBe("first draft");
+
+    s().addReference({ id: "r1", target: { kind: "range", start: 330, end: 420, label: "0:11–0:14" } });
+    await s().send();
+    const chat = selectActiveChat(s())!;
+    expect(chat.messages[0]!.references[0]!.target).toMatchObject({ kind: "range", start: 330 });
+    expect(chat.messages[0]!.delivery).toBe("not-sent");
+    expect(chat.messages[1]!.role).toBe("system");
+    expect(chat.draft).toBe("");
+  });
+
+  it("model change keeps a supported effort or drops it", async () => {
+    const store = await opened();
+    store.getState().setEffort("Low");
+    store.getState().setModel("claude-sonnet");
+    expect(store.getState().effort).toBe("Low");
+    store.getState().setModel("fast");
+    expect(store.getState().effort).toBeNull();
+  });
+});
