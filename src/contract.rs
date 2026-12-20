@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.13.0";
+pub const CONTRACT_VERSION: &str = "0.14.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -412,8 +412,9 @@ pub struct Clip {
     /// SHA-256 of an imported media file.
     pub media: String,
     pub stream: Stream,
-    /// Video: the highest track with a clip at a given time is shown, filling
-    /// the canvas. Audio: all heard tracks are summed; see [`AudioTrack`].
+    /// Video: the highest track with a clip at a given time is on top. It
+    /// fills the canvas and hides the tracks below unless it has a
+    /// [`Transform`]. Audio: all heard tracks are summed; see [`AudioTrack`].
     pub track: u32,
     /// Timeline seconds.
     pub start: Time,
@@ -436,6 +437,98 @@ pub struct Clip {
     /// the state, so a project always says how its sound was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resampler: Option<String>,
+    /// Video clips: where and how the picture is drawn. Absent: it is
+    /// centred on the canvas at the size its framing gives, opaque. See
+    /// [`Op::SetTransform`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Transform>,
+    /// Video clips: how the picture is sized to the canvas. Absent:
+    /// `stretch`, which is never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<Framing>,
+}
+
+/// How a video clip's picture is sized to the canvas before any
+/// [`Transform`]. In every case the picture is centred on the canvas.
+///
+/// - `stretch`: scaled to the canvas in each direction separately, so a
+///   source of another shape is distorted. What every clip did before
+///   framing existed, and what a clip without the field does.
+/// - `fit`: scaled by one factor so that the whole picture is inside the
+///   canvas and touches two of its edges. A source of another shape leaves
+///   bars, where the video tracks below show, then the still background,
+///   then black.
+/// - `fill`: scaled by one factor so that the picture covers the canvas. A
+///   source of another shape overflows two edges; what is outside the
+///   canvas is not drawn.
+///
+/// When the source has the shape of the canvas the three are one picture.
+/// Framing only sets the size a transform starts from: nothing is cut off
+/// before the transform, only at the edge of the canvas after it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Framing {
+    Fit,
+    Fill,
+    Stretch,
+}
+
+impl Framing {
+    /// The size in canvas pixels of a `width` x `height` source framed this
+    /// way on `canvas`, before any transform.
+    pub fn size(self, width: u32, height: u32, canvas: Canvas) -> (f64, f64) {
+        let (cw, ch, w, h) = (canvas.width as f64, canvas.height as f64, width as f64, height as f64);
+        // The same shape: every framing is the canvas, exactly.
+        if width as u64 * canvas.height as u64 == height as u64 * canvas.width as u64 {
+            return (cw, ch);
+        }
+        let by = match self {
+            Framing::Stretch => return (cw, ch),
+            Framing::Fit => (cw / w).min(ch / h),
+            Framing::Fill => (cw / w).max(ch / h),
+        };
+        (w * by, h * by)
+    }
+}
+
+/// Where a video clip's picture is drawn on the canvas, and how strongly.
+///
+/// Without one, the picture sits centred at the size its [`Framing`] gives:
+/// the whole canvas unless the clip is framed `fit` or `fill`. A transform
+/// starts from that picture: it is scaled by `scale` and turned by
+/// `rotation` about its own centre, and its centre is put `x`, `y` pixels
+/// from the centre of the canvas. `opacity` then mixes it over what is
+/// below: the clips on lower video tracks, then the still background, then
+/// black.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// Canvas pixels to the right of the canvas centre.
+    #[serde(default)]
+    pub x: f64,
+    /// Canvas pixels below the canvas centre.
+    #[serde(default)]
+    pub y: f64,
+    /// The same in both directions; 1 is the size the clip's framing gives.
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Degrees clockwise.
+    #[serde(default)]
+    pub rotation: f64,
+    /// 0 (not drawn) to 1 (hides what it covers).
+    #[serde(default = "one")]
+    pub opacity: f64,
+}
+
+/// Largest and smallest `scale` of a [`Transform`].
+pub const MAX_SCALE: f64 = 100.0;
+pub const MIN_SCALE: f64 = 0.01;
+/// Farthest a [`Transform`] puts a clip from the canvas centre, in pixels each way.
+pub const MAX_OFFSET: f64 = 65536.0;
+/// Most degrees of `rotation` either way.
+pub const MAX_ROTATION: f64 = 36000.0;
+
+impl Transform {
+    pub const NONE: Transform = Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0 };
 }
 
 /// A change of level over part of an audio clip. It belongs to the clip and
@@ -666,6 +759,10 @@ pub enum Op {
         /// must name the filter this engine has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resampler: Option<String>,
+        /// How a video clip's picture is sized to the canvas. Default
+        /// `stretch`, which the stored form leaves out. See [`Framing`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        framing: Option<Framing>,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -713,6 +810,35 @@ pub enum Op {
         fade_in: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fade_out: Option<Time>,
+    },
+    /// Sets where a video clip's picture is drawn and how strongly: see
+    /// [`Transform`]. Only the fields given change, starting from a clip that
+    /// fills the canvas (`x` 0, `y` 0, `scale` 1, `rotation` 0, `opacity` 1).
+    /// Setting every field back to those removes the transform, and the
+    /// clip is stored as if it never had one.
+    ///
+    /// A clip with a transform no longer hides the video tracks below it;
+    /// neither does a clip framed `fit` whose source leaves bars.
+    /// The clip keeps its transform when it is moved or trimmed.
+    ///
+    /// `framing` changes how the picture is sized to the canvas before the
+    /// rest applies: see [`Framing`]. It can be given alone.
+    ///
+    /// The stored form has all six fields.
+    SetTransform {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        framing: Option<Framing>,
     },
     /// Sets the role of an audio track, mutes it or solos it. Only the fields
     /// given change. See [`AudioTrack`] for which tracks are then heard.
@@ -1667,7 +1793,8 @@ pub struct ClipTiming {
     pub on_grid: bool,
 }
 
-/// A run of output frames showing one clip, or nothing when `clip` is absent.
+/// A run of output frames with one clip on top and the same clips under it,
+/// or nothing when `clip` is absent.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VideoSpan {
     pub first_frame: i64,
@@ -1684,6 +1811,10 @@ pub struct VideoSpan {
     /// Source seconds sampled by the first output frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_time: Option<Time>,
+    /// The clips drawn under `clip` in these frames, lowest first. There are
+    /// some only when `clip` has a transform, which lets them show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<String>,
 }
 
 /// A run of output samples one audio clip contributes to.

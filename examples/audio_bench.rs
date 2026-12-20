@@ -317,7 +317,7 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
         let import_ms = ms(t);
         let audio = info.audio.as_ref().unwrap_or_else(|| fail(format!("{file} has no sound")));
         media.push(json!({ "clip": clip, "track": f["track"], "file": file, "codec": audio.codec, "channels": audio.channels, "sample_rate": audio.sample_rate, "samples": audio.samples, "bytes": info.bytes, "import_ms": round(import_ms), "fell_back_to_flac": f["fell_back_to_flac"] }));
-        ops.push(Op::AddClip { id: Some(clip.into()), media: info.hash.clone(), stream: Stream::Audio, track: f["track"].as_u64().unwrap() as u32, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(SECONDS), gains: vec![], resampler: None });
+        ops.push(Op::AddClip { id: Some(clip.into()), media: info.hash.clone(), stream: Stream::Audio, track: f["track"].as_u64().unwrap() as u32, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(SECONDS), gains: vec![], resampler: None, framing: None });
     }
     let head = ws.edit_apply(P, 0, &ops, None, Some("eight tracks"))?.revision;
     let mut b = Bench { ws, head, counter: 0 };

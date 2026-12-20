@@ -61,7 +61,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn clip(id: &str, media: &str, track: u32, start: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None }
 }
 
 fn duck(by: &[Role], depth_db: f64, attack: Time, recovery: Time) -> Op {

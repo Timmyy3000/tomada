@@ -37,6 +37,47 @@ fn fs_bg(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(top, bot, f.y).rgb, 1.0);
 }
 
+// ---------- plate: a picture of a given size, scaled, turned and moved ----------
+//
+// The fragment maps its pixel centre back into the untransformed picture,
+// whose own pixels run from (0, 0) to its width and height. Inside, it takes the four nearest source texels by hand, as the
+// background does. At the picture's edge, alpha is how much of the pixel the
+// edge leaves covered, so a turned or half-pixel edge is smooth and an edge
+// on a pixel boundary is exact.
+
+struct Plate {
+    back: vec4<f32>, // canvas offset -> picture offset: row one (x, y), row two (z, w)
+    centres: vec4<f32>, // where the picture's centre is drawn: x, y; the centre of the picture in its own pixels: z, w
+    sizes: vec4<f32>, // source w, h; picture w, h
+    look: vec4<f32>, // scale, opacity, unused, unused
+};
+@group(0) @binding(0) var<uniform> plate: Plate;
+@group(0) @binding(1) var plate_tex: texture_2d<f32>;
+
+@fragment
+fn fs_plate(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = pos.xy - plate.centres.xy;
+    let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
+    // Distance inside the nearest edge, in output pixels.
+    let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
+    let cover = clamp(inside + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) {
+        discard;
+    }
+    let hi = plate.sizes.xy - vec2<f32>(1.0, 1.0);
+    let s = clamp(q * (plate.sizes.xy / plate.sizes.zw) - vec2<f32>(0.5, 0.5), vec2<f32>(0.0, 0.0), hi);
+    let i0 = floor(s);
+    let f = s - i0;
+    let i1 = min(i0 + vec2<f32>(1.0, 1.0), hi);
+    let a = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i0.y)), 0);
+    let b = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i0.y)), 0);
+    let c = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i1.y)), 0);
+    let e = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i1.y)), 0);
+    let top = mix(a, b, f.x);
+    let bot = mix(c, e, f.x);
+    return vec4<f32>(mix(top, bot, f.y).rgb, cover * plate.look.y);
+}
+
 // ---------- coverage accumulation: exact signed area per edge ----------
 //
 // Each instance is one line segment of a flattened outline. Its quad spans from

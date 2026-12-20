@@ -2,6 +2,8 @@
 //!
 //! 1. Background: the still, stretched to the canvas with hand-written
 //!    bilinear weights (identity when sizes match).
+//!    Plates: pictures drawn over it in order, each a canvas-sized picture
+//!    scaled, turned and moved, mixed in by its opacity.
 //! 2. Coverage: every flattened outline segment is one instanced quad that
 //!    adds the exact signed area of each pixel to its right into an R16Float
 //!    atlas. Summed over a closed outline that is analytic area coverage.
@@ -37,6 +39,34 @@ pub struct Group<'a> {
     /// A Gaussian blur of the whole group: its standard deviation in pixels.
     /// Zero or less draws the group as it is.
     pub blur: f64,
+}
+
+/// A picture drawn over the background and under every group. Stretched to
+/// `width` x `height` canvas pixels, it is scaled by `scale` and turned
+/// `rotation` degrees clockwise about its centre, which lands `x`, `y`
+/// pixels from the centre of the canvas, and is mixed over what is there by
+/// `opacity`. Only the canvas edge cuts it off.
+pub struct Plate<'a> {
+    pub image: &'a Rgba,
+    pub width: f64,
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    pub rotation: f64,
+    pub opacity: f64,
+}
+
+/// Cosine and sine of an angle in degrees, exact at every quarter turn.
+fn turn(degrees: f64) -> (f64, f64) {
+    let d = degrees.rem_euclid(360.0);
+    match d {
+        _ if d == 0.0 => (1.0, 0.0),
+        _ if d == 90.0 => (0.0, 1.0),
+        _ if d == 180.0 => (-1.0, 0.0),
+        _ if d == 270.0 => (0.0, -1.0),
+        _ => (d.to_radians().cos(), d.to_radians().sin()),
+    }
 }
 
 /// Largest blur the compositor takes, as a standard deviation in pixels.
@@ -105,6 +135,7 @@ pub struct Renderer {
     tex_layout: wgpu::BindGroupLayout,
     uniform_layout: wgpu::BindGroupLayout,
     bg_pipe: wgpu::RenderPipeline,
+    plate_pipe: wgpu::RenderPipeline,
     acc_pipe: wgpu::RenderPipeline,
     comp_pipe: wgpu::RenderPipeline,
     /// The composite, into a float layer with premultiplied alpha.
@@ -214,6 +245,7 @@ impl Renderer {
         let (list, strip) = (wgpu::PrimitiveTopology::TriangleList, wgpu::PrimitiveTopology::TriangleStrip);
         let instanced = |stride: usize, attributes| wgpu::VertexBufferLayout { array_stride: stride as u64 * 4, step_mode: wgpu::VertexStepMode::Instance, attributes };
         let bg_pipe = pipeline("background", &tex_layout, "vs_full", "fs_bg", &[], list, F::Rgba8Unorm, None);
+        let plate_pipe = pipeline("plate", &tex_layout, "vs_full", "fs_plate", &[], list, F::Rgba8Unorm, Some(over));
         let acc_pipe = pipeline("coverage", &uniform_layout, "vs_acc", "fs_acc", &[instanced(SEG_FLOATS, &seg_attrs)], strip, F::R16Float, Some(wgpu::BlendState { color: add, alpha: add }));
         let comp_pipe = pipeline("composite", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba8Unorm, Some(over));
         // Straight-alpha paint over a premultiplied layer leaves it premultiplied.
@@ -238,7 +270,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { device, queue, adapter, tex_layout, uniform_layout, bg_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe })
+        Ok(Renderer { device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -246,10 +278,10 @@ impl Renderer {
     }
 
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.
-    /// Without a background the canvas starts black. Groups are painted in
-    /// order; a group with a blur is composited alone, blurred and then laid
+    /// Without a background the canvas starts black. Plates go over it in
+    /// order, then groups are painted in order; a group with a blur is composited alone, blurred and then laid
     /// over what is already there.
-    pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, groups: &[Group]) -> Result<Vec<u8>> {
+    pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
         let (w, h) = (width, height);
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
@@ -310,6 +342,27 @@ impl Renderer {
             let uniform = buffer("background", bytemuck::cast_slice(&[0.0, 0.0, img.width as f32, img.height as f32, w as f32, h as f32, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
             bind("background", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
         });
+
+        let plate_binds: Vec<wgpu::BindGroup> = plates
+            .iter()
+            .map(|plate| {
+                let img = plate.image;
+                let src = tex("plate", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
+                queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
+                // A canvas pixel goes back into the picture by the opposite turn and scale.
+                let (cos, sin) = turn(plate.rotation);
+                let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+                let data = [
+                    cos / plate.scale, sin / plate.scale, -sin / plate.scale, cos / plate.scale,
+                    cx + plate.x, cy + plate.y, plate.width / 2.0, plate.height / 2.0,
+                    img.width as f64, img.height as f64, plate.width, plate.height,
+                    plate.scale, plate.opacity, 0.0, 0.0,
+                ]
+                .map(|v| v as f32);
+                let uniform = buffer("plate", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
+                bind("plate", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
+            })
+            .collect();
 
         // Shelf-pack each shape's bounds inside its stage's target into the
         // atlas. A batch is one coverage pass plus one composite pass;
@@ -437,6 +490,11 @@ impl Renderer {
             if let Some(bg_bind) = &bg_bind {
                 p.set_pipeline(&self.bg_pipe);
                 p.set_bind_group(0, bg_bind, &[]);
+                p.draw(0..3, 0..1);
+            }
+            for plate_bind in &plate_binds {
+                p.set_pipeline(&self.plate_pipe);
+                p.set_bind_group(0, plate_bind, &[]);
                 p.draw(0..3, 0..1);
             }
         }

@@ -141,7 +141,7 @@ fn expected(root: &Path, rate: u32, only: Option<u32>) -> Vec<f32> {
 }
 
 fn add(id: &str, media: &str, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None }
 }
 
 fn build(ws: &mut Workspace, rate: u32) -> Vec<String> {
@@ -281,9 +281,9 @@ fn what_cannot_be_placed_is_refused_with_the_reason() {
     let one = Time::int(1);
     refused(add("a", &surround.hash, 0, Time::ZERO, Time::ZERO, one), &["6 audio channels", "mono and stereo", "no downmix"]);
     refused(add("a", &slow.hash, 0, Time::ZERO, Time::ZERO, one), &["4000 Hz", "48000 Hz", "between 8000 and 192000 Hz"]);
-    refused(Op::AddClip { id: None, media: cd.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some("other 9".into()) }, &["\"other 9\"", resample::ID]);
+    refused(Op::AddClip { id: None, media: cd.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some("other 9".into()), framing: None }, &["\"other 9\"", resample::ID]);
     refused(
-        Op::AddClip { id: None, media: native.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some(resample::ID.into()) },
+        Op::AddClip { id: None, media: native.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some(resample::ID.into()), framing: None },
         &["nothing about it is resampled"],
     );
     // The end of the source is still the end, to the sample of its own rate.

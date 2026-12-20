@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -422,6 +422,30 @@ fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
         tl.audio_tracks.push(after);
         tl.audio_tracks.sort_by_key(|t| t.track);
     }
+}
+
+/// A transform is kept only when it changes something, on a video clip,
+/// within the limits. `NONE` is never stored: the clip has no transform.
+fn valid_transform(clip: &Clip) -> Result<()> {
+    match clip.framing {
+        None => {}
+        Some(_) if clip.stream != Stream::Video => return Err(invalid(format!("clip {:?} is an audio clip; framing needs a video clip", clip.id))),
+        Some(Framing::Stretch) => return Err(invalid(format!("the framing of clip {:?} is stretch, which is what a clip has without one; leave it out", clip.id))),
+        Some(_) => {}
+    }
+    let Some(t) = &clip.transform else { return Ok(()) };
+    if clip.stream != Stream::Video {
+        return Err(invalid(format!("clip {:?} is an audio clip; a transform needs a video clip", clip.id)));
+    }
+    if *t == Transform::NONE {
+        return Err(invalid(format!("the transform of clip {:?} changes nothing; leave it out", clip.id)));
+    }
+    let within = |name: &str, v: f64, lo: f64, hi: f64| if v.is_finite() && (lo..=hi).contains(&v) { Ok(()) } else { Err(invalid(format!("{name} must be from {lo} to {hi}, not {v}"))) };
+    within("x", t.x, -MAX_OFFSET, MAX_OFFSET)?;
+    within("y", t.y, -MAX_OFFSET, MAX_OFFSET)?;
+    within("scale", t.scale, MIN_SCALE, MAX_SCALE)?;
+    within("rotation", t.rotation, -MAX_ROTATION, MAX_ROTATION)?;
+    within("opacity", t.opacity, 0.0, 1.0)
 }
 
 fn valid_fades(clip: &Clip) -> Result<()> {
@@ -854,7 +878,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
-        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler } => {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
             if !valid_id(&id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -863,7 +887,11 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone() };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch) };
+            if framing.is_some() && *stream != Stream::Video {
+                return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
+            }
+            let framing = clip.framing;
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
@@ -872,7 +900,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let resampler = clip.resampler.clone();
             place_clip(tl, clip)?;
             let stored =
-                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains, resampler };
+                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains, resampler, framing };
             Ok((stored, Op::RemoveClip { id }))
         }
         Op::MoveClip { id, start, delta_frames, track } => {
@@ -1059,6 +1087,9 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if a.media != b.media || b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
             }
+            if (a.transform, a.framing) != (b.transform, b.framing) {
+                return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
+            }
             if !a.fade_out.is_zero() || !b.fade_in.is_zero() {
                 return Err(apart("there is a fade at the cut; remove it with set_fade first".into()));
             }
@@ -1147,6 +1178,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let mut clip = clip.clone();
             place_gains(&mut clip)?;
             valid_fades(&clip)?;
+            valid_transform(&clip)?;
             if let Some(check) = check {
                 check_media(tl, &mut clip, check)?;
             }
@@ -1171,12 +1203,39 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let stored = Op::SetFade { clip: clip.clone(), fade_in: Some(c.fade_in), fade_out: Some(c.fade_out) };
             Ok((stored, Op::SetFade { clip: clip.clone(), fade_in: Some(before.0), fade_out: Some(before.1) }))
         }
+        Op::SetTransform { clip, x, y, scale, rotation, opacity, framing } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            if x.is_none() && y.is_none() && scale.is_none() && rotation.is_none() && opacity.is_none() && framing.is_none() {
+                return Err(invalid("set_transform needs at least one of x, y, scale, rotation, opacity and framing"));
+            }
+            if c.stream != Stream::Video {
+                return Err(invalid(format!("clip {clip:?} is an audio clip; a transform needs a video clip")));
+            }
+            let before = c.transform.unwrap_or(Transform::NONE);
+            let framed = c.framing.unwrap_or(Framing::Stretch);
+            let reframed = framing.unwrap_or(framed);
+            // Negative zero is zero: one stored form for one picture.
+            let or = |given: &Option<f64>, held: f64| given.map_or(held, |v| v + 0.0);
+            let after = Transform { x: or(x, before.x), y: or(y, before.y), scale: or(scale, before.scale), rotation: or(rotation, before.rotation), opacity: or(opacity, before.opacity) };
+            if after == before && reframed == framed {
+                return Err(invalid("set_transform changes nothing"));
+            }
+            let kept = (after != Transform::NONE).then_some(after);
+            let kept_framing = Some(reframed).filter(|f| *f != Framing::Stretch);
+            valid_transform(&Clip { transform: kept, framing: kept_framing, ..c.clone() })?;
+            c.transform = kept;
+            c.framing = kept_framing;
+            let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f) };
+            Ok((whole(after, reframed), whole(before, framed)))
+        }
         Op::RemoveClip { id } => {
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() {
-                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler }
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() {
+                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None }
             } else {
                 Op::RestoreClip { clip: c }
             };
@@ -1409,7 +1468,7 @@ mod tests {
             layers: vec![],
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![] }),
         };
-        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None };
+        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);

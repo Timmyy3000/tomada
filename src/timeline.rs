@@ -95,34 +95,80 @@ pub fn clip_timing(tl: &Timeline, c: &Clip) -> Result<ClipTiming> {
 /// zero-based source frame, or nothing.
 pub type Shown = Option<(usize, i64)>;
 
-pub fn video(tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<Vec<Shown>> {
+/// Every picture one output frame is made of, lowest first: the clip on the
+/// highest track, and under it the clips of lower tracks for as long as the
+/// one above does not hide them. A clip hides what is below when it has no
+/// transform and its framing covers the canvas, so nothing below it is
+/// listed. Empty when no clip is there.
+pub type Stack = Vec<(usize, i64)>;
+
+/// How a video clip's picture lies on the canvas: the size its framing
+/// gives it there, and its transform, or [`Transform::NONE`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub width: f64,
+    pub height: f64,
+    pub transform: Transform,
+}
+
+impl Placed {
+    /// True when the picture is the canvas exactly, opaque: what a clip
+    /// with no framing and no transform is.
+    pub fn plain(&self, canvas: Canvas) -> bool {
+        self.transform == Transform::NONE && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+    }
+
+    /// True when nothing below the picture can show.
+    pub fn covers(&self, canvas: Canvas) -> bool {
+        self.transform == Transform::NONE && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
+    }
+}
+
+pub fn placed(c: &Clip, library: &Library, canvas: Canvas) -> Result<Placed> {
+    let info = &lookup(library, c)?.info;
+    let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
+    let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
+    Ok(Placed { width, height, transform: c.transform.unwrap_or(Transform::NONE) })
+}
+
+pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
     let mut clips = Vec::new();
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
         let t = clip_timing(tl, c)?;
-        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index));
+        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index, placed(c, library, canvas)?.covers(canvas)));
     }
+    // Highest track first. Two clips cannot share a track at one frame.
+    clips.sort_by_key(|(_, c, ..)| std::cmp::Reverse(c.track));
     let mut out = Vec::with_capacity((end - first).max(0) as usize);
     for k in first..end {
-        let top = clips.iter().filter(|(_, _, a, b, _)| *a <= k && k < *b).max_by_key(|(_, c, ..)| c.track);
-        out.push(match top {
-            None => None,
-            Some((i, c, _, _, index)) => {
-                let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
-                Some((*i, index.frame_at(source)?))
+        let mut stack = Stack::new();
+        for (i, c, _, _, index, covers) in clips.iter().filter(|(_, _, a, b, ..)| *a <= k && k < *b) {
+            let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+            stack.push((*i, index.frame_at(source)?));
+            if *covers {
+                break;
             }
-        });
+        }
+        stack.reverse();
+        out.push(stack);
     }
     Ok(out)
 }
 
-pub fn video_spans(tl: &Timeline, shown: &[Shown], first: i64) -> Result<Vec<VideoSpan>> {
+/// The clip on top of each output frame.
+pub fn video(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Shown>> {
+    Ok(stacks(tl, library, canvas, first, end)?.iter().map(|s| s.last().copied()).collect())
+}
+
+pub fn video_spans(tl: &Timeline, stacks: &[Stack], first: i64) -> Result<Vec<VideoSpan>> {
     let mut spans: Vec<VideoSpan> = Vec::new();
-    let mut previous: Option<Option<usize>> = None;
-    for (offset, s) in shown.iter().enumerate() {
+    let mut previous: Option<Vec<usize>> = None;
+    for (offset, stack) in stacks.iter().enumerate() {
         let k = first + offset as i64;
-        let clip = s.map(|(i, _)| i);
-        if previous != Some(clip) {
-            let c = clip.map(|i| &tl.clips[i]);
+        let s = stack.last().copied();
+        let clips: Vec<usize> = stack.iter().map(|(i, _)| *i).collect();
+        if previous.as_ref() != Some(&clips) {
+            let c = s.map(|(i, _)| &tl.clips[i]);
             let source_time = match c {
                 Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
                 None => None,
@@ -135,8 +181,9 @@ pub fn video_spans(tl: &Timeline, shown: &[Shown], first: i64) -> Result<Vec<Vid
                 source_first_frame: s.map(|(_, f)| f),
                 source_last_frame: None,
                 source_time,
+                under: clips.iter().rev().skip(1).rev().map(|i| tl.clips[*i].id.clone()).collect(),
             });
-            previous = Some(clip);
+            previous = Some(clips);
         }
         let span = spans.last_mut().unwrap();
         span.end_frame = k + 1;
@@ -290,6 +337,7 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
 
 #[cfg(test)]
 mod tests {
+    const CANVAS: Canvas = Canvas { width: 1920, height: 1080 };
     use super::*;
 
     fn t(n: i64, d: i64) -> Time {
@@ -318,7 +366,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None }
     }
 
     #[test]
@@ -329,7 +377,7 @@ mod tests {
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         assert_eq!((frames(&tl).unwrap(), duration(&tl).unwrap()), (120, Time::int(4)));
-        let shown = video(&tl, &l, 0, 120).unwrap();
+        let shown = video(&tl, &l, CANVAS, 0, 120).unwrap();
         // 23.976 fps under 30 fps: frame k shows floor(k / 30 * 24000 / 1001).
         for k in (0i64..45).chain(75..120) {
             assert_eq!(shown[k as usize], Some((0, (k * 24000).div_euclid(30 * 1001))), "frame {k}");
@@ -338,14 +386,14 @@ mod tests {
         for k in 45i64..75 {
             assert_eq!(shown[k as usize], Some((1, 60 + (k - 45) * 2)), "frame {k}");
         }
-        let spans = video_spans(&tl, &shown, 0).unwrap();
+        let spans = video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, shown.len() as i64).unwrap(), 0).unwrap();
         assert_eq!(spans.iter().map(|s| (s.first_frame, s.end_frame, s.clip.as_deref())).collect::<Vec<_>>(), [(0, 45, Some("talk")), (45, 75, Some("insert")), (75, 120, Some("talk"))]);
         assert_eq!((spans[1].source_first_frame, spans[1].source_last_frame, spans[1].source_time), (Some(60), Some(118), Some(Time::int(1))));
         let audio = audio_spans(&tl, &l, 0, 192_000).unwrap();
         assert_eq!((audio[0].first_sample, audio[0].end_sample, audio[0].source_first_sample), (0, 192_000, 0));
 
         // A range is the same frames as the whole.
-        assert_eq!(video(&tl, &l, 40, 50).unwrap(), shown[40..50]);
+        assert_eq!(video(&tl, &l, CANVAS, 40, 50).unwrap(), shown[40..50]);
         assert_eq!(frame_range(&tl, Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
         assert_eq!(frame_range(&tl, Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
         assert!(frame_range(&tl, Some(Time::int(9)), None).is_err());
@@ -367,6 +415,6 @@ mod tests {
         }
         assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
         assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
-        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &video(&tl, &l, 0, 65).unwrap(), 0).unwrap()).is_empty());
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap()).is_empty());
     }
 }

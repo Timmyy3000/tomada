@@ -14,9 +14,9 @@ use crate::media::{Encoder, Format, FrameReader};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{Kept, Root};
-use crate::render::{Group, Paint, Renderer};
+use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
-use crate::timeline::{self, Library, Shown};
+use crate::timeline::{self, Library, Placed, Stack};
 use crate::{audio, export, image, media, resample, shape, store, svg, text};
 
 /// Longest range one render or comparison accepts.
@@ -100,7 +100,8 @@ enum How {
 
 /// What rendering a run of frames did.
 struct Pass {
-    shown: Vec<Shown>,
+    /// The pictures each frame is made of, lowest first.
+    stacks: Vec<Stack>,
     /// True when any frame came out of the compositor, now or when it was cached.
     composited: bool,
     how: Vec<How>,
@@ -125,15 +126,26 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
     h.update(bytes);
 }
 
+/// One picture drawn over [`Under`] with a transform: a decoded frame of a
+/// media file and where it goes.
+struct Over<'a> {
+    media: &'a str,
+    frame: i64,
+    width: u32,
+    height: u32,
+    placed: Placed,
+}
+
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
-/// what lies under the layers, and every layer that is on screen, in paint
+/// what lies under the layers, the transformed pictures over that in order,
+/// and every layer that is on screen, in paint
 /// order, as its stored state. A layer with a motion also takes the frame
 /// number, which is the only other thing its pose depends on; a layer whose
 /// motion has it off screen takes no part at all.
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, frame: i64) -> Key {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -144,6 +156,16 @@ fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
             field(&mut h, "source size", &[width.to_le_bytes(), height.to_le_bytes()].concat());
             field(&mut h, "decoder", decoder.as_bytes());
         }
+    }
+    // A frame with nothing over its base has the key it always had.
+    for o in over {
+        field(&mut h, "over media", o.media.as_bytes());
+        field(&mut h, "over source frame", &o.frame.to_le_bytes());
+        field(&mut h, "over source size", &[o.width.to_le_bytes(), o.height.to_le_bytes()].concat());
+        field(&mut h, "over decoder", decoder.as_bytes());
+        let t = &o.placed.transform;
+        field(&mut h, "over transform", &[t.x, t.y, t.scale, t.rotation, t.opacity].map(f64::to_le_bytes).concat());
+        field(&mut h, "over framed size", &[o.placed.width, o.placed.height].map(f64::to_le_bytes).concat());
     }
     for layer in &scene.layers {
         match &layer.rig {
@@ -694,17 +716,22 @@ impl Workspace {
     }
 
     /// Composite the scene over `picture`, or over the still background when
-    /// there is none. With a frame, every layer is as its motion has it then;
+    /// there is none, with every picture of `over` drawn on that by its
+    /// transform. With a frame, every layer is as its motion has it then;
     /// without one, every layer is at rest.
-    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, frame: Option<i64>) -> Result<Vec<u8>> {
+    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[(image::Rgba, Placed)], frame: Option<i64>) -> Result<Vec<u8>> {
         let made = scene.made(frame)?;
         let groups = scene.groups(&made);
-        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &groups)
+        let plates: Vec<Plate> = over
+            .iter()
+            .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity })
+            .collect();
+        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, None)
+        self.composite(&scene, None, &[], None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
@@ -728,7 +755,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[Group { paints: mask, blur }])?;
+        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -744,8 +771,11 @@ impl Workspace {
     /// `sink` as packed RGB8, and report what every frame showed and how it
     /// was obtained.
     ///
-    /// A source frame the size of the canvas with nothing over it is passed
-    /// through untouched, which is what the compositor would produce. Every
+    /// A frame is made of the clip on top and, while the one above has a
+    /// transform, the clips of the tracks below; see [`timeline::stacks`].
+    /// A source frame the size of the canvas with no transform and nothing
+    /// over it is passed through untouched, which is what the compositor
+    /// would produce. Every
     /// other frame is composited. Unless `clean` is set or the workspace has
     /// no cache, a composited frame is looked up by the key of its picture
     /// first, and stored under it once drawn. A frame that is found is not
@@ -763,7 +793,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
         let tl = timeline::of(state)?;
-        let shown = timeline::video(tl, library, first, end)?;
+        let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
         let scene = self.scene(conn, state)?;
         let Canvas { width, height } = scene.canvas;
         let plain = scene.layers.is_empty();
@@ -777,48 +807,67 @@ impl Workspace {
         // Every file the range shows must still be the file that was
         // imported, also when all of its frames turn out to be cached.
         let mut files: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
-        for (clip, _) in shown.iter().flatten() {
+        for (clip, _) in stacks.iter().flatten() {
             if !files.contains_key(clip) {
                 let (w, h) = size_of(*clip)?;
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
+        // How each clip of the range lies on the canvas.
+        let mut places: HashMap<usize, Placed> = HashMap::new();
+        for (clip, _) in stacks.iter().flatten() {
+            if !places.contains_key(clip) {
+                places.insert(*clip, timeline::placed(&tl.clips[*clip], library, scene.canvas)?);
+            }
+        }
+        // The lowest picture of a frame, when it is the canvas exactly, is
+        // what lies under the rest. Every other picture of a frame is drawn
+        // over that by its framed size and its transform.
+        let split = |stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
+            let base = stack.first().copied().filter(|(clip, _)| places[clip].plain(scene.canvas));
+            let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, places[clip])).collect();
+            (base, over)
+        };
         // Nothing to composite: black, or a source frame that already is the picture.
         let no_still = scene.background.is_none();
-        let direct: Vec<bool> = shown
+        let direct: Vec<bool> = stacks
             .iter()
-            .map(|what| match what {
-                None => plain && no_still,
-                Some((clip, _)) => plain && (files[clip].1, files[clip].2) == (width, height),
+            .map(|stack| match split(stack) {
+                (None, over) if over.is_empty() => plain && no_still,
+                (Some((clip, _)), over) if over.is_empty() => plain && (files[&clip].1, files[&clip].2) == (width, height),
+                _ => false,
             })
             .collect();
 
-        let mut keys: Vec<Option<Key>> = vec![None; shown.len()];
+        let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
         if !clean && self.cache.is_some() && direct.contains(&false) {
             let base = self.key_base(&scene, tl.frame_rate)?;
-            let decoder = if shown.iter().zip(&direct).any(|(what, direct)| what.is_some() && !direct) { self.decoder_id()? } else { String::new() };
-            for (offset, what) in shown.iter().enumerate().filter(|(offset, _)| !direct[*offset]) {
-                let under = match (what, &scene.still) {
-                    (Some((clip, frame)), _) => Under::Video { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, decoder: &decoder },
+            let decoder = if stacks.iter().zip(&direct).any(|(stack, direct)| !stack.is_empty() && !direct) { self.decoder_id()? } else { String::new() };
+            for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| !direct[*offset]) {
+                let (under, over) = split(stack);
+                let under = match (under, &scene.still) {
+                    (Some((clip, frame)), _) => Under::Video { media: &tl.clips[clip].media, frame, width: files[&clip].1, height: files[&clip].2, decoder: &decoder },
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                keys[offset] = Some(frame_key(&base, &under, &scene, first + offset as i64));
+                let over: Vec<Over> = over.iter().map(|(clip, frame, placed)| Over { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed }).collect();
+                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, first + offset as i64));
             }
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().map(|key| key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
 
-        let mut how = Vec::with_capacity(shown.len());
+        let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
         let mut memo: Option<(Key, Vec<u8>)> = None;
         // Without keys, frames with no clip and no motion all look the same.
         let mut still: Option<Vec<u8>> = None;
         let mut black: Option<Vec<u8>> = None;
-        let mut reader: Option<(usize, FrameReader)> = None;
-        for (offset, what) in shown.iter().enumerate() {
+        // One decoder for each clip being read.
+        let mut readers: HashMap<usize, FrameReader> = HashMap::new();
+        for (offset, stack) in stacks.iter().enumerate() {
             let k = first + offset as i64;
             let key = keys[offset];
             if let Some(key) = key {
@@ -835,14 +884,14 @@ impl Workspace {
                     continue;
                 }
             }
-            let Some((clip, source)) = *what else {
+            if stack.is_empty() {
                 if direct[offset] {
                     sink(k, black.get_or_insert_with(|| vec![0; width as usize * height as usize * 3]))?;
                     how.push(How::Direct);
                     continue;
                 }
                 if still.is_none() || key.is_some() || moving {
-                    still = Some(self.composite(&scene, None, at(k))?);
+                    still = Some(self.composite(&scene, None, &[], at(k))?);
                 }
                 let rgb = still.as_ref().unwrap();
                 sink(k, rgb)?;
@@ -852,23 +901,36 @@ impl Workspace {
                     memo = still.take().map(|rgb| (key, rgb));
                 }
                 continue;
-            };
-            let (file, source_width, source_height) = &files[&clip];
-            if !reader.as_ref().is_some_and(|(c, r)| *c == clip && r.reaches(source)) {
-                // One decoder per run of frames from the same clip. It stops at the
-                // last frame of the run that is not expected from the cache.
-                let run = shown[offset..].iter().enumerate().map_while(|(i, s)| s.filter(|(c, _)| *c == clip).map(|(_, f)| (i, f)));
-                let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
-                reader = Some((clip, FrameReader::open(file, *source_width, *source_height, source, last)?));
             }
-            let rgb = reader.as_mut().unwrap().1.frame(source)?;
+            // A clip that has left the picture is done with.
+            readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            for (clip, source) in stack.iter().copied() {
+                if !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                    // One decoder per run of frames with the same clip in them. It stops
+                    // at the last frame of the run that is not expected from the cache.
+                    let (file, source_width, source_height) = &files[&clip];
+                    let run = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
+                    let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
+                    readers.insert(clip, FrameReader::open(file, *source_width, *source_height, source, last)?);
+                }
+            }
             if direct[offset] {
-                sink(k, rgb)?;
+                let (clip, source) = stack[0];
+                sink(k, readers.get_mut(&clip).expect("opened above").frame(source)?)?;
                 how.push(How::Direct);
                 continue;
             }
-            let picture = image::Rgba { width: *source_width, height: *source_height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
-            let rgb = self.composite(&scene, Some(&picture), at(k))?;
+            let mut picture = |clip: usize, source: i64| -> Result<image::Rgba> {
+                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() })
+            };
+            let (under, over) = split(stack);
+            let under = match under {
+                Some((clip, source)) => Some(picture(clip, source)?),
+                None => None,
+            };
+            let over = over.into_iter().map(|(clip, source, placed)| Ok((picture(clip, source)?, placed))).collect::<Result<Vec<_>>>()?;
+            let rgb = self.composite(&scene, under.as_ref(), &over, at(k))?;
             sink(k, &rgb)?;
             (composited, _) = (true, how.push(How::Rendered));
             if let Some(key) = key {
@@ -876,7 +938,7 @@ impl Workspace {
                 memo = Some((key, rgb));
             }
         }
-        Ok(Pass { shown, composited, how, keys })
+        Ok(Pass { stacks, composited, how, keys })
     }
 
     /// The key of one piece of a media file's decoded sound: this build, the
@@ -1229,8 +1291,7 @@ impl Workspace {
         let library = store::media_library(&conn)?;
         let frames = timeline::frames(tl)?;
         let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(tl, start, end)? };
-        let shown = timeline::video(tl, &library, first_frame, end_frame)?;
-        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        let video = timeline::video_spans(tl, &timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?, first_frame)?;
         let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(tl)?;
@@ -1308,10 +1369,10 @@ impl Workspace {
             encoder.frame(rgb)
         })?;
         encoder.finish()?;
-        let Pass { shown, composited, how, .. } = pass;
+        let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         let path = pending.commit()?;
-        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),
@@ -1411,19 +1472,19 @@ impl Workspace {
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a comparison is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Shown>, Vec<[u8; 32]>, Reuse)> {
+        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Stack>, Vec<[u8; 32]>, Reuse)> {
             let mut hashes = Vec::new();
             let pass = ws.frames(&conn, state, &library, first_frame, end_frame, clean, |_, rgb| {
                 hashes.push(Sha256::digest(rgb).into());
                 Ok(())
             })?;
-            Ok((pass.shown, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
+            Ok((pass.stacks, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
         };
         let (shown_a, pixels_a, a_reuse) = render(self, &state_a)?;
         let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
-        // What a frame draws from: its media and source frame, not the clip id.
-        let source = |tl: &Timeline, s: &Shown| s.map(|(clip, frame)| (tl.clips[clip].media.clone(), frame));
+        // What a frame draws from: the media, source frame and transform of each of its pictures, not the clip ids.
+        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| (tl.clips[*clip].media.clone(), *frame, tl.clips[*clip].transform, tl.clips[*clip].framing)).collect::<Vec<_>>();
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
 

@@ -73,6 +73,7 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 | Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
 | Cut it in two | `split_clip` with `at` or `frame`, and `new_id` for the second half |
 | Heal a cut | `join_clips` with `id` and `next` |
+| Scale, turn, place or fade a picture | `set_transform` with any of `x`, `y`, `scale`, `rotation`, `opacity` |
 | Remove it | `remove_clip` |
 | Mute, solo or label a track | `set_track` |
 | Step back | `edit_undo` |
@@ -86,4 +87,4 @@ The README lists every operation. `scripts/engine_smoke.py` shows these in order
 
 ## Windows
 
-The engine is built and tested on Linux. On Windows it has been built with the MSVC toolchain and the smoke test above has passed once, on Windows 11 with a discrete NVIDIA GPU and FFmpeg on `PATH`, at contract 0.10.0. That run confirmed three things: result paths take the long `\\?\` form and open normally; FFmpeg is found on `PATH` without configuration; and the discrete GPU is picked. It was picked through Vulkan, not DX12: both are built in on Windows, and adapters are tried discrete first, in the order the system lists them. Set `TOMADA_ADAPTER` to part of an adapter's name to choose another. Not yet tried on Windows: a parent app with no console (the engine starts FFmpeg without a console window, so none should flash), paths with spaces or non-ASCII characters, and a machine with only an integrated GPU.
+The engine is built and tested on Linux. On Windows it has been built with the MSVC toolchain and the smoke test above has passed twice, on Windows 11 with a discrete NVIDIA GPU and FFmpeg on `PATH`: all 25 checks at contract 0.10.0, and all 32 at contract 0.12.0, which adds the cut, join and redo checks. Those runs confirmed three things: result paths take the long `\\?\` form and open normally; FFmpeg is found on `PATH` without configuration; and the discrete GPU is picked. It was picked through Vulkan, not DX12: both are built in on Windows, and adapters are tried discrete first, in the order the system lists them. Set `TOMADA_ADAPTER` to part of an adapter's name to choose another. Not yet tried on Windows: a parent app with no console (the engine starts FFmpeg without a console window, so none should flash), paths with spaces or non-ASCII characters, and a machine with only an integrated GPU.

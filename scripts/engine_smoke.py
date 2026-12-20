@@ -22,7 +22,8 @@ What it does, in order:
      picture and its sound in two in one batch, undoes that, redoes it
      and undoes it again; places a 44.1 kHz and a 96 kHz sound on a
      48 kHz timeline, checks the resampled mix against the hash every
-     platform must give, and undoes that
+     platform must give, and undoes that; makes the shot an inset with a
+     transform, draws it, and undoes that
   7. trims again, stops the server, starts a new one
   8. checks the project reopens to the same state and the same frame, and
      that its whole history replays
@@ -209,6 +210,14 @@ def main():
     check("with nothing left to redo, redo is refused", failed and body["error"]["code"] == "nothing_to_redo", body)
     undo_move = engine.call("edit_undo", project=P, expected_revision=redo["revision"])
     check("undo takes the redo back", undo_move["state_hash"] == added["state_hash"] and undo_move["undone_revision"] == redo["revision"], undo_move)
+    # A transform makes the shot an inset; undoing it gives the full frame back.
+    inset = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=[{"op": "set_transform", "clip": "shot", "scale": 0.5, "x": 40, "y": -20}], label="Make the shot an inset")
+    shot = clips(engine.call("project_status", project=P))["shot"]
+    check("the clip holds its transform", shot.get("transform") == {"x": 40.0, "y": -20.0, "scale": 0.5, "rotation": 0.0, "opacity": 1.0}, shot)
+    small = engine.call("render_png", project=P, output="frame-inset.png", frame=15)
+    check("the inset draws a different frame", sha256(small["path"]) != first_frame_hash)
+    undo_move = engine.call("edit_undo", project=P, expected_revision=inset["revision"])
+    check("undoing the transform restores the state", undo_move["state_hash"] == added["state_hash"] and "transform" not in clips(engine.call("project_status", project=P))["shot"], undo_move)
 
     # Two sounds at other rates. The engine resamples them where it decodes them.
     tone_wav(root / "cd.wav", 44100, 441)
