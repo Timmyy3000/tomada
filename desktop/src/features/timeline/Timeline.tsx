@@ -739,14 +739,20 @@ function TimelineBody({ project }: { project: Project }) {
           </IconButton>
           <IconButton
             label="Split at playhead"
-            title={splitNow.reason ?? "Split at playhead  S"}
+            title={api.getState().unsupported("split") ?? splitNow.reason ?? "Split at playhead  S"}
             aria-keyshortcuts="S"
-            disabled={splitNow.ids.length === 0}
+            disabled={splitNow.ids.length === 0 || api.getState().unsupported("split") !== null}
             onClick={() => void split()}
           >
             <Scissors size={16} />
           </IconButton>
-          <IconButton label="Delete" title="Delete  Del" aria-keyshortcuts="Delete" disabled={selected.length === 0} onClick={() => void remove()}>
+          <IconButton
+            label="Delete"
+            title={api.getState().unsupported("delete") ?? "Delete  Del"}
+            aria-keyshortcuts="Delete"
+            disabled={selected.length === 0 || api.getState().unsupported("delete") !== null}
+            onClick={() => void remove()}
+          >
             <Trash2 size={16} />
           </IconButton>
           <IconButton label="Snap to edges and playhead" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>

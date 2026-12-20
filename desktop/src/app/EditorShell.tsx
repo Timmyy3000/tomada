@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, FlaskConical, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
+import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
@@ -186,9 +187,7 @@ export function EditorShell() {
         </span>
         <span className={styles.spacer} data-tauri-drag-region />
         {mode === "demo" && (
-          <span className={styles.demo} title="Fixture data in the browser. Edits stay in memory, no agent is connected and nothing is exported.">
-            <FlaskConical size={14} aria-hidden /> Demo mode
-          </span>
+          <DemoBadge />
         )}
         <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
           {dark ? <Sun size={18} /> : <Moon size={18} />}

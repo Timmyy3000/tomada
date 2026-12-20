@@ -336,3 +336,66 @@ describe("review fixes: isolation and history", () => {
     expect(s().canRedo).toBe(true);
   });
 });
+
+describe("engine honesty: unsupported edits and refusals", () => {
+  async function withClient(patch: (c: FixtureClient) => void) {
+    const client = new FixtureClient();
+    patch(client);
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    return { store, client };
+  }
+
+  it("refuses an unsupported edit with the client's reason and never calls it", async () => {
+    let called = false;
+    const { store } = await withClient((c) => {
+      c.unsupported = (cap) => (cap === "split" ? "Split isn't available with the engine yet." : null);
+      const real = c.applyEdit.bind(c);
+      c.applyEdit = async (id, op) => {
+        called = true;
+        return real(id, op);
+      };
+    });
+    await store.getState().edit({ type: "batch", ops: [{ type: "split", clipIds: ["c-street"], at: 30 }] }, "Split");
+    expect(called).toBe(false);
+    expect(store.getState().toast).toMatchObject({ text: "Split isn't available with the engine yet.", undoable: false });
+  });
+
+  it("on a stale revision shows the latest version and says the change wasn't applied", async () => {
+    const { store, client } = await withClient(() => {});
+    // Someone else deletes street.mov, then our edit is refused as stale.
+    await client.applyEdit("p-walkthrough", { type: "delete", clipIds: ["c-street"] });
+    client.applyEdit = async () => {
+      throw Object.assign(new Error("stale"), { code: "stale_revision" });
+    };
+    store.getState().selectClips(["c-street"]);
+    await store.getState().edit({ type: "move", clipIds: ["c-beach"], delta: 30 }, "Moved");
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
+    expect(store.getState().selectedClipIds).toEqual([]);
+    expect(store.getState().canUndo).toBe(true);
+    expect(store.getState().toast?.text).toMatch(/changed elsewhere/);
+  });
+
+  it("says what the engine said when it refuses an edit", async () => {
+    const { store } = await withClient((c) => {
+      c.applyEdit = async () => {
+        throw Object.assign(new Error("Track 2 already has c-9 there."), { code: "invalid_op" });
+      };
+    });
+    await store.getState().edit({ type: "move", clipIds: ["c-beach"], delta: 30 }, "Moved");
+    expect(store.getState().toast).toMatchObject({ text: "Track 2 already has c-9 there.", undoable: false });
+  });
+
+  it("redo is not attempted when the client can't redo", async () => {
+    let called = false;
+    const { store } = await withClient((c) => {
+      c.unsupported = (cap) => (cap === "redo" ? "No redo with the engine yet." : null);
+      c.redo = async () => {
+        called = true;
+        return null;
+      };
+    });
+    expect(await store.getState().redo()).toBe(false);
+    expect(called).toBe(false);
+  });
+});

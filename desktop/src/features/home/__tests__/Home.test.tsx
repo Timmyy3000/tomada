@@ -18,6 +18,11 @@ const renderHome = (client = new FixtureClient()) => {
 };
 
 describe("Home", () => {
+  it("says plainly that it is demo mode", async () => {
+    renderHome();
+    expect(await screen.findByRole("note", { name: /^Demo mode\. .*nothing is saved to disk/ })).toHaveTextContent("Demo mode· sample projects, nothing is saved");
+  });
+
   it("lists recents newest first and opens one on Enter", async () => {
     const user = userEvent.setup();
     renderHome();

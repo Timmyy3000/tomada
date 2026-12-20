@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CircleAlert, Ellipsis, Search, Settings, TriangleAlert, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { DemoBadge } from "../../components/DemoBadge";
 import { Popover } from "../../components/Popover";
 import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
@@ -166,6 +167,7 @@ export function Home() {
           <span>tomada</span>
         </div>
         <div className={styles.topRight} data-tauri-drag-region>
+          {mode === "demo" && <DemoBadge detail="sample projects, nothing is saved" />}
           <div className={`${styles.search} wrapped-field`}>
             <Search size={16} aria-hidden className={styles.muted} />
             <input

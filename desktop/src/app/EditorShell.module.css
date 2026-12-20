@@ -38,16 +38,6 @@
 .save[data-kind="failed"] { color: var(--color-error); }
 .spacer { flex: 1; }
 .windowControls { margin-left: var(--space-4); margin-right: calc(var(--space-12) * -1); }
-.demo {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 24px; padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-hover);
-  color: var(--color-text-muted);
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-  white-space: nowrap;
-}
 
 .rail { grid-area: rail; min-height: 0; }
 .media { grid-area: media; min-height: 0; min-width: 0; overflow: hidden; }
