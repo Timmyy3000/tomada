@@ -562,8 +562,8 @@ function TimelineBody({ project }: { project: Project }) {
 
   const onTrimPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => {
     if (e.button !== 0) return;
-    // A modified press (additive select, Alt reference) means the clip, not its edge.
-    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return onClipPointerDown(e, clip);
+    // A modified press (additive select, Alt reference) means the clip, not its edge: let it reach the clip.
+    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
     e.stopPropagation();
     const p = api.getState().project!;
