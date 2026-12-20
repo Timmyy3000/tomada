@@ -47,6 +47,9 @@ export function EditorShell() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
+  const exporting = useEditor((s) => s.exporting);
+  // Why Export is unavailable (demo mode), from the client.
+  const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
   const railTool = useEditor((s) => s.railTool);
@@ -204,8 +207,14 @@ export function EditorShell() {
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </IconButton>
-          <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>
-            Export
+          <Button
+            variant="primary"
+            compact
+            disabled={exportBlocked !== null || exporting}
+            title={exportBlocked ?? (exporting ? "Exporting…" : "Export the whole timeline to an MP4 in the workspace's exports folder")}
+            onClick={() => void s.exportVideo()}
+          >
+            {exporting ? "Exporting…" : "Export"}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>

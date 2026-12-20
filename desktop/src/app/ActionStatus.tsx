@@ -29,7 +29,8 @@ export function ActionStatus() {
   }, [toast?.id]);
 
   useEffect(() => {
-    if (!toast || held || details) return;
+    // Work in progress (an export) stays until its result replaces it.
+    if (!toast || toast.startedAt !== undefined || held || details) return;
     if (leaving) {
       const t = setTimeout(() => api.getState().dismissToast(), FADE_MS);
       return () => clearTimeout(t);
@@ -63,6 +64,7 @@ export function ActionStatus() {
         <span className={styles.text} title={toast.text}>
           {toast.text}
         </span>
+        {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
         {toast.undoable && (
           <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
             Undo
@@ -73,7 +75,7 @@ export function ActionStatus() {
             open={details}
             onClose={() => setDetails(false)}
             placement="below"
-            label="Details from the engine"
+            label={toast.detailLabel ? "Details" : "Details from the engine"}
             trigger={
               <button type="button" className={styles.action} aria-expanded={details} aria-haspopup="dialog" data-popover-trigger onClick={() => setDetails(!details)}>
                 Details
@@ -82,12 +84,27 @@ export function ActionStatus() {
           >
             <div className={styles.details}>
               <p className={styles.plain}>{toast.text}</p>
-              <p className={styles.detailsLabel}>The engine said:</p>
+              <p className={styles.detailsLabel}>{toast.detailLabel ?? "The engine said:"}</p>
               <p className={styles.raw}>{toast.detail}</p>
             </div>
           </Popover>
         )}
       </span>
+    </span>
+  );
+}
+
+/** "0:07" since `since`, updated each second. Hidden from screen readers so the live region isn't re-announced every second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const sec = Math.max(0, Math.floor((now - since) / 1000));
+  return (
+    <span className={styles.elapsed} aria-hidden>
+      {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, "0")}
     </span>
   );
 }

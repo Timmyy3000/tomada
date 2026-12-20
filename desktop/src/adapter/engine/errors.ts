@@ -77,6 +77,17 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Start and source_in must not be negative/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Duration must be greater than zero/i, say: () => "A clip needs to be at least one frame long." },
   { re: /^This project has no timeline/i, say: () => "This project has no video timeline, so clips can't be placed in it." },
+  // Export (render_range).
+  {
+    re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,
+    say: ([name]) => `${name} already exists, and Tomada never replaces a file. Move or rename it, then try again.`,
+  },
+  { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn't exist in the workspace.` },
+  {
+    re: /^A render is limited to (\d+) frames/i,
+    say: ([n]) => `The timeline is too long to export in one go. The limit is ${Number(n).toLocaleString("en-US")} frames.`,
+  },
+  { re: /^An \.mp4 needs even canvas dimensions/i, say: () => "MP4 needs an even frame width and height, and this project's frame size is odd." },
   {
     // "the file at "media/x.mp4" has changed since it was imported (sha256 is now …)"
     re: /^The file at "(?:.*\/)?([^"/]+)" has changed since it was imported/i,

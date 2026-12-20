@@ -1,6 +1,6 @@
 import type { RecentProject } from "../domain/types";
-import type { ImportResult } from "./client";
-import { EngineClient } from "./engine/engineClient";
+import type { ExportResult, ImportResult } from "./client";
+import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
 import { host, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
@@ -30,7 +30,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
   ) {
     super(transport, workspace, { mediaUrl: (abs) => os.fileUrl(abs) });
   }
@@ -78,6 +78,14 @@ export class DesktopEngineClient extends EngineClient {
     this.removed.delete(recent.id);
     // A card that came from the workspace scan (never opened this session) comes back from the scan.
     if (recent.openedAt !== 0) await super.restoreRecent(recent);
+  }
+
+  /**
+   * Export to the workspace's exports folder, made if needed, under a name no
+   * other file has: an earlier export is never replaced.
+   */
+  override async exportVideo(projectId: string, output?: string): Promise<ExportResult> {
+    return super.exportVideo(projectId, output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))));
   }
 
   /** Native Import: null when the dialog was cancelled. */
