@@ -55,10 +55,11 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 ## Rules a client has to follow
 
 - **Times are exact.** A time is an integer or a fraction of seconds as a string, such as `"7/10"`. A JSON number with a decimal point is refused. A frame is `1/frame_rate` seconds; `delta_frames` takes whole frames where an operation offers it. Results give times as strings.
+- **A project from a newer engine is not a damaged project.** A call that fails with `newer_format` means the file holds something only a newer engine writes; the message names that engine's contract. Tell the user to update. `corrupt` means the file failed verification.
 - **Every edit names the revision it was made against.** `edit_apply` and `edit_undo` take `expected_revision`, the tip the client last saw. If the project has moved on, the call is refused with `stale_revision` and the current tip. A `batch_id` makes a retry after a lost reply safe: the same id with the same content returns the first result.
 - **A batch is all or nothing.** The `ops` of one `edit_apply` become one revision or none, and one undo reverses them all. This is how a picture and its sound move or trim together: one operation per clip in the same batch. The engine does not store which clips belong together.
 - **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source, a trim that cuts into a level change: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal.
-- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. There is no redo.
+- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. `edit_redo` makes the last undone edit again, also as a new revision, with the same operations and the same state hash as the edit had. It works while the undos are the last thing on the branch: after a new edit it fails with `nothing_to_redo`, which is the cue to disable a redo control. Each branch has its own undos and redos. Every entry of `branches` in `project_status` says what the two would do: `can_undo`, `can_redo`, and `undo_label` and `redo_label` with the label of the edit each would act on, when it has one.
 - **Tracks are numbers.** Video and audio tracks are numbered separately from 0; audio goes to 63. A higher video track covers a lower one.
 
 ## The operations a timeline needs first
@@ -75,6 +76,7 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 | Remove it | `remove_clip` |
 | Mute, solo or label a track | `set_track` |
 | Step back | `edit_undo` |
+| Step forward again | `edit_redo` |
 | Read exact boundaries | `timeline_inspect` |
 | Show a frame | `render_png` with `frame` |
 | Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |

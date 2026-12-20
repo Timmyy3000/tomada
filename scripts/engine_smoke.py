@@ -19,7 +19,8 @@ What it does, in order:
   4. previews: one frame as PNG, one second as MP4, half a second as WAV
   5. moves both clips, then trims both ends of both, each as one batch
   6. undoes the trim and the move, and checks each state hash; cuts the
-     picture and its sound in two in one batch, and undoes that
+     picture and its sound in two in one batch, undoes that, redoes it
+     and undoes it again
   7. trims again, stops the server, starts a new one
   8. checks the project reopens to the same state and the same frame, and
      that its whole history replays
@@ -178,6 +179,13 @@ def main():
     check("the sound across the cut is the sound it was", seam_after[1] == seam_before[1])
     undo_move = engine.call("edit_undo", project=P, expected_revision=cut["revision"])
     check("one undo heals both cuts", undo_move["state_hash"] == added["state_hash"], undo_move)
+    # Redo makes the cut again; a second redo has nothing to do; undo takes the redo back.
+    redo = engine.call("edit_redo", project=P, expected_revision=undo_move["revision"])
+    check("redo makes the undone cut again", redo["state_hash"] == cut["state_hash"] and redo["redone_revision"] == cut["revision"], redo)
+    body, failed = engine.attempt("edit_redo", project=P, expected_revision=redo["revision"])
+    check("with nothing left to redo, redo is refused", failed and body["error"]["code"] == "nothing_to_redo", body)
+    undo_move = engine.call("edit_undo", project=P, expected_revision=redo["revision"])
+    check("undo takes the redo back", undo_move["state_hash"] == added["state_hash"] and undo_move["undone_revision"] == redo["revision"], undo_move)
 
     # 7. One more edit, then stop the server by closing its input.
     final = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=both({"op": "trim_clip", "edge": "end", "to": "3/2"}), label="Shorten the shot")
