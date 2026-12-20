@@ -3,6 +3,12 @@
 //! every revision names its parent and each branch is a named pointer to a
 //! tip. State is never stored; it is rebuilt from the stored operations along
 //! a revision's ancestry and checked against each revision's hash.
+//!
+//! To keep a long history quick to open, a commit now and then also stores
+//! the state it reached in the optional `snapshots` table. A snapshot is a
+//! copy, never the source: it is used only after it has been checked against
+//! the history, and a file without the table, or with a bad one, opens the
+//! same way, only slower. See [`replay`].
 
 use std::path::Path;
 
@@ -167,6 +173,22 @@ pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
     Ok(stored(conn)?.0)
 }
 
+/// A hash of what decides a revision's state as it is stored.
+fn mark(revision: i64, parent: Option<i64>, ops: &str, state_hash: &str) -> [u8; 32] {
+    let mut mark = Sha256::new();
+    mark.update(revision.to_le_bytes());
+    mark.update(parent.unwrap_or(-1).to_le_bytes());
+    mark.update((ops.len() as u64).to_le_bytes());
+    mark.update(ops);
+    mark.update(state_hash);
+    mark.finalize().into()
+}
+
+/// The hash of a history one revision longer.
+fn link(sum: [u8; 32], mark: [u8; 32]) -> [u8; 32] {
+    Sha256::new().chain_update(sum).chain_update(mark).finalize().into()
+}
+
 /// Every revision, and beside each a hash of what decides its state as it
 /// is stored: its number, its parent, its operations and its state hash.
 fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
@@ -179,13 +201,7 @@ fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
     let (mut out, mut marks) = (Vec::new(), Vec::new());
     for row in rows {
         let (revision, parent, kind, undoes, batch_id, label, ops, state_hash): (i64, Option<i64>, String, _, _, _, String, String) = row.map_err(db)?;
-        let mut mark = Sha256::new();
-        mark.update(revision.to_le_bytes());
-        mark.update(parent.unwrap_or(-1).to_le_bytes());
-        mark.update((ops.len() as u64).to_le_bytes());
-        mark.update(&ops);
-        mark.update(&state_hash);
-        marks.push(mark.finalize().into());
+        marks.push(mark(revision, parent, &ops, &state_hash));
         let kind = match kind.as_str() {
             "create" => RevisionKind::Create,
             "edit" => RevisionKind::Edit,
@@ -205,7 +221,18 @@ static CHECKED: std::sync::Mutex<Checked> = std::sync::Mutex::new(Vec::new());
 /// How many checked states are kept, newest first.
 const KEPT: usize = 16;
 
+thread_local! {
+    static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many revisions this thread has applied and checked while rebuilding
+/// states. For tests and measurements.
+pub fn steps() -> u64 {
+    STEPS.with(|s| s.get())
+}
+
 fn step(state: &mut State, rev: &Revision) -> Result<()> {
+    STEPS.with(|s| s.set(s.get() + 1));
     for (k, op) in rev.ops.iter().enumerate() {
         state::apply(state, op, rev.revision, k, None).map_err(|e| corrupt(format!("revision {} does not replay: {}", rev.revision, e.message)))?;
     }
@@ -226,18 +253,97 @@ fn well_formed(all: &[Revision]) -> Result<()> {
     Ok(())
 }
 
+/// A commit stores a snapshot once this many revisions lie between it and
+/// the nearest one behind it.
+pub const SNAPSHOT_EVERY: usize = 32;
+/// Only the newest snapshots are kept, so they add a bounded amount to the file.
+pub const SNAPSHOTS_KEPT: usize = 8;
+
+/// A state rebuilt from the history.
+struct Rebuilt {
+    revision: i64,
+    state: State,
+    hash: String,
+    /// The hash of every stored row that led to it.
+    sum: [u8; 32],
+    /// How many revisions lie between it and the nearest snapshot behind it.
+    since: usize,
+}
+
+/// The revision and history hash of every stored snapshot. A file with no
+/// snapshot table, or one that cannot be read, has none.
+fn snapshots(conn: &Connection) -> Vec<(i64, Vec<u8>)> {
+    let read = || -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
+        let mut q = conn.prepare("SELECT revision, sum FROM snapshots ORDER BY revision")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.flatten().collect())
+    };
+    read().unwrap_or_default()
+}
+
+/// The state a snapshot holds, if it is the state that revision committed.
+fn snapshot(conn: &Connection, rev: &Revision) -> Option<State> {
+    let text: String = conn.query_row("SELECT state FROM snapshots WHERE revision = ?1", [rev.revision], |r| r.get(0)).ok()?;
+    let state: State = serde_json::from_str(&text).ok()?;
+    (state_hash(&state) == rev.state_hash).then_some(state)
+}
+
+/// Store the state a new revision reached, if the nearest snapshot behind it
+/// is far enough back. Snapshots are only a quicker way to the same answer,
+/// so failing to store one is not an error.
+fn keep(conn: &Connection, base: &Rebuilt, revision: i64, ops: &str, state: &State, hash: &str) {
+    if base.since + 1 < SNAPSHOT_EVERY {
+        return;
+    }
+    let sum = link(base.sum, mark(revision, Some(base.revision), ops, hash));
+    let write = || -> rusqlite::Result<()> {
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS snapshots (revision INTEGER PRIMARY KEY, sum BLOB NOT NULL, state TEXT NOT NULL)")?;
+        conn.execute("INSERT OR REPLACE INTO snapshots VALUES (?1, ?2, ?3)", params![revision, sum.as_slice(), serde_json::to_string(state).expect("state serialises")])?;
+        conn.execute("DELETE FROM snapshots WHERE revision NOT IN (SELECT revision FROM snapshots ORDER BY revision DESC LIMIT ?1)", [SNAPSHOTS_KEPT as i64])?;
+        Ok(())
+    };
+    let _ = write();
+}
+
 /// Rebuild the state at `revision` (the tip of `main` when `None`) from the
-/// stored operations on its ancestry alone, checking every state hash on the
-/// way. Sibling branches are never replayed. Returns the revision number, its
+/// stored operations on its ancestry, checking every state hash on the way.
+/// Sibling branches are never replayed. Returns the revision number, its
 /// state and its hash.
 ///
-/// A process does not check the same history twice. Once it has rebuilt a
-/// revision it keeps the state with a hash of every stored row that led to
-/// it. A later replay through that revision starts there, but only if every
-/// one of those rows is still stored byte for byte as it was; then only the
-/// revisions after it are applied and checked. A row changed behind the
-/// engine's back is a different hash, and the whole ancestry is checked again.
+/// Two shortcuts skip the oldest part of the ancestry, and both are taken
+/// only when every stored row they skip is byte for byte the row that was
+/// checked before. Each is tied to a hash of all those rows, and a row
+/// changed behind the engine's back is a different hash: the shortcut is
+/// passed over and the whole ancestry is checked again.
+///
+/// - A process keeps the states it has rebuilt, so it does not check the
+///   same history twice.
+/// - The project file may hold snapshots, stored by earlier commits. The
+///   nearest one on the ancestry is used if its history hash matches and the
+///   state it holds hashes to what that revision committed. A missing,
+///   damaged or stale snapshot is passed over for the one before it, and
+///   with none left the history is replayed from the start.
+///
+/// Every revision after the shortcut is applied and checked as always.
 pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, String)> {
+    let r = rebuild(conn, revision, true)?;
+    Ok((r.revision, r.state, r.hash))
+}
+
+/// [`replay`] with no shortcut: every revision of the ancestry is applied
+/// and checked, whatever this process remembers or the file has stored.
+pub fn replay_full(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, String)> {
+    let r = rebuild(conn, revision, false)?;
+    Ok((r.revision, r.state, r.hash))
+}
+
+/// Drop every state this process has kept, as a new process would start.
+/// For tests and measurements.
+pub fn forget() {
+    CHECKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<Rebuilt> {
     let (all, marks) = stored(conn)?;
     well_formed(&all)?;
     let target = match revision {
@@ -254,13 +360,13 @@ pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, S
     let sums: Vec<[u8; 32]> = chain
         .iter()
         .map(|id| {
-            sum = Sha256::new().chain_update(sum).chain_update(marks[*id as usize]).finalize().into();
+            sum = link(sum, marks[*id as usize]);
             sum
         })
         .collect();
     let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
     let mut from = 0;
-    if let Some(file) = &file {
+    if let (true, Some(file)) = (shortcuts, &file) {
         let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
         for (i, id) in chain.iter().enumerate().rev() {
             if let Some(found) = checked.iter().find(|c| &c.0 == file && c.1 == *id && c.2 == sums[i]) {
@@ -270,17 +376,33 @@ pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, S
             }
         }
     }
+    // Places on the chain with a snapshot of this very history, oldest first.
+    let mut snaps: Vec<usize> =
+        snapshots(conn).iter().filter_map(|(id, sum)| chain.binary_search(id).ok().filter(|i| sum.as_slice() == sums[*i].as_slice())).collect();
+    if shortcuts {
+        // Only one that reaches past what the process already holds is worth reading.
+        while let Some(&i) = snaps.last().filter(|i| **i >= from) {
+            if let Some(found) = snapshot(conn, &all[chain[i] as usize]) {
+                state = found;
+                from = i + 1;
+                break;
+            }
+            snaps.pop();
+        }
+    }
     for id in &chain[from..] {
         step(&mut state, &all[*id as usize])?;
     }
     let hash = state_hash(&state);
-    if let Some(file) = file {
+    let sum = *sums.last().expect("a chain holds its target");
+    if let (true, Some(file)) = (shortcuts, file) {
         let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
         checked.retain(|c| !(c.0 == file && c.1 == target));
-        checked.insert(0, (file, target, *sums.last().expect("a chain holds its target"), state.clone()));
+        checked.insert(0, (file, target, sum, state.clone()));
         checked.truncate(KEPT);
     }
-    Ok((target, state, hash))
+    let since = chain.len() - 1 - snaps.last().copied().unwrap_or(0);
+    Ok(Rebuilt { revision: target, state, hash, sum, since })
 }
 
 /// `target` and its ancestors, oldest first.
@@ -416,7 +538,8 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     if expected != head {
         return Err(stale(branch, expected, head));
     }
-    let (_, mut state, _) = replay(&tx, Some(head))?;
+    let base = rebuild(&tx, Some(head), true)?;
+    let mut state = base.state.clone();
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     for (i, op) in ops.iter().enumerate() {
@@ -429,12 +552,14 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     }
     inverse.reverse();
     let hash = state_hash(&state);
+    let ops_json = serde_json::to_string(&stored).unwrap();
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![revision, head, batch_id, request_hash, label, serde_json::to_string(&stored).unwrap(), serde_json::to_string(&inverse).unwrap(), hash],
+        params![revision, head, batch_id, request_hash, label, ops_json, serde_json::to_string(&inverse).unwrap(), hash],
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
+    keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false })
 }
@@ -460,7 +585,8 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> 
         return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
     };
     let inverse: Vec<Op> = json(&inverse_json, "inverse operations")?;
-    let (_, mut state, _) = replay(&tx, Some(head))?;
+    let base = rebuild(&tx, Some(head), true)?;
+    let mut state = base.state.clone();
     let revision = next_revision(&tx)?;
     for (i, op) in inverse.iter().enumerate() {
         state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be undone: {}", e.message)))?;
@@ -472,6 +598,7 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> 
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
+    keep(&tx, &base, revision, &inverse_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Undo { revision, undone_revision: target, state_hash: hash })
 }
