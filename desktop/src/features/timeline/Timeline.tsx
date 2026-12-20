@@ -1403,6 +1403,11 @@ function ClipView({
     ro.observe(el);
     return () => ro.disconnect();
   }, [name]);
+  // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
+  // waveform shows, across the clip, and the name stays in the clip's label and title.
+  const room = width - 16;
+  const nameHidden = audio && room < (nameW / Math.max(1, name.length)) * 3 + 8;
+  const waveStart = nameHidden ? 4 : Math.round(8 + Math.min(nameW, room) + 12);
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
@@ -1415,6 +1420,7 @@ function ClipView({
       tabIndex={0}
       aria-pressed={selected}
       aria-label={label}
+      title={nameHidden ? name : undefined}
       data-clip-id={clip.id}
       data-color={clipColor(t)}
       data-selected={selected || undefined}
@@ -1437,8 +1443,8 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} nameWidth={nameW} />
-          <span ref={nameRef} className={styles.name}>
+          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} height={height} start={waveStart} />
+          <span ref={nameRef} className={styles.name} hidden={nameHidden || undefined}>
             {name}
           </span>
         </>
@@ -1472,25 +1478,44 @@ function keyframeTimes(clip: Clip): Frames[] {
 }
 
 /**
- * Bars (10D): they start 12 px after the name, the first 2 px in, every 3 px,
- * centred vertically, at 70%. When the name leaves no room (a short clip), the
- * bars run under it from the left edge at 30%.
+ * Smooth filled envelope (decision 02): mirrored about the centre, 4 px in
+ * from the top and bottom, through one peak every 3 px, starting 12 px after
+ * the name. With no name (a short clip, decision 04) it spans the clip, 4 px in
+ * from each end. Peaks are synthetic until the engine reports real ones.
  */
-function Waveform({ assetId, sourceIn, width, ppf, height, nameWidth }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number; nameWidth: number }) {
-  let start = Math.round(8 + nameWidth + 12);
-  const under = start + 12 > width;
-  if (under) start = 0;
+function Waveform({ assetId, sourceIn, width, ppf, height, start }: { assetId: Id; sourceIn: Frames; width: number; ppf: number; height: number; start: number }) {
+  const end = width - 4;
   const first = Math.floor((sourceIn * ppf) / 3);
-  const count = Math.max(0, Math.min(Math.floor((width - start - 2) / 3) + 1, 4000));
-  const bars = waveform(assetId, first, count);
-  const h = height;
+  const count = Math.max(0, Math.min(Math.floor((end - start) / 3) + 1, 4000));
+  if (count < 2) return null;
+  const peaks = waveform(assetId, first, count);
+  const mid = height / 2;
+  const xs = peaks.map((_, i) => Math.min(end, start + i * 3));
+  // Lobes with pinches between them, as in 10D (the synthetic peaks alone read as one smooth blob).
+  const lobe = (i: number) => 0.25 + 0.75 * Math.abs(Math.sin((first + i) * 1.05));
+  const half = peaks.map((v, i) => (i === 0 || i === count - 1 ? 0 : Math.max(0.5, (Math.min(1, v * 1.3) ** 1.2 * lobe(i) * (height - 8)) / 2)));
   return (
-    <svg className={styles.wave} width={width} height={h} data-under={under || undefined} aria-hidden>
-      {bars.map((v, i) => {
-        const x = start + 2 + i * 3;
-        const half = Math.max(1, (v * (h - 8)) / 2);
-        return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
-      })}
+    <svg className={styles.wave} width={width} height={height} aria-hidden>
+      <path d={envelopePath(xs, half, mid)} />
     </svg>
   );
+}
+
+/** A closed path through (x, mid − h) left to right and back along (x, mid + h), smoothed with midpoint curves. */
+export function envelopePath(xs: number[], half: number[], mid: number): string {
+  const r = (v: number) => Math.round(v * 100) / 100;
+  const side = (sign: 1 | -1, order: number[]) => {
+    let d = "";
+    for (let k = 1; k < order.length; k++) {
+      const a = order[k - 1]!;
+      const b = order[k]!;
+      const mx = (xs[a]! + xs[b]!) / 2;
+      const my = (mid + sign * half[a]! + mid + sign * half[b]!) / 2;
+      d += ` Q${r(xs[a]!)} ${r(mid + sign * half[a]!)} ${r(mx)} ${r(my)}`;
+    }
+    const last = order[order.length - 1]!;
+    return `${d} L${r(xs[last]!)} ${r(mid + sign * half[last]!)}`;
+  };
+  const idx = xs.map((_, i) => i);
+  return `M${r(xs[0]!)} ${r(mid)}${side(-1, idx)}${side(1, [...idx].reverse())} Z`;
 }

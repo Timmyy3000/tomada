@@ -391,11 +391,10 @@
 .name { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 /* Text clips with keyframes reserve 52 px for the diamonds, then a 6 px gap (10D title). */
 .clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
-/* Sound: name at (8, 3), clipped (no ellipsis), bars to its right (10D). */
-.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; text-overflow: clip; flex: none; max-width: 100%; }
+/* Sound: name at (8, 3), ellipsised when it doesn't fit, the waveform to its right (10D, decision 04). */
+.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
-.wave line { stroke: var(--color-text-muted); stroke-opacity: 0.7; stroke-width: 1.5; stroke-linecap: round; }
-.wave[data-under] line { stroke-opacity: 0.3; }
+.wave path { fill: var(--color-text-muted); fill-opacity: 0.6; }
 .keyframe {
   position: absolute !important;
   width: 8px;
