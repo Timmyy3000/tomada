@@ -41,6 +41,16 @@ impl Root {
         &self.main
     }
 
+    /// How a real path inside the roots is written down: from the first root
+    /// with forward slashes when it is inside it, and in full, untouched,
+    /// when it is in another. Either form is one `locate` takes back.
+    pub fn short(&self, real: &Path) -> String {
+        match real.strip_prefix(&self.main) {
+            Ok(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+            Err(_) => real.to_string_lossy().into_owned(),
+        }
+    }
+
     /// Allow paths inside another folder as well.
     pub fn add(&mut self, dir: &Path) -> Result<()> {
         let dir = real_dir(dir)?;

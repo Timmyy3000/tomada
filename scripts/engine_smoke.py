@@ -153,6 +153,11 @@ def main():
     check("the project file is in the workspace", (root / P).is_file())
     session = engine.call("app_session")
     check("the server says where it may read and write", bool(session["roots"]) and pathlib.Path(session["roots"][0]).samefile(root), session)
+    if os.name == "nt":
+        # Windows names are not case sensitive, and dialogs hand out the long \\?\ form.
+        full = str((root / P).resolve())
+        check("a project is found by its full path in another case", engine.call("project_status", project=full.swapcase())["revision"] == 0)
+        check("and by the long form of its path", engine.call("project_status", project="\\\\?\\" + full)["revision"] == 0)
     media = engine.call("media_import", project=P, path="clip.mp4")
     check("the MP4 has picture and sound", bool(media.get("video")) and bool(media.get("audio")), media)
 

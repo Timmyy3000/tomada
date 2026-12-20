@@ -11,7 +11,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tomada::{session, Code, Op, Workspace};
+use tomada::{session, Code, Op, Time, Workspace};
+
+#[path = "../examples/make_media.rs"]
+mod make_media;
 
 /// A fresh folder. Removed on drop.
 struct Dir(PathBuf);
@@ -74,8 +77,10 @@ fn a_path_may_be_in_any_root_and_nowhere_else() {
     assert!(first.path().join("b.png").is_file());
     assert_eq!(ws.render_png("a.toma", &outside.file("a.png"), None, false).unwrap_err().code, Code::UnsafePath);
     assert_eq!(ws.project_status(&outside.file("c.toma"), None).unwrap_err().code, Code::UnsafePath);
-    // A project is still not an output, whichever root holds it.
-    assert!(ws.render_png("a.toma", &second.file("b.toma"), None, true).is_err());
+    // A project is still not an output, whichever root holds it and by whatever name.
+    std::fs::hard_link(second.path().join("b.toma"), second.path().join("alias.png")).unwrap();
+    let kept = ws.render_png(&second.file("b.toma"), &second.file("alias.png"), None, true).unwrap_err();
+    assert!(kept.code == Code::UnsafePath && kept.message.contains("never replaces it"), "{kept:?}");
     // A root that is not a folder is refused when it is added.
     assert_eq!(ws.add_root(first.path().join("missing")).unwrap_err().code, Code::NotFound);
 
@@ -85,6 +90,40 @@ fn a_path_may_be_in_any_root_and_nowhere_else() {
         std::os::unix::fs::symlink(outside.path(), second.path().join("door")).unwrap();
         assert_eq!(ws.project_create(&second.file("door/x.toma"), 64, 36).unwrap_err().code, Code::UnsafePath);
     }
+}
+
+/// Media in a root other than the first is linked by its full path, found
+/// again from it, and protected from outputs like any other source. Needs ffmpeg.
+#[test]
+fn media_in_another_root_is_linked_and_protected() {
+    let (first, second) = (Dir::new("media-first"), Dir::new("media-second"));
+    make_media::plate(second.path(), 64, 36, 1);
+    make_media::plate(first.path(), 64, 36, 1);
+    let far = second.file("plate.mp4");
+    let mut ws = Workspace::without_cache(first.path()).unwrap();
+    ws.add_root(second.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    assert_eq!(ws.media_import("p.toma", "plate.mp4").unwrap().path, "plate.mp4", "inside the first root the short form is stored");
+    let linked = ws.media_import("p.toma", &far).unwrap();
+    assert_eq!(linked.path, far, "elsewhere the path is stored whole and untouched");
+    assert_eq!(ws.project_status("p.toma", None).unwrap().media[0].path, far);
+
+    // It is found again from what was stored: a clip of it renders.
+    let clip: Op = serde_json::from_value(json!({ "op": "add_clip", "id": "far", "media": linked.hash, "stream": "video", "track": 0, "start": 0, "duration": "1/2" })).unwrap();
+    ws.edit_apply("p.toma", 0, &[clip], None, None).unwrap();
+    assert_eq!(ws.render_range("p.toma", "half.mkv", None, None, None, false, false).unwrap().end_frame, 15);
+
+    // No output replaces it, by its own name or through a link beside it.
+    let over = ws.render_range("p.toma", &far, None, None, None, true, false).unwrap_err();
+    assert!(over.code == Code::UnsafePath && over.message.contains("never replaces it"), "{over:?}");
+    std::fs::hard_link(&far, second.path().join("other.mp4")).unwrap();
+    let linked_over = ws.render_range("p.toma", &second.file("other.mp4"), None, None, None, true, false).unwrap_err();
+    assert!(linked_over.code == Code::UnsafePath && linked_over.message.contains("never replaces it"), "{linked_over:?}");
+
+    // A workspace without that root says the media is not there, and does not guess.
+    let mut alone = Workspace::without_cache(first.path()).unwrap();
+    let lost = alone.render_range("p.toma", "alone.mkv", None, None, None, false, false).unwrap_err();
+    assert!(lost.code == Code::NotFound && lost.message.contains("plate.mp4"), "{lost:?}");
 }
 
 #[test]

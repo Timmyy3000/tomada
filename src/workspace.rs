@@ -598,11 +598,8 @@ impl Workspace {
         // Inside the first root the short relative form reads best; anywhere
         // else the absolute path is what the tools take.
         let project = match open.path.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(open.path.file_name()) {
-            Some((dir, name)) => match dir.join(name).strip_prefix(self.root.path()) {
-                Ok(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
-                Err(_) => path.clone(),
-            },
-            None => path.clone(),
+            Some((dir, name)) if dir.starts_with(self.root.path()) => self.root.short(&dir.join(name)),
+            _ => path.clone(),
         };
         let branch = open.branch.clone().unwrap_or_else(|| "main".into());
         let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
@@ -690,7 +687,7 @@ impl Workspace {
         }
         let file = self.root.existing(path, &extension)?;
         let hash = self.hash_of(&file)?;
-        let relative = file.strip_prefix(self.root.path()).unwrap_or(&file).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let relative = self.root.short(&file);
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
