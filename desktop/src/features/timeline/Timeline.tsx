@@ -561,13 +561,15 @@ function TimelineBody({ project }: { project: Project }) {
 
   const onTrimPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => {
     if (e.button !== 0) return;
-    // A modified press (additive select, Alt reference) means the clip, not its edge: let it reach the clip.
-    if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    // An additive press (Shift, Ctrl, Cmd) means the clip, not its edge: let it reach the clip.
+    // Alt stays on the edge: it trims this clip without its linked partner. Alt reference drags start from the body.
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     e.stopPropagation();
     const p = api.getState().project!;
     // An edge press selects the clip as a body press would, then trims; a click without movement just selects.
-    if (!api.getState().selectedClipIds.includes(clip.id)) api.getState().selectClips(withLinked(p.sequence, [clip.id]));
+    if (e.altKey) api.getState().selectClips([clip.id]);
+    else if (!api.getState().selectedClipIds.includes(clip.id)) api.getState().selectClips(withLinked(p.sequence, [clip.id]));
     const asset = p.media.find((m) => m.id === clip.assetId);
     // A clip without a file (a title) has no source to run out of, as in applyEdit.
     const assetDur = asset?.duration ?? Number.MAX_SAFE_INTEGER;

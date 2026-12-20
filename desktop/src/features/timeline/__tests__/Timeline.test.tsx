@@ -97,9 +97,22 @@ describe("Timeline", () => {
     expect(store.getState().project!.sequence).toBe(seq);
     press(clip(/^product\.mp4/).querySelector('[data-edge="end"]')!, { shiftKey: true });
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a", "c-product"]);
-    // Alt on an edge is the clip's Alt press: just that clip (and, in the app, a reference drag).
+    // Alt on an edge selects just that clip, without its partner.
     act(() => store.getState().selectClips([]));
     press(clip(/^interview-b\.mp4, V1/).querySelector('[data-edge="end"]')!, { altKey: true });
+    expect(store.getState().selectedClipIds).toEqual(["c-interview"]);
+  });
+
+  it("an Alt-drag on an edge of a linked clip trims only that clip", async () => {
+    const store = await setup();
+    const dur = (id: string) => store.getState().project!.sequence.clips.find((c) => c.id === id)!.duration;
+    const [picture, sound] = [dur("c-interview"), dur("c-interview-a")];
+    const edge = clip(/^interview-b\.mp4, V1/).querySelector('[data-edge="end"]')!;
+    fireEvent.pointerDown(edge, { button: 0, altKey: true, clientX: 500, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 440, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 440, clientY: 10 });
+    await waitFor(() => expect(dur("c-interview")).toBeLessThan(picture));
+    expect(dur("c-interview-a")).toBe(sound);
     expect(store.getState().selectedClipIds).toEqual(["c-interview"]);
   });
 
