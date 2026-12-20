@@ -8,6 +8,8 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
+use sha2::{Digest, Sha256};
+
 use crate::contract::*;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
@@ -162,15 +164,28 @@ fn initial(conn: &Connection) -> Result<State> {
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
+    Ok(stored(conn)?.0)
+}
+
+/// Every revision, and beside each a hash of what decides its state as it
+/// is stored: its number, its parent, its operations and its state hash.
+fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
     let mut q = conn.prepare("SELECT id, parent, kind, undoes, batch_id, label, ops, state_hash FROM revisions ORDER BY id").map_err(db)?;
     let rows = q
         .query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, String>(6)?, r.get(7)?))
         })
         .map_err(db)?;
-    let mut out = Vec::new();
+    let (mut out, mut marks) = (Vec::new(), Vec::new());
     for row in rows {
-        let (revision, parent, kind, undoes, batch_id, label, ops, state_hash) = row.map_err(db)?;
+        let (revision, parent, kind, undoes, batch_id, label, ops, state_hash): (i64, Option<i64>, String, _, _, _, String, String) = row.map_err(db)?;
+        let mut mark = Sha256::new();
+        mark.update(revision.to_le_bytes());
+        mark.update(parent.unwrap_or(-1).to_le_bytes());
+        mark.update((ops.len() as u64).to_le_bytes());
+        mark.update(&ops);
+        mark.update(&state_hash);
+        marks.push(mark.finalize().into());
         let kind = match kind.as_str() {
             "create" => RevisionKind::Create,
             "edit" => RevisionKind::Edit,
@@ -179,8 +194,16 @@ pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
         };
         out.push(Revision { revision, parent, kind, undoes, batch_id, label, ops: json(&ops, "operations")?, state_hash });
     }
-    Ok(out)
+    Ok((out, marks))
 }
+
+/// States this process has already rebuilt and checked: the project file, a
+/// revision, a hash of everything stored about that revision and its
+/// ancestors, and the state. See [`replay`].
+type Checked = Vec<(String, i64, [u8; 32], State)>;
+static CHECKED: std::sync::Mutex<Checked> = std::sync::Mutex::new(Vec::new());
+/// How many checked states are kept, newest first.
+const KEPT: usize = 16;
 
 fn step(state: &mut State, rev: &Revision) -> Result<()> {
     for (k, op) in rev.ops.iter().enumerate() {
@@ -207,8 +230,15 @@ fn well_formed(all: &[Revision]) -> Result<()> {
 /// stored operations on its ancestry alone, checking every state hash on the
 /// way. Sibling branches are never replayed. Returns the revision number, its
 /// state and its hash.
+///
+/// A process does not check the same history twice. Once it has rebuilt a
+/// revision it keeps the state with a hash of every stored row that led to
+/// it. A later replay through that revision starts there, but only if every
+/// one of those rows is still stored byte for byte as it was; then only the
+/// revisions after it are applied and checked. A row changed behind the
+/// engine's back is a different hash, and the whole ancestry is checked again.
 pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, String)> {
-    let all = revisions(conn)?;
+    let (all, marks) = stored(conn)?;
     well_formed(&all)?;
     let target = match revision {
         Some(r) => r,
@@ -217,11 +247,39 @@ pub fn replay(conn: &Connection, revision: Option<i64>) -> Result<(i64, State, S
     if target < 0 || target >= all.len() as i64 {
         return Err(Error::new(Code::NotFound, format!("no revision {target}; the newest revision is {}", all.len() as i64 - 1)));
     }
+    let chain = ancestry(&all, target);
     let mut state = initial(conn)?;
-    for id in ancestry(&all, target) {
-        step(&mut state, &all[id as usize])?;
+    // One hash per revision of the chain, each covering all before it and the starting state.
+    let mut sum: [u8; 32] = Sha256::digest(state_hash(&state)).into();
+    let sums: Vec<[u8; 32]> = chain
+        .iter()
+        .map(|id| {
+            sum = Sha256::new().chain_update(sum).chain_update(marks[*id as usize]).finalize().into();
+            sum
+        })
+        .collect();
+    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let mut from = 0;
+    if let Some(file) = &file {
+        let checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, id) in chain.iter().enumerate().rev() {
+            if let Some(found) = checked.iter().find(|c| &c.0 == file && c.1 == *id && c.2 == sums[i]) {
+                state = found.3.clone();
+                from = i + 1;
+                break;
+            }
+        }
+    }
+    for id in &chain[from..] {
+        step(&mut state, &all[*id as usize])?;
     }
     let hash = state_hash(&state);
+    if let Some(file) = file {
+        let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        checked.retain(|c| !(c.0 == file && c.1 == target));
+        checked.insert(0, (file, target, *sums.last().expect("a chain holds its target"), state.clone()));
+        checked.truncate(KEPT);
+    }
     Ok((target, state, hash))
 }
 
