@@ -173,3 +173,63 @@ describe("pick outcomes", () => {
     expect(s().lastPick).toMatchObject({ outcome: "cancelled", n: 3 });
   });
 });
+
+describe("review fixes: isolation and history", () => {
+  it("drops an import that finishes after switching to another project", async () => {
+    const client = new FixtureClient();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = client.importFiles.bind(client);
+    client.importFiles = async (id, files) => {
+      await gate;
+      return {
+        ...(await real(id, files)),
+        imported: [{ id: "m-late", name: "late.mp4", kind: "video", duration: 30, hasAudio: false, status: "ready", addedAt: 0 }],
+      };
+    };
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const pending = store.getState().importFiles([]);
+    await store.getState().createProject("Other", "~/Tomada");
+    release();
+    await pending;
+    expect(store.getState().project!.name).toBe("Other");
+    expect(store.getState().project!.media.some((m) => m.id === "m-late")).toBe(false);
+  });
+
+  it("a created project doesn't show imported media twice", async () => {
+    const client = new FixtureClient();
+    const store = createEditorStore(client);
+    await store.getState().createProject("Fresh", "~/Tomada");
+    const project = store.getState().project!;
+    // The store's project must not be the adapter's live object.
+    (project.media as unknown[]).push("marker");
+    const reopened = await client.openProject(project.id);
+    expect(reopened.media).toHaveLength(0);
+  });
+
+  it("undo reconciles selection, playhead and history flags", async () => {
+    const store = await opened();
+    const s = store.getState;
+    await s().edit({ type: "insert", id: "x9", clip: { trackId: "t-v1", assetId: "m-harbor", start: 960, sourceIn: 0, duration: 300 } }, "Added");
+    s().selectClips(["x9"]);
+    s().seek(1200);
+    expect(s().frame).toBe(1200);
+    await s().undo();
+    expect(s().selectedClipIds).toEqual([]);
+    expect(s().frame).toBe(960);
+    expect(s().canUndo).toBe(false);
+    expect(s().canRedo).toBe(true);
+  });
+
+  it("picking blocks undo, redo and starting playback", async () => {
+    const store = await opened();
+    const s = store.getState;
+    await s().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted");
+    s().startPick();
+    await s().undo();
+    s().setPlaying(true);
+    expect(s().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
+    expect(s().playing).toBe(false);
+  });
+});

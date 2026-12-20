@@ -6,6 +6,13 @@ export interface ImportResult {
   rejected: { name: string; reason: string }[];
 }
 
+/** A sequence after an edit or history step, with the history state behind the boundary. */
+export interface EditResult {
+  sequence: Sequence;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
 export interface AgentSendResult {
   delivered: boolean;
   /** Shown to the user when not delivered. */
@@ -33,10 +40,11 @@ export interface TomadaClient {
   createProjectFromFiles(files: File[]): Promise<{ project: Project; result: ImportResult }>;
 
   importFiles(projectId: Id, files: File[]): Promise<ImportResult>;
-  applyEdit(projectId: Id, op: EditOp): Promise<Sequence>;
-  /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. */
-  undo(projectId: Id): Promise<Sequence | null>;
-  redo(projectId: Id): Promise<Sequence | null>;
+  applyEdit(projectId: Id, op: EditOp): Promise<EditResult>;
+  /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
+  undo(projectId: Id): Promise<EditResult | null>;
+  redo(projectId: Id): Promise<EditResult | null>;
+  historyState(projectId: Id): Promise<{ canUndo: boolean; canRedo: boolean }>;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;

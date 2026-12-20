@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
-import type { ImportResult } from "../adapter/client";
+import type { EditResult, ImportResult } from "../adapter/client";
 import { clampFrame } from "../domain/time";
 import { sequenceDuration, type EditOp } from "../domain/edits";
 import type {
@@ -151,6 +151,27 @@ function blankChat(n: number): Chat {
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
   return createStore<EditorStore>()((set, get) => {
     let toastId = 0;
+    /**
+     * Bumped whenever a project is entered. Async results started under an
+     * older session (another project, or the same one reopened) are dropped so
+     * they can't land in whatever is open when they finish.
+     */
+    let session = 0;
+    const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
+    /** Replace the sequence and reconcile everything that points into it. */
+    const applyResult = (r: EditResult, extra: Partial<EditorState> = {}) =>
+      set((s) => {
+        const live = new Set(r.sequence.clips.map((c) => c.id));
+        const end = sequenceDuration(r.sequence);
+        return {
+          project: s.project ? { ...s.project, sequence: r.sequence } : s.project,
+          selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
+          frame: Math.min(s.frame, end),
+          canUndo: r.canUndo,
+          canRedo: r.canRedo,
+          ...extra,
+        };
+      });
     const duration = () => {
       const p = get().project;
       return p ? sequenceDuration(p.sequence) : 0;
@@ -159,15 +180,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set((s) => ({ chats: s.chats.map((c) => (c.id === s.activeChatId ? fn(c) : c)) }));
 
     const enterProject = async (project: Project) => {
-      const connection = await client.agentConnection();
+      const mine = ++session;
+      const [connection, history] = await Promise.all([client.agentConnection(), client.historyState(project.id)]);
+      if (mine !== session) return;
       const model = connection.models[0];
       const chat = blankChat(1);
       set({
         screen: "editor",
         project,
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
-        canUndo: false,
-        canRedo: false,
+        canUndo: history.canUndo,
+        canRedo: history.canRedo,
         selectedClipIds: [],
         selectedAssetId: null,
         playTarget: "timeline",
@@ -267,7 +290,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       importFiles: async (files) => {
         const p = get().project;
         if (!p) return null;
+        const mine = session;
         const result = await client.importFiles(p.id, files);
+        if (!sameSession(mine, p.id)) return result;
         set((s) => (s.project ? { project: { ...s.project, media: [...s.project.media, ...result.imported] }, lastImport: result } : {}));
         return result;
       },
@@ -276,33 +301,37 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = get().project;
         // Picking is never an edit; ignore stray edit requests until it ends.
         if (!p || get().picking) return;
-        const sequence = await client.applyEdit(p.id, op);
-        const live = new Set(sequence.clips.map((c) => c.id));
-        set((s) => ({
-          project: s.project ? { ...s.project, sequence } : s.project,
-          selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
-          canUndo: true,
-          canRedo: false,
+        const mine = session;
+        const r = await client.applyEdit(p.id, op);
+        if (!sameSession(mine, p.id)) return;
+        applyResult(r, {
           saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saving" },
           toast: { id: ++toastId, text: label, undoable: true },
-        }));
+        });
       },
       undo: async () => {
         const p = get().project;
-        if (!p) return;
-        const sequence = await client.undo(p.id);
-        if (!sequence) return;
-        set((s) => ({ project: s.project ? { ...s.project, sequence } : s.project, canRedo: true, toast: { id: ++toastId, text: "Undone", undoable: false } }));
+        if (!p || get().picking) return;
+        const mine = session;
+        const r = await client.undo(p.id);
+        if (!sameSession(mine, p.id)) return;
+        if (!r) {
+          set({ canUndo: false });
+          return;
+        }
+        applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
       },
       redo: async () => {
         const p = get().project;
-        if (!p) return;
-        const sequence = await client.redo(p.id);
-        if (!sequence) {
+        if (!p || get().picking) return;
+        const mine = session;
+        const r = await client.redo(p.id);
+        if (!sameSession(mine, p.id)) return;
+        if (!r) {
           set({ canRedo: false });
           return;
         }
-        set((s) => ({ project: s.project ? { ...s.project, sequence } : s.project, canUndo: true }));
+        applyResult(r);
       },
       dismissToast: () => set({ toast: null }),
 
@@ -327,7 +356,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ playing: false });
         s.seek((s.playTarget === "source" && s.source ? s.source.frame : s.frame) + n);
       },
-      setPlaying: (playing) => set({ playing }),
+      // Picking freezes transport: nothing may start playback until it ends.
+      setPlaying: (playing) => set((s) => (playing && s.picking ? {} : { playing })),
       togglePlay: () => set((s) => (s.picking ? {} : { playing: !s.playing })),
       previewSource: (assetId) =>
         set((s) => ({

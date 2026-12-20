@@ -1,6 +1,6 @@
 import { applyEdit } from "../domain/edits";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
-import type { AgentSendResult, ImportResult, TomadaClient } from "./client";
+import type { AgentSendResult, EditResult, ImportResult, TomadaClient } from "./client";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
 
@@ -44,7 +44,8 @@ export class FixtureClient implements TomadaClient {
     }
     const project = this.blank(trimmed, folder);
     this.track(project, folder);
-    return project;
+    // Never hand out the adapter's own object: later imports mutate it.
+    return structuredClone(project);
   }
 
   async openProject(id: Id) {
@@ -107,7 +108,7 @@ export class FixtureClient implements TomadaClient {
       }
     }
     project.media.push(...imported);
-    return { imported, rejected };
+    return structuredClone({ imported, rejected });
   }
 
   async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1]) {
@@ -117,7 +118,17 @@ export class FixtureClient implements TomadaClient {
     h.past.push(project.sequence);
     h.future = [];
     project.sequence = applyEdit(project.sequence, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
-    return structuredClone(project.sequence);
+    return this.result(projectId, project.sequence);
+  }
+
+  async historyState(projectId: Id) {
+    const h = this.historyOf(projectId);
+    return { canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
+  }
+
+  private result(projectId: Id, sequence: Project["sequence"]): EditResult {
+    const h = this.historyOf(projectId);
+    return { sequence: structuredClone(sequence), canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
   }
 
   async undo(projectId: Id) {
@@ -127,7 +138,7 @@ export class FixtureClient implements TomadaClient {
     if (!prev) return null;
     h.future.push(project.sequence);
     project.sequence = prev;
-    return structuredClone(prev);
+    return this.result(projectId, prev);
   }
 
   async redo(projectId: Id) {
@@ -137,7 +148,7 @@ export class FixtureClient implements TomadaClient {
     if (!next) return null;
     h.past.push(project.sequence);
     project.sequence = next;
-    return structuredClone(next);
+    return this.result(projectId, next);
   }
 
   private historyOf(id: Id) {
