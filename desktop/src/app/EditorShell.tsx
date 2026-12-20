@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowLeft, Check, CircleAlert, FlaskConical, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { Splitter } from "../components/Splitter";
+import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
 import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail, useMediaOpen } from "../features/media/ToolRail";
 import { MediaPanel } from "../features/media/MediaPanel";
@@ -159,7 +160,7 @@ export function EditorShell() {
 
   return (
     <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
-      <header className={styles.top}>
+      <header className={styles.top} data-tauri-drag-region>
         <IconButton label="Back to projects" onClick={s.goHome} style={{ width: 40, height: 40 }}>
           <ArrowLeft size={20} />
         </IconButton>
@@ -181,7 +182,7 @@ export function EditorShell() {
             </>
           )}
         </span>
-        <span className={styles.spacer} />
+        <span className={styles.spacer} data-tauri-drag-region />
         {mode === "demo" && (
           <span className={styles.demo} title="Fixture data in the browser. Edits stay in memory, no agent is connected and nothing is exported.">
             <FlaskConical size={14} aria-hidden /> Demo mode
@@ -193,6 +194,7 @@ export function EditorShell() {
         <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>
           Export
         </Button>
+        <WindowControls className={styles.windowControls} />
       </header>
 
       <nav className={styles.rail} aria-label="Tools">

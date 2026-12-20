@@ -41,6 +41,8 @@ Run these from `desktop/`:
 | `bun run tauri dev` | Open the UI in a native Tauri window (1440×900, min 1100×700). Tauri starts `bun run dev` itself. |
 | `bun run tauri build` | Build a release bundle from `dist/`. |
 
+On Windows the window has no system title bar: `src-tauri/tauri.windows.conf.json` turns decorations off, and the Home and Editor headers draw their own minimize, maximize/restore and close buttons (`src/components/WindowControls.tsx`) with `data-tauri-drag-region` on their empty space. Tauri merges that file as a JSON Merge Patch, which replaces arrays whole, so its window entry repeats the base one; a test keeps the two in sync. macOS and Linux keep their system title bar, and the browser build shows no window buttons.
+
 `tauri dev` and `tauri build` need the [Tauri prerequisites](https://tauri.app/start/prerequisites/): Rust **1.92 or newer** (`tauri` 2.13 requires it), a C toolchain, and on Linux `pkg-config` plus the WebKitGTK 4.1, GTK 3, libsoup 3 and librsvg dev packages. On macOS you need the Xcode command-line tools. On Windows you need MSVC build tools and WebView2.
 
 ### Known VPS limitation

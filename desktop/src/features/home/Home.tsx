@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { CircleAlert, Ellipsis, Search, Settings, TriangleAlert, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
+import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
 import { useEditor, useEditorApi, type Theme } from "../../state/store";
@@ -158,12 +159,12 @@ export function Home() {
 
   return (
     <div className={styles.page}>
-      <header className={styles.top}>
-        <div className={styles.wordmark}>
+      <header className={styles.top} data-tauri-drag-region>
+        <div className={styles.wordmark} data-tauri-drag-region="deep">
           <Mark />
           <span>tomada</span>
         </div>
-        <div className={styles.topRight}>
+        <div className={styles.topRight} data-tauri-drag-region>
           <div className={`${styles.search} wrapped-field`}>
             <Search size={16} aria-hidden className={styles.muted} />
             <input
@@ -195,6 +196,7 @@ export function Home() {
           </div>
           <SettingsButton />
         </div>
+        <WindowControls className={styles.windowControls} />
       </header>
 
       <div className={styles.content}>
