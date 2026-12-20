@@ -61,6 +61,7 @@ import {
 import {
   DEFAULT_PANEL_WIDTH,
   MAX_ZOOM,
+  RULER_HEIGHT,
   rulerSteps,
   scrollForZoom,
   sliderToZoom,
@@ -77,8 +78,9 @@ import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABEL, rulerPickRange } from "./trackStyle";
 import styles from "./Timeline.module.css";
 
-const RULER_HEIGHT = 26;
 const ROW_GAP = 6;
+/** Top of the playhead line in the ruler band; its cap sits 8 px above, level with the labels. */
+const PLAYHEAD_TOP = 12;
 const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : 44);
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
@@ -839,7 +841,7 @@ function TimelineBody({ project }: { project: Project }) {
           {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
               It spans the full content width, so it still scrolls sideways with the lanes. */}
           <div className={styles.rulerBand} data-ruler-band>
-            <div className={styles.rulerCover} aria-hidden />
+            <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }} aria-hidden />
             <div
               className={styles.ruler}
               data-time-area
@@ -875,7 +877,7 @@ function TimelineBody({ project }: { project: Project }) {
               )}
             </div>
             {/* The playhead's head and the live readouts ride with the ruler. */}
-            <div className={styles.playhead} style={{ left: X(frame) - 1, top: 10, height: RULER_HEIGHT - 10 }} data-playhead-head>
+            <div className={styles.playhead} style={{ left: X(frame) - 1, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
               <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
             </div>
             {pickDrag && (
@@ -929,7 +931,7 @@ function TimelineBody({ project }: { project: Project }) {
                   aria-label={`New track ${t.ref}, added on drop`}
                   onDragOver={(e) => onLaneDragOver(e, t, true)}
                 >
-                  <div className={styles.header} style={{ height: h }}>
+                  <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }}>
                     <span className={styles.ref}>{t.ref}</span>
                     <span className={styles.newTag}>New</span>
                   </div>
@@ -971,7 +973,7 @@ function TimelineBody({ project }: { project: Project }) {
                 data-reject={rejectTrack === t.id || undefined}
                 onDragOver={(e) => onLaneDragOver(e, t, false)}
               >
-                <div className={styles.header} style={{ height: h }}>
+                <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }}>
                   <button
                     type="button"
                     ref={(el) => {

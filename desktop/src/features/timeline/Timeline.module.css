@@ -69,17 +69,19 @@
 .content { position: relative; }
 
 /* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
-.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
-.rulerCover { position: sticky; left: 0; z-index: 4; width: 112px; height: 26px; background: var(--color-hover); }
-.ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
-.major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 28px; background: var(--color-hover); }
+/* Width comes from TRACK_AREA_LEFT inline. */
+.rulerCover { position: sticky; left: 0; z-index: 4; height: 28px; background: var(--color-hover); }
+.ruler { position: absolute; top: 0; height: 28px; cursor: pointer; touch-action: none; }
+/* No rule under the toolbar (design 10C / 13): labels 3 px into the band, ticks 15–23, rows from 28. */
+.major, .minor { position: absolute; top: 15px; width: 1px; background: var(--color-control-border); }
 .major { height: 8px; }
-.minor { height: 4px; top: 18px; }
+.minor { height: 4px; top: 19px; }
 .tickLabel {
   position: absolute;
   left: 4px;
-  top: -14px;
-  font-size: 12px;
+  top: -12px;
+  font-size: 13px;
   line-height: 16px;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
@@ -87,8 +89,8 @@
 }
 .range {
   position: absolute;
-  top: 4px;
-  height: 18px;
+  top: 3px;
+  height: 21px;
   border-radius: var(--radius-tag);
   background: var(--color-selected);
   box-shadow: inset 0 0 0 2px var(--color-accent);
@@ -96,31 +98,27 @@
   z-index: 1;
 }
 
-/* Rows */
+/* Rows: a flat header and an empty lane, both plain panel background. */
 .row {
   position: absolute;
-  left: 6px;
+  left: 0;
   right: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-panel);
 }
-.row[data-reject] { cursor: not-allowed; box-shadow: inset 0 0 0 1px var(--color-error); }
+.row[data-reject] { cursor: not-allowed; }
+.row[data-reject] .lane { box-shadow: inset 0 0 0 1px var(--color-error); }
 /* A track a drop or move would create. It exists only in the preview. */
-.row[data-ghost] { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
-.row[data-ghost] .header { background: var(--color-canvas); }
+.row[data-ghost] .lane { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
 .newTag { font-size: 11px; line-height: 14px; color: var(--color-accent); }
+/* Sticky so clips scroll under it sideways; opaque in the panel colour so it reads as flat. */
 .header {
   position: sticky;
-  left: 6px;
+  left: 0;
   z-index: 3;
-  box-shadow: -6px 0 0 var(--color-hover);
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  width: 100px;
-  padding: 0 2px 0 var(--space-4);
-  border-radius: var(--radius-small) 0 0 var(--radius-small);
-  background: var(--color-panel);
+  padding: 0 2px 0 10px;
+  background: var(--color-hover);
 }
 .roleBox {
   display: inline-flex;
@@ -276,7 +274,8 @@
   pointer-events: none;
 }
 
-.lane { position: absolute; top: 0; bottom: 0; margin-left: -6px; }
+/* No bed: an empty lane is plain panel; only clips carry colour. Drop, reject and new-row cues draw on it. */
+.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); }
 .row[data-locked] .lane { cursor: not-allowed; }
 
 /* Clips */

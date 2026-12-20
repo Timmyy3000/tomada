@@ -4,7 +4,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { DND_ASSET } from "../../../domain/dnd";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
-import { DEFAULT_PANEL_WIDTH, timelineScale, timeToX } from "../timelineMath";
+import { DEFAULT_PANEL_WIDTH, RULER_HEIGHT, timelineScale, timeToX, TRACK_AREA_LEFT } from "../timelineMath";
 import { LIMITS } from "../../../app/layout/types";
 
 // @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
@@ -551,6 +551,28 @@ describe("Timeline split", () => {
     noOverlaps(store);
   });
 
+  it("draws flat track headers with no row bands: icon and reference left, controls right, no rule under the toolbar", async () => {
+    await setup();
+    expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
+    // Headers have no card of their own: the panel colour, no radius.
+    const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
+    expect(header).toMatch(/background:\s*var\(--color-hover\)/);
+    expect(header).not.toMatch(/border-radius/);
+    // No row bands: the empty lane is plain panel too; only clips carry colour.
+    expect(/^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
+    expect(/^\.row\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
+    const row = screen.getByText("V1").closest<HTMLElement>("[data-track-id]")!;
+    const head = row.querySelector<HTMLElement>(".header")!;
+    expect(head.style.width).toBe(`${TRACK_AREA_LEFT}px`);
+    const kids = [...head.children];
+    expect(kids[0]).toHaveAttribute("aria-label", expect.stringMatching(/^Track V1 role/));
+    expect(kids[1]).toHaveTextContent("V1");
+    expect(kids[2]).toHaveClass("flex");
+    expect(kids.slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Hide V1", "Lock V1"]);
+    const sound = screen.getByText("A1").closest<HTMLElement>("[data-track-id]")!;
+    expect([...sound.querySelector(".header")!.children].slice(3).map((k) => k.getAttribute("aria-label"))).toEqual(["Mute A1", "Solo A1"]);
+  });
+
   it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
     await setup();
     const scroller = screen.getByTestId("timeline-scroller");
@@ -567,21 +589,21 @@ describe("Timeline split", () => {
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(band.contains(row)).toBe(false);
-      expect(Number.parseFloat(row.style.top)).toBeGreaterThanOrEqual(26);
+      expect(Number.parseFloat(row.style.top)).toBeGreaterThanOrEqual(RULER_HEIGHT);
       // Header and lane share the row, so they can't drift apart vertically.
       expect(row.querySelector(".header")).not.toBeNull();
       expect(row.querySelector(".lane")).not.toBeNull();
     }
-    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*26px;/);
-    expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*6px;/);
+    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*28px;/);
+    expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*0;/);
     // Both axes get overlay thumbs; the vertical one starts below the ruler.
     const wrap = scroller.parentElement!;
     expect(wrap.querySelector('[data-axis="x"]')).not.toBeNull();
-    expect(wrap.querySelector<HTMLElement>('[data-axis="y"]')!.style.top).toBe("26px");
+    expect(wrap.querySelector<HTMLElement>('[data-axis="y"]')!.style.top).toBe(`${RULER_HEIGHT}px`);
   });
 
   it("lets the minimum timeline height show the toolbar, the ruler and one full track row", () => {
-    // Toolbar 37 + ruler 26 + tallest row 44 + bottom padding 4.
-    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + 26 + 44 + 4);
+    // Toolbar 37 + ruler + tallest row 44 + bottom padding 4.
+    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + RULER_HEIGHT + 44 + 4);
   });
 });
