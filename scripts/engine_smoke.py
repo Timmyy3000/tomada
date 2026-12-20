@@ -240,7 +240,12 @@ def main():
     mixed = [engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True, clean=clean) for clean in (False, True)]
     check("the resampled mix is the same bits twice", mixed[0]["audio_sha256"] == mixed[1]["audio_sha256"] and mixed[0]["end_sample"] == 96000, mixed[0])
     check("and the bits every platform gives", mixed[0]["audio_sha256"] == RESAMPLED_SHA256, mixed[0]["audio_sha256"])
-    undo_move = engine.call("edit_undo", project=P, expected_revision=placed["revision"])
+    quiet = engine.call("edit_apply", project=P, expected_revision=placed["revision"], ops=[{"op": "set_clip_gain", "clip": "cd", "gain_db": -6}], label="Turn one clip down")
+    turned = engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True)
+    check("a clip level changes the mix and shows on the clip", turned["audio_sha256"] != RESAMPLED_SHA256 and clips(engine.call("project_status", project=P))["cd"].get("gain_db") == -6, turned["audio_sha256"])
+    loud = engine.call("edit_undo", project=P, expected_revision=quiet["revision"])
+    check("undo puts the level back", engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True)["audio_sha256"] == RESAMPLED_SHA256)
+    undo_move = engine.call("edit_undo", project=P, expected_revision=loud["revision"])
     check("undo takes both sounds off the timeline", undo_move["state_hash"] == added["state_hash"], undo_move)
 
     # 7. One more edit, then stop the server by closing its input.

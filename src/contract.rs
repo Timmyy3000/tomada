@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.15.0";
+pub const CONTRACT_VERSION: &str = "0.16.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -425,6 +425,11 @@ pub struct Clip {
     /// never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gains: Vec<Gain>,
+    /// Audio clips: the level of the whole clip in decibels, however it is
+    /// later trimmed, cut or moved. 0, which is never stored, leaves every
+    /// sample as it is. See [`Op::SetClipGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
     /// Audio clips: how long the clip takes to come up from silence at its
     /// start, and to go down to silence at its end. See [`Op::SetFade`].
     #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
@@ -666,6 +671,10 @@ fn white() -> String {
 fn one() -> f64 {
     1.0
 }
+fn is_zero_db(db: &f64) -> bool {
+    *db == 0.0
+}
+
 fn zero() -> Time {
     Time::ZERO
 }
@@ -789,6 +798,17 @@ pub enum Op {
     RemoveGain {
         clip: String,
         id: String,
+    },
+    /// Sets the level of a whole audio clip, between [`GAIN_DB`]. 0 puts it
+    /// back to its source level.
+    ///
+    /// It belongs to the clip, not to an interval: trimming, moving or
+    /// cutting the clip leaves it as it is, and both parts of a cut clip
+    /// keep it. Every sample of the clip is multiplied by it, together with
+    /// the clip's fades, its level changes and its track's duck, once.
+    SetClipGain {
+        clip: String,
+        gain_db: f64,
     },
     /// Sets how an audio clip comes up from silence at its start and goes
     /// down to silence at its end. Only the fields given change; 0 removes a fade.
@@ -1793,6 +1813,9 @@ pub struct ClipTiming {
     pub end_index: i64,
     /// False when `start` or `end` falls between output frames or samples.
     pub on_grid: bool,
+    /// The level of the whole clip in decibels, when it is not 0. See [`Op::SetClipGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
 }
 
 /// A run of output frames with one clip on top and the same clips under it,

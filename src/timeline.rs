@@ -88,6 +88,7 @@ pub fn clip_timing(tl: &Timeline, c: &Clip) -> Result<ClipTiming> {
         first: grid(c.start, rate)?,
         end_index: grid(end, rate)?,
         on_grid: c.start.times(rate)?.is_integer() && end.times(rate)?.is_integer(),
+        gain_db: c.gain_db,
     })
 }
 
@@ -366,7 +367,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None }
     }
 
     #[test]

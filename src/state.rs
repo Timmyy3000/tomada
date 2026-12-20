@@ -887,7 +887,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch) };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch) };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1093,6 +1093,9 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if !a.fade_out.is_zero() || !b.fade_in.is_zero() {
                 return Err(apart("there is a fade at the cut; remove it with set_fade first".into()));
             }
+            if a.gain_db != b.gain_db {
+                return Err(apart(format!("their levels differ ({} dB and {} dB); give both the same with set_clip_gain first", a.gain_db, b.gain_db)));
+            }
             let mut joined = Clip { duration: a.duration.plus(b.duration)?, fade_out: b.fade_out, ..a.clone() };
             for g in &b.gains {
                 let moved = Gain { offset: g.offset.plus(a.duration)?, ..g.clone() };
@@ -1186,6 +1189,24 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             place_clip(tl, clip.clone())?;
             Ok((Op::RestoreClip { clip }, Op::RemoveClip { id }))
         }
+        Op::SetClipGain { clip, gain_db } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            if c.stream != Stream::Audio {
+                return Err(invalid(format!("clip {clip:?} is a video clip; a level needs an audio clip")));
+            }
+            if !gain_db.is_finite() || *gain_db < GAIN_DB.0 || *gain_db > GAIN_DB.1 {
+                return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
+            }
+            // Negative zero is zero: one stored form for one level.
+            let (before, after) = (c.gain_db, *gain_db + 0.0);
+            if after == before {
+                return Err(invalid("set_clip_gain changes nothing"));
+            }
+            c.gain_db = after;
+            Ok((Op::SetClipGain { clip: clip.clone(), gain_db: after }, Op::SetClipGain { clip: clip.clone(), gain_db: before }))
+        }
         Op::SetFade { clip, fade_in, fade_out } => {
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
@@ -1234,7 +1255,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None }
             } else {
                 Op::RestoreClip { clip: c }

@@ -106,6 +106,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         let count = c.gains.len();
         note(&mut report.dropped, &c.id, format!("{count} level change{} on this clip {} not part of a cuts-only export; the clip plays at its source level in the receiving editor", if count == 1 { "" } else { "s" }, if count == 1 { "is" } else { "are" }));
     }
+    for c in tl.clips.iter().filter(|c| c.gain_db != 0.0) {
+        note(&mut report.dropped, &c.id, format!("the level of this clip ({} dB) is not part of a cuts-only export; the clip plays at its source level in the receiving editor", c.gain_db));
+    }
     for c in tl.clips.iter().filter(|c| c.transform.is_some()) {
         note(&mut report.dropped, &c.id, "the transform of this clip (its position, scale, rotation and opacity) is not part of a cuts-only export; the receiving editor places the clip its own way".to_string());
     }

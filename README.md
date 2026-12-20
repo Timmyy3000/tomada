@@ -152,7 +152,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_fade`, `set_track`, `set_duck`, `remove_duck`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `join_clips`, `set_transform`, `remove_clip`. |
+| `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_clip_gain`, `set_fade`, `set_track`, `set_duck`, `remove_duck`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `join_clips`, `set_transform`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
 | `edit_redo` | Make again the edit the newest undo took back, as a new revision. Fails with `nothing_to_redo` once a new edit has been made. |
 | `branch_create` | Start a named version at any saved revision. |

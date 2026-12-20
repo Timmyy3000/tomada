@@ -34,6 +34,18 @@ What does not change: every sample of that clip outside the interval, and every 
 
 `split_clip` gives each level change to the clip it lies in. A level change without a ramp that the cut crosses is divided at the cut, one part in each clip under the same id: the same samples are multiplied by the same level. A level change with a ramp cannot be divided without changing samples, so a cut across one is refused and names it; cut at one of its ends, or change it first. `join_clips` puts the two parts of a divided level change back together as one.
 
+## The level of a whole clip
+
+```json
+{ "op": "set_clip_gain", "clip": "music-1", "gain_db": -12 }
+```
+
+- This is the plain volume of a clip. Every sample of the clip is multiplied by 10^(gain_db / 20); `gain_db` runs from -120 to 24, and 0 puts the clip back to its source level and is not stored.
+- It belongs to the clip, not to a stretch of time. `trim_clip` and `move_clip` leave it alone, `split_clip` gives it to both parts, and `join_clips` needs the two parts to have the same level. A level change made with `set_gain` over the whole clip is not the same thing: a trim that cuts into it is refused.
+- It multiplies with the clip's fades, its level changes and its track's duck; a clip at -6 with a level change of -6 over one word plays that word at -12.
+- A clip with a level shows `gain_db` in `timeline_inspect` and `project_status`. It is an edit like any other and undoes exactly.
+- A project with a clip level needs contract 0.16.0. An older engine reports `newer_format`.
+
 ## Fades
 
 ```json
@@ -86,7 +98,7 @@ A ducking track goes quieter while other tracks play. Give the tracks roles with
   The track is multiplied by 1 + (10^(depth_db/20) − 1) × weight. A fall that would start before the timeline does is cut off there, not moved.
 - Only the placement of the other clip is read. Its own fades and level changes do not matter: a voice clip turned all the way down still holds the music down.
 - Where several clips reach the same sample the deepest one wins. Ducks do not add up. Two clips closer together than a recovery plus an attack leave the track part of the way down between them.
-- A duck is one more factor on each sample of the ducking track's clips, beside their fades and level changes. The sample is multiplied once, by (fade in × fade out) × level change × duck, worked out in that order in 64-bit floats and rounded once. A sample no duck reaches is not touched.
+- A duck is one more factor on each sample of the ducking track's clips, beside their fades and level changes. The sample is multiplied once, by (fade in × fade out) × level change × clip level × duck, worked out in that order in 64-bit floats and rounded once. A sample no duck reaches is not touched.
 - It depends on the timeline alone. A track rendered alone with `tracks` is ducked exactly as it is in the full mix, so the tracks still add up to the mix.
 - `timeline_inspect` lists every duck in `ducks`: the ducking track, the clip it ducks under, that clip's samples, and the samples of the attack and the recovery. `render_audio` lists the ones that reach its range on tracks that are in that mix. To revise the result, move or trim the clips, change the duck with `set_duck`, or put a level change on the music where you want something else.
 - `remove_duck` stops a track ducking. Both are edits like any other and undo exactly.
@@ -149,7 +161,7 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
+- Levels of clips and of parts of clips, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
 - Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
 - Level changes, fades, roles, mute, solo and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.

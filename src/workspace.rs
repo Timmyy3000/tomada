@@ -1213,6 +1213,7 @@ impl Workspace {
     /// mix equals the same samples of the whole.
     fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
+        let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         // `tracks` narrows the mix; mute and solo decide what is heard among them.
         let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
@@ -1248,12 +1249,18 @@ impl Workspace {
             }
             let start = span.first_sample + skip;
             // Each sample of the clip is multiplied once, by the product of
-            // its fades, of the level change over it and of its track's
-            // duck. Where that is 1 the sample is not touched.
+            // its fades, of the level change over it, of the clip's own
+            // level and of its track's duck. Where that is 1 the sample is
+            // not touched.
             let shapes: Vec<audio::Shape> =
                 gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples }).collect();
             let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
             let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
+            // The clip's own level reaches every sample of it.
+            let whole = audio::amplitude(clip_db[span.clip.as_str()]);
+            if whole != 1.0 {
+                stretches.push((start, start + length));
+            }
             stretches.extend(fade.iter().flat_map(|f| f.touched()));
             // How far down the track is at each sample of the clip: the deepest duck there.
             let mut down: Vec<f64> = Vec::new();
@@ -1274,7 +1281,7 @@ impl Workspace {
             let mut done = start;
             for (a, b) in stretches {
                 for n in a.max(done)..b.min(start + length) {
-                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * down.get((n - start) as usize).copied().unwrap_or(1.0);
+                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * whole * down.get((n - start) as usize).copied().unwrap_or(1.0);
                     let at = (n - start) as usize * 2;
                     pcm[at] = audio::scaled(pcm[at], level);
                     pcm[at + 1] = audio::scaled(pcm[at + 1], level);
