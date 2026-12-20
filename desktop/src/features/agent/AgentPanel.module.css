@@ -144,6 +144,8 @@
   outline-offset: -2px;
 }
 .dropCue { outline-color: var(--color-accent); background: var(--color-selected); }
+/* A focused draft keeps the drop cue: it must outrank the shared wrapped-field focus ring. */
+.composer.dropCue:has(textarea:focus-visible) { outline: var(--stroke-focus) dashed var(--color-accent); outline-offset: -2px; box-shadow: none; }
 
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
 .chip {
