@@ -133,7 +133,9 @@ export interface Voice {
  * most MAX_VOICES. `dropped` counts the quietest left out.
  */
 export function mixAt(seq: Sequence, media: MediaAsset[], frame: Frames): { voices: Voice[]; dropped: number } {
-  const t = frame / seq.fps;
+  // The first sample at or after the frame, the rule clip edges follow (ceil). floor would land one sample
+  // before a clip whose first frame isn't a whole number of samples (4 in 5 frames at 29.97 fps) and drop it.
+  const t = (Math.ceil((frame / seq.fps) * MIX_RATE) + 0.5) / MIX_RATE;
   const voices: Voice[] = [];
   for (const c of seq.clips) {
     if (frame < c.start || frame >= clipEnd(c)) continue;

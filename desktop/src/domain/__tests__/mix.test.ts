@@ -114,6 +114,19 @@ describe("preview mix levels, as the engine mixes (docs/audio.md)", () => {
     expect(dropped).toBe(0);
   });
 
+  it("hears a clip on its first frame when that frame isn't a whole number of samples (29.97 fps)", () => {
+    const ntsc = { ...seqOf([track("A1", "dialogue")], []), fps: 30000 / 1001 };
+    const media = [{ id: "m", kind: "audio", hasAudio: true } as MediaAsset];
+    // Frame k starts at k × 1601.6 samples: only every fifth frame is whole.
+    for (const start of [1, 2, 3, 4, 5, 7, 899]) {
+      const s = { ...ntsc, clips: [sound("c", "A1", start, 30, flat)] };
+      expect(mixAt(s, media, start).voices.map((v) => v.gain)).toEqual([1]);
+      expect(mixAt(s, media, start + 29).voices).toHaveLength(1);
+      expect(mixAt(s, media, start + 30).voices).toHaveLength(0);
+      expect(mixAt(s, media, start - 1).voices).toHaveLength(0);
+    }
+  });
+
   it("plays at most the loudest MAX_VOICES and counts the rest", () => {
     const tracks = Array.from({ length: MAX_VOICES + 2 }, (_, i) => track(`A${i}`, "effects"));
     const clips = tracks.map((t, i) => sound(`c${i}`, t.id, 0, 10, { ...flat, gainDb: -i }));
