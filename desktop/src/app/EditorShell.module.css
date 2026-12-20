@@ -53,6 +53,7 @@
 .media { grid-area: media; min-height: 0; min-width: 0; overflow: hidden; }
 .media[hidden] { display: none; }
 .viewer { grid-area: viewer; min-height: 0; min-width: 0; }
+:global(html.theme-wave) .viewer { view-transition-name: tomada-viewer; }
 /* Auto height follows the track count; a dragged height is fixed and the tracks scroll inside. */
 .timeline {
   grid-area: timeline;

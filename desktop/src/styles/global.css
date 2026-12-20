@@ -76,6 +76,42 @@ button:disabled {
   white-space: nowrap;
 }
 
+/*
+ * Theme wave (src/app/themeTransition.ts). The new theme is revealed through a mask
+ * whose top edge is a broad curve, crest right of centre, softened vertically. The mask
+ * is 2.6 viewports tall: transparent on top, opaque below the curve. Sliding it from top
+ * to bottom alignment moves the curve from below the window to above it.
+ * The viewer is theme-neutral and gets its own live layer, so playing video never freezes.
+ */
+html.theme-wave::view-transition-old(root),
+html.theme-wave::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.theme-wave::view-transition-new(root) {
+  --theme-wave-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 260' preserveAspectRatio='none'%3E%3Cfilter id='s' filterUnits='userSpaceOnUse' x='-20' y='0' width='140' height='260'%3E%3CfeGaussianBlur stdDeviation='0 1.4'/%3E%3C/filter%3E%3Cpath filter='url(%23s)' fill='%23fff' d='M-10 140C14 133 38 108 61 108S95 123 110 133V280H-10Z'/%3E%3C/svg%3E");
+  -webkit-mask: var(--theme-wave-mask) no-repeat 0 0 / 100% 260%;
+  mask: var(--theme-wave-mask) no-repeat 0 0 / 100% 260%;
+  animation: theme-wave 420ms cubic-bezier(0.45, 0, 0.25, 1) both;
+}
+html.theme-wave::view-transition-group(tomada-viewer),
+html.theme-wave::view-transition-new(tomada-viewer) {
+  animation: none;
+}
+html.theme-wave::view-transition-old(tomada-viewer) {
+  display: none;
+}
+@keyframes theme-wave {
+  from {
+    -webkit-mask-position: 0 0%;
+    mask-position: 0 0%;
+  }
+  to {
+    -webkit-mask-position: 0 100%;
+    mask-position: 0 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -6,6 +6,7 @@ import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
 import { useEditor, useEditorApi, type Theme } from "../../state/store";
+import { useSwitchTheme } from "../../app/themeTransition";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
 import styles from "./Home.module.css";
@@ -508,7 +509,7 @@ function StillImage({ src }: { src: string }) {
 function SettingsButton() {
   const [open, setOpen] = useState(false);
   const theme = useEditor((s) => s.theme);
-  const setTheme = useEditor((s) => s.setTheme);
+  const setTheme = useSwitchTheme();
   const close = useCallback(() => setOpen(false), []);
   const options: { value: Theme; label: string }[] = [
     { value: "light", label: "Light" },

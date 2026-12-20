@@ -4,6 +4,7 @@ import { Button, IconButton } from "../components/Button";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
+import { resolvesDark, useSwitchTheme } from "./themeTransition";
 import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail, useMediaOpen } from "../features/media/ToolRail";
 import { MediaPanel } from "../features/media/MediaPanel";
 import { Viewer } from "../features/viewer/Viewer";
@@ -72,6 +73,7 @@ export function EditorShell() {
     const el = focusRestore === "right" ? rootRef.current?.querySelector<HTMLElement>('[aria-label="Open right panel"]') : document.getElementById(RAIL_MEDIA_ID);
     el?.focus();
   }, [focusRestore]);
+  const switchTheme = useSwitchTheme();
 
   // A file dropped outside the Media panel must not navigate the webview away (losing the in-memory project).
   useEffect(() => {
@@ -156,7 +158,7 @@ export function EditorShell() {
     "--timeline-height": fit.timelineHeight === null ? "auto" : `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;
-  const dark = theme === "dark" || (theme === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const dark = resolvesDark(theme);
 
   return (
     <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
@@ -188,7 +190,7 @@ export function EditorShell() {
             <FlaskConical size={14} aria-hidden /> Demo mode
           </span>
         )}
-        <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => s.setTheme(dark ? "light" : "dark")}>
+        <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
           {dark ? <Sun size={18} /> : <Moon size={18} />}
         </IconButton>
         <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>

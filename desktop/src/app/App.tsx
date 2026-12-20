@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ClientContext, type TomadaClient } from "../adapter";
 import { createEditorStore, StoreContext, useEditor, type EditorState } from "../state/store";
 import { Home } from "../features/home/Home";
@@ -16,9 +16,10 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
   );
 }
 
-function ThemeSync() {
+/** Mirrors the theme onto <html>. A layout effect, so a flushSync commit inside a view transition applies it at once. */
+export function ThemeSync() {
   const theme = useEditor((s) => s.theme);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (theme === "system") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", theme);
