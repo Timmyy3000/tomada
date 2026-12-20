@@ -3,6 +3,7 @@ import { Ellipsis, Film, Music, Type, WandSparkles, type LucideIcon } from "luci
 import { IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
 import { useLayout } from "../../app/layout/store";
+import { isVisible, locate } from "../../app/layout/model";
 import styles from "./ToolRail.module.css";
 
 /** Ids that tie the rail's Media button to the panel it shows, for aria-controls and focus return. */
@@ -10,13 +11,17 @@ export const MEDIA_PANEL_ID = "media-panel";
 export const RAIL_MEDIA_ID = "rail-media";
 export const MEDIA_COLLAPSE_ID = "media-collapse";
 
-/** The Media panel is on screen when Media is the rail tool and the left column isn't collapsed (layout store). */
+/** The Media panel is on screen when Media is the rail tool and its tab is visible (layout store). */
 export function useMediaOpen() {
   const media = useEditor((s) => s.railTool === "media");
-  const collapsed = useLayout((s) => s.layout.left.collapsed);
-  return media && !collapsed;
+  const visible = useLayout((s) => isVisible(s.layout, "media"));
+  return media && visible;
 }
-export const setMediaCollapsed = (collapsed: boolean) => useLayout.getState().setCollapsed("left", collapsed);
+/** The column Media is docked in; the left one by default. */
+export const mediaSide = () => locate(useLayout.getState().layout, "media")?.side ?? "left";
+/** Collapse Media's column, or bring Media back (its tab and its column). */
+export const setMediaCollapsed = (collapsed: boolean) =>
+  collapsed ? useLayout.getState().setCollapsed(mediaSide(), true) : useLayout.getState().focusPanel("media");
 
 const TOOLS: { id: RailTool; label: string; Icon: LucideIcon }[] = [
   { id: "media", label: "Media", Icon: Film },
@@ -36,7 +41,7 @@ export function ToolRail() {
   const mediaOpen = useMediaOpen();
   const toggleMedia = () => {
     const s = api.getState();
-    if (s.railTool === "media" && !useLayout.getState().layout.left.collapsed) {
+    if (s.railTool === "media" && isVisible(useLayout.getState().layout, "media")) {
       setMediaCollapsed(true);
       return;
     }
@@ -45,7 +50,7 @@ export function ToolRail() {
       s.setRailTool("media");
       setMediaCollapsed(false);
     });
-    document.getElementById(MEDIA_COLLAPSE_ID)?.focus();
+    (document.getElementById(`collapse-${mediaSide()}`) ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
   };
   return (
     <div className={styles.rail}>

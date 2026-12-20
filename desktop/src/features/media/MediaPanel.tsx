@@ -19,7 +19,11 @@ const SORT_LABELS: Record<SortKey, string> = { added: "Date added", name: "Name"
 const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files") && !Array.from(dt.types).includes(DND_ASSET);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function MediaPanel() {
+/**
+ * `docked` when a dock tab already names the panel and its stack header holds the collapse
+ * control: the panel then drops its own title and collapse button.
+ */
+export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const fps = project?.sequence.fps ?? 30;
@@ -187,14 +191,16 @@ export function MediaPanel() {
       data-dropping={dropping || undefined}
     >
       <div className={styles.header}>
-        <h2 className={styles.title}>Media</h2>
+        {docked ? <span /> : <h2 className={styles.title}>Media</h2>}
         <div className={styles.headerActions}>
           <Button compact onClick={openPicker} disabled={importing !== null}>
             Import
           </Button>
-          <IconButton id={MEDIA_COLLAPSE_ID} label="Collapse left panel" onClick={collapse}>
-            <PanelLeftClose size={16} />
-          </IconButton>
+          {!docked && (
+            <IconButton id={MEDIA_COLLAPSE_ID} label="Collapse left panel" onClick={collapse}>
+              <PanelLeftClose size={16} />
+            </IconButton>
+          )}
         </div>
         <input
           ref={fileInput}

@@ -1,0 +1,269 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { EditorShell } from "../../EditorShell";
+import { useLayout } from "../store";
+import { useDockDrag } from "../drag";
+import { isVisible } from "../model";
+import { DEFAULT_LAYOUT, type Side } from "../types";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+/** Fake geometry: left column x 60–300, right column x 1100–1420, y 60–860, stacks split evenly, 44px tab bars. */
+const COLUMN_X: Record<Side, [number, number]> = { left: [60, 300], right: [1100, 1420] };
+function stackRect(side: Side, index: number) {
+  const n = useLayout.getState().layout[side].stacks.length;
+  const h = 800 / n;
+  return { left: COLUMN_X[side][0], top: 60 + index * h, width: COLUMN_X[side][1] - COLUMN_X[side][0], height: h };
+}
+const rect = (r: { left: number; top: number; width: number; height: number }) =>
+  ({ ...r, x: r.left, y: r.top, right: r.left + r.width, bottom: r.top + r.height, toJSON: () => r }) as DOMRect;
+
+let original: typeof Element.prototype.getBoundingClientRect;
+beforeEach(() => {
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  original = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    const el = this as HTMLElement;
+    if (el.dataset?.dockStrip) return rect({ left: el.dataset.dockStrip === "left" ? 60 : 1324, top: 60, width: 96, height: 800 });
+    if (el.dataset?.dockStack) {
+      const [side, i] = el.dataset.dockStack.split(":") as [Side, string];
+      return rect(stackRect(side, Number(i)));
+    }
+    if (el.hasAttribute?.("data-dock-header")) {
+      const [side, i] = (el.closest("[data-dock-stack]") as HTMLElement).dataset.dockStack!.split(":") as [Side, string];
+      return rect({ ...stackRect(side, Number(i)), height: 44 });
+    }
+    return original.call(this);
+  };
+});
+afterEach(() => {
+  Element.prototype.getBoundingClientRect = original;
+  vi.restoreAllMocks();
+});
+
+async function setup() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <EditorShell />
+    </StoreContext.Provider>,
+  );
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+
+const layout = () => useLayout.getState().layout;
+const shape = () => ({
+  left: layout().left.stacks.map((s) => s.tabs.join("+")),
+  right: layout().right.stacks.map((s) => s.tabs.join("+")),
+});
+
+async function menuMove(user: ReturnType<typeof userEvent.setup>, panel: string, item: string) {
+  await user.click(screen.getByRole("button", { name: `${panel} panel options` }));
+  await user.click(screen.getByRole("menuitem", { name: item }));
+}
+
+/** Press on a tab, move through points, then release or not. */
+function drag(tab: HTMLElement, points: [number, number][]) {
+  const r = tab.getBoundingClientRect();
+  fireEvent.pointerDown(tab, { pointerId: 1, button: 0, isPrimary: true, clientX: r.left + 5, clientY: r.top + 5 });
+  for (const [x, y] of points) act(() => void fireEvent.pointerMove(window, { pointerId: 1, clientX: x, clientY: y }));
+}
+const release = (x: number, y: number) => act(() => void fireEvent.pointerUp(window, { pointerId: 1, clientX: x, clientY: y }));
+
+describe("rendering the layout", () => {
+  it("renders the default as tab groups with tab, tablist and tabpanel roles", async () => {
+    await setup();
+    const left = screen.getByRole("region", { name: "Left panels" });
+    expect(within(left).getByRole("tab", { name: "Media" })).toHaveAttribute("aria-selected", "true");
+    const right = screen.getByRole("complementary", { name: "Right panels" });
+    const agent = within(right).getByRole("tab", { name: "Agent" });
+    expect(agent).toHaveAttribute("aria-selected", "true");
+    expect(agent).toHaveAttribute("tabindex", "0");
+    expect(within(right).getByRole("tab", { name: "Properties" })).toHaveAttribute("tabindex", "-1");
+    const panel = screen.getByRole("tabpanel", { name: "Agent" });
+    expect(agent).toHaveAttribute("aria-controls", panel.id);
+    expect(screen.queryByRole("tabpanel", { name: "Properties" })).not.toBeInTheDocument();
+  });
+
+  it("arrow keys switch tabs within a group", async () => {
+    const { user } = await setup();
+    screen.getByRole("tab", { name: "Agent" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Properties" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Home}");
+    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("panel menu", () => {
+  it("moves Properties to the left while the conversation stays open on the right", async () => {
+    const { user } = await setup();
+    await menuMove(user, "Agent", "Split below Properties"); // sanity: offered from Agent's menu too
+    act(() => useLayout.getState().reset());
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    await menuMove(user, "Properties", "Move to left");
+    expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });
+    expect(within(screen.getByRole("region", { name: "Left panels" })).getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    expect(screen.getByRole("tab", { name: "Properties" })).toHaveFocus();
+  });
+
+  it("splits Agent and Properties in the right column so both are visible", async () => {
+    const { user } = await setup();
+    await menuMove(user, "Agent", "Split below Properties");
+    expect(shape().right).toEqual(["properties", "agent"]);
+    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
+  });
+
+  it("offers only destinations that change something, and Hide", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Media panel options" }));
+    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
+    expect(items).toEqual(["Move to right", "Group with Agent and Properties", "Split above Agent and Properties", "Split below Agent and Properties", "Hide Media"]);
+  });
+});
+
+describe("keeping panels mounted", () => {
+  it("keeps the composer draft, Properties and the playhead through moves and tab switches", async () => {
+    const { store, user } = await setup();
+    const draft = screen.getByRole("textbox", { name: "Request" });
+    await user.click(draft);
+    await user.keyboard("trim the intro");
+    act(() => {
+      store.getState().seek(90);
+      store.getState().selectClips([store.getState().project!.sequence.clips[0]!.id]);
+    });
+    const before = { frame: store.getState().frame, sel: store.getState().selectedClipIds, project: store.getState().project, canUndo: store.getState().canUndo };
+    const propsNode = document.querySelector('[data-panel-host="properties"]')!.firstElementChild;
+
+    await menuMove(user, "Agent", "Move to left");
+    expect(screen.getByRole("textbox", { name: "Request" })).toBe(draft);
+    expect(draft).toHaveValue("trim the intro");
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    await menuMove(user, "Properties", "Group with Agent");
+    await user.click(screen.getByRole("tab", { name: "Agent" }));
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    act(() => useLayout.getState().setCollapsed("left", true));
+    act(() => useLayout.getState().reset());
+
+    expect(screen.getByRole("textbox", { name: "Request" })).toBe(draft);
+    expect(draft).toHaveValue("trim the intro");
+    expect(document.querySelector('[data-panel-host="properties"]')!.firstElementChild).toBe(propsNode);
+    const s = store.getState();
+    expect({ frame: s.frame, sel: s.selectedClipIds, project: s.project, canUndo: s.canUndo }).toEqual(before);
+    expect(s.project).toBe(before.project);
+  });
+
+  it("restores scroll positions inside a panel after it moves", async () => {
+    const { user } = await setup();
+    const host = document.querySelector('[data-panel-host="agent"]')!;
+    const scroller = host.querySelector("div")!.lastElementChild!.previousElementSibling as HTMLElement | null;
+    const el = scroller ?? (host.firstElementChild as HTMLElement);
+    el.scrollTop = 120;
+    fireEvent.scroll(el);
+    await menuMove(user, "Agent", "Move to left");
+    expect(el.scrollTop).toBe(120);
+  });
+});
+
+describe("drag to dock", () => {
+  it("previews only the destination under the pointer and splits on drop", async () => {
+    await setup();
+    const tab = screen.getByRole("tab", { name: "Properties" });
+    // Left stack spans y 60–860; its body starts at 104. Bottom quarter → split below Media.
+    drag(tab, [
+      [1200, 70],
+      [150, 800],
+    ]);
+    expect(useDockDrag.getState().drag?.dest).toEqual({ kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
+    const previews = document.querySelectorAll("[data-dock-preview]");
+    expect(previews).toHaveLength(1);
+    expect((previews[0] as HTMLElement).style.top).toBe("460px");
+    expect(screen.getByText("Properties", { selector: "div" })).toBeInTheDocument(); // ghost
+    release(150, 800);
+    expect(useDockDrag.getState().drag).toBeNull();
+    expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });
+    expect(isVisible(layout(), "agent") && isVisible(layout(), "properties")).toBe(true);
+  });
+
+  it("joins a tab group when dropped in the middle or on the tab bar", async () => {
+    await setup();
+    drag(screen.getByRole("tab", { name: "Agent" }), [[150, 400]]);
+    expect(useDockDrag.getState().drag?.dest).toEqual({ kind: "tab", side: "left", stackIndex: 0 });
+    release(150, 400);
+    expect(shape()).toEqual({ left: ["media+agent"], right: ["properties"] });
+    drag(screen.getByRole("tab", { name: "Properties" }), [[100, 70]]);
+    release(100, 70);
+    expect(shape()).toEqual({ left: ["media+agent+properties"], right: [] });
+  });
+
+  it("Escape cancels a drag", async () => {
+    const { user } = await setup();
+    drag(screen.getByRole("tab", { name: "Properties" }), [[150, 800]]);
+    expect(useDockDrag.getState().drag).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(useDockDrag.getState().drag).toBeNull();
+    release(150, 800);
+    expect(layout()).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("dropping where the panel already is previews nothing and changes nothing", async () => {
+    await setup();
+    const before = layout();
+    drag(screen.getByRole("tab", { name: "Agent" }), [[1200, 400]]);
+    expect(useDockDrag.getState().drag?.dest).toBeNull();
+    expect(document.querySelector("[data-dock-preview]")).toBeNull();
+    release(1200, 400);
+    expect(layout()).toBe(before);
+  });
+
+  it("a plain click does not start a drag", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(useDockDrag.getState().drag).toBeNull();
+    expect(isVisible(layout(), "properties")).toBe(true);
+  });
+
+  it("moves into an empty column through its drop strip", async () => {
+    await setup();
+    act(() => useLayout.getState().movePanel("media", { kind: "tab", side: "right", stackIndex: 0 }));
+    expect(screen.queryByRole("region", { name: "Left panels" })).not.toBeInTheDocument();
+    drag(screen.getByRole("tab", { name: "Properties" }), [
+      [1200, 400],
+      [100, 400],
+    ]);
+    expect(document.querySelector('[data-dock-strip="left"]')).toHaveAttribute("data-active");
+    release(100, 400);
+    expect(shape()).toEqual({ left: ["properties"], right: ["agent+media"] });
+    expect(screen.getByRole("region", { name: "Left panels" })).toBeInTheDocument();
+  });
+});
+
+describe("collapse controls follow the docked panels", () => {
+  it("each column's top stack collapses its column, and the rail's Media button follows Media to the right", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    expect(layout().left.collapsed).toBe(true);
+    act(() => useLayout.getState().reset());
+
+    await menuMove(user, "Media", "Group with Agent and Properties");
+    expect(shape()).toEqual({ left: [], right: ["agent+properties+media"] });
+    const rail = screen.getByRole("button", { name: "Media" });
+    expect(rail).toHaveAttribute("aria-expanded", "true");
+    await user.click(rail);
+    expect(layout().right.collapsed).toBe(true);
+    expect(rail).toHaveAttribute("aria-expanded", "false");
+    await user.click(rail);
+    expect(layout().right.collapsed).toBe(false);
+    expect(isVisible(layout(), "media")).toBe(true);
+    expect(screen.getByRole("button", { name: "Collapse right panel" })).toHaveFocus();
+  });
+});
+

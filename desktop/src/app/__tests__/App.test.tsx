@@ -44,7 +44,7 @@ describe("starting a project from files", () => {
       window.dispatchEvent(drop);
     });
     expect(await screen.findByText(/wasn't imported/)).toBeVisible();
-    expect(screen.getByRole("region", { name: "Media" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Left panels" })).toBeVisible();
   });
   it("refuses a file dropped in the editor outside the Media panel", async () => {
     const client = new FixtureClient();

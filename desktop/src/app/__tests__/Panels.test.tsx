@@ -124,14 +124,14 @@ describe("Panel dividers", () => {
     const max = layout().left.width;
     await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
     expect(layout().left.collapsed).toBe(true);
-    expect(screen.queryByRole("region", { name: "Media" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Left panels" })).toBeNull();
     expect(screen.queryByRole("separator", { name: "Resize Media panel" })).toBeNull();
     const media = screen.getByRole("button", { name: "Media" });
     expect(media).toHaveFocus();
     expect(media).toHaveAttribute("aria-expanded", "false");
     await user.click(media);
     expect(layout().left).toMatchObject({ collapsed: false, width: max });
-    expect(screen.getByRole("region", { name: "Media" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Left panels" })).toBeVisible();
     expect(shellVar("--media-width")).toBe(`${max}px`);
     expect(media).toHaveAttribute("aria-expanded", "true");
   });
@@ -139,7 +139,7 @@ describe("Panel dividers", () => {
   it("other rail tools still hide Media without collapsing it", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Effects" }));
-    expect(screen.queryByRole("region", { name: "Media" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Left panels" })).toBeNull();
     expect(screen.queryByRole("separator", { name: "Resize Media panel" })).toBeNull();
     expect(shellVar("--media-width")).toBe("0px");
     expect(shellVar("--media-gutter")).toBe("0px");

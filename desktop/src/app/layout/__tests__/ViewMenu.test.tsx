@@ -44,10 +44,10 @@ describe("View menu", () => {
     expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
     await openView(user);
     await user.click(screen.getByRole("menuitemcheckbox", { name: "Media" }));
-    expect(screen.queryByRole("region", { name: "Media" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tabpanel", { name: "Media" })).not.toBeInTheDocument();
     await openView(user);
     await user.click(screen.getByRole("menuitemcheckbox", { name: "Media" }));
-    expect(screen.getByRole("region", { name: "Media" })).toBeInTheDocument();
+    expect(screen.getByRole("tabpanel", { name: "Media" })).toBeInTheDocument();
   });
 
   it("brings Media back when another rail tool is selected", async () => {

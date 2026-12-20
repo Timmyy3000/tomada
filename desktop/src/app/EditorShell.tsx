@@ -1,23 +1,21 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, Moon, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, Moon, PanelRightOpen, Sun } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
 import { resolvesDark, useSwitchTheme } from "./themeTransition";
-import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail, useMediaOpen } from "../features/media/ToolRail";
-import { MediaPanel } from "../features/media/MediaPanel";
+import { MEDIA_PANEL_ID, RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
-import { AgentHeaderActions, AgentPanel } from "../features/agent/AgentPanel";
-import { PropertiesPanel } from "../features/properties/PropertiesPanel";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
 import { LIMITS, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout, SHELL } from "./layout/fit";
-import { locate } from "./layout/model";
+import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
+import { PanelHosts } from "./layout/panels";
 import { ViewMenu } from "./layout/ViewMenu";
 
 function useWindowSize() {
@@ -47,11 +45,8 @@ export function EditorShell() {
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
   const toast = useEditor((s) => s.toast);
-  const mediaOpen = useMediaOpen();
+  const railTool = useEditor((s) => s.railTool);
   const layout = useLayout((s) => s.layout);
-  // Until the shell renders stacks from the layout, the right dock shows the stack holding Agent.
-  const agentAt = locate(layout, "agent");
-  const dockTab = agentAt && layout[agentAt.side].stacks[agentAt.stackIndex]!.active === "properties" ? "properties" : "agent";
   const { resize, setCollapsed } = useLayout.getState();
   const win = useWindowSize();
   const [live, setLive] = useState<{ target: ResizeTarget; px: number } | null>(null);
@@ -147,8 +142,10 @@ export function EditorShell() {
 
   if (!project) return null;
   const s = api.getState();
-  const dockOpen = !layout.right.collapsed;
-  const fit = fitLayout({ width: win.width, height: win.height, layout: withPreview(layout, live), leftVisible: mediaOpen, rightVisible: dockOpen });
+  // A column shows when it is open and has a stack to show (Media alone also needs its rail tool).
+  const leftOpen = shownStacks(layout.left, railTool).length > 0;
+  const dockOpen = shownStacks(layout.right, railTool).length > 0;
+  const fit = fitLayout({ width: win.width, height: win.height, layout: withPreview(layout, live), leftVisible: leftOpen, rightVisible: dockOpen });
   const timelineValue = fit.timelineHeight ?? Math.round(Math.min(timelineAuto || SHELL.timelineFallback, fit.timelineMax));
   const preview = (target: ResizeTarget) => (px: number | null) => setLive(px === null ? null : { target, px });
   const collapseAndRefocus = (side: Side) => {
@@ -158,7 +155,7 @@ export function EditorShell() {
   const sizes = {
     "--media-width": `${fit.left}px`,
     // Hidden Media drops its gutter too, so the viewer sits one gap from the rail.
-    "--media-gutter": mediaOpen ? "var(--space-8)" : "0px",
+    "--media-gutter": leftOpen ? "var(--space-8)" : "0px",
     "--dock-width": `${fit.right}px`,
     "--timeline-height": fit.timelineHeight === null ? "auto" : `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
@@ -166,139 +163,122 @@ export function EditorShell() {
   const dark = resolvesDark(theme);
 
   return (
-    <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
-      <header className={styles.top} data-tauri-drag-region>
-        <IconButton label="Back to projects" onClick={s.goHome} style={{ width: 40, height: 40 }}>
-          <ArrowLeft size={20} />
-        </IconButton>
-        <h1 className={styles.title} style={{ margin: 0 }} title={project.path}>
-          {project.name}
-        </h1>
-        <span className={styles.save} data-kind={saveState.kind} role="status">
-          {saveState.kind === "saved" && (
-            <>
-              <Check size={16} aria-hidden /> Saved
-            </>
+    <PanelHosts>
+      <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
+        <header className={styles.top} data-tauri-drag-region>
+          <IconButton label="Back to projects" onClick={s.goHome} style={{ width: 40, height: 40 }}>
+            <ArrowLeft size={20} />
+          </IconButton>
+          <h1 className={styles.title} style={{ margin: 0 }} title={project.path}>
+            {project.name}
+          </h1>
+          <span className={styles.save} data-kind={saveState.kind} role="status">
+            {saveState.kind === "saved" && (
+              <>
+                <Check size={16} aria-hidden /> Saved
+              </>
+            )}
+            {saveState.kind === "saving" && "Saving…"}
+            {saveState.kind === "unsaved" && mode === "demo" && "Not saved to disk"}
+            {saveState.kind === "unsaved" && mode !== "demo" && "Unsaved changes"}
+            {saveState.kind === "failed" && (
+              <>
+                <CircleAlert size={16} aria-hidden /> {saveState.message}
+              </>
+            )}
+          </span>
+          <span className={styles.spacer} data-tauri-drag-region />
+          {mode === "demo" && (
+            <DemoBadge />
           )}
-          {saveState.kind === "saving" && "Saving…"}
-          {saveState.kind === "unsaved" && mode === "demo" && "Not saved to disk"}
-          {saveState.kind === "unsaved" && mode !== "demo" && "Unsaved changes"}
-          {saveState.kind === "failed" && (
-            <>
-              <CircleAlert size={16} aria-hidden /> {saveState.message}
-            </>
-          )}
-        </span>
-        <span className={styles.spacer} data-tauri-drag-region />
-        {mode === "demo" && (
-          <DemoBadge />
+          <ViewMenu />
+          <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
+            {dark ? <Sun size={18} /> : <Moon size={18} />}
+          </IconButton>
+          <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>
+            Export
+          </Button>
+          <WindowControls className={styles.windowControls} />
+        </header>
+
+        <nav className={styles.rail} aria-label="Tools">
+          <ToolRail />
+        </nav>
+        {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
+        <section id={MEDIA_PANEL_ID} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
+          <DockColumn side="left" railTool={railTool} onCollapse={collapseAndRefocus} />
+        </section>
+        {leftOpen && (
+          <Splitter
+            className={styles.splitLeft}
+            orientation="vertical"
+            label="Resize Media panel"
+            value={fit.left}
+            min={LIMITS.left.min}
+            max={fit.leftMax}
+            direction={1}
+            onPreview={preview("left")}
+            onCommit={(px) => resize("left", px)}
+            onToggle={() => collapseAndRefocus("left")}
+          />
         )}
-        <ViewMenu />
-        <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
-          {dark ? <Sun size={18} /> : <Moon size={18} />}
-        </IconButton>
-        <Button variant="primary" compact disabled={mode === "demo"} title={mode === "demo" ? "Export needs the Tomada engine. Not available in demo mode." : "Export"}>
-          Export
-        </Button>
-        <WindowControls className={styles.windowControls} />
-      </header>
-
-      <nav className={styles.rail} aria-label="Tools">
-        <ToolRail />
-      </nav>
-      {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
-      <section id={MEDIA_PANEL_ID} className={styles.media} aria-label="Media" hidden={!mediaOpen}>
-        <MediaPanel />
-      </section>
-      {mediaOpen && (
+        <section className={styles.viewer} aria-label="Viewer">
+          <Viewer />
+        </section>
         <Splitter
-          className={styles.splitLeft}
-          orientation="vertical"
-          label="Resize Media panel"
-          value={fit.left}
-          min={LIMITS.left.min}
-          max={fit.leftMax}
-          direction={1}
-          onPreview={preview("left")}
-          onCommit={(px) => resize("left", px)}
-          onToggle={() => collapseAndRefocus("left")}
-        />
-      )}
-      <section className={styles.viewer} aria-label="Viewer">
-        <Viewer />
-      </section>
-      <Splitter
-        className={styles.splitTimeline}
-        orientation="horizontal"
-        label="Resize timeline"
-        value={timelineValue}
-        min={LIMITS.timeline.min}
-        max={fit.timelineMax}
-        direction={-1}
-        onPreview={preview("timeline")}
-        onCommit={(px) => resize("timeline", px)}
-        onToggle={() => resize("timeline", null)}
-      />
-      <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized={fit.timelineHeight !== null || undefined}>
-        <Timeline />
-      </section>
-
-      {dockOpen && (
-        <Splitter
-          className={styles.splitRight}
-          orientation="vertical"
-          label="Resize right panel"
-          value={fit.right}
-          min={LIMITS.right.min}
-          max={fit.rightMax}
+          className={styles.splitTimeline}
+          orientation="horizontal"
+          label="Resize timeline"
+          value={timelineValue}
+          min={LIMITS.timeline.min}
+          max={fit.timelineMax}
           direction={-1}
-          onPreview={preview("right")}
-          onCommit={(px) => resize("right", px)}
-          onToggle={() => collapseAndRefocus("right")}
+          onPreview={preview("timeline")}
+          onCommit={(px) => resize("timeline", px)}
+          onToggle={() => resize("timeline", null)}
         />
-      )}
-      {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
-      <aside className={styles.dock} aria-label="Agent and properties" hidden={!dockOpen}>
-        <div className={styles.dockHeader}>
-          <div className={styles.tabs} role="tablist" aria-label="Right panel">
-            <button role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected={dockTab === "agent"} className={styles.tab} onClick={() => s.setDockTab("agent")}>
-              Agent
-            </button>
-            <button role="tab" id="tab-properties" aria-controls="panel-properties" aria-selected={dockTab === "properties"} className={styles.tab} onClick={() => s.setDockTab("properties")}>
-              Properties
-            </button>
-          </div>
-          <div className={styles.dockActions}>
-            {dockTab === "agent" && <AgentHeaderActions />}
-            <IconButton label="Collapse right panel" onClick={() => collapseAndRefocus("right")}>
-              <PanelRightClose size={16} />
-            </IconButton>
-          </div>
-        </div>
-        {/* Both tab bodies stay mounted so the draft, scroll and popovers survive switching. */}
-        <div className={styles.dockBody} role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" hidden={dockTab !== "agent"}>
-          <AgentPanel />
-        </div>
-        <div className={styles.dockBody} role="tabpanel" id="panel-properties" aria-labelledby="tab-properties" hidden={dockTab !== "properties"}>
-          <PropertiesPanel />
-        </div>
-      </aside>
-      {!dockOpen && (
-        <IconButton className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
-          <PanelRightOpen size={16} />
-        </IconButton>
-      )}
+        <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized={fit.timelineHeight !== null || undefined}>
+          <Timeline />
+        </section>
 
-      {toast && (
-        <div className={styles.toast} role="status" key={toast.id}>
-          <span>{toast.text}</span>
-          {toast.undoable && (
-            <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
-              Undo <span className={styles.kbd}>Ctrl+Z</span>
-            </button>
-          )}
-        </div>
-      )}
-    </div>
+        {dockOpen && (
+          <Splitter
+            className={styles.splitRight}
+            orientation="vertical"
+            label="Resize right panel"
+            value={fit.right}
+            min={LIMITS.right.min}
+            max={fit.rightMax}
+            direction={-1}
+            onPreview={preview("right")}
+            onCommit={(px) => resize("right", px)}
+            onToggle={() => collapseAndRefocus("right")}
+          />
+        )}
+        {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
+        {/* Panels live in stable hosts (PanelHosts), so collapsing or docking never remounts them. */}
+        <aside className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
+          <DockColumn side="right" railTool={railTool} onCollapse={collapseAndRefocus} />
+        </aside>
+        {layout.right.collapsed && layout.right.stacks.length > 0 && (
+          <IconButton className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
+            <PanelRightOpen size={16} />
+          </IconButton>
+        )}
+
+        <DockDragLayer railTool={railTool} />
+
+        {toast && (
+          <div className={styles.toast} role="status" key={toast.id}>
+            <span>{toast.text}</span>
+            {toast.undoable && (
+              <button type="button" onClick={() => void s.undo().then((done) => done && s.dismissToast())}>
+                Undo <span className={styles.kbd}>Ctrl+Z</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </PanelHosts>
   );
 }

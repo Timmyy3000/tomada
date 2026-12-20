@@ -1,0 +1,54 @@
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.layer { position: fixed; inset: 0; z-index: 70; pointer-events: none; }
+
+/* Only the destination under the pointer is highlighted. */
+.preview {
+  position: fixed;
+  border: 2px solid var(--color-accent);
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+}
+
+/* Empty or collapsed columns take no space, so they get a drop strip at the window edge while dragging. */
+.strip {
+  position: fixed;
+  top: calc(var(--toolbar-height) + var(--space-8));
+  bottom: var(--space-8);
+  width: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--color-rule);
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--color-raised) 85%, transparent);
+  color: var(--color-text-muted);
+  font-size: var(--type-meta-size);
+}
+.strip[data-side="left"] { left: calc(var(--space-8) * 2 + var(--rail-width)); }
+.strip[data-side="right"] { right: var(--space-8); }
+.strip span { writing-mode: vertical-rl; }
+
+.ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  padding: var(--space-4) var(--space-12);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
+  white-space: nowrap;
+}
+
+:global(html[data-dock-dragging]),
+:global(html[data-dock-dragging]) * { cursor: grabbing !important; user-select: none; }

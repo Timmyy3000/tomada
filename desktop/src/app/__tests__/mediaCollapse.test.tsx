@@ -117,11 +117,11 @@ describe("collapsing the Media panel", () => {
     expect(mediaHidden()).toBe(true);
     expect(shell().style.getPropertyValue("--dock-width")).toBe("0px");
     // The dock stays mounted (hidden) so the agent panel keeps its state.
-    expect(screen.queryByRole("complementary", { name: "Agent and properties" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Right panels" })).not.toBeInTheDocument();
     expect(panel()).not.toBeVisible();
 
     await user.click(screen.getByRole("button", { name: "Open right panel" }));
-    expect(screen.getByRole("complementary", { name: "Agent and properties" })).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "Right panels" })).toBeVisible();
     expect(panel()).not.toBeVisible();
     await user.click(railMedia());
     expect(panel()).toBeVisible();
