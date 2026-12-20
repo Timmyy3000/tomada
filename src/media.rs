@@ -58,6 +58,22 @@ pub fn identity() -> Result<String> {
     Ok(crate::state::sha256_hex(&output(c, "ffmpeg -version")?))
 }
 
+/// The decoder program as a file: where it is, how large and when it was last
+/// written. `None` when it cannot be found by name alone. Cheap, and enough to
+/// tell that the program has not been replaced since its identity was read.
+pub fn stamp() -> Option<String> {
+    let name = program("TOMADA_FFMPEG", "ffmpeg");
+    let file = if name.contains(std::path::MAIN_SEPARATOR) {
+        std::path::PathBuf::from(&name)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(&name)).find(|file| file.is_file())?
+    };
+    let file = std::fs::canonicalize(file).ok()?;
+    let meta = std::fs::metadata(&file).ok()?;
+    let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}\n{}\n{written}", file.display(), meta.len()))
+}
+
 /// What the timeline needs to pick a source frame: every video frame's
 /// presentation timestamp, in units of `time_base` seconds, in display order.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

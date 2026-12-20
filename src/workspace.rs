@@ -23,6 +23,8 @@ use crate::{audio, export, image, media, shape, store, svg, text};
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// The file in the cache directory that notes the decoder's identity.
+const DECODER_NOTE: &str = "decoder.id";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
 
@@ -62,8 +64,9 @@ pub struct Workspace {
     cache: Option<FrameCache>,
     /// Why there is no cache, when there is none.
     cache_note: Option<String>,
-    /// The identity of the decoder, read once.
-    decoder: Option<String>,
+    /// The identity of the decoder, and whether the decoder itself gave it
+    /// to this process or it was read from a note an earlier one left.
+    decoder: Option<(String, bool)>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -433,11 +436,41 @@ impl Workspace {
         Ok(h)
     }
 
+    /// The identity of the decoder, asked of the decoder itself once per process.
     fn decoder_id(&mut self) -> Result<String> {
-        if self.decoder.is_none() {
-            self.decoder = Some(media::identity()?);
+        if let Some((id, true)) = &self.decoder {
+            return Ok(id.clone());
         }
-        Ok(self.decoder.clone().unwrap())
+        let id = media::identity()?;
+        self.decoder = Some((id.clone(), true));
+        // Leave a note beside the cache for the next process.
+        if let (Some(cache), Some(stamp)) = (self.cache.as_ref(), media::stamp()) {
+            let _ = std::fs::write(cache.dir().join(DECODER_NOTE), format!("{stamp}\n{id}"));
+        }
+        Ok(id)
+    }
+
+    /// The identity of the decoder without running it, when an earlier
+    /// process left a note of it beside the cache and the program is the same
+    /// file, of the same size, written at the same time. Good for finding
+    /// sound that is already decoded; anything that is about to decode asks
+    /// the decoder itself with [`Workspace::decoder_id`].
+    fn decoder_noted(&mut self) -> Result<String> {
+        if let Some((id, _)) = &self.decoder {
+            return Ok(id.clone());
+        }
+        let noted = || -> Option<String> {
+            let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(DECODER_NOTE)).ok()?;
+            let (stamp, id) = note.rsplit_once('\n')?;
+            (media::stamp()? == stamp && id.len() == 64).then(|| id.to_string())
+        };
+        match noted() {
+            Some(id) => {
+                self.decoder = Some((id.clone(), false));
+                Ok(id)
+            }
+            None => self.decoder_id(),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -836,7 +869,7 @@ impl Workspace {
     /// decoder, the file's content and which piece. Nothing about a project,
     /// a clip or a level is in it, so an edit never changes it.
     fn sound_key(&mut self, media: &str, piece: i64) -> Result<Key> {
-        let decoder = self.decoder_id()?;
+        let decoder = self.decoder_noted()?;
         let mut h = Sha256::new();
         field(&mut h, "tomada sound", &[1]);
         field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
@@ -870,6 +903,14 @@ impl Workspace {
         }
         let missing: Vec<usize> = pieces.iter().enumerate().filter(|(_, p)| p.1.is_none()).map(|(i, _)| i).collect();
         if let (Some(a), Some(b)) = (missing.first().copied(), missing.last().copied()) {
+            // About to decode: the pieces must be named for the decoder that
+            // is really here. If it is not the one noted, look again under its name.
+            if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
+                let noted = self.decoder_noted()?;
+                if self.decoder_id()? != noted {
+                    return self.sound(info, from, length, clean);
+                }
+            }
             let file = self.locate(info)?;
             let start = (first_piece + a as i64) * SOUND_PIECE;
             let decoded = media::decode_audio(&file, channels, start, start + (b - a + 1) as i64 * SOUND_PIECE)?;

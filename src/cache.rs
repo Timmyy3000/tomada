@@ -105,11 +105,13 @@ pub struct FrameCache {
     claimed: HashSet<Key>,
     /// How many of the entries, and of the bytes, are decoded sound.
     sound: (u64, u64),
+    /// Whether the directory has been read, so `bytes` is its whole size.
+    read: bool,
     session: Session,
 }
 
 impl FrameCache {
-    /// Open or create a cache directory and bring it under its limit.
+    /// Open or create a cache directory.
     pub fn open(dir: &Path, max_bytes: u64) -> std::io::Result<FrameCache> {
         fs::create_dir_all(dir)?;
         let dir = fs::canonicalize(dir)?;
@@ -117,9 +119,10 @@ impl FrameCache {
         if !tag.exists() {
             fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n# Frames drawn by Tomada. Safe to delete; they are drawn again when needed.\n")?;
         }
-        let mut cache = FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), session: Session::default() };
-        cache.evict(None);
-        Ok(cache)
+        // The directory is not read here: opening costs the same however full
+        // it is. It is read, and brought under its limit, before the first
+        // entry is stored and whenever its size is asked for.
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default() })
     }
 
     pub fn dir(&self) -> &Path {
@@ -175,6 +178,7 @@ impl FrameCache {
             found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains(key) || remove(&mut total, path, *size));
             found.retain(|(key, path, size, _)| total <= self.max_bytes || new != Some(key) || remove(&mut total, path, *size));
         }
+        self.read = true;
         self.known = found.iter().map(|f| (f.0, f.2)).collect();
         self.bytes = found.iter().map(|f| f.2).sum();
         let sound = || found.iter().filter(|f| f.1.extension().is_some_and(|e| e == SOUND_EXTENSION));
@@ -309,7 +313,7 @@ impl FrameCache {
         }
         self.bytes += size;
         self.session.stored += 1;
-        if self.bytes > self.max_bytes {
+        if !self.read || self.bytes > self.max_bytes {
             self.evict(Some(key));
         }
     }
