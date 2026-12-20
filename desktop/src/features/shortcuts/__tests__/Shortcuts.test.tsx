@@ -47,6 +47,27 @@ describe("Keyboard shortcuts sheet", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  // Clicking non-focusable text can leave focus on <body>; editor keys must still not act behind the sheet.
+  it("stops keys from reaching the editor when focus has fallen to the page, and Escape still closes", async () => {
+    renderButton();
+    fireEvent.click(screen.getByRole("button", { name: /Keyboard shortcuts/ }));
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    const editorKey = vi.fn();
+    window.addEventListener("keydown", editorKey);
+    try {
+      fireEvent.keyDown(document.body, { key: "Delete" });
+      fireEvent.keyDown(document.body, { key: "s" });
+      expect(editorKey).not.toHaveBeenCalled();
+      expect(dialog).toBeInTheDocument();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      window.removeEventListener("keydown", editorKey);
+    }
+  });
+
   it("keeps Tab inside the sheet", async () => {
     const user = renderButton();
     await user.click(screen.getByRole("button", { name: /Keyboard shortcuts/ }));

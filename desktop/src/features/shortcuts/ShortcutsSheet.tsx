@@ -52,6 +52,19 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     boxRef.current?.querySelector<HTMLElement>("button")?.focus();
   }, []);
+  // If focus ever leaves the sheet (to <body>, say), the editor's window key handlers must still not act behind it.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const box = boxRef.current;
+      if (!box || (e.target instanceof Node && box.contains(e.target))) return;
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.key === "Escape" || e.key === "?") onClose();
+      else if (e.key === "Tab") box.querySelector<HTMLElement>("button")?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // The editor's own keys (J/K/L, F, S…) don't act behind the sheet.
     e.stopPropagation();
@@ -70,7 +83,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className={styles.scrim} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={boxRef} className={styles.box} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <div ref={boxRef} className={styles.box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
         <header className={styles.header}>
           <h2 id={titleId} className={styles.title}>
             Keyboard shortcuts
