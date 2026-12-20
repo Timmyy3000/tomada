@@ -1,7 +1,7 @@
 import type { RecentProject } from "../domain/types";
 import type { ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
-import { host, type Host } from "./host/host";
+import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
@@ -16,6 +16,7 @@ const sameFolder = (a: string, b: string) => {
   };
   return norm(a) === norm(b);
 };
+const isMediaPath = (p: string) => (MEDIA_EXTENSIONS as readonly string[]).includes(/\.([^.\\/]+)$/.exec(p)?.[1]?.toLowerCase() ?? "");
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -92,6 +93,28 @@ export class DesktopEngineClient extends EngineClient {
   async pickAndImport(projectId: string): Promise<ImportResult | null> {
     const picked = await this.os.pickMedia();
     if (picked.length === 0) return null;
+    return this.importNative(projectId, picked);
+  }
+
+  /**
+   * Files dropped from the OS: the same steps as Import, after refusing what
+   * the dialog would not have offered (folders, other file types). This is the
+   * single entry point for dropped files; a faster import pipeline replaces
+   * its body.
+   */
+  async importDroppedPaths(projectId: string, dropped: string[]): Promise<ImportResult> {
+    const rejected: ImportResult["rejected"] = [];
+    const media = dropped.filter((p) => {
+      if (isMediaPath(p)) return true;
+      rejected.push({ name: baseName(p), reason: `Only media files can be imported (${MEDIA_EXTENSIONS.join(", ")}). For a folder, drop the files inside it.` });
+      return false;
+    });
+    const result = media.length ? await this.importNative(projectId, media) : { imported: [], rejected: [] };
+    return { imported: result.imported, rejected: [...rejected, ...result.rejected] };
+  }
+
+  /** Copy files from outside the workspace into its media folder, then link them in the project. */
+  private async importNative(projectId: string, picked: string[]): Promise<ImportResult> {
     const paths: string[] = [];
     const rejected: ImportResult["rejected"] = [];
     for (const p of picked) {

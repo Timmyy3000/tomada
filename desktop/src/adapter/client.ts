@@ -83,6 +83,11 @@ export interface TomadaClient {
   importPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
   /** Desktop app: choose files in the native dialog and import them. Null when cancelled. */
   pickAndImport?(projectId: Id): Promise<ImportResult | null>;
+  /**
+   * Desktop app: import files dropped from the OS, by absolute path. The one
+   * entry point for dropped files, so a faster import pipeline can replace its body.
+   */
+  importDroppedPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
   /** `label` is the plain description the toast shows ("Deleted street.mov"); the engine keeps it as the edit's undo label. */
   applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */

@@ -216,7 +216,24 @@ export class EngineClient implements TomadaClient {
 
   /* ------------------------------------------------------------- edits */
 
-  async applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
+  /**
+   * Edits and undos run one at a time. Each names the head revision it was
+   * planned on, and the head only moves once the engine answers, so two in
+   * flight at once (a second drop released before the first one's edit came
+   * back) would send the same head and the second would fail as stale.
+   */
+  private history: Promise<unknown> = Promise.resolve();
+  private inOrder<T>(step: () => Promise<T>): Promise<T> {
+    const run = this.history.then(step);
+    this.history = run.catch(() => {});
+    return run;
+  }
+
+  applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
+    return this.inOrder(() => this.applyEditNow(projectId, op, label));
+  }
+
+  private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
     const ops = toEngineOps(op, p, plan);
@@ -241,7 +258,11 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Undoes the newest edit not yet undone, whoever made it, as a new revision. */
-  async undo(projectId: Id): Promise<EditResult | null> {
+  undo(projectId: Id): Promise<EditResult | null> {
+    return this.inOrder(() => this.undoNow(projectId));
+  }
+
+  private async undoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
     try {
       await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
@@ -257,7 +278,11 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Makes again the edit the newest undo took back, as a new revision (contract 0.12.0). */
-  async redo(projectId: Id): Promise<EditResult | null> {
+  redo(projectId: Id): Promise<EditResult | null> {
+    return this.inOrder(() => this.redoNow(projectId));
+  }
+
+  private async redoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
     try {
       await this.mcp.callTool("edit_redo", { project: p.rel, expected_revision: p.head });

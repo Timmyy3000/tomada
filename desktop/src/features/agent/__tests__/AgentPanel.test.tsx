@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, selectActiveChat, StoreContext } from "../../../state/store";
 import { AgentHeaderActions, AgentPanel } from "../AgentPanel";
 
@@ -162,14 +163,12 @@ describe("Agent panel", () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Shorten ");
     const before = store.getState().project!.sequence;
-    const data = new Map<string, string>([
-      ["application/x-tomada-reference", JSON.stringify({ kind: "track", trackId: "t-v2", label: "V2" })],
-    ]);
-    const dataTransfer = { types: [...data.keys()], getData: (k: string) => data.get(k) ?? "", dropEffect: "none" };
     const composer = screen.getByTestId("composer");
-    fireEvent.dragOver(composer, { dataTransfer });
+    pressItem({ kind: "reference", target: { kind: "track", trackId: "t-v2", label: "V2" } });
+    moveTo(composer, 20);
     expect(composer.className).toMatch(/dropCue/);
-    fireEvent.drop(composer, { dataTransfer });
+    await releaseAt(composer, 20);
+    expect(composer.className).not.toMatch(/dropCue/);
     expect(selectActiveChat(store.getState())!.draftReferences[0]!.target).toEqual({ kind: "track", trackId: "t-v2", label: "V2" });
     expect(draft().value).toBe("Shorten ");
     expect(store.getState().project!.sequence).toBe(before);

@@ -6,7 +6,7 @@ import type { Capability, EditResult, ExportResult, ImportResult } from "../adap
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
 import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
-import { insertOps } from "../features/timeline/editMath";
+import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
   Chat,
@@ -126,18 +126,35 @@ export interface EditorActions {
   /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
   nativeImport(): boolean;
 
+  /** Desktop app: import files dropped from the OS, by path. Null when no project is open. */
+  importDroppedPaths(paths: string[]): Promise<ImportResult | null>;
+
+  /*
+   * Edits, undo, redo and placements run one at a time in the order asked,
+   * each from the state the one before left, so the engine never sees a
+   * stale revision.
+   */
   /** Resolves true when the edit was applied. */
   edit(op: EditOp, label: string): Promise<boolean>;
   /**
    * Add media to the timeline as one undoable edit and select it (the picture
-   * clip and its linked sound). The single entry point for drop, Add from
-   * Source and double-click / Enter in Media, so the placement rule lives in
-   * one place and can become one engine call. Refusals are shown in the action
-   * status with the placement's reason. Resolves true when it was added.
+   * clip and its linked sound). The single entry point for Add from Source and
+   * double-click / Enter in Media, so the placement rule lives in one place.
+   * Planned when its turn comes. Refusals are shown in the action status with
+   * the placement's reason. Resolves true when it was added.
    */
   insertMedia(assetId: Id, at: InsertAt): Promise<boolean>;
   /** insertMedia at the timeline playhead, then show the timeline. */
   insertAtPlayhead(assetId: Id): Promise<boolean>;
+  /**
+   * Place Media items on the timeline from `start` on `target` (a track id,
+   * "new" for a new row, undefined for the default row) as one undoable edit,
+   * planned when its turn comes against the sequence as it is then. A refusal
+   * is a toast that says why. Resolves to the new clip ids, or null.
+   */
+  placeAssets(assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null>;
+  /** Files dropped from the OS on the timeline: import them, then place what was imported like placeAssets. */
+  dropFilesOnTimeline(paths: string[], start: Frames, target?: Id | "new"): Promise<Id[] | null>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
   unsupported(cap: Capability): string | null;
   /** The same for one specific edit on the open project, when the client's answer depends on its target. */
@@ -272,6 +289,133 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
+    const runEdit = async (op: EditOp, label: string): Promise<boolean> => {
+      const p = get().project;
+      // Picking is never an edit; ignore stray edit requests until it ends.
+      if (!p || get().picking) return false;
+      // Never pretend: an edit this client can't do is refused with its reason.
+      const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
+      if (why) {
+        set({ toast: { id: ++toastId, text: why, undoable: false } });
+        return false;
+      }
+      const mine = session;
+      let r: EditResult;
+      try {
+        r = await client.applyEdit(p.id, op, label);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (r.changed === false) {
+        set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
+        return false;
+      }
+      applyResult(r, {
+        // The engine commits each edit to the project file before answering.
+        saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
+        toast: { id: ++toastId, text: label, undoable: true },
+      });
+      return true;
+    };
+    const runInsert = async (assetId: Id, at: InsertAt): Promise<boolean> => {
+      const s = get();
+      const p = s.project;
+      if (!p || s.picking) return false;
+      const asset = p.media.find((m) => m.id === assetId);
+      if (!asset) return false;
+      if (asset.status === "missing" || asset.status === "failed") {
+        s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
+        return false;
+      }
+      const sourceIn = at.sourceIn ?? 0;
+      const duration = at.duration ?? Math.max(1, asset.duration - sourceIn);
+      // The one placement rule (features/timeline/editMath.ts): a free track, new rows as needed,
+      // linked sound only when the media has sound. Any new rows and the clips are one undo step.
+      const result = insertOps(p.sequence, asset, at.start, sourceIn, duration, at.target);
+      if (!result.ok) {
+        s.notify(result.reason);
+        return false;
+      }
+      if (!(await runEdit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`))) return false;
+      // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
+      const seq = get().project?.sequence;
+      const first = result.clipIds[0];
+      if (seq && first && seq.clips.some((c) => c.id === first)) get().selectClips(withLinked(seq, [first]));
+      return true;
+    };
+    const runUndo = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.undo(p.id);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) {
+        set({ canUndo: false, undoLabel: null });
+        return false;
+      }
+      applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
+      return true;
+    };
+    const runRedo = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking) return false;
+      if (client.unsupported("redo")) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.redo(p.id);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) {
+        set({ canRedo: false });
+        return false;
+      }
+      applyResult(r);
+      return true;
+    };
+    const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
+      const p = get().project;
+      if (!p || get().picking) return null;
+      const assets = assetIds.map((id) => p.media.find((m) => m.id === id)).filter((m) => m !== undefined);
+      if (assets.length === 0) {
+        get().notify("That media item is no longer in this project.");
+        return null;
+      }
+      const plan = placeAssetsOps(p.sequence, assets, start, target);
+      if (!plan.ok) {
+        get().notify(plan.reason);
+        return null;
+      }
+      const what = assets.length === 1 ? assets[0]!.name : `${assets.length} clips`;
+      const before = p.sequence;
+      if (!(await runEdit(plan.op, `Added ${what} at ${formatCompact(start, p.sequence.fps)}`))) return null;
+      const after = get().project?.sequence;
+      if (!after || after === before || get().project?.id !== p.id) return null;
+      // The engine may rename clip ids, so select what is new rather than the planned ids.
+      const old = new Set(before.clips.map((c) => c.id));
+      const added = after.clips.filter((c) => !old.has(c.id)).map((c) => c.id);
+      get().selectClips(added);
+      return added;
+    };
+    /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
+    let queue: Promise<unknown> = Promise.resolve();
+    const serial = <T,>(step: () => Promise<T>): Promise<T> => {
+      const run = queue.then(step);
+      queue = run.catch(() => {});
+      return run;
+    };
+
     const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
       const mine = ++session;
       const [connection, history] = await Promise.all([client.agentConnection(), client.historyState(project.id)]);
@@ -395,6 +539,19 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return mergeImport(p.id, await client.importFiles(p.id, files));
       },
       nativeImport: () => client.pickAndImport !== undefined,
+      importDroppedPaths: async (paths) => {
+        const p = get().project;
+        if (!p) return null;
+        if (!client.importDroppedPaths) {
+          const reason = "Dropped files can only be imported in the desktop app.";
+          return mergeImport(p.id, { imported: [], rejected: paths.map((path) => ({ name: path.split(/[\\/]/).pop() || path, reason })) });
+        }
+        try {
+          return mergeImport(p.id, await client.importDroppedPaths(p.id, paths));
+        } catch (e) {
+          return mergeImport(p.id, { imported: [], rejected: [{ name: "Import", reason: (e as Error).message }] });
+        }
+      },
       pickAndImport: async () => {
         const p = get().project;
         if (!p || !client.pickAndImport) return null;
@@ -402,106 +559,31 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: async (op, label) => {
+      edit: (op, label) => serial(() => runEdit(op, label)),
+      placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
+      dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
-        // Picking is never an edit; ignore stray edit requests until it ends.
-        if (!p || get().picking) return false;
-        // Never pretend: an edit this client can't do is refused with its reason.
-        const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
-        if (why) {
-          set({ toast: { id: ++toastId, text: why, undoable: false } });
-          return false;
+        if (!p) return null;
+        const result = await get().importDroppedPaths(paths);
+        if (!result || get().project?.id !== p.id) return null;
+        if (result.imported.length === 0) {
+          // The Media panel lists every refusal; say the gist where the drop happened.
+          const first = result.rejected[0];
+          get().notify(first ? `Nothing placed: ${first.name} wasn't imported. ${first.reason}` : "Nothing placed: no files were imported.");
+          return null;
         }
-        const mine = session;
-        let r: EditResult;
-        try {
-          r = await client.applyEdit(p.id, op, label);
-        } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return false;
-        }
-        if (!sameSession(mine, p.id)) return false;
-        if (r.changed === false) {
-          set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
-          return false;
-        }
-        applyResult(r, {
-          // The engine commits each edit to the project file before answering.
-          saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
-          toast: { id: ++toastId, text: label, undoable: true },
-        });
-        return true;
+        // Importing the same bytes twice gives one asset: place it once, in dropped order.
+        const ids = [...new Set(result.imported.map((a) => a.id))];
+        return get().placeAssets(ids, start, target);
       },
-      insertMedia: async (assetId, at) => {
-        const s = get();
-        const p = s.project;
-        if (!p || s.picking) return false;
-        const asset = p.media.find((m) => m.id === assetId);
-        if (!asset) return false;
-        if (asset.status === "missing" || asset.status === "failed") {
-          s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
-          return false;
-        }
-        const sourceIn = at.sourceIn ?? 0;
-        const duration = at.duration ?? Math.max(1, asset.duration - sourceIn);
-        // The one placement rule (features/timeline/editMath.ts): a free track, new rows as needed,
-        // linked sound only when the media has sound. Any new rows and the clips are one undo step.
-        const result = insertOps(p.sequence, asset, at.start, sourceIn, duration, at.target);
-        if (!result.ok) {
-          s.notify(result.reason);
-          return false;
-        }
-        if (!(await get().edit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`))) return false;
-        // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
-        const seq = get().project?.sequence;
-        const first = result.clipIds[0];
-        if (seq && first && seq.clips.some((c) => c.id === first)) get().selectClips(withLinked(seq, [first]));
-        return true;
-      },
+      undo: () => serial(runUndo),
+      redo: () => serial(runRedo),
+      insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
         // Show the timeline the clip landed on; timeline playback, if running, carries on.
         if (added && get().playTarget === "source") get().backToTimeline();
         return added;
-      },
-      undo: async () => {
-        const p = get().project;
-        if (!p || get().picking) return false;
-        const mine = session;
-        let r: EditResult | null;
-        try {
-          r = await client.undo(p.id);
-        } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return false;
-        }
-        if (!sameSession(mine, p.id)) return false;
-        if (!r) {
-          set({ canUndo: false, undoLabel: null });
-          return false;
-        }
-        applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
-        return true;
-      },
-      redo: async () => {
-        const p = get().project;
-        if (!p || get().picking) return false;
-        if (client.unsupported("redo")) return false;
-        const mine = session;
-        let r: EditResult | null;
-        try {
-          r = await client.redo(p.id);
-        } catch (e) {
-          if (sameSession(mine, p.id)) await failed(p.id, e);
-          return false;
-        }
-        if (!sameSession(mine, p.id)) return false;
-        if (!r) {
-          set({ canRedo: false });
-          return false;
-        }
-        applyResult(r);
-        return true;
       },
       // A running export's status stays until the export ends.
       dismissToast: () => set((s) => (s.toast?.startedAt !== undefined && s.exporting ? {} : { toast: null })),

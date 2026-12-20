@@ -18,6 +18,9 @@ import { fitLayout, SHELL } from "./layout/fit";
 import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
 import { PANEL_LABEL, PanelHosts } from "./layout/panels";
 import { COLUMN_ID } from "./layout/ids";
+import { DragGhost } from "./dnd/DragGhost";
+import { routeFileDrag } from "./dnd/itemDrag";
+import { listenFileDrops } from "../adapter/host/fileDrop";
 
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
@@ -88,7 +91,28 @@ export function EditorShell() {
   }, [focusRestore]);
   const switchTheme = useSwitchTheme();
 
-  // A file dropped outside the Media panel must not navigate the webview away (losing the in-memory project).
+  // Desktop app: files dragged in from the OS come from Tauri with their paths (the page gets no HTML5 drop events
+  // for them) and go to the Media panel or the timeline. Anywhere else, say where they go.
+  useEffect(() => {
+    if ((globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ === undefined) return;
+    let unlisten: (() => void) | null = null;
+    let gone = false;
+    void listenFileDrops((e) => {
+      const taken = routeFileDrag(e);
+      if (e.type === "drop" && !taken) api.getState().notify("To import files, drop them on Media, or on the timeline to place them there.");
+    })
+      .then((stop) => {
+        if (gone) stop();
+        else unlisten = stop;
+      })
+      .catch((err: unknown) => console.warn("Tomada: file drops from the OS are unavailable:", err));
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [api]);
+
+  // Browser build: a file dropped outside the Media panel must not navigate the page away (losing the in-memory project).
   useEffect(() => {
     const block = (e: globalThis.DragEvent) => {
       // The Media panel handles its own file drops first; anywhere else, refuse visibly.
@@ -295,6 +319,7 @@ export function EditorShell() {
         )}
 
         <DockDragLayer railTool={railTool} />
+        <DragGhost />
 
       </div>
     </PanelHosts>

@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { DND_ASSET } from "../../../domain/dnd";
+import { useItemDrag } from "../../../app/dnd/itemDrag";
+import { cancelPointer, clearHover, fileDrag, moveTo, pressOn } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { MediaPanel } from "../MediaPanel";
 import { ToolRail } from "../ToolRail";
@@ -123,13 +124,60 @@ describe("MediaPanel", () => {
     expect(screen.getByText("Imported 1 file.")).toBeInTheDocument();
   });
 
-  it("rows drag an asset payload", () => {
-    const data = new Map<string, string>();
-    const dataTransfer = { setData: (k: string, v: string) => data.set(k, v), effectAllowed: "", types: [] };
-    fireEvent.dragStart(row("product.mp4"), { dataTransfer });
-    expect(JSON.parse(data.get(DND_ASSET)!)).toEqual({ assetId: "m-product" });
-    expect(data.get("text/plain")).toBe("product.mp4");
-    expect(dataTransfer.effectAllowed).toBe("copy");
+  it("rows start a pointer drag of the asset once the pointer moves a few pixels", () => {
+    pressOn(row("product.mp4"), 10, 10);
+    moveTo(null, 12, 11);
+    expect(useItemDrag.getState().item).toBeNull();
+    moveTo(null, 40, 10);
+    expect(useItemDrag.getState()).toMatchObject({ source: "pointer", item: { kind: "asset", assetId: "m-product", label: "product.mp4", meta: "8 s" } });
+    cancelPointer();
+    expect(useItemDrag.getState().item).toBeNull();
+  });
+
+  it("the click that ends a drag doesn't open the item in the viewer", async () => {
+    pressOn(row("product.mp4"), 10, 10);
+    moveTo(null, 60, 10);
+    await act(async () => {
+      fireEvent.pointerUp(window, { clientX: 60, clientY: 10, pointerId: 7 });
+      fireEvent.click(row("product.mp4"));
+    });
+    expect(store.getState().playTarget).toBe("timeline");
+    clearHover();
+  });
+});
+
+describe("MediaPanel: files dropped from the OS (desktop app)", () => {
+  const panel = () => document.querySelector<HTMLElement>('[data-drop-zone="media"]')!;
+  afterEach(clearHover);
+
+  it("highlights on enter, clears on leave, and imports the dropped paths through the client", async () => {
+    const product = store.getState().project!.media.find((m) => m.id === "m-product")!;
+    const importDroppedPaths = vi.fn(async (_p: string, paths: string[]) => ({
+      imported: paths.filter((x) => x.endsWith(".mp4")).map((x, i) => ({ ...product, id: `m-drop-${i}`, name: x.split(/[\\/]/).pop()! })),
+      rejected: paths.filter((x) => !x.endsWith(".mp4")).map((x) => ({ name: x.split(/[\\/]/).pop()!, reason: "Only media files can be imported." })),
+    }));
+    (client as unknown as { importDroppedPaths: typeof importDroppedPaths }).importDroppedPaths = importDroppedPaths;
+    const paths = ["C:\\Users\\me\\Videos\\broll-1.mp4", "C:\\Users\\me\\Videos\\notes.txt"];
+
+    await fileDrag({ type: "enter", paths, x: 50, y: 50 }, () => row("product.mp4"));
+    expect(panel()).toHaveAttribute("data-dropping");
+    expect(screen.getByText("Drop to import")).toBeInTheDocument();
+    await fileDrag({ type: "leave" });
+    expect(panel()).not.toHaveAttribute("data-dropping");
+
+    await fileDrag({ type: "enter", paths, x: 50, y: 50 }, () => row("product.mp4"));
+    await fileDrag({ type: "over", x: 60, y: 60 });
+    expect(await fileDrag({ type: "drop", paths, x: 60, y: 60 })).toBe(true);
+    expect(importDroppedPaths).toHaveBeenCalledWith("p-walkthrough", paths);
+    expect(panel()).not.toHaveAttribute("data-dropping");
+    expect(await screen.findByText(/Imported 1 file/)).toBeInTheDocument();
+    expect(screen.getByText(/wasn't imported/)).toHaveTextContent("notes.txt wasn't imported. Only media files can be imported.");
+    expect(row("broll-1.mp4")).toBeInTheDocument();
+  });
+
+  it("without the desktop app, dropped paths are refused with a reason", async () => {
+    await fileDrag({ type: "drop", paths: ["/tmp/a.mp4"], x: 5, y: 5 }, () => row("product.mp4"));
+    expect(await screen.findByText(/wasn't imported/)).toHaveTextContent("a.mp4 wasn't imported. Dropped files can only be imported in the desktop app.");
   });
 });
 

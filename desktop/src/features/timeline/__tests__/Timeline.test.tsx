@@ -1,7 +1,7 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { DND_ASSET } from "../../../domain/dnd";
+import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 import { DEFAULT_PANEL_WIDTH, RULER_HEIGHT, timelineScale, timeToX, TRACK_AREA_LEFT } from "../timelineMath";
@@ -186,12 +186,8 @@ const hover = (id: string | (() => HTMLElement)) => {
   const el = () => (typeof id === "string" ? row(id) : id());
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => el() });
 };
-/** jsdom drag events carry no clientX; set it on the event. */
-const dragOverAt = (el: Element, clientX: number, dataTransfer: object) => {
-  const ev = createEvent.dragOver(el, { dataTransfer });
-  Object.defineProperty(ev, "clientX", { value: clientX });
-  fireEvent(el, ev);
-};
+/** A Media item picked up for a pointer drag onto the timeline. */
+const asset = (assetId: string, label = assetId) => ({ kind: "asset" as const, assetId, label });
 /** Press a clip and move the pointer vertically only (zero time delta). */
 const startDrag = (el: Element) => {
   fireEvent.pointerDown(el, { button: 0, clientX: 100, clientY: 100 });
@@ -370,8 +366,8 @@ describe("Timeline placement", () => {
     const before = store.getState().project!.sequence;
     const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
     const clientX = timeToX(2 * FPS, ppf);
-    const data = { types: [DND_ASSET], dropEffect: "none", getData: (t: string) => (t === DND_ASSET ? JSON.stringify({ assetId: "m-beach" }) : "") };
-    dragOverAt(row("t-v2"), clientX, data);
+    pressItem(asset("m-beach", "beach-01.mov"));
+    moveTo(row("t-v2"), clientX);
     expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
     // A1 holds the interview's sound and A2 the music bed: the sound gets a new A3.
     expect(screen.getByLabelText("New track A3, added on drop")).toBeInTheDocument();
@@ -379,9 +375,7 @@ describe("Timeline placement", () => {
     expect(readout).toHaveTextContent("Places · 0:02:00 – 0:22:00 · V3 (new track) · sound on A3 (new track)");
     expect(readout).toHaveTextContent("Shows over product.mp4.");
     expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
-    await act(async () => {
-      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
-    });
+    await releaseAt(row("t-v2"), clientX);
     await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
     const seq = store.getState().project!.sequence;
     const added = seq.clips.filter((c) => c.assetId === "m-beach" && !before.clips.some((b) => b.id === c.id));
@@ -405,15 +399,13 @@ describe("Timeline placement", () => {
       store.getState().selectAsset("m-music");
     });
     const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
-    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-music" }) };
+    pressItem(asset("m-music"));
     // A1 and A2 (the music bed) are busy at 0:10: the audio-only clip previews on a new A3.
-    dragOverAt(row("t-a1"), timeToX(10 * FPS, ppf), data);
+    moveTo(row("t-a1"), timeToX(10 * FPS, ppf));
     const ghost = screen.getByLabelText("New track A3, added on drop");
-    dragOverAt(ghost, timeToX(10 * FPS, ppf), data);
+    moveTo(ghost, timeToX(10 * FPS, ppf));
     expect(landing()).toHaveTextContent("A3 (new track)");
-    await act(async () => {
-      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
-    });
+    await releaseAt(ghost, timeToX(10 * FPS, ppf));
     await waitFor(() => expect(refs(store)).toEqual(["V2", "V1", "A1", "A2", "A3"]));
     expect(store.getState().project!.sequence.clips.find((c) => c.assetId === "m-music" && c.id !== "c-music")!.trackId).toBe("t-a3");
   });
@@ -513,11 +505,9 @@ describe("Timeline split", () => {
       store.getState().toggleSnapping();
       store.getState().selectAsset("m-beach");
     });
-    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-beach" }) };
-    dragOverAt(row("t-v2"), timeToX(3 * FPS, ppf()), data);
-    await act(async () => {
-      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
-    });
+    pressItem(asset("m-beach"));
+    moveTo(row("t-v2"), timeToX(3 * FPS, ppf()));
+    await releaseAt(row("t-v2"), timeToX(3 * FPS, ppf()));
     await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
     noOverlaps(store);
     act(() => store.getState().seek(17 * FPS));
@@ -545,11 +535,9 @@ describe("Timeline split", () => {
       store.getState().toggleSnapping();
       store.getState().selectAsset("m-beach");
     });
-    const data = { types: [DND_ASSET], dropEffect: "none", getData: () => JSON.stringify({ assetId: "m-beach" }) };
-    dragOverAt(row("t-v2"), timeToX(FPS, ppf()), data);
-    await act(async () => {
-      fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
-    });
+    pressItem(asset("m-beach"));
+    moveTo(row("t-v2"), timeToX(FPS, ppf()));
+    await releaseAt(row("t-v2"), timeToX(FPS, ppf()));
     await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2", "A3"]));
     const seq = store.getState().project!.sequence;
     const beach = seq.clips.filter((c) => c.assetId === "m-beach" && c.id !== "c-beach");

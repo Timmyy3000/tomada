@@ -1,9 +1,9 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Check, ChevronDown, CircleAlert, Folder, Music, PanelLeftClose, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { DND_ASSET, type AssetDragPayload } from "../../domain/dnd";
+import { beginItemDrag, useDropZone } from "../../app/dnd/itemDrag";
 import { formatDuration } from "../../domain/time";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
@@ -19,7 +19,7 @@ type SortKey = "added" | "name" | "duration";
 const TYPE_LABELS: Record<TypeFilter, string> = { all: "All types", video: "Video", audio: "Audio", image: "Image" };
 const SORT_LABELS: Record<SortKey, string> = { added: "Date added", name: "Name", duration: "Duration" };
 
-const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files") && !Array.from(dt.types).includes(DND_ASSET);
+const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files");
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
@@ -106,6 +106,33 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     [api],
   );
 
+  // Files dropped from the OS in the desktop app arrive as paths (see app/dnd).
+  const runPathImport = useCallback(
+    async (paths: string[]) => {
+      if (!paths.length) return;
+      dismiss();
+      setImporting(`Importing ${plural(paths.length, "file", "files")}…`);
+      try {
+        setResult(await api.getState().importDroppedPaths(paths));
+      } finally {
+        setImporting(null);
+      }
+    },
+    [api],
+  );
+  useDropZone("media", {
+    over: (item) => {
+      if (item.kind !== "files") return null;
+      setDropping(true);
+      return { ok: true };
+    },
+    leave: () => setDropping(false),
+    drop: (item) => {
+      setDropping(false);
+      if (item.kind === "files") void runPathImport(item.paths);
+    },
+  });
+
   // The desktop app imports through the native dialog (files keep their real paths);
   // the browser build uses a file input.
   const openPicker = () => {
@@ -164,12 +191,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     focusRow(target.id);
   };
 
-  const onDragStart = (e: DragEvent<HTMLDivElement>, asset: MediaAsset) => {
-    const payload: AssetDragPayload = { assetId: asset.id };
-    e.dataTransfer.setData(DND_ASSET, JSON.stringify(payload));
-    e.dataTransfer.setData("text/plain", asset.name);
-    e.dataTransfer.effectAllowed = "copy";
-    setDragImage(e.dataTransfer, asset, fps);
+  // Media → timeline or Agent: a pointer drag (HTML5 drag and drop doesn't work in the desktop window, see app/dnd).
+  const onItemPointerDown = (e: ReactPointerEvent<HTMLDivElement>, asset: MediaAsset) => {
+    if (e.button !== 0) return;
+    const meta = `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
+    beginItemDrag(
+      { kind: "asset", assetId: asset.id, label: asset.name, meta, ...(asset.kind !== "audio" && asset.thumbnailUrl ? { thumbnailUrl: asset.thumbnailUrl } : {}) },
+      e,
+    );
   };
 
   const onPanelDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -201,6 +230,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       onDragLeave={onPanelDragLeave}
       onDrop={onPanelDrop}
       data-dropping={dropping || undefined}
+      data-drop-zone="media"
     >
       {docked ? (
         headerSlot && createPortal(importButton, headerSlot)
@@ -368,7 +398,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               tabIndex={i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
               onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
-              onDragStart={(e) => onDragStart(e, m)}
+              onPointerDown={(e) => onItemPointerDown(e, m)}
             />
           ))}
         </OverlayScroll>
@@ -388,7 +418,7 @@ function MediaRow({
   tabIndex,
   onClick,
   onDoubleClick,
-  onDragStart,
+  onPointerDown,
 }: {
   asset: MediaAsset;
   fps: number;
@@ -398,7 +428,7 @@ function MediaRow({
   tabIndex: number;
   onClick: () => void;
   onDoubleClick: () => void;
-  onDragStart: (e: DragEvent<HTMLDivElement>) => void;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
   const problem = asset.status === "missing" || asset.status === "failed";
   const meta = problem
@@ -413,17 +443,17 @@ function MediaRow({
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[styles.row, problem && styles.problem].filter(Boolean).join(" ")}
-      draggable={!problem}
+      draggable={false}
       onClick={onClick}
       onDoubleClick={(e) => {
         e.preventDefault(); // no word selection
         onDoubleClick();
       }}
-      // A double-click's second press must not select text or arm a drag.
+      // A double-click's second press must not select text.
       onMouseDown={(e) => {
         if (e.detail > 1) e.preventDefault();
       }}
-      onDragStart={onDragStart}
+      onPointerDown={problem ? undefined : onPointerDown}
       title={asset.name}
     >
       <Thumb asset={asset} />
@@ -501,29 +531,6 @@ function ChoiceMenu<K extends string>({
       </div>
     </Popover>
   );
-}
-
-/** Custom drag card: thumb + name + "8 s · no sound". */
-function setDragImage(dt: DataTransfer, asset: MediaAsset, fps: number) {
-  if (typeof dt.setDragImage !== "function") return;
-  const card = document.createElement("div");
-  card.className = styles.dragCard ?? "";
-  if (asset.thumbnailUrl && asset.kind !== "audio") {
-    const img = document.createElement("img");
-    img.src = asset.thumbnailUrl;
-    img.alt = "";
-    card.appendChild(img);
-  }
-  const text = document.createElement("div");
-  const name = document.createElement("strong");
-  name.textContent = asset.name;
-  const meta = document.createElement("span");
-  meta.textContent = `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
-  text.append(name, meta);
-  card.appendChild(text);
-  document.body.appendChild(card);
-  dt.setDragImage(card, 16, 16);
-  setTimeout(() => card.remove(), 0);
 }
 
 /** Keeps a derived Set stable across renders while its members are unchanged. */
