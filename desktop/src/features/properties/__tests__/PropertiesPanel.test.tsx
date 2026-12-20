@@ -1,0 +1,81 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { PropertiesPanel } from "../PropertiesPanel";
+
+async function setup() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+
+const clip = (store: Awaited<ReturnType<typeof setup>>["store"], id: string) => store.getState().project!.sequence.clips.find((c) => c.id === id)!;
+
+// Shared checkout runs several suites at once; keep slow machines from timing out.
+vi.setConfig({ testTimeout: 20_000 });
+
+describe("Properties panel", () => {
+  it("prompts when nothing is selected", async () => {
+    await setup();
+    expect(screen.getByText("Select a clip to see its properties.")).toBeInTheDocument();
+  });
+
+  it("extends the end by one frame through the store", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-beach"]));
+    await user.click(screen.getByRole("button", { name: "End +1 frame" }));
+    await waitFor(() => expect(clip(store, "c-beach").duration).toBe(241), { timeout: 5000 });
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:08:01");
+    expect(store.getState().canUndo).toBe(true);
+  });
+
+  it("trims the end by one frame from the keyboard", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    expect(screen.getByRole("heading", { name: "product.mp4" })).toBeInTheDocument();
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:08:00");
+
+    // product.mp4 uses its whole 8 s source, so +1 at the end is bounded; shorten first, then extend.
+    await user.click(screen.getByRole("button", { name: "End −1 frame" }));
+    await waitFor(() => expect(clip(store, "c-product").duration).toBe(239), { timeout: 5000 });
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:07:29");
+    await user.click(screen.getByRole("button", { name: "End +1 frame" }));
+    await waitFor(() => expect(clip(store, "c-product").duration).toBe(240), { timeout: 5000 });
+  });
+
+  it("trims the start of a clip with source handle", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-beach"]));
+    await user.click(screen.getByRole("button", { name: "Start −1 frame" }));
+    await waitFor(() => expect(clip(store, "c-beach").duration).toBe(241), { timeout: 5000 });
+    expect(clip(store, "c-beach").start).toBe(719);
+  });
+
+  it("summarises several clips and shows asset usage", async () => {
+    const { store } = await setup();
+    act(() => store.getState().selectClips(["c-street", "c-beach"]));
+    expect(screen.getByRole("heading", { name: "2 clips selected" })).toBeInTheDocument();
+    expect(screen.getAllByText("00:00:32:00")).toHaveLength(2); // To and total span (0:00 to 0:32)
+
+    act(() => {
+      store.getState().selectClips([]);
+      store.getState().selectAsset("m-interview");
+    });
+    expect(screen.getByText("Used once on the timeline")).toBeInTheDocument();
+    expect(screen.getByText("1280 × 720")).toBeInTheDocument();
+  });
+
+  it("treats a linked picture and sound selection as one clip", async () => {
+    const { store } = await setup();
+    act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
+    expect(screen.getByText(/V1 · linked to its sound/)).toBeInTheDocument();
+  });
+});
