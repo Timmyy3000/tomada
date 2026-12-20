@@ -2,7 +2,7 @@
 
 A desktop app, a script or an agent host all use the engine the same way: start one `tomada-mcp` process for a workspace directory and talk to it over its standard input and output. There is no network listener and no second implementation of edits; the process holds the only truth about a project.
 
-`scripts/engine_smoke.py` is a complete client in about 150 lines of standard-library Python. It is written to run on Linux, macOS and Windows, though only Linux runs are recorded so far, and is the quickest way to see whether an engine build works on a machine:
+`scripts/engine_smoke.py` is a complete client in about 170 lines of standard-library Python. It is written to run on Linux, macOS and Windows, and has been run on Linux and on Windows 11, and is the quickest way to see whether an engine build works on a machine:
 
 ```
 cargo build --release --bin tomada-mcp
@@ -70,6 +70,8 @@ In the reply, `result.structuredContent` is the typed result and `result.isError
 | Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips) |
 | Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |
 | Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
+| Cut it in two | `split_clip` with `at` or `frame`, and `new_id` for the second half |
+| Heal a cut | `join_clips` with `id` and `next` |
 | Remove it | `remove_clip` |
 | Mute, solo or label a track | `set_track` |
 | Step back | `edit_undo` |
@@ -82,4 +84,4 @@ The README lists every operation. `scripts/engine_smoke.py` shows these in order
 
 ## Windows
 
-The engine is built and tested on Linux. It type-checks for Windows, and the smoke test is written to run there, but no Windows run is recorded in this repository yet. Things to watch on a first run: the long `\\?\` form of result paths, which graphics adapter is picked, and FFmpeg being found. The engine starts FFmpeg without a console window, so an app with no console does not flash one.
+The engine is built and tested on Linux. On Windows it has been built with the MSVC toolchain and the smoke test above has passed once, on Windows 11 with a discrete NVIDIA GPU and FFmpeg on `PATH`, at contract 0.10.0. That run confirmed three things: result paths take the long `\\?\` form and open normally; FFmpeg is found on `PATH` without configuration; and the discrete GPU is picked. It was picked through Vulkan, not DX12: both are built in on Windows, and adapters are tried discrete first, in the order the system lists them. Set `TOMADA_ADAPTER` to part of an adapter's name to choose another. Not yet tried on Windows: a parent app with no console (the engine starts FFmpeg without a console window, so none should flash), paths with spaces or non-ASCII characters, and a machine with only an integrated GPU.
