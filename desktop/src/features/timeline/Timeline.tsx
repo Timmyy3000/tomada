@@ -334,6 +334,7 @@ function TimelineBody({ project }: { project: Project }) {
     await s.edit(
       { type: "split", clipIds: plan.ids, at: s.frame },
       `Split ${who(namesOf(s.project, plan.ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}${skipped}`,
+      `Split ${who(namesOf(s.project, plan.ids))}`,
     );
   }, [api]);
 
@@ -343,7 +344,7 @@ function TimelineBody({ project }: { project: Project }) {
     const locked = new Set(s.project.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
     const ids = s.project.sequence.clips.filter((c) => s.selectedClipIds.includes(c.id) && !locked.has(c.trackId)).map((c) => c.id);
     if (ids.length === 0) return;
-    await s.edit({ type: "delete", clipIds: ids }, `Deleted ${who(namesOf(s.project, ids))}`);
+    await s.edit({ type: "delete", clipIds: ids }, `Deleted ${who(namesOf(s.project, ids))}`, `Delete ${who(namesOf(s.project, ids))}`);
     s.selectClips([]);
   }, [api]);
 
@@ -359,7 +360,7 @@ function TimelineBody({ project }: { project: Project }) {
       if (!plan.ok) return s.notify(plan.reason);
       const first = Object.values(plan.tracks)[0];
       const to = first ? plan.placement.tracks.find((t) => t.id === first) : undefined;
-      await s.edit(plan.op, moveLabel(namesOf(s.project, s.selectedClipIds), delta, s.project.sequence.fps, to));
+      await s.edit(plan.op, moveLabel(namesOf(s.project, s.selectedClipIds), delta, s.project.sequence.fps, to), `Move ${who(namesOf(s.project, s.selectedClipIds))}`);
     },
     [api],
   );
@@ -551,7 +552,7 @@ function TimelineBody({ project }: { project: Project }) {
         if (!plan.changed) return;
         const toId = plan.tracks[clip.id];
         const to = toId ? plan.placement.tracks.find((t) => t.id === toId) : undefined;
-        void api.getState().edit(plan.op, moveLabel(namesOf(p, ids), plan.delta, p.sequence.fps, to));
+        void api.getState().edit(plan.op, moveLabel(namesOf(p, ids), plan.delta, p.sequence.fps, to), `Move ${who(namesOf(p, ids))}`);
       },
       () => setDrag(null),
     );
@@ -586,6 +587,7 @@ function TimelineBody({ project }: { project: Project }) {
           await s.edit(
             { type: "batch", ops: [clip.id, ...partners].map((id) => ({ type: "trim" as const, clipId: id, edge, delta: current.delta })) },
             label,
+            `Trim ${clipName(p.media, clip)}`,
           );
         })();
       },
@@ -655,7 +657,9 @@ function TimelineBody({ project }: { project: Project }) {
     const on = !t[key];
     const verb =
       key === "hidden" ? (on ? "Hid" : "Showed") : key === "muted" ? (on ? "Muted" : "Unmuted") : key === "soloed" ? (on ? "Soloed" : "Stopped soloing") : on ? "Locked" : "Unlocked";
-    void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${verb} ${t.ref}`);
+    const doing =
+      key === "hidden" ? (on ? "Hide" : "Show") : key === "muted" ? (on ? "Mute" : "Unmute") : key === "soloed" ? (on ? "Solo" : "Stop soloing") : on ? "Lock" : "Unlock";
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${verb} ${t.ref}`, `${doing} ${t.ref}`);
   };
 
   /*
@@ -664,13 +668,13 @@ function TimelineBody({ project }: { project: Project }) {
    * header icon follow.
    */
   const setRole = (t: Track, role: TrackRole) =>
-    void api.getState().edit({ type: "track", trackId: t.id, patch: { role } }, `Set ${t.ref} role to ${ROLE_LABEL[role]}`);
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { role } }, `Set ${t.ref} role to ${ROLE_LABEL[role]}`, `Set ${t.ref} role`);
   const setColor = (t: Track, color: Track["color"]) =>
-    void api.getState().edit({ type: "track", trackId: t.id, patch: { color } }, `Set ${t.ref} colour to ${color ?? "automatic"}`);
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { color } }, `Set ${t.ref} colour to ${color ?? "automatic"}`, `Set ${t.ref} colour`);
   const resetTrack = (t: Track) => {
     const role = defaultRole(t);
     if (t.role === role && t.color === null) return;
-    void api.getState().edit({ type: "track", trackId: t.id, patch: { role, color: null } }, `Reset ${t.ref} to automatic`);
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { role, color: null } }, `Reset ${t.ref} to automatic`, `Reset ${t.ref}`);
   };
 
   const onRoleClick = (t: Track) => {
@@ -691,6 +695,7 @@ function TimelineBody({ project }: { project: Project }) {
     return {
       label: count === 0 ? "Delete track" : `Delete track and ${clips}`,
       done: count === 0 ? `Deleted ${t.ref}` : `Deleted ${t.ref} and ${clips}`,
+      undo: `Delete ${t.ref}`,
       reason: removeTrackBlocked(p.sequence, t.id) ?? api.getState().unsupportedEdit({ type: "removeTrack", trackId: t.id }),
     };
   };
@@ -700,7 +705,7 @@ function TimelineBody({ project }: { project: Project }) {
     const order = api.getState().project!.sequence.tracks.map((x) => x.id);
     const at = order.indexOf(t.id);
     setTrackMenu(null);
-    await api.getState().edit({ type: "removeTrack", trackId: t.id }, info.done);
+    await api.getState().edit({ type: "removeTrack", trackId: t.id }, info.done, info.undo);
     // Keep focus in the timeline: the next track's role icon, or the one above.
     const next = order[at + 1] ?? order[at - 1];
     if (next) roleButtons.current.get(next)?.focus();

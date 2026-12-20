@@ -106,6 +106,9 @@ again the edit the newest undo took back. `canUndo`, `canRedo` and the undo
 label come from the main branch in `project_status` (`branches`), read in the
 same call that produced the timeline on screen, so the flags and the head never
 run ahead of what the user sees. `historyState` returns them without a new read.
+Each app edit gives `edit_apply` an imperative `label` ("Delete beach.mov"),
+so the top bar reads "Undo Delete beach.mov"; the status keeps the past
+tense ("Deleted beach.mov") and its toast-only notes.
 
 **Media.** `importPaths` takes absolute paths inside the workspace root, by
 convention under `media/`. The host copies files in. The client refuses paths

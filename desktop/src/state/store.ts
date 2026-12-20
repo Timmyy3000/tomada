@@ -126,8 +126,12 @@ export interface EditorActions {
   /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
   nativeImport(): boolean;
 
-  /** Resolves true when the edit was applied. */
-  edit(op: EditOp, label: string): Promise<boolean>;
+  /**
+   * Resolves true when the edit was applied. `label` is the past-tense status
+   * ("Deleted beach.mov"); `undoLabel` is the imperative name the engine keeps
+   * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
+   */
+  edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
   /**
    * Add media to the timeline as one undoable edit and select it (the picture
    * clip and its linked sound). The single entry point for drop, Add from
@@ -410,7 +414,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: async (op, label) => {
+      edit: async (op, label, undoLabel) => {
         const p = get().project;
         // Picking is never an edit; ignore stray edit requests until it ends.
         if (!p || get().picking) return false;
@@ -423,7 +427,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const mine = session;
         let r: EditResult;
         try {
-          r = await client.applyEdit(p.id, op, label);
+          r = await client.applyEdit(p.id, op, undoLabel);
         } catch (e) {
           if (sameSession(mine, p.id)) await failed(p.id, e);
           return false;
@@ -459,7 +463,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           s.notify(result.reason);
           return false;
         }
-        if (!(await get().edit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`))) return false;
+        if (!(await get().edit(result.op, `Added ${asset.name} at ${formatCompact(at.start, p.sequence.fps)}`, `Add ${asset.name}`))) return false;
         // Select by the picture's id: a client may store linked sound under its own id (the engine uses `X-sound`).
         const seq = get().project?.sequence;
         const first = result.clipIds[0];
