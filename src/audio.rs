@@ -180,7 +180,13 @@ pub fn peaks(pcm: &[f32]) -> (f64, f64) {
     let frames = pcm.len() / 2;
     let weights = between();
     let most = weights.iter().map(|phase| phase.iter().map(|w| w.abs()).sum::<f64>()).fold(0f64, f64::max);
-    let (mut sample, mut truth) = (0f64, 0f64);
+    let sample = pcm[..frames * 2].iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
+    // The work is shared between threads by stretch. Each starts from the
+    // highest sample, which every thread's answer is at least, and the
+    // result is the highest any of them found: the same number however the
+    // work is shared.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let mut truth = sample;
     // One channel at a time, with silence on both sides so every point has all its taps.
     let mut channel = vec![0f64; frames + 2 * REACH];
     for side in 0..2 {
@@ -188,23 +194,36 @@ pub fn peaks(pcm: &[f32]) -> (f64, f64) {
             channel[REACH + i] = frame[side] as f64;
         }
         let loudest: Vec<f64> = channel[REACH..REACH + frames].chunks(STRETCH).map(|c| c.iter().fold(0f64, |m, v| m.max(v.abs()))).collect();
-        sample = loudest.iter().copied().fold(sample, f64::max);
-        truth = truth.max(sample);
-        for (stretch, here) in loudest.iter().enumerate() {
-            // The taps of a point in this stretch reach no further than the stretches beside it.
-            let around = here.max(if stretch > 0 { loudest[stretch - 1] } else { 0.0 }).max(loudest.get(stretch + 1).copied().unwrap_or(0.0));
-            if around * most <= truth {
-                continue;
-            }
-            for i in stretch * STRETCH..((stretch + 1) * STRETCH).min(frames) {
-                // The point after sample i reads samples i - (REACH - 1) ..= i + REACH.
-                let taps = &channel[i + 1..i + 1 + 2 * REACH];
-                for phase in &weights {
-                    let value: f64 = phase.iter().zip(taps).map(|(w, v)| w * v).sum();
-                    truth = truth.max(value.abs());
-                }
-            }
-        }
+        let (channel, loudest, weights) = (&channel, &loudest, &weights);
+        let share = loudest.len().div_ceil(workers).max(1);
+        let found = std::thread::scope(|scope| {
+            let running: Vec<_> = (0..loudest.len())
+                .step_by(share)
+                .map(|first| {
+                    scope.spawn(move || {
+                        let mut truth = sample;
+                        for stretch in first..(first + share).min(loudest.len()) {
+                            // The taps of a point in this stretch reach no further than the stretches beside it.
+                            let around = loudest[stretch].max(if stretch > 0 { loudest[stretch - 1] } else { 0.0 }).max(loudest.get(stretch + 1).copied().unwrap_or(0.0));
+                            if around * most <= truth {
+                                continue;
+                            }
+                            for i in stretch * STRETCH..((stretch + 1) * STRETCH).min(frames) {
+                                // The point after sample i reads samples i - (REACH - 1) ..= i + REACH.
+                                let taps = &channel[i + 1..i + 1 + 2 * REACH];
+                                for phase in weights {
+                                    let value: f64 = phase.iter().zip(taps).map(|(w, v)| w * v).sum();
+                                    truth = truth.max(value.abs());
+                                }
+                            }
+                        }
+                        truth
+                    })
+                })
+                .collect();
+            running.into_iter().map(|thread| thread.join().expect("a peak worker does not panic")).fold(sample, f64::max)
+        });
+        truth = truth.max(found);
     }
     (sample, truth)
 }
