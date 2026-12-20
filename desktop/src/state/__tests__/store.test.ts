@@ -174,6 +174,15 @@ describe("pick outcomes", () => {
   });
 });
 
+function rejectingClient() {
+  const client = new FixtureClient();
+  client.createProjectFromFiles = async () => ({
+    project: await client.createProject({ name: "clip", folder: "~/Tomada" }),
+    result: { imported: [], rejected: [{ name: "notes.txt", reason: "Not a media file." }] },
+  });
+  return client;
+}
+
 describe("review fixes: isolation and history", () => {
   it("drops an import that finishes after switching to another project", async () => {
     const client = new FixtureClient();
@@ -225,6 +234,26 @@ describe("review fixes: isolation and history", () => {
     await s().edit({ type: "trim", clipId: "c-product", edge: "end", delta: 1 }, "Extended");
     expect(s().canUndo).toBe(false);
     expect(s().toast?.undoable).toBe(false);
+  });
+
+  it("Home import rejections arrive in the same update that opens the editor", async () => {
+    const client = rejectingClient();
+    const store = createEditorStore(client);
+    let atEntry: unknown = "never";
+    const stop = store.subscribe((st) => {
+      if (st.screen === "editor" && atEntry === "never") atEntry = st.lastImport;
+    });
+    await store.getState().createFromFiles([new File(["x"], "clip.mp4", { type: "video/mp4" })]);
+    stop();
+    expect(atEntry).toMatchObject({ rejected: [{ name: "notes.txt" }] });
+  });
+
+  it("a Home import rejection is not carried into the next project", async () => {
+    const store = createEditorStore(rejectingClient());
+    await store.getState().createFromFiles([new File(["x"], "clip.mp4", { type: "video/mp4" })]);
+    expect(store.getState().lastImport).not.toBeNull();
+    await store.getState().openProject("p-walkthrough");
+    expect(store.getState().lastImport).toBeNull();
   });
 
   it("the Launch teaser demo recent opens", async () => {
