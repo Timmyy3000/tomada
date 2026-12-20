@@ -262,7 +262,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
         </div>
       )}
       <div
-        className={[styles.composer, "wrapped-field", dragging && styles.dropCue].filter(Boolean).join(" ")}
+        className={[styles.composer, dragging && styles.dropCue].filter(Boolean).join(" ")}
         data-drop-zone="composer"
         data-testid="composer"
       >

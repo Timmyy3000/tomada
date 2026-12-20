@@ -48,7 +48,6 @@ describe("timeline matches 10D", () => {
     // An unselected clip has them too, so hovering any clip edge shows the cursor.
     expect(clipEl("c-street")).not.toHaveAttribute("data-selected");
     expect(clipEl("c-street").querySelectorAll("[data-edge]")).toHaveLength(2);
-    // @ts-expect-error node:fs has no types in the browser tsconfig
     const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
     const handle = /^\.handle\s*{([^}]*)}/m.exec(readFileSync("src/features/timeline/Timeline.module.css", "utf8"))![1]!;
     expect(handle).toMatch(/cursor:\s*ew-resize/);

@@ -39,7 +39,8 @@ describe("Properties panel", () => {
   it("trims the end by one frame from the keyboard", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
-    expect(screen.getByRole("heading", { name: "product.mp4" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "product.mp4" })).toHaveClass("selectable");
+    expect(screen.getByTestId("clip-duration").closest("dd")).toHaveClass("selectable");
     expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:08:00");
 
     // product.mp4 uses its whole 8 s source, so +1 at the end is bounded; shorten first, then extend.

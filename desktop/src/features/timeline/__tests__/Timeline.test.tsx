@@ -7,7 +7,6 @@ import { Timeline } from "../Timeline";
 import { DEFAULT_PANEL_WIDTH, RULER_HEIGHT, timelineScale, timeToX, TRACK_AREA_LEFT } from "../timelineMath";
 import { LIMITS } from "../../../app/layout/types";
 
-// @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
 const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
 const timelineCss = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
 

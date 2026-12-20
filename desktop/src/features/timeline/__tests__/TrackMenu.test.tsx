@@ -10,7 +10,6 @@ import { planInsert } from "../editMath";
 import type { EditOp } from "../../../domain/edits";
 import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
 
-// @ts-expect-error The app's tsconfig has no Node types; Vitest runs these tests in Node.
 const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
 const timelineCss = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
 const rule = (selector: string) => {
@@ -290,9 +289,9 @@ describe("Track menu colour swatches", () => {
     const ring = rule('.swatch[aria-checked="true"]');
     expect(ring).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-raised\),\s*0 0 0 4px var\(--color-text\)/);
     expect(ring).not.toMatch(/border|width|height|margin|padding/);
-    // Focus is the focus colour, outside the ring.
-    expect(rule(".swatch:focus-visible")).toMatch(/outline:\s*2px solid var\(--color-focus\)/);
-    expect(rule('.swatch[aria-checked="true"]:focus-visible')).toMatch(/outline-offset:\s*6px/);
+    // Keyboard focus is the global ring (decision 0040), pushed outside the selected ring.
+    expect(rule(".swatch")).toMatch(/--focus-ring-offset:\s*2px/);
+    expect(ring).toMatch(/--focus-ring-offset:\s*6px/);
   });
 });
 

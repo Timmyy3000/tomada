@@ -78,7 +78,7 @@ function ChatHistory() {
       }
     >
       <div className={styles.history}>
-        <label className={`${styles.historySearch} wrapped-field`}>
+        <label className={styles.historySearch}>
           <Search size={16} aria-hidden />
           <input
             autoFocus
@@ -254,7 +254,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
         {lead}
         <div className={styles.empty}>
           <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
-          <p className={styles.emptyHint}>Type @ to point at a clip, track or time range.</p>
+          <p className={styles.emptyHint}>Type @ to point at a clip, track or range, or drag one here: Alt-drag a clip, drag a track icon, or Shift-drag the ruler and drag the range.</p>
           <div className={styles.emptySuggestions}>
             {SUGGESTIONS.map((text) => (
               <button
@@ -279,7 +279,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
   return (
     <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={scrollRef} data-scroll-end data-testid="agent-thread">
       {lead}
-      <div className={styles.log} role="log" aria-label="Conversation">
+      <div className={`${styles.log} selectable`} role="log" aria-label="Conversation">
       {messages.map((m) => {
         if (m.role === "user") {
           return (

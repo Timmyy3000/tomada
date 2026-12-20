@@ -28,6 +28,9 @@
   font-size: var(--type-ui-size);
   cursor: grab;
   touch-action: none;
+  /* The stack clips its corners, so the keyboard focus ring sits inside the tab. */
+  border-radius: var(--radius-tag);
+  --focus-ring-offset: calc(var(--stroke-focus) * -1);
 }
 .tab:hover { color: var(--color-text); }
 .tab[aria-selected="true"] { color: var(--color-text); font-weight: 600; }
@@ -41,8 +44,6 @@
   border-radius: 1px;
   background: var(--color-accent);
 }
-/* The stack clips its corners, so draw the ring inside the tab. */
-.tab:focus-visible { outline-offset: calc(var(--stroke-focus) * -1); box-shadow: none; border-radius: var(--radius-tag); }
 .tab[data-dragging] { opacity: 0.5; }
 
 .actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }

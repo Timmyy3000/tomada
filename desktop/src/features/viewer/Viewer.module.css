@@ -12,7 +12,6 @@
   outline: none;
   container: viewer / inline-size;
 }
-.root:focus-visible { outline: var(--stroke-focus) solid var(--color-focus); outline-offset: var(--space-focus-offset); }
 .root[data-expanded] {
   position: fixed;
   inset: 0;
@@ -120,7 +119,7 @@
   .scrub { min-width: 32px; }
   .time .muted { display: none; }
 }
-.scrubTrack:focus-visible { outline: var(--stroke-focus) solid var(--color-viewer-focus); box-shadow: none; }
+.scrubTrack { --focus-ring-color: var(--color-viewer-focus); }
 .rail, .played { position: absolute; top: 8px; left: 0; height: 4px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-well-rule); }
 .played { background: var(--color-well-text-muted); }

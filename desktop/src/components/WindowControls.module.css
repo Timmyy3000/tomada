@@ -25,7 +25,7 @@
 .close:active { background: rgb(196 43 28 / 0.9); color: rgb(255 255 255 / 0.7); }
 
 /* Inset ring: an outset one would be clipped by the window edge. */
-.button:focus-visible { outline-offset: calc(var(--stroke-focus) * -2); box-shadow: none; }
+.button { --focus-ring-offset: calc(var(--stroke-focus) * -2); }
 
 @media (forced-colors: active) {
   .button:hover,
