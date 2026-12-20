@@ -9,6 +9,8 @@ import type { DockDest } from "./model";
  */
 export interface LayoutState {
   layout: Layout;
+  /** Counts Reset layout calls, so views can react to a reset (panels scroll back to the top). */
+  resets: number;
   /** Set a preferred size, clamped to LIMITS. `null` for the timeline returns it to track-count height. */
   resize(target: ResizeTarget, px: number | null): void;
   setCollapsed(side: Side, collapsed: boolean): void;
@@ -83,6 +85,7 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
     };
     return {
       layout: loadLayout(storage),
+      resets: 0,
       resize: (target, px) => {
         const { layout } = get();
         if (target === "timeline") apply({ ...layout, timelineHeight: px === null ? null : clamp("timeline", px) });
@@ -96,7 +99,7 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
         pending = null;
         if (timer) clearTimeout(timer);
         timer = null;
-        set({ layout: DEFAULT_LAYOUT });
+        set((s) => ({ layout: DEFAULT_LAYOUT, resets: s.resets + 1 }));
         write(DEFAULT_LAYOUT);
       },
       movePanel: (panel, dest) => apply(model.movePanel(get().layout, panel, dest)),

@@ -4,6 +4,7 @@ import { MediaPanel } from "../../features/media/MediaPanel";
 import { AgentPanel } from "../../features/agent/AgentPanel";
 import { PropertiesPanel } from "../../features/properties/PropertiesPanel";
 import { PANELS } from "./model";
+import { useLayout } from "./store";
 import type { PanelId } from "./types";
 
 export const PANEL_LABEL: Record<PanelId, string> = { media: "Media", agent: "Agent", properties: "Properties" };
@@ -58,6 +59,20 @@ export function PanelHosts({ children }: { children: ReactNode }) {
     },
     [hosts, parking],
   );
+  // Reset layout scrolls every panel back to the top; plain moves keep their scroll. This runs
+  // after the panels' own layout effects, so it also wins over offsets they restore themselves.
+  const resets = useLayout((s) => s.resets);
+  useLayoutEffect(() => {
+    if (resets === 0) return;
+    for (const p of PANELS) {
+      const host = hosts[p];
+      for (const el of [...host.scroll.keys(), ...host.el.querySelectorAll("*")]) {
+        if (el.scrollTop) el.scrollTop = 0;
+        if (el.scrollLeft) el.scrollLeft = 0;
+      }
+      host.scroll.clear();
+    }
+  }, [resets, hosts]);
   // Hosts start parked so panels have a document to mount into before any slot claims them.
   useLayoutEffect(() => {
     if (!parking) return;

@@ -171,6 +171,27 @@ describe("keeping panels mounted", () => {
     await menuMove(user, "Agent", "Move to left");
     expect(el.scrollTop).toBe(120);
   });
+
+  it("Reset layout scrolls every panel back to the top, including ones it brings back", async () => {
+    const { user } = await setup();
+    const scrolled = (panel: string) => {
+      const el = document.querySelector(`[data-panel-host="${panel}"]`)!.firstElementChild as HTMLElement;
+      el.scrollTop = 80;
+      fireEvent.scroll(el);
+      return el;
+    };
+    const agent = scrolled("agent");
+    const props = scrolled("properties");
+    await menuMove(user, "Agent", "Move to left");
+    expect(agent.scrollTop).toBe(80);
+    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
+    expect(agent.scrollTop).toBe(0);
+    expect(props.scrollTop).toBe(0);
+    // And it stays at the top when Properties is shown again.
+    await user.click(screen.getByRole("tab", { name: "Properties" }));
+    expect(props.scrollTop).toBe(0);
+  });
 });
 
 describe("drag to dock", () => {
