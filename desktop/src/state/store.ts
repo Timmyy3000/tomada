@@ -341,7 +341,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       newChat: () => {
         const chat = blankChat(get().chats.length + 1);
-        set((s) => ({ chats: [chat, ...s.chats], activeChatId: chat.id, dockTab: "agent" }));
+        set((s) => ({ chats: [chat, ...s.chats], activeChatId: chat.id, dockTab: "agent", picking: null }));
       },
       switchChat: (id) => set({ activeChatId: id, picking: null }),
       renameChat: (id, title) => set((s) => ({ chats: s.chats.map((c) => (c.id === id ? { ...c, title } : c)) })),

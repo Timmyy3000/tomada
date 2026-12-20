@@ -35,7 +35,19 @@ export interface MediaFolder {
   name: string;
 }
 
-export type TrackRole = "video" | "audio" | "title" | "overlay";
+/** "overlay" is shown as Inset. Roles are labels: they never change the mix or compositing. */
+export type TrackRole =
+  | "video"
+  | "broll"
+  | "overlay"
+  | "image"
+  | "title"
+  /* Audio roles are provisional. "audio" is the generic fallback for uncertain media. */
+  | "audio"
+  | "dialogue"
+  | "voiceover"
+  | "music"
+  | "effects";
 
 export interface Track {
   id: Id;
@@ -52,7 +64,7 @@ export interface Track {
 }
 
 /** Named clip tints. The client maps each to a theme-aware swatch. */
-export type TrackColor = "blue" | "teal" | "green" | "amber" | "rose" | "violet" | "slate";
+export type TrackColor = "teal" | "blue" | "violet" | "green" | "amber" | "rose";
 
 export interface Clip {
   id: Id;
