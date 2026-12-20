@@ -96,6 +96,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     if children.is_empty() {
         return Err(Error::new(Code::InvalidRequest, "the timeline has no clips to export"));
     }
+    for c in tl.clips.iter().filter(|c| !c.gains.is_empty()) {
+        let count = c.gains.len();
+        note(&mut report.dropped, &c.id, format!("{count} level change{} on this clip {} not part of a cuts-only export; the clip plays at its source level in the receiving editor", if count == 1 { "" } else { "s" }, if count == 1 { "is" } else { "are" }));
+    }
     for layer in &state.layers {
         let what = match layer {
             Layer::Title(t) => format!("title {:?}", t.text),
