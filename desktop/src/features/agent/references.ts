@@ -1,0 +1,93 @@
+import { clipEnd } from "../../domain/edits";
+import { formatCompact, formatDuration, parseClock } from "../../domain/time";
+import type { Clip, ContextReference, Frames, Project, ReferenceTarget, Track } from "../../domain/types";
+
+let counter = 0;
+export const refId = () => `ref-${Date.now().toString(36)}-${(counter++).toString(36)}`;
+export const toReference = (target: ReferenceTarget): ContextReference => ({ id: refId(), target });
+
+export const formatRange = (start: Frames, end: Frames, fps: number) => `${formatCompact(start, fps)}–${formatCompact(end, fps)}`;
+
+/** Short text for a chip or the frozen summary under a sent message. */
+export function describeTarget(t: ReferenceTarget, fps: number): string {
+  switch (t.kind) {
+    case "clip":
+      return `${t.label} · ${formatRange(t.start, t.end, fps)}`;
+    case "track":
+      return `${t.label}, whole track`;
+    case "range":
+      return formatRange(t.start, t.end, fps);
+    case "source":
+      return t.sourceIn !== undefined && t.sourceOut !== undefined
+        ? `${t.label} · source ${formatRange(t.sourceIn, t.sourceOut, fps)}`
+        : `${t.label} · source`;
+  }
+}
+
+export function clipTarget(project: Project, clip: Clip): ReferenceTarget {
+  const asset = project.media.find((m) => m.id === clip.assetId);
+  const track = project.sequence.tracks.find((t) => t.id === clip.trackId);
+  return { kind: "clip", clipId: clip.id, label: asset?.name ?? "Clip", trackRef: track?.ref ?? "", start: clip.start, end: clipEnd(clip) };
+}
+
+export type Mention =
+  | { key: string; kind: "clip"; clip: Clip; track: Track | undefined; thumb: string | undefined; name: string; detail: string; target: ReferenceTarget }
+  | { key: string; kind: "track"; track: Track; name: string; detail: string; target: ReferenceTarget }
+  | { key: string; kind: "range"; name: string; detail: string; target: ReferenceTarget };
+
+/** The "@query" token that ends at the caret, if any. */
+export function mentionToken(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret));
+  if (!m) return null;
+  return { start: caret - m[2]!.length - 1, query: m[2]! };
+}
+
+const CLOCK = String.raw`\d+:\d{2}(?::\d{2})?`;
+const RANGE = new RegExp(`^(${CLOCK})\\s*[-–]\\s*(${CLOCK})$`);
+
+export function parseRange(query: string, fps: number): { start: Frames; end: Frames } | null {
+  const m = RANGE.exec(query.trim());
+  if (!m) return null;
+  const start = parseClock(m[1]!, fps);
+  const end = parseClock(m[2]!, fps);
+  if (start === null || end === null || end <= start) return null;
+  return { start, end };
+}
+
+/** Candidates for the @ menu: a typed range first, then clips in timeline order, then tracks. */
+export function mentionCandidates(project: Project, query: string): Mention[] {
+  const { fps, tracks, clips } = project.sequence;
+  const q = query.toLowerCase();
+  const out: Mention[] = [];
+  const range = parseRange(query, fps);
+  if (range) {
+    const label = formatRange(range.start, range.end, fps);
+    out.push({ key: `range-${range.start}-${range.end}`, kind: "range", name: `Range, ${formatDuration(range.end - range.start, fps)}`, detail: label, target: { kind: "range", ...range, label } });
+  }
+  const trackOrder = new Map(tracks.map((t, i) => [t.id, i]));
+  const ordered = [...clips].sort((a, b) => a.start - b.start || (trackOrder.get(a.trackId) ?? 0) - (trackOrder.get(b.trackId) ?? 0));
+  for (const clip of range ? [] : ordered) {
+    const asset = project.media.find((m) => m.id === clip.assetId);
+    const track = tracks.find((t) => t.id === clip.trackId);
+    const name = asset?.name ?? "Clip";
+    if (q && !name.toLowerCase().includes(q) && !(track?.ref.toLowerCase().startsWith(q) ?? false)) continue;
+    out.push({
+      key: `clip-${clip.id}`,
+      kind: "clip",
+      clip,
+      track,
+      thumb: asset?.kind === "audio" ? undefined : asset?.thumbnailUrl,
+      name,
+      detail: formatRange(clip.start, clipEnd(clip), fps),
+      target: clipTarget(project, clip),
+    });
+  }
+  if (!range) {
+    for (const track of tracks) {
+      if (q && !track.ref.toLowerCase().startsWith(q) && !"track".startsWith(q)) continue;
+      const n = clips.filter((c) => c.trackId === track.id).length;
+      out.push({ key: `track-${track.id}`, kind: "track", track, name: `${track.ref}, whole track`, detail: n === 1 ? "1 clip" : `${n} clips`, target: { kind: "track", trackId: track.id, label: track.ref } });
+    }
+  }
+  return out;
+}
