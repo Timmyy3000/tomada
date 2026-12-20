@@ -32,6 +32,8 @@ What does not change: every sample of that clip outside the interval, and every 
 
 `trim_clip` keeps every level change at the same time on the timeline and on the same sound. Trimming the clip's start changes the stored offset of each level change by the same amount, so nothing audible moves. A trim that would cut into a level change, even by one sample, is refused and names it: the engine does not shorten or drop a level change to make a trim fit, because shortening one moves its ramps onto samples that were at full change. Trim up to its edge, or change it with `set_gain` or `remove_gain` first.
 
+`split_clip` gives each level change to the clip it lies in. A level change without a ramp that the cut crosses is divided at the cut, one part in each clip under the same id: the same samples are multiplied by the same level. A level change with a ramp cannot be divided without changing samples, so a cut across one is refused and names it; cut at one of its ends, or change it first. `join_clips` puts the two parts of a divided level change back together as one.
+
 ## Fades
 
 ```json
@@ -43,6 +45,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - The two fades must fit in the clip. They may fill it.
 - Where a fade and a level change cover the same sample, the two factors are multiplied first and the sample is scaled and rounded once.
 - A fade belongs to an edge of its clip. `trim_clip` leaves it the same length at the new edge, and refuses a trim that leaves less room than the two fades need; shorten them with `set_fade` first.
+- `split_clip` leaves the fade in with the first clip and the fade out with the second, and puts no fade at the cut, so no sample changes. A cut inside a fade is refused; shorten the fade with `set_fade` first.
 - Fades belong to the clip: they move with it in time and from track to track, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
 - Clips cannot overlap on one track. A crossfade is a clip fading out on one track under a clip fading in on another.
 - The line is linear only. There is no equal-power curve yet, so a crossfade between unrelated sounds dips by up to 3 dB in the middle.

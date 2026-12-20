@@ -962,6 +962,109 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let op = |to| Op::TrimClip { id: id.clone(), edge: *edge, to: Some(to), delta_frames: None };
             Ok((op(new), op(old)))
         }
+        Op::SplitClip { id, at, frame, new_id } => {
+            let tl = timeline(state)?;
+            let i = find_clip(tl, id)?;
+            let was = tl.clips[i].clone();
+            let at = match (at, frame) {
+                (Some(at), None) => *at,
+                (None, Some(frame)) => Time::int(*frame).over(tl.frame_rate)?,
+                _ => return Err(invalid("split_clip needs exactly one of at and frame")),
+            };
+            let end = was.start.plus(was.duration)?;
+            if at <= was.start || at >= end {
+                return Err(invalid(format!("clip {id:?} covers {} .. {end} s; a cut at {at} s is not inside it", was.start)));
+            }
+            let new_id = new_id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
+            if !valid_id(&new_id) {
+                return Err(invalid("new_id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+            }
+            if tl.clips.iter().any(|c| c.id == new_id) {
+                return Err(invalid(format!("a clip with id {new_id:?} already exists")));
+            }
+            // Seconds of the clip before the cut.
+            let by = at.minus(was.start)?;
+            if was.fade_in > by {
+                return Err(invalid(format!("a cut at {at} s is inside the fade in of clip {id:?}, which lasts until {} s; cut after it, or shorten it with set_fade first", was.start.plus(was.fade_in)?)));
+            }
+            if was.fade_out > end.minus(at)? {
+                return Err(invalid(format!("a cut at {at} s is inside the fade out of clip {id:?}, which begins at {} s; cut before it, or shorten it with set_fade first", end.minus(was.fade_out)?)));
+            }
+            let mut first = Clip { duration: by, fade_out: Time::ZERO, gains: Vec::new(), ..was.clone() };
+            let mut second = Clip { id: new_id.clone(), start: at, source_in: was.source_in.plus(by)?, duration: was.duration.minus(by)?, fade_in: Time::ZERO, gains: Vec::new(), ..was.clone() };
+            for g in &was.gains {
+                let until = g.offset.plus(g.duration)?;
+                if until <= by {
+                    first.gains.push(g.clone());
+                } else if g.offset >= by {
+                    second.gains.push(Gain { offset: g.offset.minus(by)?, ..g.clone() });
+                } else if g.ramp.is_zero() {
+                    // One level throughout: the same samples at the same level, in two parts.
+                    first.gains.push(Gain { duration: by.minus(g.offset)?, ..g.clone() });
+                    second.gains.push(Gain { offset: Time::ZERO, duration: until.minus(by)?, ..g.clone() });
+                } else {
+                    return Err(invalid(format!(
+                        "a cut at {at} s crosses level change {:?} of clip {id:?}, which covers {} .. {} s with a ramp of {} s; a ramp cannot be divided without changing samples. Cut at one of its ends, or change it with set_gain or remove_gain first",
+                        g.id,
+                        was.start.plus(g.offset)?,
+                        was.start.plus(until)?,
+                        g.ramp
+                    )));
+                }
+            }
+            place_gains(&mut first)?;
+            place_gains(&mut second)?;
+            let before = tl.clips.clone();
+            tl.clips.remove(i);
+            if let Err(e) = place_clip(tl, first).and_then(|_| place_clip(tl, second)) {
+                tl.clips = before;
+                return Err(e);
+            }
+            Ok((Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(new_id.clone()) }, Op::JoinClips { id: id.clone(), next: new_id }))
+        }
+        Op::JoinClips { id, next } => {
+            let tl = timeline(state)?;
+            let (i, j) = (find_clip(tl, id)?, find_clip(tl, next)?);
+            let (a, b) = (tl.clips[i].clone(), tl.clips[j].clone());
+            let at = a.start.plus(a.duration)?;
+            let apart = |why: String| invalid(format!("clips {id:?} and {next:?} cannot be joined: {why}"));
+            if i == j {
+                return Err(apart("they are the same clip".into()));
+            }
+            if (a.stream, a.track) != (b.stream, b.track) {
+                return Err(apart("they are not on the same track".into()));
+            }
+            if b.start != at {
+                return Err(apart(format!("{id:?} ends at {at} s and {next:?} starts at {} s; the second must start where the first ends", b.start)));
+            }
+            if a.media != b.media || b.source_in != a.source_in.plus(a.duration)? {
+                return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
+            }
+            if !a.fade_out.is_zero() || !b.fade_in.is_zero() {
+                return Err(apart("there is a fade at the cut; remove it with set_fade first".into()));
+            }
+            let mut joined = Clip { duration: a.duration.plus(b.duration)?, fade_out: b.fade_out, ..a.clone() };
+            for g in &b.gains {
+                let moved = Gain { offset: g.offset.plus(a.duration)?, ..g.clone() };
+                match joined.gains.iter_mut().find(|held| held.id == g.id) {
+                    None => joined.gains.push(moved),
+                    // One level change that a cut divided: the two parts meet at the cut at one level.
+                    Some(held) if held.ramp.is_zero() && g.ramp.is_zero() && held.gain_db == g.gain_db && held.offset.plus(held.duration)? == a.duration && g.offset.is_zero() => {
+                        held.duration = held.duration.plus(g.duration)?;
+                    }
+                    Some(_) => return Err(apart(format!("both have a level change with id {:?}, and the two are not one level change divided at the cut; remove or rename one with set_gain and remove_gain first", g.id))),
+                }
+            }
+            place_gains(&mut joined)?;
+            valid_fades(&joined)?;
+            let before = tl.clips.clone();
+            tl.clips.retain(|c| c.id != *id && c.id != *next);
+            if let Err(e) = place_clip(tl, joined) {
+                tl.clips = before;
+                return Err(e);
+            }
+            Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()) }))
+        }
         Op::SetTrack { track, role, muted, solo } => {
             let tl = timeline(state)?;
             if *track > MAX_TRACK {

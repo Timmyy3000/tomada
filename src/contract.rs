@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.10.0";
+pub const CONTRACT_VERSION: &str = "0.11.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -788,6 +788,56 @@ pub enum Op {
         /// Timeline frames to move the edge by; negative is earlier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+    },
+    /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
+    /// heard changes: the two clips together play exactly what the one
+    /// played, every frame and every sample from the same place in the
+    /// source.
+    ///
+    /// Give `at`, a time strictly inside the clip, or `frame`, a timeline
+    /// frame number; the stored form has `at`. The first clip keeps the id
+    /// and ends at `at`. The second starts there and takes `new_id`, or a
+    /// generated id that the stored form reports.
+    ///
+    /// Each clip keeps what lies on its side: the fade in stays with the
+    /// first and the fade out with the second, and neither gets a fade at
+    /// the cut. A level change goes to the clip it lies in. A level change
+    /// without a ramp that the cut crosses is divided at the cut, one part
+    /// in each clip under the same id, which multiplies the same samples by
+    /// the same level.
+    ///
+    /// Refused, with nothing changed, when the cut is not inside the clip,
+    /// falls inside one of its fades, or crosses a level change that has a
+    /// ramp: a ramp cannot be divided without changing samples. Change the
+    /// fade or the level change first.
+    ///
+    /// To cut a picture with its sound, put one `split_clip` for each clip
+    /// in the same batch: both happen or neither does, and one undo
+    /// reverses both. Undo stores [`Op::JoinClips`].
+    SplitClip {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_id: Option<String>,
+    },
+    /// Makes one clip of two that a cut separates: `next` must start where
+    /// `id` ends, on the same track, from the same media, and go on in the
+    /// source exactly where `id` stops. The result keeps `id`, the fade in
+    /// of `id` and the fade out of `next`, and every level change of both
+    /// at the same place on the timeline. Nothing that is seen or heard
+    /// changes. It is what undo stores for [`Op::SplitClip`], and
+    /// `split_clip` at the same time with `next` as `new_id` reverses it.
+    ///
+    /// Refused, with nothing changed, when the two do not meet like that,
+    /// when there is a fade at the cut (`id` fades out or `next` fades in),
+    /// or when both hold a level change under one id that is not one level
+    /// change divided by the cut.
+    JoinClips {
+        id: String,
+        next: String,
     },
     RemoveClip {
         id: String,
