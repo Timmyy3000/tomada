@@ -112,9 +112,9 @@ describe("memory", () => {
     expect(unplayableOf(a, webview2)).toBeNull();
     reportUnplayable(a, playVerdict({ played: 3, advanced: 3, audioBytes: 0, videoBytes: 1 }, "picture", a)!);
     expect(unplayableOf(a)?.part).toBe("sound");
-    expect(JSON.parse(localStorage.getItem("tomada.unplayable.v1")!)).toHaveProperty("ab".repeat(32));
+    expect(JSON.parse(localStorage.getItem("tomada.unplayable.v2")!).items).toHaveProperty("ab".repeat(32));
     reportUnplayable(video({ id: "m-demo" }), errorVerdict(4, "picture")!);
-    expect(JSON.parse(localStorage.getItem("tomada.unplayable.v1")!)).not.toHaveProperty("m-demo");
+    expect(JSON.parse(localStorage.getItem("tomada.unplayable.v2")!).items).not.toHaveProperty("m-demo");
     reportUnplayable(a, metadataVerdict({ videoWidth: 0, videoHeight: 0 }, a)!);
     expect(unplayableOf(a)?.part).toBe("file");
     expect(unplayableOf(video({ id: "m2" }), webview2)).toBeNull();

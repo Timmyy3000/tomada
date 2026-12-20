@@ -10,7 +10,7 @@ import { formatSeconds } from "../timeline/editMath";
 import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
-import { errorVerdict, metadataVerdict, reportUnplayable, useUnplayable } from "../../adapter/playability";
+import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, useUnplayable } from "../../adapter/playability";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -244,9 +244,14 @@ function ViewerBody({ project }: { project: Project }) {
         ? { asset: extraSound!, problem: soundProblem }
         : null;
   const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
-    const v = asset && errorVerdict(el.error?.code, element);
-    if (v && asset) reportUnplayable(asset, asset.kind === "audio" ? { ...v, part: "file" } : v);
-    else if (url) setFailedUrl(url);
+    const code = el.error?.code;
+    const v = asset && errorVerdict(code, element);
+    if (!v || !asset) return void (url && setFailedUrl(url));
+    const report = () => reportUnplayable(asset, asset.kind === "audio" ? { ...v, part: "file" } : v);
+    if (code !== MEDIA_ERR_SRC_NOT_SUPPORTED) return report();
+    // Code 4 also means "couldn't open the file": a missing or unreadable file is the "may have moved" case, never a decode verdict.
+    if (asset.status === "missing" || !url) return void (url && setFailedUrl(url));
+    void reachable(url).then((ok) => (ok ? report() : setFailedUrl(url)));
   };
 
   // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.

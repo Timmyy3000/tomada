@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
 import { Waveform } from "../../timeline/Waveform";
 import { asyncCache, WORK_TIMEOUT_MS } from "../asyncCache";
-import { barHeight, computePeaks, levelAt, peaksCache, peaksKey } from "../peaks";
+import { barHeight, computePeaks, levelAt, peaksCache, peaksKey, peaksTimeoutMs } from "../peaks";
+import { POSTER_TIMEOUT_MS } from "../posters";
 
 // Unmount first: a mounted waveform would ask again after the reset and hold the cache's one worker.
 afterEach(() => {
@@ -87,6 +88,22 @@ describe("peaks", () => {
 });
 
 describe("asyncCache", () => {
+  it("waveforms get 10 s plus 1 s a minute, at most 60 s; each key's own limit applies", async () => {
+    expect([undefined, 0, 90, 2 * 3600].map(peaksTimeoutMs)).toEqual([60_000, 10_000, 12_000, 60_000]);
+    expect(POSTER_TIMEOUT_MS).toBe(15_000);
+    vi.useFakeTimers();
+    try {
+      const c = asyncCache(() => new Promise<number>(() => {}), 2, (k) => (k === "short" ? 1000 : 5000));
+      c.get("short");
+      c.get("long");
+      await vi.advanceTimersByTimeAsync(1010);
+      expect(c.peek("short")).toEqual({ state: "failed" });
+      expect(c.peek("long")).toEqual({ state: "loading" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on work that hangs, so the keys behind it still run", async () => {
     vi.useFakeTimers();
     try {

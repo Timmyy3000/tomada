@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { playVerdict, reportUnplayable, WATCH_SECONDS, type PlaySample } from "../../adapter/playability";
+import { clearUnplayable, playVerdict, reportUnplayable, WATCH_SECONDS, type PlaySample } from "../../adapter/playability";
 import type { MediaAsset } from "../../domain/types";
 
 type Counted = HTMLMediaElement & { webkitVideoDecodedByteCount?: number; webkitAudioDecodedByteCount?: number };
@@ -29,6 +29,8 @@ export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: Med
       const sample: PlaySample = { played, advanced, videoBytes: el.webkitVideoDecodedByteCount, audioBytes: el.webkitAudioDecodedByteCount };
       const v = playVerdict(sample, element, asset);
       if (v) reportUnplayable(asset, v);
+      // It played: the clock ran and, for video, a picture with a size decoded. A remembered finding no longer holds.
+      else if (advanced >= 0.1 && (element === "sound" || asset.kind !== "video" || (el instanceof HTMLVideoElement && el.videoWidth > 0))) clearUnplayable(asset);
       clearInterval(timer);
     }, TICK_MS);
     return () => clearInterval(timer);

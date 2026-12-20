@@ -28,7 +28,7 @@ export function Waveform({
   height: number;
   start: number;
 }) {
-  const peaks = usePeaks(asset);
+  const peaks = usePeaks(asset, fps);
   const end = width - 4;
   const count = Math.max(0, Math.min(Math.floor((end - start) / STEP) + 1, 4000));
   if (!peaks || count < 2) return null;

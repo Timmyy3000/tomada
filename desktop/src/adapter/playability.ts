@@ -80,7 +80,22 @@ export function codecVerdict(codecs: Codecs | undefined, kind: MediaKind, canPla
 }
 
 const MEDIA_ERR_DECODE = 3;
-const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+export const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+
+/**
+ * Whether a file can be read at all: one byte by Range. WebView2 reports a file it
+ * can't open (moved, locked, outside the allowed folders) with the same code 4 as
+ * one it can't decode, so code 4 is only a decode finding when this is true.
+ */
+export async function reachable(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { headers: { Range: "bytes=0-0" } });
+    void res.body?.cancel();
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /** 2a. A media element's error. Network and abort errors aren't about decoding: null. */
 export function errorVerdict(code: number | undefined, element: "picture" | "sound"): Unplayable | null {
@@ -131,7 +146,13 @@ export function playVerdict(s: PlaySample, element: "picture" | "sound", asset: 
 
 /* -------------------------------------------------------------- memory */
 
-const STORAGE_KEY = "tomada.unplayable.v1";
+const STORAGE_KEY = "tomada.unplayable.v2";
+
+/**
+ * Findings hold for this media stack only: a WebView2 or Chromium update can add a
+ * decoder, so remembered findings from another version are dropped.
+ */
+export const mediaStackVersion = () => (typeof navigator === "undefined" ? "" : (navigator.userAgent.match(/(?:Chrome|Edg)\/[\d.]+/g) ?? []).join(" "));
 const reported = new Map<string, Unplayable>();
 const listeners = new Set<() => void>();
 let loaded = false;
@@ -140,8 +161,11 @@ function load() {
   if (loaded) return;
   loaded = true;
   try {
+    localStorage.removeItem("tomada.unplayable.v1");
     const raw = localStorage.getItem(STORAGE_KEY);
-    for (const [k, v] of Object.entries(raw ? (JSON.parse(raw) as Record<string, Unplayable>) : {})) reported.set(k, v);
+    const saved = raw ? (JSON.parse(raw) as { stack?: string; items?: Record<string, Unplayable> }) : null;
+    if (saved?.stack !== mediaStackVersion()) return;
+    for (const [k, v] of Object.entries(saved.items ?? {})) reported.set(k, v);
   } catch {
     /* no storage: remember for this session only */
   }
@@ -156,7 +180,8 @@ const lasting = (key: string) => /^[0-9a-f]{64}$/i.test(key);
 
 function save() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries([...reported].filter(([k]) => lasting(k)))));
+    const items = Object.fromEntries([...reported].filter(([k]) => lasting(k)));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ stack: mediaStackVersion(), items }));
   } catch {
     /* no storage */
   }
@@ -180,6 +205,18 @@ export function reportUnplayable(asset: MediaAsset, v: Unplayable) {
     } else if (RANK[had.part] >= RANK[v.part]) return;
   }
   reported.set(key, next);
+  save();
+  listeners.forEach((l) => l());
+}
+
+/**
+ * Playback proved the file plays here after all (a codec was installed, or the
+ * earlier failure was passing): forget what was remembered. The codec check
+ * still applies, since it asks this computer afresh every time.
+ */
+export function clearUnplayable(asset: MediaAsset) {
+  load();
+  if (!reported.delete(keyOf(asset))) return;
   save();
   listeners.forEach((l) => l());
 }
@@ -212,6 +249,12 @@ export function useUnplayable(asset: MediaAsset | undefined): Unplayable | null 
     () => version,
   );
   return unplayableOf(asset);
+}
+
+/** For tests: read the remembered findings from storage again, as a new session would. */
+export function reloadUnplayable() {
+  reported.clear();
+  loaded = false;
 }
 
 /** For tests. */

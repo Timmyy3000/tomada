@@ -76,7 +76,10 @@ async function decodePeaks(url: string): Promise<Peaks> {
   return computePeaks(channels, buf.sampleRate);
 }
 
-const cache = asyncCache(decodePeaks);
+/** Decoding takes longer for longer sound: 10 s plus 1 s a minute, at most 60 s. Unknown length: the most. */
+export const peaksTimeoutMs = (seconds: number | undefined) => (seconds === undefined ? 60_000 : Math.min(60_000, 10_000 + Math.ceil(seconds / 60) * 1000));
+const lengths = new Map<string, number>();
+const cache = asyncCache(decodePeaks, 2, (url) => peaksTimeoutMs(lengths.get(url)));
 
 /** The URL to decode for `asset`'s waveform, or null when it has no sound to show. */
 export function peaksKey(asset: MediaAsset | undefined): string | null {
@@ -86,8 +89,10 @@ export function peaksKey(asset: MediaAsset | undefined): string | null {
 }
 
 /** Real peaks for `asset`, decoded once per session in the background. Null until they exist. */
-export function usePeaks(asset: MediaAsset | undefined): Peaks | null {
-  const e: Entry<Peaks> | null = cache.use(peaksKey(asset));
+export function usePeaks(asset: MediaAsset | undefined, fps?: number): Peaks | null {
+  const key = peaksKey(asset);
+  if (key && fps) lengths.set(key, asset!.duration / fps);
+  const e: Entry<Peaks> | null = cache.use(key);
   return e?.state === "ready" ? e.value : null;
 }
 

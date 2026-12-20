@@ -6,7 +6,7 @@ import { posterCache, posterKey } from "./posters";
  * Per-asset work after import, as plain functions an import queue can call
  * from its per-file "ready" hook. Each is cached per file for the session
  * (never decoded twice), runs under its own concurrency limit (posters 2,
- * peaks 1), never blocks the UI and never rejects. The UI shows results as
+ * peaks 2), never blocks the UI and never rejects. The UI shows results as
  * they land; calling these is optional, since the Media tile and timeline
  * clip ask on their own when they first render.
  *

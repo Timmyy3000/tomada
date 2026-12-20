@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { forgetUnplayable, reportUnplayable, errorVerdict } from "../../../adapter/playability";
+import { errorVerdict, forgetUnplayable, mediaStackVersion, reloadUnplayable, reportUnplayable, unplayableOf } from "../../../adapter/playability";
 import type { MediaAsset } from "../../../domain/types";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { UnplayableMark } from "../../media/UnplayableMark";
@@ -11,7 +11,12 @@ import { Viewer } from "../Viewer";
 afterEach(() => {
   forgetUnplayable();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
+
+/** The one-byte Range read that tells "can't open" from "can't decode" on error code 4. */
+const fileReadable = (ok: boolean) =>
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => (ok ? new Response("x", { status: 206 }) : Promise.reject(new TypeError("Failed to fetch"))));
 
 async function setup() {
   const store = createEditorStore(new FixtureClient());
@@ -31,9 +36,11 @@ const overlay = () => screen.queryByText("Can't preview this file here");
 describe("a file this computer can't decode is said, never a silent black viewer", () => {
   it("on a media element decode error", async () => {
     const { video, shown } = await setup();
+    const read = fileReadable(true);
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
     fireEvent.error(video);
-    expect(overlay()).toBeInTheDocument();
+    expect(await screen.findByText("Can't preview this file here")).toBeInTheDocument();
+    expect(read.mock.calls[0]![1]).toMatchObject({ headers: { Range: "bytes=0-0" } });
     expect(screen.getByText(/Convert it to MP4 \(H\.264 video, AAC sound\)/)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`${shown.name}: This computer can't decode this file`))).toBeInTheDocument();
   });
@@ -44,6 +51,29 @@ describe("a file this computer can't decode is said, never a silent black viewer
     fireEvent.error(video);
     expect(overlay()).not.toBeInTheDocument();
     expect(screen.getByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+  });
+
+  it("code 4 on a missing file is the moved-file case: no decode verdict, nothing remembered", async () => {
+    const { store, video, shown } = await setup();
+    const read = fileReadable(true);
+    const p = store.getState().project!;
+    act(() => store.setState({ project: { ...p, media: p.media.map((m) => (m.id === shown.id ? { ...m, status: "missing" as const } : m)) } }));
+    Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
+    fireEvent.error(video);
+    await act(async () => {});
+    expect(read).not.toHaveBeenCalled();
+    expect(overlay()).not.toBeInTheDocument();
+    expect(unplayableOf(shown)).toBeNull();
+  });
+
+  it("code 4 on a file that can't be read (moved, locked) isn't a decode verdict either", async () => {
+    const { video, shown } = await setup();
+    fileReadable(false);
+    Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
+    fireEvent.error(video);
+    expect(await screen.findByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+    expect(overlay()).not.toBeInTheDocument();
+    expect(unplayableOf(shown)).toBeNull();
   });
 
   it("when metadata loads with no picture size", async () => {
@@ -95,6 +125,38 @@ describe("a file this computer can't decode is said, never a silent black viewer
     document.body.innerHTML = "";
     await setup();
     expect(overlay()).toBeInTheDocument();
+  });
+
+  it("forgets findings from another WebView2 or Chromium version: an update can add a decoder", () => {
+    const asset: MediaAsset = { id: "a".repeat(64), name: "e.mov", kind: "video", duration: 9, hasAudio: true, status: "ready", addedAt: 0 };
+    reportUnplayable(asset, errorVerdict(4, "picture")!);
+    reloadUnplayable();
+    expect(unplayableOf(asset)).not.toBeNull(); // same version: still known next session
+    const saved = JSON.parse(localStorage.getItem("tomada.unplayable.v2")!) as { stack: string };
+    expect(saved.stack).toBe(mediaStackVersion());
+    localStorage.setItem("tomada.unplayable.v2", JSON.stringify({ ...saved, stack: "Chrome/1.0.0.0" }));
+    reloadUnplayable();
+    expect(unplayableOf(asset)).toBeNull();
+  });
+
+  it("clears a remembered finding once the file plays: the clock runs and a sized picture decodes", async () => {
+    vi.useFakeTimers();
+    const { store, video, shown } = await setup();
+    act(() => reportUnplayable(shown, errorVerdict(3, "picture")!));
+    expect(overlay()).toBeInTheDocument();
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1920 });
+    Object.defineProperty(video, "webkitVideoDecodedByteCount", { configurable: true, value: 9000 });
+    Object.defineProperty(video, "webkitAudioDecodedByteCount", { configurable: true, value: 500 });
+    let t = 0;
+    Object.defineProperty(video, "currentTime", { configurable: true, get: () => t, set: () => {} });
+    act(() => store.getState().setPlaying(true));
+    for (let i = 0; i < 8; i++) {
+      t += 0.5;
+      await act(async () => vi.advanceTimersByTime(500));
+    }
+    expect(overlay()).not.toBeInTheDocument();
+    expect(unplayableOf(shown)).toBeNull();
   });
 
   it("marks the clip and Media item, with the reason as the tooltip", () => {

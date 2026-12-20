@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 export type Entry<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "failed" };
 
 const LOADING: Entry<never> = { state: "loading" };
-/** Longest one key's work may take before it counts as failed, so a hung decode can't block the keys behind it. */
+/** Default longest one key's work may take before it counts as failed, so a hung decode can't block the keys behind it. */
 export const WORK_TIMEOUT_MS = 120_000;
 
 /**
@@ -11,7 +11,7 @@ export const WORK_TIMEOUT_MS = 120_000;
  * frame). Work starts on first ask, runs at most `concurrency` at a time so
  * big files don't pile up in memory, and is done once per key per session.
  */
-export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1) {
+export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1, timeoutFor: (key: string) => number = () => WORK_TIMEOUT_MS) {
   const entries = new Map<string, Entry<T>>();
   const listeners = new Set<() => void>();
   const queue: string[] = [];
@@ -25,7 +25,7 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
       // Let the caller's render and the import finish first.
       setTimeout(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Timed out")), WORK_TIMEOUT_MS)));
+        const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Timed out")), timeoutFor(key))));
         Promise.race([work(key), late])
           .then(
             (value) => entries.set(key, { state: "ready", value }),
