@@ -5,7 +5,6 @@
   min-width: 0;
   border-radius: var(--radius-panel);
   background: var(--color-raised);
-  overflow: hidden;
 }
 
 .header {
@@ -49,7 +48,9 @@
 .actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }
 .slot { display: contents; }
 
-.body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The body clips the panel to the card's corners; the stack itself does not clip, so header menus
+   can reach past a short or narrow stack. */
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
 .body[hidden] { display: none; }
 /* Hosts are display: contents, so each panel's root fills the body and scrolls inside it, however short the stack. */
 .body > [data-panel-host] > * { flex: 1 1 auto; min-height: 0; }

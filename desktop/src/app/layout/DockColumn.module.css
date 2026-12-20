@@ -6,7 +6,7 @@
   min-width: 0;
 }
 
-/* Stack dividers sit in the 8 px gap between stacks (STACK_DIVIDER). */
+/* Stack dividers sit in the 8 px gap between stacks (STACK.divider). */
 .divider { flex: none; height: 8px; }
 
 .layer { position: fixed; inset: 0; z-index: 70; pointer-events: none; }

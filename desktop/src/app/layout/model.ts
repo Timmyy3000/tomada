@@ -10,7 +10,7 @@
  * - shares are normalised: a column either has no shares at all, or every stack has a
  *   finite positive share and they sum to 1. A single stack never carries a share.
  */
-import { DEFAULT_LAYOUT, LIMITS, type Column, type Layout, type PanelId, type Side, type Stack } from "./types";
+import { DEFAULT_LAYOUT, LIMITS, STACK, type Column, type Layout, type PanelId, type Side, type Stack } from "./types";
 
 export const PANELS: readonly PanelId[] = ["media", "agent", "properties"];
 export const SIDES: readonly Side[] = ["left", "right"];
@@ -167,13 +167,11 @@ export function movePanel(layout: Layout, panel: PanelId, dest: DockDest): Layou
   return normalize({ ...layout, left: column("left"), right: column("right") });
 }
 
-/** Media's share of the space when it is split with another panel. */
-export const MEDIA_SPLIT_SHARE = 0.6;
 
 /** The fraction of a neighbour's space a new stack takes when split off next to it. */
 export function splitShare(panel: PanelId, neighbour: Stack): number {
-  if (panel === "media") return MEDIA_SPLIT_SHARE;
-  if (neighbour.tabs.includes("media")) return 1 - MEDIA_SPLIT_SHARE;
+  if (panel === "media") return STACK.mediaShare;
+  if (neighbour.tabs.includes("media")) return 1 - STACK.mediaShare;
   return 0.5;
 }
 
@@ -328,4 +326,60 @@ export function checkInvariants(layout: Layout): string[] {
 export function shownStacks(column: Column, railTool: string): number[] {
   if (column.collapsed) return [];
   return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" ? [] : [i]));
+}
+
+/** A stack's minimum height: the largest minimum of its tabs. */
+export const stackMinHeight = (stack: Stack) => Math.max(...stack.tabs.map((t) => STACK.minHeight[t]));
+
+/**
+ * Rendered heights for stacks with these shares and minimums in a column of this height (dividers
+ * included). Shares are kept; only the rendering clamps: a stack below its minimum is raised to it
+ * and the others give up their slack above their own minimums, in proportion. When even the
+ * minimums do not fit, they are scaled down together.
+ */
+export function fitStackHeights(shares: number[], mins: number[], columnHeight: number): number[] {
+  const n = shares.length;
+  if (n === 0) return [];
+  const room = Math.max(0, columnHeight - STACK.divider * (n - 1));
+  const minTotal = mins.reduce((a, b) => a + b, 0);
+  if (minTotal >= room) return mins.map((m) => (minTotal > 0 ? (room * m) / minTotal : room / n));
+  const total = shares.reduce((a, b) => a + b, 0) || 1;
+  let heights = shares.map((s) => (room * s) / total);
+  // Raise short stacks to their minimum, taking the difference from the others' slack; repeat
+  // until stable (a stack that gives may itself reach its minimum).
+  for (let pass = 0; pass < n; pass++) {
+    const fixed = heights.map((h, i) => h <= mins[i]!);
+    const need = heights.reduce((a, h, i) => a + (fixed[i] ? mins[i]! - h : 0), 0);
+    if (need <= 1e-9) break;
+    const slack = heights.reduce((a, h, i) => a + (fixed[i] ? 0 : h - mins[i]!), 0);
+    heights = heights.map((h, i) => (fixed[i] ? mins[i]! : h - (need * (h - mins[i]!)) / slack));
+  }
+  return heights;
+}
+
+/**
+ * Move the divider below stack `n` so the stacks above it (with their dividers) take `top` px.
+ * Space comes from the nearest stacks on the other side first, each down to its minimum.
+ */
+export function moveStackDivider(heights: number[], mins: number[], n: number, top: number): number[] {
+  const next = [...heights];
+  const current = heights.slice(0, n + 1).reduce((a, b) => a + b, 0) + STACK.divider * n;
+  let delta = top - current;
+  if (delta > 0) {
+    for (let k = n + 1; k < next.length && delta > 0; k++) {
+      const take = Math.min(delta, Math.max(0, next[k]! - mins[k]!));
+      next[k]! -= take;
+      next[n]! += take;
+      delta -= take;
+    }
+  } else if (delta < 0) {
+    let want = -delta;
+    for (let k = n; k >= 0 && want > 0; k--) {
+      const take = Math.min(want, Math.max(0, next[k]! - mins[k]!));
+      next[k]! -= take;
+      next[n + 1]! += take;
+      want -= take;
+    }
+  }
+  return next;
 }

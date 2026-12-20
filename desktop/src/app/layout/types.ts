@@ -42,8 +42,18 @@ export const LIMITS = {
   timeline: { min: 120, max: 640 },
   /** The viewer keeps at least this much so the picture and transport stay usable. */
   viewer: { minWidth: 320, minHeight: 200 },
-  /** Every stack keeps at least this height; splits that would go below it are refused. Still open with UX. */
-  stack: { minHeight: 160 },
+} as const;
+
+/**
+ * Stack sizing (UX decision). A tab group's minimum height is the largest minimum of its tabs.
+ * Splitting gives Media `mediaShare` of the room after the divider, and an existing Media stack
+ * keeps it; other splits are even. Heights clamp toward these minimums when space is short.
+ */
+export const STACK = {
+  minHeight: { media: 160, properties: 160, agent: 240 } as Record<PanelId, number>,
+  /** The divider between two stacks, in CSS px. */
+  divider: 8,
+  mediaShare: 0.6,
 } as const;
 
 export const DEFAULT_LAYOUT: Layout = {

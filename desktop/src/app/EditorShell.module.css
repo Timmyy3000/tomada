@@ -40,7 +40,7 @@
 .windowControls { margin-left: var(--space-4); margin-right: calc(var(--space-12) * -1); }
 
 .rail { grid-area: rail; min-height: 0; }
-.media { grid-area: media; min-height: 0; min-width: 0; overflow: hidden; }
+.media { grid-area: media; min-height: 0; min-width: 0; }
 .media[hidden] { display: none; }
 .viewer { grid-area: viewer; min-height: 0; min-width: 0; }
 :global(html.theme-wave) .viewer { view-transition-name: tomada-viewer; }
