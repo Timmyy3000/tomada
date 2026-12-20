@@ -8,6 +8,7 @@ import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { chooseTrack, formatSeconds, insertOps } from "../timeline/editMath";
 import { isCut, mediaErrorMessage, pictureAt, shouldSeek, shownOf, soundAt, sourceRange, type Shown } from "./playback";
+import { usePlayableUrl } from "./playableUrl";
 import styles from "./Viewer.module.css";
 
 const isTyping = (el: EventTarget | null) =>
@@ -94,6 +95,10 @@ export function unload(el: HTMLMediaElement) {
  * Keeps a media element on the playhead: seeks when paused or drifting, plays when playing.
  * Without a url the element is paused, muted and unloaded, so nothing it held stays audible.
  */
+const HAVE_METADATA = 1;
+/** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
+const SEEK_EPSILON = 0.01;
+
 function useMediaSync(
   ref: RefObject<HTMLMediaElement | null>,
   url: string | undefined,
@@ -104,6 +109,9 @@ function useMediaSync(
   shown: Shown | undefined,
 ) {
   const last = useRef(shown);
+  /** The latest wanted media time, for the one re-seek once metadata arrives. */
+  const target = useRef(time);
+  target.current = time;
   /** Whether the element should be playing right now; a late play() resolve checks it. */
   const wanted = useRef(false);
   useEffect(() => {
@@ -111,12 +119,30 @@ function useMediaSync(
     if (!el || !url) return;
     const cut = isCut(last.current, shown);
     last.current = shown;
+    // Loaded but nothing seekable (a server that ignores Range): seeking would only restart
+    // the file every frame. Leave it; the metadata handler below covers the not-yet-loaded case.
+    if (el.readyState >= HAVE_METADATA && el.seekable.length === 0) return;
     try {
       if (shouldSeek(cut, playing, el.currentTime, time)) el.currentTime = time;
     } catch {
       /* not seekable yet */
     }
   }, [ref, url, time, playing, shown]);
+  // A seek made before metadata loaded can be dropped, and a paused playhead never asks again.
+  // Seek once when the new source's metadata arrives: one try per load, never a retry loop.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !url) return;
+    const onMetadata = () => {
+      try {
+        if (Math.abs(el.currentTime - target.current) > SEEK_EPSILON) el.currentTime = target.current;
+      } catch {
+        /* not seekable */
+      }
+    };
+    el.addEventListener("loadedmetadata", onMetadata);
+    return () => el.removeEventListener("loadedmetadata", onMetadata);
+  }, [ref, url]);
   // Layout effect: mute lands in the same commit as a source switch, before anything can be heard.
   useLayoutEffect(() => {
     if (ref.current) ref.current.muted = muted || !url;
@@ -190,8 +216,11 @@ function ViewerBody({ project }: { project: Project }) {
   const sound = isSource
     ? { pictureAudible: sourceAsset.hasAudio, extra: sourceAsset.kind === "audio" ? { asset: sourceAsset, time: source.frame / fps } : null }
     : soundAt(seq, project.media, frame, picture && "clip" in picture ? picture : null);
-  const pictureUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
-  const soundUrl = sound.extra?.asset.url;
+  const pictureAssetUrl = picture?.asset.kind === "video" ? picture.asset.url : undefined;
+  const soundAssetUrl = sound.extra?.asset.url;
+  // What the elements play: the asset URL, or an object URL for bundled demo media in the packaged app.
+  const pictureUrl = usePlayableUrl(pictureAssetUrl);
+  const soundUrl = usePlayableUrl(soundAssetUrl);
   const pictureShown = shownOf(picture);
   const soundShown = shownOf(sound.extra);
   useMediaSync(pictureRef, pictureUrl, picture?.time ?? 0, forward, previewMuted || reverse || !sound.pictureAudible, pictureShown);
@@ -291,8 +320,8 @@ function ViewerBody({ project }: { project: Project }) {
             hidden={!pictureUrl}
             playsInline
             preload="auto"
-            onError={() => pictureUrl && setFailedUrl(pictureUrl)}
-            onLoadedData={() => failedUrl === pictureUrl && setFailedUrl(null)}
+            onError={() => pictureAssetUrl && setFailedUrl(pictureAssetUrl)}
+            onLoadedData={() => failedUrl === pictureAssetUrl && setFailedUrl(null)}
             aria-hidden
           />
           {picture?.asset.kind === "image" && picture.asset.url && <img className={styles.video} src={picture.asset.url} alt="" />}
@@ -309,7 +338,7 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
         </div>
-        <audio ref={soundRef} src={soundUrl} preload="auto" onError={() => soundUrl && setFailedUrl(soundUrl)} aria-hidden />
+        <audio ref={soundRef} src={soundUrl} preload="auto" onError={() => soundAssetUrl && setFailedUrl(soundAssetUrl)} aria-hidden />
       </div>
 
       <div className={styles.strip}>
