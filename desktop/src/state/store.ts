@@ -281,7 +281,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
         try {
-          const [fresh, history] = await Promise.all([client.openProject(projectId), client.historyState(projectId)]);
+          // historyState reads what openProject just fetched, so it must come after it.
+          const fresh = await client.openProject(projectId);
+          const history = await client.historyState(projectId);
           if (get().project?.id !== projectId) return;
           set((s) => ({ project: s.project ? { ...s.project, media: fresh.media } : s.project }));
           applyResult({ sequence: fresh.sequence, ...history }, {});
