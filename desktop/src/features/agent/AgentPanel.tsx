@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Check, CircleAlert, Ellipsis, History, Info, Plus, Search } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
@@ -136,21 +136,29 @@ export function AgentPanel() {
   return (
     <div className={styles.panel}>
       <ChatTitle key={`title-${chat.id}`} chatId={chat.id} title={chat.title} />
-      {connection?.status === "demo" && (
+      <Thread messages={chat.messages} draftRef={draftRef} lead={<ConnectionBanner status={connection?.status} />} />
+      <Composer key={chat.id} draftRef={draftRef} />
+    </div>
+  );
+}
+
+/** Connection notice at the top of the thread: it scrolls with the thread, which keeps the title and composer fixed. */
+function ConnectionBanner({ status }: { status: string | undefined }) {
+  return (
+    <>
+      {status === "demo" && (
         <p className={styles.banner} role="note">
           <Info size={14} aria-hidden />
           <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude Code or Codex in Settings.</span>
         </p>
       )}
-      {connection?.status === "disconnected" && (
+      {status === "disconnected" && (
         <p className={styles.banner} role="note">
           <CircleAlert size={14} aria-hidden />
           <span>No agent is connected. Connect Claude Code or Codex in Settings.</span>
         </p>
       )}
-      <Thread messages={chat.messages} draftRef={draftRef} />
-      <Composer key={chat.id} draftRef={draftRef} />
-    </div>
+    </>
   );
 }
 
@@ -228,20 +236,21 @@ function ChatTitle({ chatId, title }: { chatId: string; title: string }) {
 
 const SUGGESTIONS = ["Plan a walkthrough", "Tighten the product intro", "Cut the pause in @0:11-0:14"];
 
-function Thread({ messages, draftRef }: { messages: ChatMessage[]; draftRef: RefObject<HTMLTextAreaElement | null> }) {
+function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRef: RefObject<HTMLTextAreaElement | null>; lead: ReactNode }) {
   const api = useEditorApi();
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Keep the newest message in view.
+  // Keep the newest message in view. An empty chat stays at the top, where the connection notice is.
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && messages.length > 0) el.scrollTop = el.scrollHeight;
   }, [messages.length]);
 
   if (messages.length === 0) {
     return (
       <div className={styles.thread} ref={scrollRef}>
+        {lead}
         <div className={styles.empty}>
           <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
           <p className={styles.emptyHint}>Type @ to point at a clip, track or time range.</p>
@@ -267,7 +276,9 @@ function Thread({ messages, draftRef }: { messages: ChatMessage[]; draftRef: Ref
   }
 
   return (
-    <div className={styles.thread} ref={scrollRef} role="log" aria-label="Conversation">
+    <div className={styles.thread} ref={scrollRef}>
+      {lead}
+      <div className={styles.log} role="log" aria-label="Conversation">
       {messages.map((m) => {
         if (m.role === "user") {
           return (
@@ -302,6 +313,7 @@ function Thread({ messages, draftRef }: { messages: ChatMessage[]; draftRef: Ref
           </div>
         );
       })}
+      </div>
     </div>
   );
 }
