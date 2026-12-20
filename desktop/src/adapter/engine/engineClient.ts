@@ -8,9 +8,11 @@ import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVe
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
 import type { EngineClip, EngineCommit, EngineHistory, EngineMedia, EngineStatus, EngineUndo } from "./wire";
+import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
-export const ENGINE_CONTRACT = "0.10.0";
+/** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
+export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
 
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;

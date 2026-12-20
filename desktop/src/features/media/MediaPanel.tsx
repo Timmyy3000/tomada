@@ -99,7 +99,22 @@ export function MediaPanel() {
     [api],
   );
 
-  const openPicker = () => fileInput.current?.click();
+  // The desktop app imports through the native dialog (files keep their real paths);
+  // the browser build uses a file input.
+  const openPicker = () => {
+    if (!api.getState().nativeImport()) {
+      fileInput.current?.click();
+      return;
+    }
+    dismiss();
+    setImporting("Importing…");
+    void api
+      .getState()
+      .pickAndImport()
+      .then((r) => r && setResult(r))
+      .catch((e: unknown) => setResult({ imported: [], rejected: [{ name: "Import", reason: e instanceof Error ? e.message : String(e) }] }))
+      .finally(() => setImporting(null));
+  };
 
   const preview = (id: Id) => {
     const s = api.getState();

@@ -434,7 +434,10 @@ function RecentCard({
   onLocate: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const meta = `${relativeDay(recent.openedAt)} · ${formatDuration(recent.duration, recent.fps)}${showFolder ? ` · ${recent.folder}` : ""}`;
+  // A project found in the workspace but not opened this session has no time or length yet.
+  const when = recent.openedAt > 0 ? relativeDay(recent.openedAt) : "In workspace";
+  const length = recent.fps > 0 ? ` · ${formatDuration(recent.duration, recent.fps)}` : "";
+  const meta = `${when}${length}${showFolder ? ` · ${recent.folder}` : ""}`;
   const onKey = (e: ReactKeyboardEvent) => {
     if (e.key === "F10" && e.shiftKey) {
       e.preventDefault();

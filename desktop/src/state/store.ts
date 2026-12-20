@@ -101,6 +101,10 @@ export interface EditorActions {
   removeRecent(id: Id): Promise<void>;
   undoRemoveRecent(recent: RecentProject): Promise<void>;
   importFiles(files: File[]): Promise<ImportResult | null>;
+  /** Desktop app: native Import dialog. Null when cancelled or there's no dialog. */
+  pickAndImport(): Promise<ImportResult | null>;
+  /** Whether Import opens the native file dialog (desktop app) instead of a file input. */
+  nativeImport(): boolean;
 
   edit(op: EditOp, label: string): Promise<void>;
   /** Null when the connected client can do this; otherwise why not (shown on the unavailable control). */
@@ -165,6 +169,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      */
     let session = 0;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
+    /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
+    const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
+      set((s) => {
+        if (s.project?.id !== projectId) return {};
+        const have = new Set(s.project.media.map((m) => m.id));
+        return { project: { ...s.project, media: [...s.project.media, ...result.imported.filter((m) => !have.has(m.id))] }, lastImport: result };
+      });
+      return result;
+    };
     /** Replace the sequence and reconcile everything that points into it. */
     const applyResult = (r: EditResult, extra: Partial<EditorState> = {}) =>
       set((s) => {
@@ -326,14 +339,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       importFiles: async (files) => {
         const p = get().project;
         if (!p) return null;
-        const result = await client.importFiles(p.id, files);
-        // The adapter has added the media to p; merge only if p is still open (even if reopened meanwhile).
-        set((s) => {
-          if (s.project?.id !== p.id) return {};
-          const have = new Set(s.project.media.map((m) => m.id));
-          return { project: { ...s.project, media: [...s.project.media, ...result.imported.filter((m) => !have.has(m.id))] }, lastImport: result };
-        });
-        return result;
+        return mergeImport(p.id, await client.importFiles(p.id, files));
+      },
+      nativeImport: () => client.pickAndImport !== undefined,
+      pickAndImport: async () => {
+        const p = get().project;
+        if (!p || !client.pickAndImport) return null;
+        const result = await client.pickAndImport(p.id);
+        return result && mergeImport(p.id, result);
       },
 
       edit: async (op, label) => {

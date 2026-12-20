@@ -1,0 +1,99 @@
+import type { RecentProject } from "../domain/types";
+import type { ImportResult } from "./client";
+import { EngineClient } from "./engine/engineClient";
+import { host, type Host } from "./host/host";
+import { spawnEngine } from "./host/tauriTransport";
+import type { LineTransport } from "./engine/transport";
+
+const launchWorkspace = (): string | undefined => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || undefined;
+
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The engine client as the desktop app runs it: media plays through the asset
+ * protocol, and Import goes through the native file dialog, copying files from
+ * outside the workspace into its media folder first.
+ */
+export class DesktopEngineClient extends EngineClient {
+  constructor(
+    transport: LineTransport,
+    private readonly workspace: string,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
+  ) {
+    super(transport, workspace, { mediaUrl: (abs) => os.fileUrl(abs) });
+  }
+
+  /**
+   * The engine keeps no list of projects, so recents last one session. Add the
+   * workspace's .toma files after them, so saved projects can be reopened after
+   * a restart. Their length and frame rate are known once opened.
+   */
+  override async listRecents(): Promise<RecentProject[]> {
+    const recents = await super.listRecents();
+    let files: string[] = [];
+    try {
+      files = await this.os.listProjects(this.workspace);
+    } catch {
+      return recents;
+    }
+    const known = new Set(recents.map((r) => r.id));
+    const saved = files
+      .filter((rel) => !known.has(rel))
+      .map(
+        (rel): RecentProject => ({
+          id: rel,
+          name: baseName(rel).replace(/\.toma$/i, ""),
+          folder: this.workspace,
+          path: this.os.resolveInWorkspace(this.workspace, rel),
+          modifiedAt: 0,
+          openedAt: 0,
+          duration: 0,
+          fps: 0,
+          missing: false,
+        }),
+      );
+    return [...recents, ...saved];
+  }
+
+  /** Native Import: null when the dialog was cancelled. */
+  async pickAndImport(projectId: string): Promise<ImportResult | null> {
+    const picked = await this.os.pickMedia();
+    if (picked.length === 0) return null;
+    const paths: string[] = [];
+    const rejected: ImportResult["rejected"] = [];
+    for (const p of picked) {
+      try {
+        paths.push(this.os.resolveInWorkspace(this.workspace, await this.os.ensureInWorkspace(this.workspace, p)));
+      } catch (e) {
+        rejected.push({ name: baseName(p), reason: `Couldn't copy it into the workspace: ${messageOf(e)}` });
+      }
+    }
+    const result = paths.length ? await this.importPaths(projectId, paths) : { imported: [], rejected: [] };
+    return { imported: result.imported, rejected: [...rejected, ...result.rejected] };
+  }
+}
+
+/**
+ * Start the engine for the remembered workspace (or the default one), check
+ * its contract, and return the connected client. Throws with a readable
+ * message when the engine can't start or doesn't match the pin.
+ */
+export async function startDesktopEngine(
+  os: Host = host,
+  spawn: (root: string) => Promise<LineTransport> = spawnEngine,
+  /** A workspace given at launch (windows-test.ps1 -Workspace sets VITE_TOMADA_WORKSPACE); wins over the remembered one. */
+  given: string | undefined = launchWorkspace(),
+): Promise<DesktopEngineClient> {
+  const root = given || os.lastWorkspace() || (await os.defaultWorkspace());
+  await os.ensureWorkspace(root);
+  os.rememberWorkspace(root);
+  const client = new DesktopEngineClient(await spawn(root), root, os);
+  try {
+    await client.connect();
+  } catch (e) {
+    client.close();
+    throw e;
+  }
+  return client;
+}

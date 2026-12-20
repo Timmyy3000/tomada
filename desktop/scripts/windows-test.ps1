@@ -268,6 +268,8 @@ Info "          desktop: $hostRustc"
 Info "bun       $bunText"
 Info "ffmpeg    $ffmpeg"
 Info "workspace $Workspace"
+# The app reads this at start (VITE_ vars reach the UI build), so -Workspace really picks the folder it opens.
+$env:VITE_TOMADA_WORKSPACE = $Workspace
 if ($NoLaunch) { exit 0 }
 
 Push-Location $Desktop

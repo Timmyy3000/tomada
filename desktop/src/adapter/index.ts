@@ -4,9 +4,23 @@ import { FixtureClient } from "./fixtureClient";
 
 export type { TomadaClient } from "./client";
 
-/** Swap point for the engine-backed client once the SDK exists. */
+/** The demo client: sample projects, nothing saved. Used in the browser build and in tests. */
 export function createClient(): TomadaClient {
   return new FixtureClient();
+}
+
+/**
+ * The client the app runs with: the local engine inside the desktop app,
+ * the demo client in a plain browser. Rejects when the engine can't start.
+ */
+export async function startClient(isDesktop: () => boolean = desktopRuntime): Promise<TomadaClient> {
+  if (!isDesktop()) return createClient();
+  const { startDesktopEngine } = await import("./desktop");
+  return startDesktopEngine();
+}
+
+function desktopRuntime(): boolean {
+  return (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
 }
 
 export const ClientContext = createContext<TomadaClient | null>(null);

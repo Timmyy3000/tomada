@@ -53,6 +53,8 @@ export interface TomadaClient {
   importFiles(projectId: Id, files: File[]): Promise<ImportResult>;
   /** Engine mode: import files by native absolute path (from the OS file dialog). */
   importPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
+  /** Desktop app: choose files in the native dialog and import them. Null when cancelled. */
+  pickAndImport?(projectId: Id): Promise<ImportResult | null>;
   applyEdit(projectId: Id, op: EditOp): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;

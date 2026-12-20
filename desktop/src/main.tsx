@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
@@ -6,10 +6,60 @@ import "@fontsource/dm-sans/600.css";
 import "@fontsource/manrope/700.css";
 import "./styles/global.css";
 import { App } from "./app/App";
-import { createClient } from "./adapter";
+import { createClient, startClient, type TomadaClient } from "./adapter";
+import { EngineStartError } from "./app/EngineStartError";
+
+/** Start the engine (desktop) or the demo client (browser), then show the app. */
+function Boot() {
+  const [state, setState] = useState<{ client: TomadaClient } | { error: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    let started: TomadaClient | null = null;
+    startClient().then(
+      (client) => {
+        started = client;
+        if (live) setState({ client });
+        else close(client);
+      },
+      (e: unknown) => live && setState({ error: e instanceof Error ? e.message : String(e) }),
+    );
+    return () => {
+      live = false;
+      // StrictMode runs this effect twice in development: stop the first engine.
+      if (started) close(started);
+    };
+  }, [attempt]);
+  // Stop the engine when the window goes away.
+  useEffect(() => {
+    if (!state || !("client" in state)) return;
+    const stop = () => close(state.client);
+    window.addEventListener("pagehide", stop);
+    return () => window.removeEventListener("pagehide", stop);
+  }, [state]);
+
+  if (!state) return null;
+  if ("error" in state) {
+    return (
+      <EngineStartError
+        message={state.error}
+        onRetry={() => {
+          setState(null);
+          setAttempt((n) => n + 1);
+        }}
+        onDemo={() => setState({ client: createClient() })}
+      />
+    );
+  }
+  return <App client={state.client} />;
+}
+
+function close(client: TomadaClient) {
+  (client as { close?: () => void }).close?.();
+}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App client={createClient()} />
+    <Boot />
   </StrictMode>,
 );

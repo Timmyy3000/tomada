@@ -1,6 +1,6 @@
 # Tomada desktop
 
-The desktop client for Tomada. It's a thin client: the engine owns projects, edits, rendering and agent sessions, and the UI only draws state and sends requests. The client doesn't depend on the engine yet. It runs on its own in a browser against deterministic local fixtures, so the UI can move ahead while the SDK is being built.
+The desktop client for Tomada. It's a thin client: the engine owns projects, edits, rendering and agent sessions, and the UI only draws state and sends requests. Inside the desktop app it starts the pinned local engine (`tomada-mcp`, see `engine-pin.json`) and works on real projects. In a plain browser it runs on its own against deterministic local fixtures (demo mode, nothing saved).
 
 ## Architecture
 
@@ -29,7 +29,7 @@ node scripts/screenshots.mjs   # with `bun run dev` running: 1440×900 light/dar
 
 ## Native host
 
-The UI is a Vite + React app in `src/`. The native shell is a standalone Tauri 2 project in `src-tauri/`. It is not part of the root `app/Cargo.toml` workspace and has no engine dependency yet. The engine/SDK bridge (the local app server behind the typed client boundary) will attach in `src-tauri/src/lib.rs`.
+The UI is a Vite + React app in `src/`. The native shell is a standalone Tauri 2 project in `src-tauri/`. It is not part of the root `app/Cargo.toml` workspace. It bundles the engine as a sidecar; the UI starts it for the workspace and talks MCP over stdio (`src/adapter/host/tauriTransport.ts`, `src/adapter/desktop.ts`).
 
 Run these from `desktop/`:
 
@@ -127,7 +127,7 @@ From the repo root, with the engine commit from `desktop\engine-pin.json`:
 
 ### The test workspace
 
-- The workspace is the folder where projects (`*.toma`) and copies of imported media (`media\`) live. It defaults to `Documents\Tomada Test`. You can choose another folder in the app. The app remembers the choice and keeps access to it after a restart.
+- The workspace is the folder where projects (`*.toma`) and copies of imported media (`media\`) live. It defaults to `Documents\Tomada Test`. `windows-test.ps1 -Workspace <folder>` starts the app on another folder. There's no folder picker in the app yet. Projects saved in the workspace are listed on Home after a restart.
 - **Keep it outside every checkout and build folder.** Updating the desktop or the engine, switching commits or rebuilding never touches it. The script creates it if it's missing and refuses a workspace inside the repo or the engine build folder. No script deletes, cleans or moves anything in it.
 - Media you import from outside the workspace is copied into `media\`. Existing files are never overwritten. A file with the same name and identical bytes is reused. A different file gets a new name such as `clip-1.mp4`.
 - The engine keeps a render cache in `.tomada-cache\` inside the workspace, up to 2 GiB. You can delete it while the app is closed; the engine rebuilds it.
