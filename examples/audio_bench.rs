@@ -8,6 +8,7 @@
 //! audio_bench fixture <dir>
 //! audio_bench run <root> [--media <dir>] [--edits 40] [--history 10,100,500] [--full-reps 5]
 //! audio_bench once <root> --what preview|full|measure|normalize|normalize_preview --expected <head> [--index k]
+//! audio_bench history <root> --expected <head> [--history 10,100,500]
 //! audio_bench micro <root>
 //! ```
 //!
@@ -22,6 +23,9 @@
 //! - `once` does one thing in a process of its own against a root that `run`
 //!   left behind: what a call costs first thing after a restart, with the
 //!   decoded sound already on disk, and how much memory the process needed.
+//! - `history` grows the history of such a root to each length and times ten
+//!   edits at each. `run` does the same at its end; pass `--history 0` to
+//!   `run` to leave it out and time restarts on a short history first.
 //! - `micro` times the parts on their own (history replay, the peak and
 //!   loudness measurement, hashing, the decoder) to say where a stage's time goes.
 //!
@@ -166,7 +170,7 @@ struct Edit {
 impl Bench {
     fn next_db(&mut self) -> f64 {
         self.counter += 1;
-        round(-18.0 + (self.counter % 1500) as f64 * 0.01)
+        ((-18.0 + (self.counter % 15_000) as f64 * 0.001) * 1000.0).round() / 1000.0
     }
 
     fn word(i: u64) -> (i64, i64) {
@@ -183,11 +187,17 @@ impl Bench {
     fn edit_word(&mut self, i: u64) -> Res<Edit> {
         let (start, end) = Bench::word(i);
         let id = format!("word-{}", i % WORDS);
-        let gain_db = self.next_db();
-        let op = Op::SetGain { clip: "voice".into(), id: Some(id.clone()), start: Some(millis(start)), end: Some(millis(end)), offset: None, duration: None, gain_db, ramp: millis(5) };
-        let (t, c) = (Instant::now(), cpu_ms());
-        let commit = self.ws.edit_apply(P, self.head, &[op], None, None)?;
-        let (edit_ms, edit_cpu) = (ms(t), cpu_ms() - c);
+        // A level the word already has is refused as a no-op; take the next one.
+        let (gain_db, commit, edit_ms, edit_cpu) = loop {
+            let gain_db = self.next_db();
+            let op = Op::SetGain { clip: "voice".into(), id: Some(id.clone()), start: Some(millis(start)), end: Some(millis(end)), offset: None, duration: None, gain_db, ramp: millis(5) };
+            let (t, c) = (Instant::now(), cpu_ms());
+            match self.ws.edit_apply(P, self.head, &[op], None, None) {
+                Ok(commit) => break (gain_db, commit, ms(t), cpu_ms() - c),
+                Err(e) if e.message.contains("changes nothing") => continue,
+                Err(e) => return Err(e),
+            }
+        };
         self.head = commit.revision;
         let (t, c) = (Instant::now(), cpu_ms());
         let render = self.ws.render_audio(P, "preview.wav", &Bench::preview_options(i))?;
@@ -320,28 +330,7 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
     let short = MixOptions { loudness_target: Some(-16.0), ..Bench::preview_options(0) };
     let (normalize_preview_ms, _) = timed(full_reps.min(3), || b.ws.render_audio(P, "normalized-preview.wav", &short))?;
 
-    // History: `edit_apply` and every render rebuild the state from the first revision.
-    let mut scaling = Vec::new();
-    let conn = tomada::store::open(&root.join(P))?;
-    let mut lengths = vec![b.head];
-    lengths.extend(history.iter().copied().filter(|n| *n > b.head));
-    for (k, length) in lengths.into_iter().enumerate() {
-        let mut pad_ms = Vec::new();
-        while b.head < length {
-            pad_ms.push(b.pad()?);
-        }
-        let revisions = b.head;
-        let (replay_ms, _) = timed(5, || tomada::store::replay(&conn, None))?;
-        let (load_ms, _) = timed(5, || tomada::store::revisions(&conn))?;
-        let (status_ms, _) = timed(3, || b.ws.project_status(P, None))?;
-        let mut row = b.edits(1000 + k as u64 * 10, 10)?;
-        row["revisions_before"] = json!(revisions);
-        row["replay_ms"] = stats(&replay_ms);
-        row["of_which_reading_and_parsing_revisions_ms"] = stats(&load_ms);
-        row["project_status_ms"] = stats(&status_ms);
-        row["last_padding_edit_ms"] = json!(pad_ms.last().map(|v| round(*v)));
-        scaling.push(row);
-    }
+    let scaling = grow(&mut b, root, history)?;
     let (final_ms, last) = timed(1, || b.ws.render_audio(P, "full.wav", &whole()))?;
     let cache = b.ws.cache_status();
 
@@ -380,6 +369,39 @@ fn run(root: &Path, media_from: Option<&Path>, edits: u64, history: &[i64], full
         "peak_rss_kb_whole_run": peak_rss_kb(),
         "load_average_1m": [load, load_average()],
     }))
+}
+
+/// History: `edit_apply` and every render rebuild the state from the first
+/// revision. Time ten edits now, then again once the history has grown to
+/// each of `lengths` revisions.
+fn grow(b: &mut Bench, root: &Path, lengths: &[i64]) -> Res<Vec<Value>> {
+    let mut scaling = Vec::new();
+    let conn = tomada::store::open(&root.join(P))?;
+    let mut all = vec![b.head];
+    all.extend(lengths.iter().copied().filter(|n| *n > b.head));
+    for (k, length) in all.into_iter().enumerate() {
+        let mut pad_ms = Vec::new();
+        while b.head < length {
+            pad_ms.push(b.pad()?);
+        }
+        let revisions = b.head;
+        let (replay_ms, replayed) = timed(5, || tomada::store::replay(&conn, None))?;
+        let replay_cpu = last_cpu();
+        let (load_ms, _) = timed(5, || tomada::store::revisions(&conn))?;
+        let (hash_ms, _) = timed(200, || ok(tomada::state::state_hash(&replayed.1)))?;
+        let (status_ms, _) = timed(3, || b.ws.project_status(P, None))?;
+        let mut row = b.edits(1000 + k as u64 * 10, 10)?;
+        row["revisions_before"] = json!(revisions);
+        row["state_json_bytes"] = json!(serde_json::to_vec(&replayed.1).map(|v| v.len()).unwrap_or(0));
+        row["replay_ms"] = stats(&replay_ms);
+        row["replay_cpu_ms"] = replay_cpu;
+        row["of_which_reading_and_parsing_revisions_ms"] = stats(&load_ms);
+        row["one_state_hash_ms"] = stats(&hash_ms);
+        row["project_status_ms"] = stats(&status_ms);
+        row["last_padding_edit_ms"] = json!(pad_ms.last().map(|v| round(*v)));
+        scaling.push(row);
+    }
+    Ok(scaling)
 }
 
 /// One thing in a new process. The head is passed in, so nothing is read
@@ -503,7 +525,7 @@ fn micro(root: &Path) -> Res<Value> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || -> ! {
-        eprintln!("usage: audio_bench fixture <dir>\n       audio_bench run <root> [--media <dir>] [--edits 40] [--history 10,100,500] [--full-reps 5]\n       audio_bench once <root> --what preview|full|measure|normalize|normalize_preview --expected <head> [--index k]\n       audio_bench micro <root>");
+        eprintln!("usage: audio_bench fixture <dir>\n       audio_bench run <root> [--media <dir>] [--edits 40] [--history 10,100,500] [--full-reps 5]\n       audio_bench once <root> --what preview|full|measure|normalize|normalize_preview --expected <head> [--index k]\n       audio_bench history <root> --expected <head> [--history 10,100,500]\n       audio_bench micro <root>");
         std::process::exit(2);
     };
     let (Some(command), Some(dir)) = (args.first(), args.get(1)) else { usage() };
@@ -517,6 +539,15 @@ fn main() {
             run(&dir, option("--media").map(PathBuf::from).as_deref(), number("--edits", 40), &history, number("--full-reps", 5) as usize)
         }
         "once" => once(&dir, &option("--what").unwrap_or_else(|| usage()), option("--expected").and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()), number("--index", 0)),
+        "history" => {
+            let history: Vec<i64> = option("--history").unwrap_or_else(|| "10,100,500".into()).split(',').filter(|s| !s.is_empty()).map(|s| s.parse().unwrap_or_else(|_| usage())).collect();
+            let expected = option("--expected").and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
+            Workspace::new(&dir).and_then(|ws| {
+                let mut b = Bench { ws, head: expected, counter: 900 };
+                let rows = grow(&mut b, &dir, &history)?;
+                Ok(json!({ "history": rows, "head": b.head, "peak_rss_kb": peak_rss_kb() }))
+            })
+        }
         "micro" => micro(&dir),
         _ => usage(),
     };
