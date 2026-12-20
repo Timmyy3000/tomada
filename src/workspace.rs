@@ -418,6 +418,33 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
     Some(a.map_or(b, |u| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }))
 }
 
+/// A `file://` URL for an absolute path. A Windows path loses its `\\?\`
+/// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
+fn file_url(path: &str, windows: bool) -> String {
+    let encode = |text: &str, keep: &[u8]| -> String { text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() };
+    if !windows {
+        return format!("file://{}", encode(path, b"/-_.~"));
+    }
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
+    match plain.strip_prefix("UNC/") {
+        Some(share) => format!("file://{}", encode(share, b"/-_.~")),
+        None => format!("file:///{}", encode(&plain, b"/-_.~:")),
+    }
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::file_url;
+
+    #[test]
+    fn a_path_becomes_a_url_the_other_editor_can_open() {
+        assert_eq!(file_url("/clips/a b.mp4", false), "file:///clips/a%20b.mp4");
+        assert_eq!(file_url(r"\\?\D:\clips\a b.mp4", true), "file:///D:/clips/a%20b.mp4");
+        assert_eq!(file_url(r"C:\clips\a.mp4", true), "file:///C:/clips/a.mp4");
+        assert_eq!(file_url(r"\\?\UNC\server\share\a.mp4", true), "file://server/share/a.mp4");
+    }
+}
+
 fn file_sha256(file: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(file)?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
@@ -1675,12 +1702,12 @@ impl Workspace {
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
         let url = |m: &MediaInfo| {
             let file = root.join(&m.path);
-            if absolute_media_paths {
-                let encoded: String = file.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-                return format!("file://{encoded}");
-            }
             let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), file.components().collect());
             let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            // Nothing shared means another disk: no relative path leads there.
+            if absolute_media_paths || shared == 0 {
+                return file_url(&file.to_string_lossy(), cfg!(windows));
+            }
             let up = std::iter::repeat_n("..".to_string(), a.len() - shared);
             up.chain(b[shared..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/")
         };

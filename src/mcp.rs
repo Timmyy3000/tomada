@@ -336,7 +336,7 @@ pub fn tools() -> Value {
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .otio. Its directory must exist." },
                     "revision": revision,
                     "overwrite": { "type": "boolean", "description": "Replace an existing .otio at that path. Default false." },
-                    "absolute_media_paths": { "type": "boolean", "description": "Link media by absolute file URL instead of a path relative to the exported file. Default false." } }),
+                    "absolute_media_paths": { "type": "boolean", "description": "Link media by absolute file URL instead of a path relative to the exported file. Default false. Media on another disk than the exported file is linked by absolute URL either way." } }),
             &["project", "output"]),
         tool("render_verify", "Check incremental rendering against a clean render. Renders the range once as render_range does, reusing cached frames, and once from the project alone, and compares every frame. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. reuse says what the incremental render reused and drew. Costs two renders and writes no file. Frame ranges are [first, end) pairs.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }),
