@@ -61,6 +61,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { action: "Move between controls", keys: ["Tab", "Shift+Tab"] },
       { action: "Move in a list or menu", keys: ["↑", "↓", "Home", "End"] }, // MediaPanel, menus
+      { action: "Switch panel tabs", keys: ["←", "→", "Home", "End"] }, // StackView onTabKey
+      { action: "Move a panel", keys: ["Drag its tab"] }, // layout/drag.ts
+      { action: "Cancel moving a panel", keys: ["Esc"] },
       { action: "Resize a panel from its divider", keys: ["Arrow keys", "Shift+arrow keys"] }, // Splitter
       { action: "Collapse or reset a panel from its divider", keys: ["Enter"] },
       { action: "Keyboard shortcuts", keys: ["?"] },
