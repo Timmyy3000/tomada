@@ -404,7 +404,7 @@
 /* Text clips with keyframes reserve 52 px for the diamonds, then a 6 px gap (10D title). */
 .clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
 /* Sound: name at (8, 3), ellipsised when it doesn't fit, the waveform to its right (10D, decision 04). */
-.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; }
+.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; position: relative; }
 .clip[data-audio] > .name[data-hidden] { visibility: hidden; position: absolute; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
 .wave path { fill: var(--color-text-muted); fill-opacity: 0.6; }

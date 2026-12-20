@@ -3,11 +3,29 @@ import { barHeight, levelAt, usePeaks } from "../media/peaks";
 import styles from "./Timeline.module.css";
 
 const STEP = 3;
+/** Least waveform worth drawing after the name; less than this and it goes behind the name instead. */
+const MIN_WAVE = 40;
+/** Gap at each end of the clip: 4 px (10D), 1 px on a clip too narrow to spare it. */
+const waveInset = (width: number) => (width < 24 ? 1 : 4);
+
+/**
+ * Where a sound clip's name and waveform go. Short sound (decision 04): the name ellipsises while three
+ * characters and "…" fit; below that only the waveform shows, across the clip. 10D: the waveform starts
+ * 12 px after the name; when that would leave it less than MIN_WAVE (a long name on a short clip), it
+ * spans the whole clip behind the name instead, so the name never pushes it out.
+ */
+export function soundLayout(width: number, nameW: number, chars: number): { nameHidden: boolean; waveStart: number } {
+  const room = width - 16;
+  const nameHidden = room < (nameW / Math.max(1, chars)) * 3 + 8;
+  const afterName = Math.round(8 + Math.min(nameW, room) + 12);
+  const behind = nameHidden || width - waveInset(width) - afterName < MIN_WAVE;
+  return { nameHidden, waveStart: behind ? waveInset(width) : afterName };
+}
 
 /**
  * The clip's real sound level in dB as a smooth filled envelope (10D, decision 02):
  * mirrored about the centre, 4 px in from the top and bottom, one point every 3 px
- * from `start` (after the name) to 4 px before the clip's end. Peaks are decoded in
+ * from `start` (after the name, or behind it on a short clip) to the clip's end inset. Peaks are decoded in
  * the background: nothing until they exist, and silence pinches to nothing. Never
  * a made-up shape.
  */
@@ -29,7 +47,7 @@ export function Waveform({
   start: number;
 }) {
   const peaks = usePeaks(asset, fps);
-  const end = width - 4;
+  const end = width - waveInset(width);
   const count = Math.max(0, Math.min(Math.floor((end - start) / STEP) + 1, 4000));
   if (!peaks || count < 2) return null;
   const offset = sourceIn * ppf;

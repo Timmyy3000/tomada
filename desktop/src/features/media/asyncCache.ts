@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type Entry<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "failed" };
+export type Entry<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "failed"; at?: number };
 
 const LOADING: Entry<never> = { state: "loading" };
 /** Default longest one key's work may take before it counts as failed, so a hung decode can't block the keys behind it. */
@@ -10,8 +10,15 @@ export const WORK_TIMEOUT_MS = 120_000;
  * An in-memory cache of slow per-file work (decoding sound, drawing a poster
  * frame). Work starts on first ask, runs at most `concurrency` at a time so
  * big files don't pile up in memory, and is done once per key per session.
+ * A failure is asked again after `retryAfterMs` (a moved file put back), or at
+ * once through `retry`; without `retryAfterMs` only `retry` asks again.
  */
-export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1, timeoutFor: (key: string) => number = () => WORK_TIMEOUT_MS) {
+export function asyncCache<T>(
+  work: (key: string) => Promise<T>,
+  concurrency = 1,
+  timeoutFor: (key: string) => number = () => WORK_TIMEOUT_MS,
+  retryAfterMs?: number,
+) {
   const entries = new Map<string, Entry<T>>();
   const listeners = new Set<() => void>();
   const queue: string[] = [];
@@ -29,7 +36,7 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
         Promise.race([work(key), late])
           .then(
             (value) => entries.set(key, { state: "ready", value }),
-            () => entries.set(key, { state: "failed" }),
+            () => entries.set(key, retryAfterMs === undefined ? { state: "failed" } : { state: "failed", at: Date.now() }),
           )
           .finally(() => {
             clearTimeout(timer);
@@ -43,7 +50,8 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
 
   const get = (key: string): Entry<T> => {
     const hit = entries.get(key);
-    if (hit) return hit;
+    const stale = hit?.state === "failed" && retryAfterMs !== undefined && Date.now() - (hit.at ?? 0) >= retryAfterMs;
+    if (hit && !stale) return hit;
     entries.set(key, LOADING);
     queue.push(key);
     pump();
@@ -79,6 +87,13 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
       () => (key ? get(key) : null),
     );
 
+  /** Forget a failure for `key`, so the next ask does the work again. Nothing for a value or work in flight. */
+  const retry = (key: string | null | undefined) => {
+    if (!key || entries.get(key)?.state !== "failed") return;
+    entries.delete(key);
+    notify();
+  };
+
   /** For tests. */
   const reset = () => {
     entries.clear();
@@ -92,5 +107,5 @@ export function asyncCache<T>(work: (key: string) => Promise<T>, concurrency = 1
     notify();
   };
 
-  return { get, load, peek: (key: string) => entries.get(key), use, subscribe, reset, prime };
+  return { get, load, peek: (key: string) => entries.get(key), use, subscribe, retry, reset, prime };
 }

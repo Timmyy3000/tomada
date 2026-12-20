@@ -4,7 +4,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { conformanceProject, FPS, PLAYHEAD, SELECTED } from "../../../conformance/fixture";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
-import { envelopePath } from "../Waveform";
+import { envelopePath, soundLayout } from "../Waveform";
 // jsdom can't decode sound: draw these clips from fixed peaks (real decoding is covered in media/__tests__/peaks).
 vi.mock("../../media/peaks", async (orig) => {
   const { fakePeaks } = await import("../../../test/fakePeaks");
@@ -87,6 +87,25 @@ describe("timeline matches 10D", () => {
     expect(whoosh).toHaveAttribute("title", "whoosh.wav");
     expect(whoosh.getAttribute("aria-label")).toMatch(/^whoosh\.wav, A3/);
     expect(whoosh.querySelector("svg.wave path")!.getAttribute("d")).toMatch(/^M4 18 /);
+  });
+
+  it("never lets a long name push the waveform out of a short clip: it goes behind the name (L10)", () => {
+    // "talking-head.mp4" is about 110 px in 12 px semibold: 16 characters.
+    // 10D on a wide clip: 12 px after the name.
+    expect(soundLayout(400, 110, 16)).toEqual({ nameHidden: false, waveStart: 130 });
+    // The founder's 141 px clip showed 12 px of waveform; now it spans the clip behind "talking-h…".
+    expect(soundLayout(141, 110, 16)).toEqual({ nameHidden: false, waveStart: 4 });
+    // 74 px showed none; the name still ellipsises (3 characters fit), the waveform spans behind it.
+    expect(soundLayout(74, 110, 16)).toEqual({ nameHidden: false, waveStart: 4 });
+    // sfx-pop at 16 px: no room for a name; the waveform takes all but 1 px at each end.
+    expect(soundLayout(16, 50, 11)).toEqual({ nameHidden: true, waveStart: 1 });
+  });
+
+  it("draws the waveform behind the name on a short clip, and the name stays above it", async () => {
+    const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
+    const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+    // The waveform is positioned; the name must be too, or the waveform paints over it.
+    expect(/^\.clip\[data-audio\] \.name\s*{([^}]*)}/m.exec(css)![1]).toMatch(/position:\s*relative/);
   });
 
   it("measures a hidden sound name at its real width, so it never flickers or stays hidden when it fits", () => {

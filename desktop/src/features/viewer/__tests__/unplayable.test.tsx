@@ -7,6 +7,8 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { UnplayableMark } from "../../media/UnplayableMark";
 import { pictureAt } from "../playback";
 import { Viewer } from "../Viewer";
+import { posterCache } from "../../media/posters";
+import { peaksCache } from "../../media/peaks";
 
 afterEach(() => {
   forgetUnplayable();
@@ -74,6 +76,23 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(await screen.findByText(/Demo media isn't generated yet/)).toBeInTheDocument();
     expect(overlay()).not.toBeInTheDocument();
     expect(unplayableOf(shown)).toBeNull();
+  });
+
+  it("a moved file put back plays again on the next play, and its poster and waveform try again", async () => {
+    const { store, video, shown } = await setup();
+    const retries = [vi.spyOn(posterCache, "retry"), vi.spyOn(peaksCache, "retry")];
+    fileReadable(false);
+    Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
+    fireEvent.error(video);
+    expect(await screen.findByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+    // Put back: the next play forgets the failure and reloads the element.
+    const load = vi.spyOn(video, "load").mockImplementation(() => {});
+    act(() => store.getState().setPlaying(true));
+    expect(load).toHaveBeenCalled();
+    expect(screen.queryByText(/Demo media isn't generated yet/)).not.toBeInTheDocument();
+    Object.defineProperty(video, "error", { configurable: true, value: null });
+    fireEvent.loadedData(video);
+    for (const r of retries) expect(r).toHaveBeenCalledWith(shown.url);
   });
 
   it("when metadata loads with no picture size", async () => {
