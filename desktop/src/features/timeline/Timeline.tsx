@@ -1,0 +1,942 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent as ReactDragEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  Ellipsis,
+  Eye,
+  EyeOff,
+  Film,
+  FoldHorizontal,
+  Link2,
+  Lock,
+  LockOpen,
+  Magnet,
+  Mic,
+  PictureInPicture2,
+  Scissors,
+  Trash2,
+  Type,
+  Undo2,
+  Volume2,
+  VolumeX,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { IconButton } from "../../components/Button";
+import { Popover } from "../../components/Popover";
+import { DND_ASSET, setReferenceDrag, type AssetDragPayload } from "../../domain/dnd";
+import { clipEnd, sequenceDuration, withLinked } from "../../domain/edits";
+import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
+import type { Clip, Frames, Id, MediaAsset, Project, Track } from "../../domain/types";
+import { useEditor, useEditorApi } from "../../state/store";
+import {
+  chooseTrack,
+  clampTrim,
+  fitsTrack,
+  formatSeconds,
+  insertOps,
+  moveDelta,
+  moveLabel,
+  nearestSnap,
+  placementConsequence,
+  snapTargets,
+  splitTargets,
+  trimDelta,
+  trimLabel,
+  trimReadout,
+  waveform,
+  type DragContext,
+  type SnapTarget,
+} from "./editMath";
+import {
+  DEFAULT_PANEL_WIDTH,
+  MAX_ZOOM,
+  rulerSteps,
+  scrollForZoom,
+  sliderToZoom,
+  snapThresholdFrames,
+  timelineScale,
+  timeToX,
+  TRACK_AREA_LEFT,
+  TRACK_AREA_RIGHT_INSET,
+  xToTime,
+  zoomToSlider,
+} from "./timelineMath";
+import styles from "./Timeline.module.css";
+
+const RULER_HEIGHT = 26;
+const ROW_GAP = 6;
+const rowHeight = (t: Track) => (t.role === "audio" ? 36 : 44);
+const isTyping = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+
+/** "0:12:00" — minutes, seconds, frames. */
+const formatShort = (f: Frames, fps: number) => {
+  const r = Math.round(fps);
+  const total = Math.floor(Math.max(0, f) / r);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}:${String(Math.max(0, f) % r).padStart(2, "0")}`;
+};
+
+const roleIcon = (role: Track["role"]) =>
+  role === "overlay" ? <PictureInPicture2 size={16} /> : role === "audio" ? <Mic size={16} /> : role === "title" ? <Type size={16} /> : <Film size={16} />;
+
+const tintOf = (role: Track["role"]) =>
+  role === "overlay" ? "var(--tint-overlay)" : role === "audio" ? "var(--tint-audio)" : role === "title" ? "var(--tint-title)" : "var(--tint-video)";
+
+function namesOf(project: Project, ids: Id[]): string[] {
+  const names = new Set<string>();
+  for (const c of project.sequence.clips) if (ids.includes(c.id)) names.add(project.media.find((m) => m.id === c.assetId)?.name ?? "clip");
+  return [...names];
+}
+const who = (names: string[]) => (names.length === 1 ? names[0]! : `${names.length} clips`);
+
+type Drag =
+  | { kind: "move"; ids: Id[]; delta: Frames; trackId?: Id; snap: SnapTarget | null }
+  | { kind: "trim"; clipId: Id; partners: Id[]; edge: "start" | "end"; delta: Frames; snap: SnapTarget | null }
+  | { kind: "range"; start: Frames; end: Frames };
+
+interface Slot {
+  trackId: Id;
+  start: Frames;
+  duration: Frames;
+  label: string;
+  consequence: string | null;
+}
+
+/** Window-level pointer tracking with Escape to cancel. */
+function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => void, onCancel: () => void) {
+  const stop = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", cancel);
+    window.removeEventListener("keydown", key, true);
+  };
+  const up = (e: PointerEvent) => {
+    stop();
+    onUp(e);
+  };
+  const cancel = () => {
+    stop();
+    onCancel();
+  };
+  const key = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancel();
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", cancel);
+  window.addEventListener("keydown", key, true);
+}
+
+export function Timeline() {
+  const project = useEditor((s) => s.project);
+  if (!project) return null;
+  return <TimelineBody project={project} />;
+}
+
+function TimelineBody({ project }: { project: Project }) {
+  const api = useEditorApi();
+  const frame = useEditor((s) => s.frame);
+  const selected = useEditor((s) => s.selectedClipIds);
+  const zoom = useEditor((s) => s.zoom);
+  const snapping = useEditor((s) => s.snapping);
+  const canUndo = useEditor((s) => s.canUndo);
+  const playing = useEditor((s) => s.playing);
+  const playTarget = useEditor((s) => s.playTarget);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [range, setRange] = useState<{ start: Frames; end: Frames } | null>(null);
+  const [slot, setSlot] = useState<Slot | null>(null);
+  const [rejectTrack, setRejectTrack] = useState<Id | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
+  const dragAsset = useRef<Id | null>(null);
+
+  const seq = project.sequence;
+  const fps = seq.fps;
+  const duration = sequenceDuration(seq);
+  const scale = timelineScale(panelWidth, duration, zoom, fps);
+  const ppf = scale.pxPerFrame;
+  const maxFrame = Math.max(duration, scale.fitFrames) * 4;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+
+  // Panel width drives the Fit scale.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setPanelWidth(w);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Zooming keeps the playhead where it was on screen (or centres it).
+  const prevPpf = useRef(ppf);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (el && prevPpf.current !== ppf) {
+      el.scrollLeft = scrollForZoom({
+        frame: api.getState().frame,
+        prevPxPerFrame: prevPpf.current,
+        nextPxPerFrame: ppf,
+        prevScroll: el.scrollLeft,
+        viewport: scale.usable,
+        contentWidth: scale.contentWidth,
+      });
+    }
+    prevPpf.current = ppf;
+  }, [api, ppf, scale.usable, scale.contentWidth]);
+
+  // Follow the playhead while playing when zoomed in.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !playing || zoom === 1) return;
+    const x = timeToX(frame, ppf);
+    if (x < el.scrollLeft || x > el.scrollLeft + scale.usable) el.scrollLeft = Math.max(0, x - scale.usable * 0.1);
+  }, [frame, playing, zoom, ppf, scale.usable]);
+
+  // Ctrl/Cmd + wheel zooms (needs a non-passive listener).
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const s = api.getState();
+      s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [api]);
+
+  // Remember which asset a media-list drag carries: dragover can't read the payload.
+  useEffect(() => {
+    const onStart = (e: DragEvent) => {
+      try {
+        const raw = e.dataTransfer?.getData(DND_ASSET);
+        dragAsset.current = raw ? (JSON.parse(raw) as AssetDragPayload).assetId : null;
+      } catch {
+        dragAsset.current = null;
+      }
+    };
+    const onEnd = () => {
+      dragAsset.current = null;
+      setSlot(null);
+      setRejectTrack(null);
+    };
+    document.addEventListener("dragstart", onStart);
+    document.addEventListener("dragend", onEnd);
+    return () => {
+      document.removeEventListener("dragstart", onStart);
+      document.removeEventListener("dragend", onEnd);
+    };
+  }, []);
+
+  // Alt arms clips for dragging into the Agent composer as references.
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => setAltHeld(e.altKey);
+    const off = () => setAltHeld(false);
+    window.addEventListener("keydown", on);
+    window.addEventListener("keyup", on);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("keydown", on);
+      window.removeEventListener("keyup", on);
+      window.removeEventListener("blur", off);
+    };
+  }, []);
+
+  const ctx = (): DragContext => {
+    const s = api.getState();
+    return { seq: s.project!.sequence, media: s.project!.media, playhead: s.frame, snapping: s.snapping, threshold: snapThresholdFrames(scaleRef.current.pxPerFrame) };
+  };
+
+  /* Commands */
+
+  const split = useCallback(async () => {
+    const s = api.getState();
+    if (!s.project) return;
+    const ids = splitTargets(s.project.sequence, s.selectedClipIds, s.frame);
+    if (ids.length === 0) return;
+    await s.edit({ type: "split", clipIds: ids, at: s.frame }, `Split ${who(namesOf(s.project, ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}`);
+  }, [api]);
+
+  const remove = useCallback(async () => {
+    const s = api.getState();
+    if (!s.project || s.selectedClipIds.length === 0) return;
+    const locked = new Set(s.project.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
+    const ids = s.project.sequence.clips.filter((c) => s.selectedClipIds.includes(c.id) && !locked.has(c.trackId)).map((c) => c.id);
+    if (ids.length === 0) return;
+    await s.edit({ type: "delete", clipIds: ids }, `Deleted ${who(namesOf(s.project, ids))}`);
+    s.selectClips([]);
+  }, [api]);
+
+  const nudge = useCallback(
+    async (dir: 1 | -1) => {
+      const s = api.getState();
+      if (!s.project || s.selectedClipIds.length === 0) return;
+      // Frame nudges ignore snapping.
+      const { delta } = moveDelta({ ...ctx(), snapping: false }, s.selectedClipIds, dir);
+      if (delta === 0) return;
+      await s.edit({ type: "move", clipIds: s.selectedClipIds, delta }, moveLabel(namesOf(s.project, s.selectedClipIds), delta, s.project.sequence.fps));
+    },
+    [api],
+  );
+
+  // Timeline keys work when focus is in the timeline or nowhere in particular.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e.target) || e.defaultPrevented) return;
+      const active = document.activeElement;
+      const inside = !!active && !!rootRef.current?.contains(active);
+      if (!inside && active && active !== document.body) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod) return;
+      if (e.key === "s" || e.key === "S") {
+        if (e.shiftKey) return;
+        e.preventDefault();
+        void split();
+      } else if (e.key === "Z" && e.shiftKey) {
+        e.preventDefault();
+        api.getState().setZoom(1);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        void remove();
+      } else if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        void nudge(e.key === "ArrowLeft" ? -1 : 1);
+      } else if (inside && (e.key === "," || e.key === ".")) {
+        e.preventDefault();
+        api.getState().step(e.key === "," ? -1 : 1);
+      } else if (inside && e.key === "Escape" && range) {
+        setRange(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [api, split, remove, nudge, range]);
+
+  /* Pointer interactions */
+
+  const frameAtClient = (clientX: number) => {
+    const lane = rootRef.current?.querySelector<HTMLElement>("[data-time-area]");
+    const left = lane?.getBoundingClientRect().left ?? 0;
+    return xToTime(clientX - left, scaleRef.current.pxPerFrame, maxFrame);
+  };
+
+  const seekTimeline = (f: Frames) => {
+    const s = api.getState();
+    if (s.playTarget === "source") s.backToTimeline();
+    api.getState().seek(f);
+  };
+
+  const onRulerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const at = frameAtClient(e.clientX);
+    if (e.shiftKey) {
+      // Shift-drag marks a range that can be dragged to the Agent composer.
+      setRange(null);
+      setDrag({ kind: "range", start: at, end: at });
+      let end = at;
+      track(
+        (ev) => {
+          end = frameAtClient(ev.clientX);
+          setDrag({ kind: "range", start: at, end });
+        },
+        () => {
+          setDrag(null);
+          if (Math.abs(end - at) >= 1) setRange({ start: Math.min(at, end), end: Math.max(at, end) });
+        },
+        () => setDrag(null),
+      );
+      return;
+    }
+    setRange(null);
+    seekTimeline(at);
+    track((ev) => api.getState().seek(frameAtClient(ev.clientX)), () => {}, () => {});
+  };
+
+  const onPlayheadPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (api.getState().playTarget === "source") api.getState().backToTimeline();
+    track((ev) => api.getState().seek(frameAtClient(ev.clientX)), () => {}, () => {});
+  };
+
+  const onClipPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const s = api.getState();
+    const p = s.project!;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    // Selecting a linked clip selects its partner; Alt picks the one clip.
+    const group = e.altKey ? [clip.id] : withLinked(p.sequence, [clip.id]);
+    if (additive) {
+      if (s.selectedClipIds.includes(clip.id)) s.selectClips(s.selectedClipIds.filter((id) => !group.includes(id)));
+      else s.selectClips(group, true);
+      return;
+    }
+    if (!s.selectedClipIds.includes(clip.id)) s.selectClips(group);
+    if (e.altKey) return; // Alt-drag is a reference drag (native drag and drop).
+    const trackOf = (id: Id) => p.sequence.tracks.find((t) => t.id === id);
+    if (trackOf(clip.trackId)?.locked) return;
+    const ids = api.getState().selectedClipIds.filter((id) => {
+      const c = p.sequence.clips.find((x) => x.id === id);
+      return c && !trackOf(c.trackId)?.locked;
+    });
+    const asset = p.media.find((m) => m.id === clip.assetId);
+    const canChangeTrack = ids.length === 1 && !clip.linkId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    let current: Extract<Drag, { kind: "move" }> = { kind: "move", ids, delta: 0, snap: null };
+    track(
+      (ev) => {
+        if (!moved && Math.abs(ev.clientX - startX) < 3 && Math.abs(ev.clientY - startY) < 3) return;
+        moved = true;
+        const raw = Math.round((ev.clientX - startX) / scaleRef.current.pxPerFrame);
+        const { delta, snap } = moveDelta(ctx(), ids, raw);
+        let trackId: Id | undefined;
+        if (canChangeTrack && asset) {
+          const el = document.elementFromPoint?.(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-track-id]");
+          const t = el ? trackOf(el.dataset.trackId ?? "") : undefined;
+          if (t && t.id !== clip.trackId && fitsTrack(t, asset.kind) && !t.locked) trackId = t.id;
+        }
+        current = { kind: "move", ids, delta, snap, ...(trackId ? { trackId } : {}) };
+        setDrag(current);
+      },
+      () => {
+        setDrag(null);
+        if (!moved || (current.delta === 0 && !current.trackId)) return;
+        const to = current.trackId ? trackOf(current.trackId) : undefined;
+        void api
+          .getState()
+          .edit(
+            { type: "move", clipIds: ids, delta: current.delta, ...(current.trackId ? { trackId: current.trackId } : {}) },
+            moveLabel(namesOf(p, ids), current.delta, p.sequence.fps, to),
+          );
+      },
+      () => setDrag(null),
+    );
+  };
+
+  const onTrimPointerDown = (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = api.getState().project!;
+    const asset = p.media.find((m) => m.id === clip.assetId);
+    const assetDur = asset?.duration ?? clip.sourceIn + clip.duration;
+    // Linked picture and sound trim together unless Alt is held.
+    const partners = e.altKey ? [] : withLinked(p.sequence, [clip.id]).filter((id) => id !== clip.id);
+    const startX = e.clientX;
+    let current: Extract<Drag, { kind: "trim" }> = { kind: "trim", clipId: clip.id, partners, edge, delta: 0, snap: null };
+    setDrag(current);
+    track(
+      (ev) => {
+        const raw = Math.round((ev.clientX - startX) / scaleRef.current.pxPerFrame);
+        const { delta, snap } = trimDelta(ctx(), clip, edge, raw, assetDur);
+        current = { ...current, delta, snap };
+        setDrag(current);
+      },
+      () => {
+        setDrag(null);
+        if (current.delta === 0) return;
+        const label = trimLabel(asset?.name ?? "clip", edge, current.delta, p.sequence.fps);
+        void (async () => {
+          const s = api.getState();
+          await s.edit(
+            { type: "batch", ops: [clip.id, ...partners].map((id) => ({ type: "trim" as const, clipId: id, edge, delta: current.delta })) },
+            label,
+          );
+        })();
+      },
+      () => setDrag(null),
+    );
+  };
+
+  /* Drop from the media list */
+
+  const onLaneDragOver = (e: ReactDragEvent<HTMLElement>, trackRow: Track) => {
+    if (!Array.from(e.dataTransfer.types).includes(DND_ASSET)) return;
+    const s = api.getState();
+    const p = s.project!;
+    const asset = p.media.find((m) => m.id === (dragAsset.current ?? s.selectedAssetId));
+    if (!asset) return;
+    const dur = Math.max(1, asset.duration);
+    let start = frameAtClient(e.clientX);
+    let snap: SnapTarget | null = null;
+    if (s.snapping) {
+      const hit = nearestSnap([start, start + dur], snapTargets(p.sequence, p.media, [], s.frame), snapThresholdFrames(ppf));
+      if (hit && start + hit.offset >= 0) {
+        start += hit.offset;
+        snap = hit.target;
+      }
+    }
+    const target = chooseTrack(p.sequence, asset.kind, start, start + dur, trackRow.id);
+    if (!target) {
+      setSlot(null);
+      setRejectTrack(trackRow.id);
+      e.dataTransfer.dropEffect = "none";
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setRejectTrack(null);
+    const label = `${snap ? snap.label : "Places"} · ${formatShort(start, fps)} – ${formatShort(start + dur, fps)}`;
+    const consequence = asset.kind === "audio" ? null : placementConsequence(p.sequence, p.media, target.id, start, start + dur);
+    if (!slot || slot.trackId !== target.id || slot.start !== start || slot.label !== label) {
+      setSlot({ trackId: target.id, start, duration: dur, label, consequence });
+    }
+  };
+
+  const onDrop = async (e: ReactDragEvent<HTMLElement>) => {
+    const raw = e.dataTransfer.getData(DND_ASSET);
+    const placed = slot;
+    setSlot(null);
+    setRejectTrack(null);
+    if (!raw || !placed) return;
+    e.preventDefault();
+    let assetId: Id;
+    try {
+      assetId = (JSON.parse(raw) as AssetDragPayload).assetId;
+    } catch {
+      return;
+    }
+    const s = api.getState();
+    const p = s.project!;
+    const asset = p.media.find((m) => m.id === assetId);
+    if (!asset) return;
+    const ops = insertOps(p.sequence, asset, placed.trackId, placed.start, 0, placed.duration);
+    const label = `Added ${asset.name} at ${formatCompact(placed.start, fps)}`;
+    await s.edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, label);
+    s.selectClips(ops.flatMap((op) => (op.type === "insert" ? [op.id] : [])));
+  };
+
+  /* Track header actions */
+
+  const toggleTrack = (t: Track, key: "hidden" | "muted" | "locked") => {
+    const on = !t[key];
+    const verb = key === "hidden" ? (on ? "Hid" : "Showed") : key === "muted" ? (on ? "Muted" : "Unmuted") : on ? "Locked" : "Unlocked";
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${verb} ${t.ref}`);
+  };
+
+  /* Geometry with live drag preview */
+
+  const geom = (c: Clip) => {
+    let start = c.start;
+    let dur = c.duration;
+    let trackId = c.trackId;
+    if (drag?.kind === "move" && drag.ids.includes(c.id)) {
+      start += drag.delta;
+      if (drag.trackId) trackId = drag.trackId;
+    } else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
+      const asset = project.media.find((m) => m.id === c.assetId);
+      const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);
+      if (drag.edge === "start") {
+        start += d;
+        dur -= d;
+      } else dur += d;
+    }
+    return { start, dur, trackId };
+  };
+
+  const tracks = seq.tracks;
+  let y = RULER_HEIGHT;
+  const rowTop = new Map<Id, number>();
+  for (const t of tracks) {
+    rowTop.set(t.id, y);
+    y += rowHeight(t) + ROW_GAP;
+  }
+  const contentHeight = y;
+  const steps = rulerSteps(ppf * fps);
+  const majorTicks: number[] = [];
+  const minorTicks: number[] = [];
+  const endSec = scale.contentWidth / (ppf * fps);
+  for (let sec = 0; sec <= endSec + 1e-6; sec += steps.minor) {
+    const isMajor = Math.abs(sec / steps.major - Math.round(sec / steps.major)) < 1e-6;
+    (isMajor ? majorTicks : minorTicks).push(sec);
+  }
+
+  const splitIds = splitTargets(seq, selected, frame);
+  const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
+  const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
+  const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
+  const snapLine = drag && drag.kind !== "range" ? drag.snap?.frame : undefined;
+  const X = (f: Frames) => TRACK_AREA_LEFT + timeToX(f, ppf);
+
+  return (
+    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined}>
+      <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
+        <div className={styles.group}>
+          <IconButton label="Undo" title="Undo  Ctrl+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+            <Undo2 size={16} />
+          </IconButton>
+          <IconButton label="Split at playhead" title="Split at playhead  S" aria-keyshortcuts="S" disabled={splitIds.length === 0} onClick={() => void split()}>
+            <Scissors size={16} />
+          </IconButton>
+          <IconButton label="Delete" title="Delete  Del" aria-keyshortcuts="Delete" disabled={selected.length === 0} onClick={() => void remove()}>
+            <Trash2 size={16} />
+          </IconButton>
+          <IconButton label="Snap to edges and playhead" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
+            <Magnet size={16} />
+          </IconButton>
+          <span className={styles.timecode} aria-live="off">
+            {formatTimecode(frame, fps)} <span className={styles.muted}>/ {formatTimecode(duration, fps)}</span>
+          </span>
+          {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
+        </div>
+        <div className={styles.group}>
+          <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
+            <FoldHorizontal size={16} />
+          </IconButton>
+          <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+            <ZoomOut size={16} />
+          </IconButton>
+          <input
+            className={styles.zoom}
+            type="range"
+            min={0}
+            max={Math.log2(MAX_ZOOM)}
+            step={0.05}
+            value={zoomToSlider(zoom)}
+            aria-label="Zoom"
+            aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
+            onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
+          />
+          <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+            <ZoomIn size={16} />
+          </IconButton>
+          <Popover
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            label="Timeline options"
+            placement="above"
+            align="end"
+            trigger={
+              <IconButton label="More timeline options" data-popover-trigger aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+                <Ellipsis size={16} />
+              </IconButton>
+            }
+          >
+            <div className={styles.menu}>
+              <button
+                type="button"
+                className={styles.menuRow}
+                onClick={() => {
+                  api.getState().setZoom(1);
+                  setMenuOpen(false);
+                }}
+              >
+                Fit whole cut <kbd className={styles.kbd}>Shift+Z</kbd>
+              </button>
+              <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
+                {snapping ? "Turn snapping off" : "Turn snapping on"}
+              </button>
+              <p className={styles.menuHelp}>
+                Fit shows all {formatSeconds(duration, fps)}. Zooming keeps the playhead in view. Ctrl + scroll also zooms. Alt-drag a clip, drag a
+                track icon or Shift-drag the ruler to reference it in the Agent.
+              </p>
+            </div>
+          </Popover>
+        </div>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className={styles.scroller}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setSlot(null);
+            setRejectTrack(null);
+          }
+        }}
+        onDrop={(e) => void onDrop(e)}
+      >
+        <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }}>
+          {/* Ruler */}
+          <div className={styles.rulerCover} aria-hidden />
+          <div
+            className={styles.ruler}
+            data-time-area
+            style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
+            onPointerDown={onRulerPointerDown}
+            aria-hidden
+          >
+            {minorTicks.map((sec) => (
+              <span key={`m${sec}`} className={styles.minor} style={{ left: timeToX(sec * fps, ppf) }} />
+            ))}
+            {majorTicks.map((sec) => {
+              const x = timeToX(sec * fps, ppf);
+              // Drop a label that would run past the panel edge.
+              const fits = x + 32 <= scale.contentWidth + TRACK_AREA_RIGHT_INSET;
+              return (
+                <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
+                  {fits && <span className={styles.tickLabel}>{formatRuler(Math.round(sec * fps), fps)}</span>}
+                </span>
+              );
+            })}
+            {liveRange && (
+              <span
+                className={styles.range}
+                style={{ left: timeToX(liveRange.start, ppf), width: Math.max(2, timeToX(liveRange.end - liveRange.start, ppf)) }}
+                draggable={drag?.kind !== "range"}
+                title="Drag to the Agent to reference this range"
+                onPointerDown={(e) => e.stopPropagation()}
+                onDragStart={(e) => {
+                  const label = `${formatCompact(liveRange.start, fps)}–${formatCompact(liveRange.end, fps)}`;
+                  setReferenceDrag(e.dataTransfer, { kind: "range", start: liveRange.start, end: liveRange.end, label });
+                }}
+              />
+            )}
+          </div>
+
+          {/* Tracks */}
+          {tracks.map((t) => {
+            const h = rowHeight(t);
+            const top = rowTop.get(t.id)!;
+            const dimmed = t.hidden || (t.role === "audio" && t.muted);
+            const rowClips = seq.clips.filter((c) => geom(c).trackId === t.id);
+            return (
+              <div
+                key={t.id}
+                className={styles.row}
+                style={{ top, height: h }}
+                data-track-id={t.id}
+                data-locked={t.locked || undefined}
+                data-reject={rejectTrack === t.id || undefined}
+                onDragOver={(e) => onLaneDragOver(e, t)}
+              >
+                <div className={styles.header} style={{ height: h }}>
+                  <span
+                    className={styles.roleBox}
+                    draggable
+                    title={`${t.ref}: drag to the Agent to reference the whole track`}
+                    onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "track", trackId: t.id, label: `${t.ref}, whole track` })}
+                  >
+                    {roleIcon(t.role)}
+                  </span>
+                  <span className={styles.ref}>{t.ref}</span>
+                  <span className={styles.flex} />
+                  {t.role === "audio" ? (
+                    <IconButton label={`Mute ${t.ref}`} aria-pressed={t.muted} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "muted")}>
+                      {t.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    </IconButton>
+                  ) : (
+                    <IconButton label={`Hide ${t.ref}`} title={`Hide ${t.ref}. Eye hides a video track.`} aria-pressed={t.hidden} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "hidden")}>
+                      {t.hidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </IconButton>
+                  )}
+                  <IconButton label={`Lock ${t.ref}`} title={`Lock ${t.ref} so edits skip it`} aria-pressed={t.locked} muted className={styles.trackBtn} onClick={() => toggleTrack(t, "locked")}>
+                    {t.locked ? <Lock size={14} /> : <LockOpen size={14} />}
+                  </IconButton>
+                </div>
+                <div
+                  className={styles.lane}
+                  style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget && e.button === 0) api.getState().selectClips([]);
+                  }}
+                >
+                  {slot?.trackId === t.id && (
+                    <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) }} aria-hidden />
+                  )}
+                  {trimClip && trimAsset && drag?.kind === "trim" && (drag.clipId === trimClip.id ? t.id === trimClip.trackId : false) && (
+                    <TrimGhost clip={trimClip} asset={trimAsset} edge={drag.edge} delta={drag.delta} ppf={ppf} />
+                  )}
+                  {rowClips.map((c) => (
+                    <ClipView
+                      key={c.id}
+                      clip={c}
+                      track={t}
+                      asset={project.media.find((m) => m.id === c.assetId)}
+                      start={geom(c).start}
+                      dur={geom(c).dur}
+                      ppf={ppf}
+                      fps={fps}
+                      height={h}
+                      selected={selected.includes(c.id)}
+                      dimmed={dimmed}
+                      draggable={altHeld}
+                      onPointerDown={(e) => onClipPointerDown(e, c)}
+                      onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
+                      onSelect={() => api.getState().selectClips(withLinked(seq, [c.id]))}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Snap guide, playhead and readouts */}
+          {snapLine !== undefined && <span className={styles.snapLine} style={{ left: X(snapLine) - 1, top: RULER_HEIGHT - 4, height: contentHeight - RULER_HEIGHT + 4 }} aria-hidden />}
+          {trimClip && drag?.kind === "trim" && (
+            <span
+              className={styles.guide}
+              style={{
+                left: X(drag.edge === "start" ? trimClip.start + clampTrim(trimClip, "start", drag.delta, trimAsset?.duration ?? Infinity) : clipEnd(trimClip) + clampTrim(trimClip, "end", drag.delta, trimAsset?.duration ?? Infinity)) - 1,
+                top: rowTop.get(trimClip.trackId) ?? 0,
+                height: rowHeight(tracks.find((x) => x.id === trimClip.trackId) ?? tracks[0]!),
+              }}
+              aria-hidden
+            />
+          )}
+          <div className={styles.playhead} style={{ left: X(frame) - 1, height: contentHeight - 2 }}>
+            <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
+          </div>
+          {trimClip && trimAsset && drag?.kind === "trim" && (
+            <span className={styles.readout} style={{ left: X(drag.edge === "start" ? trimClip.start + drag.delta : clipEnd(trimClip) + drag.delta) }} role="status">
+              {trimReadout(trimClip, drag.edge, drag.delta, trimAsset.duration, fps)}
+            </span>
+          )}
+          {slot && (
+            <span className={styles.dropReadout} style={{ left: X(slot.start) }} role="status">
+              <span>{slot.label}</span>
+              {slot.consequence && <span className={styles.consequence}>{slot.consequence}</span>}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
+  const d = clampTrim(clip, edge, delta, asset.duration);
+  const start = edge === "start" ? clip.start + d : clip.start;
+  const sourceIn = edge === "start" ? clip.sourceIn + d : clip.sourceIn;
+  const dur = edge === "start" ? clip.duration - d : clip.duration + d;
+  // The part of the source left outside the clip on the edge being trimmed.
+  const from = edge === "start" ? Math.max(0, start - sourceIn) : start + dur;
+  const to = edge === "start" ? start : start + (asset.duration - sourceIn);
+  if (to - from <= 0) return null;
+  return <span className={styles.ghost} style={{ left: timeToX(from, ppf), width: timeToX(to - from, ppf) }} aria-hidden />;
+}
+
+function ClipView({
+  clip,
+  track: t,
+  asset,
+  start,
+  dur,
+  ppf,
+  fps,
+  height,
+  selected,
+  dimmed,
+  draggable,
+  onPointerDown,
+  onTrimPointerDown,
+  onSelect,
+}: {
+  clip: Clip;
+  track: Track;
+  asset: MediaAsset | undefined;
+  start: Frames;
+  dur: Frames;
+  ppf: number;
+  fps: number;
+  height: number;
+  selected: boolean;
+  dimmed: boolean;
+  draggable: boolean;
+  onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
+  onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
+  onSelect: () => void;
+}) {
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const name = asset?.name ?? "Missing media";
+  const width = Math.max(2, timeToX(dur, ppf));
+  const audio = t.role === "audio";
+  const style = { left: timeToX(start, ppf), width, height, "--clip-tint": tintOf(t.role) } as CSSProperties;
+  const label = `${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${dimmed ? (audio ? ", muted" : ", hidden") : ""}`;
+  return (
+    <div
+      className={styles.clip}
+      style={style}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      aria-label={label}
+      data-clip-id={clip.id}
+      data-selected={selected || undefined}
+      data-dim={dimmed || undefined}
+      data-locked={t.locked || undefined}
+      data-audio={audio || undefined}
+      draggable={draggable}
+      onDragStart={(e) => {
+        if (!draggable) return;
+        setReferenceDrag(e.dataTransfer, { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur });
+      }}
+      onPointerDown={onPointerDown}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+    >
+      {audio ? (
+        <>
+          <span className={styles.audioName}>
+            {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
+            <span className={styles.name}>{name}</span>
+          </span>
+          <Waveform assetId={clip.assetId} sourceIn={clip.sourceIn} width={width} ppf={ppf} />
+        </>
+      ) : (
+        <>
+          {asset?.thumbnailUrl && !thumbFailed && width > 64 && (
+            <img className={styles.thumb} src={asset.thumbnailUrl} alt="" draggable={false} onError={() => setThumbFailed(true)} />
+          )}
+          {clip.linkId && <Link2 size={12} aria-hidden className={styles.link} />}
+          <span className={styles.name}>{name}</span>
+        </>
+      )}
+      {selected && !t.locked && (
+        <>
+          <span className={styles.handle} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
+          <span className={styles.handle} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />
+        </>
+      )}
+    </div>
+  );
+}
+
+function Waveform({ assetId, sourceIn, width, ppf }: { assetId: Id; sourceIn: Frames; width: number; ppf: number }) {
+  const offset = sourceIn * ppf;
+  const first = Math.floor(offset / 3);
+  const count = Math.min(Math.ceil(width / 3) + 1, 4000);
+  const bars = waveform(assetId, first, count);
+  const shift = first * 3 - offset;
+  const h = 20;
+  return (
+    <svg className={styles.wave} width={width} height={h} aria-hidden>
+      {bars.map((v, i) => {
+        const x = shift + i * 3 + 1.5;
+        const half = Math.max(1, (v * h) / 2 - 1);
+        return <line key={i} x1={x} x2={x} y1={h / 2 - half} y2={h / 2 + half} />;
+      })}
+    </svg>
+  );
+}
