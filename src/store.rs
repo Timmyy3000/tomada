@@ -100,6 +100,7 @@ pub fn open(path: &Path) -> Result<Connection> {
             conn.execute_batch(&format!("BEGIN IMMEDIATE; {FORMAT_2} COMMIT;")).map_err(db)?;
             Ok(conn)
         }
+        (Ok(APPLICATION_ID), Ok(v)) if v > FORMAT => Err(Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (project format {v}; this engine reads up to {FORMAT}). Update Tomada to open it"))),
         (Ok(APPLICATION_ID), Ok(v)) => Err(corrupt(format!("project format {v} is not supported by this build (expects {FORMAT})"))),
         _ => Err(corrupt("not a .toma project file")),
     }
@@ -125,14 +126,119 @@ fn branch_tips(conn: &Connection) -> Result<Vec<(String, i64, i64)>> {
     rows.collect::<rusqlite::Result<_>>().map_err(db)
 }
 
-/// Every branch, `main` first, with the hash of the state at its tip.
-pub fn branches(conn: &Connection) -> Result<Vec<Branch>> {
+/// What undo and redo need to know of a revision.
+struct Step {
+    parent: Option<i64>,
+    kind: RevisionKind,
+    /// The edit an undo took back, or the undo a redo took back.
+    answers: Option<i64>,
+    label: Option<String>,
+}
+
+fn kind_named(revision: i64, kind: &str, conn: &Connection) -> Result<RevisionKind> {
+    Ok(match kind {
+        "create" => RevisionKind::Create,
+        "edit" => RevisionKind::Edit,
+        "undo" => RevisionKind::Undo,
+        "redo" => RevisionKind::Redo,
+        other => return Err(newer(conn, format!("revision {revision} is of a kind this engine does not know ({other:?})"))),
+    })
+}
+
+/// Every revision as undo and redo see it, without its operations.
+fn steps_of(conn: &Connection) -> Result<Vec<Step>> {
+    let mut q = conn.prepare("SELECT id, parent, kind, undoes, label FROM revisions ORDER BY id").map_err(db)?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?))).map_err(db)?;
     let mut out = Vec::new();
-    for (name, tip, origin) in branch_tips(conn)? {
-        let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
-        out.push(Branch { name, tip, origin, state_hash });
+    for (i, row) in rows.enumerate() {
+        let (revision, parent, kind, answers, label): (i64, Option<i64>, String, Option<i64>, Option<String>) = row.map_err(db)?;
+        let parent_ok = if i == 0 { parent.is_none() } else { parent.is_some_and(|p| (0..i as i64).contains(&p)) };
+        if revision != i as i64 || !parent_ok || answers.is_some_and(|a| !(0..i as i64).contains(&a)) {
+            return Err(corrupt(format!("history is broken at revision {revision}")));
+        }
+        out.push(Step { parent, kind: kind_named(revision, &kind, conn)?, answers, label });
     }
     Ok(out)
+}
+
+/// The revisions from `tip` back to the first, newest first.
+fn back_from(all: &[Step], tip: i64) -> impl Iterator<Item = i64> + '_ {
+    std::iter::successors(Some(tip), |id| all[*id as usize].parent)
+}
+
+/// The newest edit behind `tip` that has not been undone: what undo takes
+/// back. An edit made again by a redo counts as an edit.
+fn to_undo(all: &[Step], tip: i64) -> Option<i64> {
+    let undone: Vec<i64> = back_from(all, tip).filter(|id| all[*id as usize].kind == RevisionKind::Undo).filter_map(|id| all[id as usize].answers).collect();
+    back_from(all, tip).find(|id| matches!(all[*id as usize].kind, RevisionKind::Edit | RevisionKind::Redo) && !undone.contains(id))
+}
+
+/// The undo redo takes back, and the edit it undid: walking back from `tip`,
+/// the first undo that no redo has answered. An edit met before it means
+/// there is nothing to redo.
+fn to_redo(all: &[Step], tip: i64) -> Option<(i64, i64)> {
+    let mut answered: Vec<i64> = Vec::new();
+    for id in back_from(all, tip) {
+        let step = &all[id as usize];
+        match step.kind {
+            RevisionKind::Redo => answered.extend(step.answers),
+            RevisionKind::Undo if !answered.contains(&id) => return step.answers.map(|edit| (id, edit)),
+            RevisionKind::Undo => {}
+            RevisionKind::Edit | RevisionKind::Create => return None,
+        }
+    }
+    None
+}
+
+/// Every branch, `main` first, with the hash of the state at its tip and
+/// what undo and redo would do there.
+pub fn branches(conn: &Connection) -> Result<Vec<Branch>> {
+    let all = steps_of(conn)?;
+    let mut out = Vec::new();
+    for (name, tip, origin) in branch_tips(conn)? {
+        if !(0..all.len() as i64).contains(&tip) {
+            return Err(corrupt(format!("branch {name:?} does not point into the history")));
+        }
+        let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
+        let (undo, redo) = (to_undo(&all, tip), to_redo(&all, tip));
+        let label = |id: Option<i64>| id.and_then(|id| all[id as usize].label.clone());
+        out.push(Branch { name, tip, origin, state_hash, can_undo: undo.is_some(), can_redo: redo.is_some(), undo_label: label(undo), redo_label: label(redo.map(|(_, edit)| edit)) });
+    }
+    Ok(out)
+}
+
+/// The newest contract any engine that committed to this file spoke, when
+/// it is newer than this one's.
+fn written_by_newer(conn: &Connection) -> Option<String> {
+    let by: String = conn.query_row("SELECT value FROM meta WHERE key = 'written_by'", [], |r| r.get(0)).ok()?;
+    (version(&by)? > version(CONTRACT_VERSION)?).then_some(by)
+}
+
+fn version(contract: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = contract.split('.').map(|p| p.parse::<u64>().ok());
+    match (parts.next()??, parts.next()??, parts.next()??, parts.next()) {
+        (a, b, c, None) => Some((a, b, c)),
+        _ => None,
+    }
+}
+
+/// Something in the file this engine cannot read. When a newer engine has
+/// written to the file, that is the reason and the file is sound; otherwise
+/// the file is damaged.
+fn newer(conn: &Connection, what: String) -> Error {
+    match written_by_newer(conn) {
+        Some(by) => Error::new(Code::NewerFormat, format!("this project was saved by a newer Tomada (contract {by}; this engine speaks {CONTRACT_VERSION}): {what}. Update Tomada to open it")),
+        None => corrupt(what),
+    }
+}
+
+/// Record that this engine has committed to the file, when no engine as new has.
+fn sign(tx: &Connection) -> Result<()> {
+    let by: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = 'written_by'", [], |r| r.get(0)).optional().map_err(db)?;
+    if by.as_deref().and_then(version) < version(CONTRACT_VERSION) {
+        tx.execute("INSERT INTO meta VALUES ('written_by', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [CONTRACT_VERSION]).map_err(db)?;
+    }
+    Ok(())
 }
 
 /// Name an existing revision as the start of a new line of edits. Repeating
@@ -202,13 +308,11 @@ fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
     for row in rows {
         let (revision, parent, kind, undoes, batch_id, label, ops, state_hash): (i64, Option<i64>, String, _, _, _, String, String) = row.map_err(db)?;
         marks.push(mark(revision, parent, &ops, &state_hash));
-        let kind = match kind.as_str() {
-            "create" => RevisionKind::Create,
-            "edit" => RevisionKind::Edit,
-            "undo" => RevisionKind::Undo,
-            other => return Err(corrupt(format!("revision {revision} has unknown kind {other:?}"))),
-        };
-        out.push(Revision { revision, parent, kind, undoes, batch_id, label, ops: json(&ops, "operations")?, state_hash });
+        let kind = kind_named(revision, &kind, conn)?;
+        // One column names the revision an undo or a redo answers.
+        let (undoes, redoes): (Option<i64>, Option<i64>) = if kind == RevisionKind::Redo { (None, undoes) } else { (undoes, None) };
+        let ops = serde_json::from_str(&ops).map_err(|e| newer(conn, format!("the operations of revision {revision} are unreadable: {e}")))?;
+        out.push(Revision { revision, parent, kind, undoes, redoes, batch_id, label, ops, state_hash });
     }
     Ok((out, marks))
 }
@@ -559,25 +663,22 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
+    sign(&tx)?;
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false })
 }
 
 /// Undo the newest edit on `branch` that has not been undone, as a new
-/// revision. Edits on other branches are not considered.
+/// revision. Edits on other branches are not considered. An edit made again
+/// by a redo counts as an edit: undo takes the redo back.
 pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let head = tip(&tx, branch)?;
     if expected != head {
         return Err(stale(branch, expected, head));
     }
-    let all = revisions(&tx)?;
-    well_formed(&all)?;
-    let line = ancestry(&all, head);
-    let undone: Vec<i64> = line.iter().filter_map(|id| all[*id as usize].undoes).collect();
-    let newest = line.iter().rev().find(|id| all[**id as usize].kind == RevisionKind::Edit && !undone.contains(id));
-    let target: Option<(i64, String, String)> = match newest {
+    let target: Option<(i64, String, String)> = match to_undo(&steps_of(&tx)?, head) {
         Some(id) => Some(tx.query_row("SELECT id, ops, inverse FROM revisions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)?),
         None => None,
     };
@@ -598,9 +699,51 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> 
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
+    sign(&tx)?;
     keep(&tx, &base, revision, &inverse_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Undo { revision, undone_revision: target, state_hash: hash })
+}
+
+/// Make again the edit that the newest undo on `branch` took back, as a new
+/// revision. Only undos at the end of the branch can be redone: walking back
+/// from the tip, the first undo that no redo has answered is the one, and an
+/// edit met before it means there is nothing to redo. Several undos in a row
+/// are redone one at a time, the last undone first.
+pub fn redo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Redo> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let head = tip(&tx, branch)?;
+    if expected != head {
+        return Err(stale(branch, expected, head));
+    }
+    let all = revisions(&tx)?;
+    well_formed(&all)?;
+    let Some((undo, target)) = to_redo(&steps_of(&tx)?, head) else {
+        return Err(Error::new(Code::NothingToRedo, "there is no undo to take back: nothing has been undone since the last edit"));
+    };
+    let again = &all[target as usize];
+    let (ops_json, inverse_json): (String, String) = tx.query_row("SELECT ops, inverse FROM revisions WHERE id = ?1", [target], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
+    let base = rebuild(&tx, Some(head), true)?;
+    let mut state = base.state.clone();
+    let revision = next_revision(&tx)?;
+    for (i, op) in again.ops.iter().enumerate() {
+        state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {target} cannot be redone: {}", e.message)))?;
+    }
+    let hash = state_hash(&state);
+    // The undo put the project where it was before the edit, so the edit must lead where it led.
+    if hash != again.state_hash {
+        return Err(corrupt(format!("revision {target} cannot be redone: it leads to a different state than it did")));
+    }
+    tx.execute(
+        "INSERT INTO revisions (id, parent, kind, undoes, label, ops, inverse, state_hash) VALUES (?1, ?2, 'redo', ?3, ?4, ?5, ?6, ?7)",
+        params![revision, head, undo, again.label, ops_json, inverse_json, hash],
+    )
+    .map_err(db)?;
+    advance(&tx, branch, head, revision)?;
+    sign(&tx)?;
+    keep(&tx, &base, revision, &ops_json, &state, &hash);
+    tx.commit().map_err(db)?;
+    Ok(Redo { revision, redone_revision: target, state_hash: hash })
 }
 
 fn media_row(info: String, index: String) -> Result<Media> {

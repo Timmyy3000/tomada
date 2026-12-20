@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.11.0";
+pub const CONTRACT_VERSION: &str = "0.12.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -21,12 +21,18 @@ pub enum Code {
     /// The same `batch_id` was committed earlier with different content.
     BatchConflict,
     NothingToUndo,
+    /// No undo is waiting to be taken back: there never was one, each has
+    /// been redone, or an edit has been made since.
+    NothingToRedo,
     NotFound,
     /// A path leaves the workspace root or would replace something unsafe.
     UnsafePath,
     InvalidRequest,
     /// The project file failed verification.
     Corrupt,
+    /// The project file holds something this engine does not know and was
+    /// last written by a newer one. The file is sound; a newer engine opens it.
+    NewerFormat,
     Io,
     Render,
     /// FFmpeg is missing or could not read or write a media file.
@@ -1036,6 +1042,12 @@ pub enum Request {
         #[serde(default)]
         branch: Option<String>,
     },
+    EditRedo {
+        project: String,
+        expected_revision: i64,
+        #[serde(default)]
+        branch: Option<String>,
+    },
     HistoryList { project: String },
     RenderPng {
         project: String,
@@ -1185,6 +1197,7 @@ pub const TOOLS: &[&str] = &[
     "asset_import",
     "edit_apply",
     "edit_undo",
+    "edit_redo",
     "history_list",
     "render_png",
     "layer_inspect",
@@ -1266,6 +1279,18 @@ pub struct Branch {
     /// The revision the branch was created from.
     pub origin: i64,
     pub state_hash: String,
+    /// True when `edit_undo` on this branch has an edit to take back.
+    #[serde(default)]
+    pub can_undo: bool,
+    /// True when `edit_redo` on this branch has an undo to take back.
+    #[serde(default)]
+    pub can_redo: bool,
+    /// The label of the edit `edit_undo` would take back, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    /// The label of the edit `edit_redo` would make again, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1301,12 +1326,23 @@ pub struct Undo {
     pub state_hash: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Redo {
+    pub revision: i64,
+    /// The edit that was made again.
+    pub redone_revision: i64,
+    pub state_hash: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RevisionKind {
     Create,
     Edit,
     Undo,
+    /// An edit made again after it was undone. It holds the edit's
+    /// operations and can itself be undone.
+    Redo,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1316,6 +1352,9 @@ pub struct Revision {
     pub kind: RevisionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<i64>,
+    /// A redo: the undo it takes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redoes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

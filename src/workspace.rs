@@ -616,6 +616,15 @@ impl Workspace {
         store::undo(&mut self.open(project)?, branch, expected_revision)
     }
 
+    /// Make again the edit the newest undo took back. See [`store::redo`].
+    pub fn edit_redo(&mut self, project: &str, expected_revision: i64) -> Result<Redo> {
+        self.edit_redo_on(project, store::MAIN, expected_revision)
+    }
+
+    pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
+        store::redo(&mut self.open(project)?, branch, expected_revision)
+    }
+
     /// Start a named version at any saved revision. Existing branches are untouched.
     pub fn branch_create(&mut self, project: &str, name: &str, revision: i64) -> Result<Branch> {
         store::branch_create(&mut self.open(project)?, name, revision)
@@ -1754,6 +1763,7 @@ impl Workspace {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
             Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes, clean } => out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?),

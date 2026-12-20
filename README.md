@@ -18,7 +18,7 @@ What works today:
 - sound levels: the level of any part of an audio clip, stepped or ramped, stored on the clip and resolved to exact samples; fades in and out of a clip; a role, mute and solo for each audio track; a track that ducks under the clips of other tracks, such as music under a voice; a mix of any range or any tracks as a float WAV; integrated loudness and true peak of the programme, and one level that brings it to a target ([docs/audio.md](docs/audio.md))
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
-- grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
+- grouped edits that commit completely or not at all, stale-write checks, retry keys, undo and redo
 - replay: the state at any revision is rebuilt from stored operations and checked against its hash, with checked snapshots so a long history opens quickly
 
 ## Build and test
@@ -152,6 +152,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
 | `edit_apply` | Commit a batch as one revision on a branch: `set_gain`, `remove_gain`, `set_fade`, `set_track`, `set_duck`, `remove_duck`, `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `join_clips`, `remove_clip`. |
 | `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
+| `edit_redo` | Make again the edit the newest undo took back, as a new revision. Fails with `nothing_to_redo` once a new edit has been made. |
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
 | `timeline_inspect` | Where each clip lands on the output grid and which source frames and samples each run uses. No rendering. |
@@ -173,7 +174,7 @@ Rules worth knowing:
 - **Versions.** History is a tree. A branch is a named pointer to a tip; `main` exists from the start. To edit from an older revision, create a branch there. Other branches are never changed. There is no merge.
 - **Atomic batches.** Operations are validated in order. If one fails, none are stored.
 - **Retries.** A repeated `batch_id` returns the first result. The same id with different content is refused.
-- **History.** Nothing is deleted. Undo appends a revision holding the inverse operations.
+- **History.** Nothing is deleted. Undo appends a revision holding the inverse operations. Redo appends a revision holding the undone edit's own operations, and reaches the state hash that edit reached; it is available while undos are the last thing on the branch, one redo for each, and a redone edit can be undone again.
 - **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG. The same holds for each kind of output. No output replaces the project file or a source file the project links, under any name that reaches it (a symlink, a hard link, another spelling of the path), whatever `overwrite` says.
 
 ## Timing
@@ -220,7 +221,7 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 ## Limits
 
 - The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
-- No redo and no merging of versions.
+- No merging of versions. A project that holds a redo cannot be opened by an engine older than contract 0.12.0, which does not know that kind of revision. From 0.12.0 on, an engine that meets something only a newer engine writes fails with `newer_format` instead of calling the file corrupt.
 - Cuts and levels only: no transitions, crossfades, speed changes, crops or picture-in-picture. Sound has clip level changes, linear fades, track roles, mute and solo, ducking under placed clips, and one master level; there are no track levels, buses, level-following ducking, equalisers, compressors or limiters, and none of these are written to the OpenTimelineIO export, whose report lists them as dropped. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
 - Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
 - M0, M1, M2a and M2b projects open unchanged and render the same pixels. A project that uses motion, strokes or blur needs a build that knows them.
