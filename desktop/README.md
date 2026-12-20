@@ -50,3 +50,101 @@ On Windows the window has no system title bar: `src-tauri/tauri.windows.conf.jso
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).
 
 Icons in `src-tauri/icons/` are generated placeholders (cobalt `#324DE4` square with a diagonal cut). To regenerate them from a new 1024×1024 PNG, run `bunx tauri icon path/to/icon.png -o src-tauri/icons`.
+
+## Desktop with the engine (Windows)
+
+The desktop app starts the local `tomada-mcp` engine as a Tauri sidecar and talks MCP to it over stdio, one engine process per workspace. There is no network listener. The desktop and the engine are built from the same repo, but they're tested as a pinned pair: `desktop/engine-pin.json` names the engine commit and the exact contract version this desktop build accepts. The app refuses an engine that reports any other contract. To move to a newer engine, change `engineCommit` (and `contractVersion` if the contract changed) in that file.
+
+### Prerequisites
+
+| Tool | Version | Notes |
+| --- | --- | --- |
+| Git | any recent | |
+| Rust via [rustup](https://rustup.rs) | rustup installs the pinned toolchains | The engine builds with the repo root's `rust-toolchain.toml` (1.91.1). The desktop host builds with `desktop/src-tauri/rust-toolchain.toml` (1.100.1), because Tauri 2.13 and its plugins need 1.94 or newer. |
+| Visual Studio Build Tools | 2022 or newer, "Desktop development with C++" | The MSVC compiler and linker. The engine's bundled SQLite and the Tauri host both need it. |
+| WebView2 runtime | any | Already installed on Windows 11. |
+| FFmpeg | 6.1 tested | `ffmpeg` and `ffprobe` on `PATH`, or `TOMADA_FFMPEG` and `TOMADA_FFPROBE` set to their full paths. Needs libx264, FFV1 and AAC. |
+| Bun | **1.5.0 or newer** | Older Bun can't read `bun.lock`. `package.json` names `bun@1.5.0`. |
+| Python 3 (`py`) | 3.10 or newer | Only for the engine smoke test. |
+| GPU | DX12 or Vulkan adapter | A software adapter works but is slow. |
+
+The app passes its environment to the engine unchanged, so `PATH`, `TOMADA_FFMPEG`, `TOMADA_FFPROBE` and `TOMADA_ADAPTER` set before launch reach it.
+
+### One command
+
+Run this from the repo root, in your existing clone. It doesn't clone anything.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\scripts\windows-test.ps1
+```
+
+It checks the tools, builds the engine at the pinned commit, runs the engine smoke test, checks the engine's contract version, links the engine, runs `bun install --frozen-lockfile` and starts `bun run tauri dev`. Before launching it prints the desktop and engine commits, the contract version, both `rustc` versions, the Bun version, the FFmpeg it found and the workspace.
+
+| Option | What it does |
+| --- | --- |
+| `-DesktopRef <sha, tag or origin/branch>` | Check out that desktop commit first (detached). Stops if tracked files have uncommitted changes. Without it the current checkout is used. |
+| `-EngineRef <sha or tag>` | Build this engine commit instead of the one in `engine-pin.json`. |
+| `-SkipSmoke` | Skip `scripts\engine_smoke.py`. If the engine commit doesn't have that script, the step is skipped with a note. If the smoke test fails, the script stops and prints the path of the saved output. Send that file to core. |
+| `-Build` | Run `bun run tauri build` instead of `tauri dev`. |
+| `-NoLaunch` | Do everything except start the app. |
+| `-Workspace <folder>` | Tester workspace to create if missing. Default: `Documents\Tomada Test`. |
+| `-EngineDir <folder>` | Where the engine is built. Default: `%LOCALAPPDATA%\Tomada\engine-build`. |
+
+The desktop and the engine are different commits of one repo, so the engine is built in a detached `git worktree` of your clone at `-EngineDir`. It is not a second clone, and it keeps its own cargo cache so later builds are incremental.
+
+### The same steps by hand
+
+From the repo root, with the engine commit from `desktop\engine-pin.json`:
+
+1. Build the engine at the pinned commit:
+
+   ```powershell
+   git fetch origin
+   git worktree add --detach "$env:LOCALAPPDATA\Tomada\engine-build" <engineCommit>
+   cd "$env:LOCALAPPDATA\Tomada\engine-build"
+   cargo build --release --bin tomada-mcp
+   ```
+
+   Later runs: `git -C "$env:LOCALAPPDATA\Tomada\engine-build" checkout --detach <engineCommit>`, then build again.
+2. Run the engine smoke test. It needs only Python's standard library and does 25 checks. The root must not exist yet, so use a new folder name each run (or delete the old one), and add `--keep` to keep its files after a clean run. If it fails, save the full output for core:
+
+   ```powershell
+   py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root out\smoke 2>&1 | Tee-Object smoke.log
+   ```
+
+   The script does this for you, with a fresh `out\smoke-<time>` root each run and the output in `out\smoke-<time>.log` next to it. The engine's own guide to launching and driving it is `docs/engine-process.md` in the repo.
+
+3. Link the engine as the sidecar, install and run the app from `desktop\` in your clone:
+
+   ```powershell
+   cd <your clone>\desktop
+   scripts\link-engine.ps1 -Engine "$env:LOCALAPPDATA\Tomada\engine-build\target\release\tomada-mcp.exe"
+   bun install --frozen-lockfile
+   bun run tauri dev
+   ```
+
+   `link-engine.ps1` copies the engine to `src-tauri\binaries\tomada-mcp-<target triple>.exe`, the name Tauri's sidecar config expects. That copy is gitignored. Without `-Engine` it takes `..\target\release\tomada-mcp.exe`, which is the engine built in your clone's root. On macOS and Linux, use `scripts/link-engine.sh [path]` instead.
+
+### The test workspace
+
+- The workspace is the folder where projects (`*.toma`) and copies of imported media (`media\`) live. It defaults to `Documents\Tomada Test`. You can choose another folder in the app. The app remembers the choice and keeps access to it after a restart.
+- **Keep it outside every checkout and build folder.** Updating the desktop or the engine, switching commits or rebuilding never touches it. The script creates it if it's missing and refuses a workspace inside the repo or the engine build folder. No script deletes, cleans or moves anything in it.
+- Media you import from outside the workspace is copied into `media\`. Existing files are never overwritten. A file with the same name and identical bytes is reused. A different file gets a new name such as `clip-1.mp4`.
+- The engine keeps a render cache in `.tomada-cache\` inside the workspace, up to 2 GiB. You can delete it while the app is closed; the engine rebuilds it.
+
+### Troubleshooting
+
+When something fails, report the exact error text, the commit and version lines the script printed, and the last lines of the terminal.
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Build stops with `Tomada engine not found: src-tauri/binaries/tomada-mcp-...` | The sidecar isn't linked. Build the engine, then run `scripts\link-engine.ps1`. |
+| The app says it couldn't start the Tomada engine | The linked binary is missing or blocked by antivirus. Link it again and restart the app. |
+| `ffmpeg not found` from the script, or engine errors mentioning ffmpeg/ffprobe | Put both on `PATH`, or set `TOMADA_FFMPEG` and `TOMADA_FFPROBE` to full `.exe` paths, then open a new terminal. |
+| `Contract mismatch` from the script, or the app refuses the engine version | The engine isn't the pinned commit. Build the commit in `engine-pin.json`, or re-run the script without `-EngineRef`. |
+| `Bun ... is too old` or a lockfile parse error | Run `bun upgrade` (1.5.0 or newer). |
+| `requires rustc 1.9x or newer, while the currently active rustc version is 1.91.1` | Run the desktop build from `desktop\` so rustup picks `src-tauri\rust-toolchain.toml`. Running `rustup toolchain install 1.100.1` there fixes a missing toolchain. |
+| Errors about `\\?\C:\...` paths from ffmpeg | A known Windows risk: the engine returns verbatim paths and one reached ffmpeg unchanged. Report the full message. |
+| Rendering fails or picks the wrong GPU | Set `TOMADA_ADAPTER` to part of the adapter's name (for example `NVIDIA`, `AMD`, `Intel` or `Microsoft Basic Render`) before launching. Report which DX12 or Vulkan adapter it used. |
+| A console window flashes when rendering | Shouldn't happen at the pinned engine: it starts ffmpeg and ffprobe with no window, and the app starts the engine with no window. If you see one, report it with the engine commit. |
+| Engine smoke test fails | Send the whole `out\smoke-<time>.log` the script names, plus the commit lines it printed. The failed run's folder is kept next to it. |
