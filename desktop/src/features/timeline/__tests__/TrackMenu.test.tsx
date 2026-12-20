@@ -88,6 +88,10 @@ describe("Track role and colour menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     const names = within(screen.getByRole("menu")).getAllByRole("menuitemradio").map((el) => el.getAttribute("aria-label") ?? el.textContent);
     expect(names.slice(0, 5)).toEqual(["Audio", "Dialogue", "Voiceover", "Music", "Effects"]);
+    // UX: Effects has its own icon (Zap); generic Audio keeps AudioLines.
+    const icon = (name: string) => within(screen.getByRole("menu")).getByRole("menuitemradio", { name }).querySelector("svg")!.getAttribute("class");
+    expect(icon("Effects")).toContain("lucide-zap");
+    expect(icon("Audio")).toContain("lucide-audio-lines");
   });
 
   it("a role change never changes a track's kind: A1 as Music stays an audio track", async () => {
@@ -357,6 +361,9 @@ describe("Delete track", () => {
     const del = screen.getByRole("menuitem", { name: "Delete track and 3 clips" });
     expect(del).toHaveAttribute("aria-disabled", "true");
     expect(del).toHaveAccessibleDescription("V2 is locked. Unlock it to delete it.");
+    // No help paragraph in the menu: the reason is the tooltip, and hidden text for screen readers.
+    expect(del).toHaveAttribute("title", "V2 is locked. Unlock it to delete it.");
+    expect(document.getElementById(del.getAttribute("aria-describedby")!)).toHaveClass("srOnly");
     await act(async () => fireEvent.click(del));
     expect(tracks(store)).toEqual(["V2", "V1", "A1", "A2"]);
   });

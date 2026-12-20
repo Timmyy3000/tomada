@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { AudioLines, Check, Clapperboard, Film, Headphones, Image, MessageSquare, MicVocal, Music, PictureInPicture2, Trash2, Type } from "lucide-react";
+import { AudioLines, Check, Clapperboard, Film, Headphones, Image, MessageSquare, MicVocal, Music, PictureInPicture2, Trash2, Type, Zap } from "lucide-react";
 import type { Track, TrackRole } from "../../domain/types";
 import { colorName, colorVar, clipColor, ROLE_LABEL, rolesFor, TRACK_COLORS } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -15,7 +15,6 @@ export function RoleIcon({ role, size = 16 }: { role: TrackRole; size?: number }
       return <Image size={size} aria-hidden />;
     case "title":
       return <Type size={size} aria-hidden />;
-    // 10D draws generic audio with the waveform icon, like Effects (UX may give Effects its own).
     case "audio":
       return <AudioLines size={size} aria-hidden />;
     case "dialogue":
@@ -25,7 +24,7 @@ export function RoleIcon({ role, size = 16 }: { role: TrackRole; size?: number }
     case "music":
       return <Music size={size} aria-hidden />;
     case "effects":
-      return <AudioLines size={size} aria-hidden />;
+      return <Zap size={size} aria-hidden />;
     default:
       return <Film size={size} aria-hidden />;
   }
@@ -233,7 +232,7 @@ export function TrackMenu({
         <span className={styles.flex}>{deleteLabel}</span>
       </button>
       {deleteReason && (
-        <p id={`delete-why-${t.id}`} className={styles.menuHelp}>
+        <p id={`delete-why-${t.id}`} className={styles.srOnly}>
           {deleteReason}
         </p>
       )}

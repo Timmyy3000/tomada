@@ -53,8 +53,9 @@ describe("Timeline", () => {
     const sizer = timecode.querySelector(".sizer")!;
     expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("00:00:00:00 / 00:00:32:00");
     // An invisible all-zero copy holds the width, so the toolbar doesn't shift as the time runs.
+    // It spans value and total: the narrow-"1" slack lands after the total, not before "/" (10D).
     expect(sizer).toHaveAttribute("aria-hidden");
-    expect(sizer.textContent).toBe("00:00:00:00");
+    expect(sizer.textContent).toBe("00:00:00:00 / 00:00:00:00");
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 

@@ -39,6 +39,8 @@
 .steady > * { grid-area: 1 / 1; }
 .sizer { visibility: hidden; }
 .muted { color: var(--color-text-muted); }
+/* Read by screen readers, not shown (the same text is the tooltip). */
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
 
 .zoom {

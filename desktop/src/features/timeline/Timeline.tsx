@@ -180,13 +180,16 @@ function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => voi
  * Proportional digits as designed, in a box sized by an invisible all-zero copy
  * ("0" is DM Sans's widest digit), so the toolbar never shifts as the time runs.
  */
-function Steady({ text }: { text: string }) {
+/** "value / total" at a steady width. The font's "1" is narrow: the slack goes after the total, never before "/" (10D). */
+function Steady({ value, total }: { value: string; total: string }) {
   return (
     <span className={styles.steady}>
       <span aria-hidden className={styles.sizer}>
-        {text.replace(/\d/g, "0")}
+        {`${value} / ${total}`.replace(/\d/g, "0")}
       </span>
-      <span>{text}</span>
+      <span>
+        {value} <span className={styles.muted}>/ {total}</span>
+      </span>
     </span>
   );
 }
@@ -852,7 +855,7 @@ function TimelineBody({ project }: { project: Project }) {
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
-            <Steady text={formatTimecode(frame, fps)} /> <span className={styles.muted}>/ {formatTimecode(duration, fps)}</span>
+            <Steady value={formatTimecode(frame, fps)} total={formatTimecode(duration, fps)} />
           </span>
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
