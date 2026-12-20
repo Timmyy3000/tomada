@@ -254,6 +254,18 @@ describe("Timeline placement", () => {
     expect(store.getState().toast).toBeNull();
   });
 
+  it("a wider selection moves in time only: hovering another track does not split it", async () => {
+    const store = await setup();
+    press(clip(/^street\.mov/));
+    press(clip(/^product\.mp4/), { shiftKey: true });
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-product", "c-street"]);
+    hover("t-v2");
+    startDrag(clip(/^street\.mov/));
+    await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
+    expect(store.getState().canUndo).toBe(false);
+    expect(clipById(store, "c-street").trackId).toBe("t-v1");
+  });
+
   it("blocks a move onto a locked track and says why", async () => {
     const store = await setup();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));

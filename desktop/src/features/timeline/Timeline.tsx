@@ -496,6 +496,9 @@ function TimelineBody({ project }: { project: Project }) {
       return c && !trackOf(c.trackId)?.locked;
     });
     const kind = rowKind(trackOf(clip.trackId)!);
+    // Rows change only for one clip or a linked picture + sound; a wider selection moves in time only.
+    const linked = withLinked(p.sequence, [clip.id]);
+    const canChangeTrack = ids.every((id) => linked.includes(id));
     const startX = e.clientX;
     const startY = e.clientY;
     let moved = false;
@@ -507,7 +510,7 @@ function TimelineBody({ project }: { project: Project }) {
         const raw = Math.round((ev.clientX - startX) / scaleRef.current.pxPerFrame);
         const { delta, snap } = moveDelta(ctx(), ids, raw);
         // Picture goes to the hovered video row, sound to the hovered audio row; the partner keeps sync.
-        const target = rowAtPoint(ev.clientX, ev.clientY, kind);
+        const target = canChangeTrack ? rowAtPoint(ev.clientX, ev.clientY, kind) : undefined;
         const plan = planMove(api.getState().project!.sequence, ids, delta, { clipId: clip.id, target });
         current = { kind: "move", ids, draggedId: clip.id, delta, snap, plan };
         setDrag(current);
