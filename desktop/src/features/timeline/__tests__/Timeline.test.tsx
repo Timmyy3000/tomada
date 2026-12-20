@@ -24,6 +24,19 @@ async function setup() {
   return store;
 }
 
+/** Where a drag lands: announced to screen readers only, no bubble on screen. */
+const landing = () => {
+  const el = screen.getByRole("status");
+  expect(el).toHaveClass("visually-hidden");
+  return el;
+};
+/** A refused move: the only drag message shown on screen. */
+const refusal = () => {
+  const el = screen.getByRole("status");
+  expect(el).not.toHaveClass("visually-hidden");
+  expect(el).toHaveAttribute("data-blocked");
+  return el;
+};
 const clip = (name: RegExp) => screen.getAllByRole("button", { name }).find((el) => el.hasAttribute("data-clip-id"))!;
 const press = (el: Element, opts: Partial<PointerEventInit> = {}) => {
   fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10, ...opts });
@@ -195,7 +208,7 @@ describe("Timeline placement", () => {
     startDrag(clip(/^interview-b\.mp4, V1/));
     // Exact landing previewed: a ghost V3 and the readout; nothing is created yet.
     expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Lands on V3 (new track) · sound on A1 · Shows over product.mp4.");
+    expect(landing()).toHaveTextContent("Lands on V3 (new track) · sound on A1 · Shows over product.mp4.");
     expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
     await waitFor(() => expect(refs(store)).toEqual(["V3", "V2", "V1", "A1", "A2"]));
@@ -226,7 +239,7 @@ describe("Timeline placement", () => {
     await act(async () => store.getState().edit({ type: "addTrack", track: a3, index: 4 }, "Added A3"));
     hover("t-a3");
     startDrag(clip(/^interview-b\.mp4, A1/));
-    expect(screen.getByRole("status")).toHaveTextContent("Lands on V1 · sound on A3");
+    expect(landing()).toHaveTextContent("Lands on V1 · sound on A3");
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
     await waitFor(() => expect(clipById(store, "c-interview-a").trackId).toBe("t-a3"));
     expect(clipById(store, "c-interview")).toMatchObject({ trackId: "t-v1", start: 6 * FPS });
@@ -276,7 +289,7 @@ describe("Timeline placement", () => {
       fireEvent.pointerMove(window, { clientX: 100 + dx, clientY: 100 });
     });
     const why = "Can't move: street.mov would overlap interview-b.mp4 on V1.";
-    expect(screen.getByRole("status")).toHaveTextContent(why);
+    expect(refusal()).toHaveTextContent(why);
     expect(screen.queryByLabelText(/^New track/)).toBeNull();
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100 + dx, clientY: 100 }));
     expect(store.getState().toast?.text).toBe(why);
@@ -309,7 +322,7 @@ describe("Timeline placement", () => {
     const before = store.getState().project!.sequence;
     hover("t-v2");
     startDrag(clip(/^interview-b\.mp4, V1/));
-    expect(screen.getByRole("status")).toHaveTextContent("V2 is locked.");
+    expect(refusal()).toHaveTextContent("V2 is locked.");
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100, clientY: 140 }));
     expect(store.getState().project!.sequence).toEqual(before);
     expect(store.getState().toast?.text).toBe("V2 is locked.");
@@ -329,7 +342,7 @@ describe("Timeline placement", () => {
     expect(screen.getByLabelText("New track V3, added on drop")).toBeInTheDocument();
     // A1 holds the interview's sound and A2 the music bed: the sound gets a new A3.
     expect(screen.getByLabelText("New track A3, added on drop")).toBeInTheDocument();
-    const readout = screen.getByRole("status");
+    const readout = landing();
     expect(readout).toHaveTextContent("Places · 0:02:00 – 0:22:00 · V3 (new track) · sound on A3 (new track)");
     expect(readout).toHaveTextContent("Shows over product.mp4.");
     expect(refs(store)).toEqual(["V2", "V1", "A1", "A2"]);
@@ -364,7 +377,7 @@ describe("Timeline placement", () => {
     dragOverAt(row("t-a1"), timeToX(10 * FPS, ppf), data);
     const ghost = screen.getByLabelText("New track A3, added on drop");
     dragOverAt(ghost, timeToX(10 * FPS, ppf), data);
-    expect(screen.getByRole("status")).toHaveTextContent("A3 (new track)");
+    expect(landing()).toHaveTextContent("A3 (new track)");
     await act(async () => {
       fireEvent.drop(document.querySelector('[class*="scroller"]')!, { dataTransfer: data });
     });
@@ -545,7 +558,7 @@ describe("Timeline split", () => {
       fireEvent.pointerMove(window, { clientX: 300 + timeToX(shift, ppf()), clientY: 100 });
     });
     // Preview says where it lands: V1 is taken by beach at 0:24, V2 by product, so a new V3.
-    expect(screen.getByRole("status")).toHaveTextContent("Lands on V3 (new track) · sound on A1");
+    expect(landing()).toHaveTextContent("Lands on V3 (new track) · sound on A1");
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 300 + timeToX(shift, ppf()), clientY: 100 }));
     await waitFor(() => expect(clipById(store, right.id).start).toBe(17 * FPS + 8 + shift));
     expect(clipById(store, right.id).trackId).toBe("t-v3");

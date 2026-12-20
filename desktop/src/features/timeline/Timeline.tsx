@@ -887,20 +887,22 @@ function TimelineBody({ project }: { project: Project }) {
                 {trimReadout(trimClip, drag.edge, drag.delta, trimAsset.duration, fps)}
               </span>
             )}
-            {moveText && dragged && (
-              <span
-                className={styles.dropReadout}
-                style={{ left: X(dragged.start + (drag?.kind === "move" && drag.plan?.ok ? drag.plan.delta : 0)) }}
-                data-blocked={drag?.kind === "move" && drag.plan && !drag.plan.ok ? "" : undefined}
-                role="status"
-              >
+            {/* Drags show no hint bubbles: the ghost, the drop slot and the new-row placeholder say where a clip
+                lands. Only a refused move gets a visible reason; landings are announced to screen readers. */}
+            {moveText && dragged && drag?.kind === "move" && drag.plan && !drag.plan.ok && (
+              <span className={styles.dropReadout} style={{ left: X(dragged.start) }} data-blocked="" role="status">
+                {moveText}
+              </span>
+            )}
+            {moveText && drag?.kind === "move" && drag.plan?.ok && (
+              <span className="visually-hidden" role="status" data-landing>
                 {moveText}
               </span>
             )}
             {slot && (
-              <span className={styles.dropReadout} style={{ left: X(slot.start) }} role="status">
-                <span>{slot.label}</span>
-                {slot.consequence && <span className={styles.consequence}>{slot.consequence}</span>}
+              <span className="visually-hidden" role="status" data-landing>
+                {slot.label}
+                {slot.consequence && ` ${slot.consequence}`}
               </span>
             )}
           </div>
