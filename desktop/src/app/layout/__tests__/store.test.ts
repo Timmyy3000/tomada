@@ -1,0 +1,179 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createLayoutStore, LAYOUT_STORAGE_KEY, SAVE_DEBOUNCE_MS } from "../store";
+import { DEFAULT_LAYOUT, LIMITS } from "../types";
+import { isVisible } from "../model";
+import { createEditorStore } from "../../../state/store";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { useLayout } from "../store";
+
+class MemoryStorage {
+  data = new Map<string, string>();
+  writes = 0;
+  getItem(k: string) {
+    return this.data.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.writes++;
+    this.data.set(k, v);
+  }
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+describe("layout persistence", () => {
+  it("starts from the default with empty storage", () => {
+    expect(createLayoutStore(new MemoryStorage()).getState().layout).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("round-trips a moved and resized layout through storage", () => {
+    const storage = new MemoryStorage();
+    const a = createLayoutStore(storage);
+    a.getState().movePanel("properties", { kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
+    a.getState().resize("right", 400);
+    a.getState().resize("timeline", 250);
+    a.getState().setCollapsed("left", true);
+    vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
+    const b = createLayoutStore(storage);
+    expect(b.getState().layout).toEqual(a.getState().layout);
+    expect(isVisible(b.getState().layout, "agent")).toBe(true);
+    expect(b.getState().layout.right.width).toBe(400);
+  });
+
+  it("debounces writes during continuous resizing", () => {
+    const storage = new MemoryStorage();
+    const s = createLayoutStore(storage);
+    for (let px = 280; px < 500; px += 4) {
+      s.getState().resize("right", px);
+      vi.advanceTimersByTime(16);
+    }
+    expect(storage.writes).toBe(0);
+    vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
+    expect(storage.writes).toBe(1);
+    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!).right.width).toBe(496);
+  });
+
+  it("flush writes a pending change at once", () => {
+    const storage = new MemoryStorage();
+    const s = createLayoutStore(storage);
+    s.getState().resize("left", 300);
+    s.flush();
+    expect(storage.writes).toBe(1);
+  });
+
+  it("does not write when nothing changed", () => {
+    const storage = new MemoryStorage();
+    const s = createLayoutStore(storage);
+    s.getState().focusPanel("agent");
+    s.getState().setCollapsed("right", false);
+    s.getState().movePanel("agent", { kind: "tab", side: "right", stackIndex: 0 });
+    vi.advanceTimersByTime(SAVE_DEBOUNCE_MS * 2);
+    expect(storage.writes).toBe(0);
+  });
+
+  it.each(["{broken", "null", "[]", JSON.stringify({ version: 9 }), JSON.stringify({ version: 1, left: 1, right: { stacks: "x", width: NaN } })])(
+    "recovers from corrupt storage: %s",
+    (raw) => {
+      const storage = new MemoryStorage();
+      storage.data.set(LAYOUT_STORAGE_KEY, raw);
+      const l = createLayoutStore(storage).getState().layout;
+      expect([...l.left.stacks, ...l.right.stacks].flatMap((s) => s.tabs).sort()).toEqual(["agent", "media", "properties"]);
+      expect(l.right.width).toBeGreaterThanOrEqual(LIMITS.right.min);
+    },
+  );
+
+  it("keeps working when storage throws on read and write", () => {
+    const storage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    const s = createLayoutStore(storage);
+    expect(s.getState().layout).toEqual(DEFAULT_LAYOUT);
+    s.getState().focusPanel("properties");
+    expect(() => vi.advanceTimersByTime(SAVE_DEBOUNCE_MS)).not.toThrow();
+    expect(() => s.getState().reset()).not.toThrow();
+    expect(isVisible(s.getState().layout, "properties")).toBe(false);
+  });
+
+  it("works with no storage at all", () => {
+    const s = createLayoutStore(null);
+    s.getState().focusPanel("properties");
+    expect(isVisible(s.getState().layout, "properties")).toBe(true);
+  });
+
+  it("reset restores the default and saves it immediately", () => {
+    const storage = new MemoryStorage();
+    const s = createLayoutStore(storage);
+    s.getState().movePanel("media", { kind: "column", side: "right" });
+    s.getState().reset();
+    expect(s.getState().layout).toEqual(DEFAULT_LAYOUT);
+    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(DEFAULT_LAYOUT);
+    // The pending pre-reset write must not land afterwards.
+    vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
+    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("keeps the contract: resize clamps, null timeline, setCollapsed", () => {
+    const s = createLayoutStore(null);
+    s.getState().resize("left", 10);
+    s.getState().resize("right", 10_000);
+    s.getState().resize("timeline", 200);
+    expect(s.getState().layout.left.width).toBe(LIMITS.left.min);
+    expect(s.getState().layout.right.width).toBe(LIMITS.right.max);
+    expect(s.getState().layout.timelineHeight).toBe(200);
+    s.getState().resize("timeline", null);
+    expect(s.getState().layout.timelineHeight).toBeNull();
+    s.getState().setCollapsed("right", true);
+    expect(s.getState().layout.right.collapsed).toBe(true);
+  });
+});
+
+describe("layout stays out of the project", () => {
+  it("never touches undo, the project or save state", async () => {
+    vi.useRealTimers();
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const before = store.getState();
+    const l = useLayout.getState();
+    l.movePanel("properties", { kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
+    l.resize("left", 300);
+    l.setCollapsed("right", true);
+    l.reset();
+    const after = store.getState();
+    expect(after.project).toBe(before.project);
+    expect(after.canUndo).toBe(before.canUndo);
+    expect(after.saveState).toBe(before.saveState);
+  });
+
+  it("setDockTab, newChat and startPick focus panels through the layout store", async () => {
+    vi.useRealTimers();
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    useLayout.getState().setCollapsed("right", true);
+    store.getState().setDockTab("properties");
+    expect(isVisible(useLayout.getState().layout, "properties")).toBe(true);
+    store.getState().newChat();
+    expect(isVisible(useLayout.getState().layout, "agent")).toBe(true);
+    useLayout.getState().setCollapsed("right", true);
+    expect(useLayout.getState().layout.right.collapsed).toBe(true);
+    store.getState().startPick();
+    expect(isVisible(useLayout.getState().layout, "agent")).toBe(true);
+  });
+
+  it("a new agent message never switches panels", async () => {
+    vi.useRealTimers();
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    store.getState().newChat();
+    store.getState().setDockTab("properties");
+    const layout = useLayout.getState().layout;
+    store.getState().setDraft("trim the intro");
+    await store.getState().send();
+    expect(store.getState().chats[0]!.messages.length).toBeGreaterThan(0);
+    expect(useLayout.getState().layout).toBe(layout);
+  });
+});

@@ -1,30 +1,114 @@
 import { create } from "zustand";
-import { DEFAULT_LAYOUT, LIMITS, type Layout, type ResizeTarget, type Side } from "./types";
+import { DEFAULT_LAYOUT, LIMITS, type Layout, type PanelId, type ResizeTarget, type Side } from "./types";
+import * as model from "./model";
+import type { DockDest } from "./model";
 
 /**
- * Minimal layout store: the contract both panel workstreams build on.
- * The docking/persistence owner extends it (move/dock/split, saved-layout validation, persistence);
- * the splitter owner only calls the methods below.
+ * The editor layout store. Per user, kept in localStorage, never in the project store's undo
+ * or the project file. The splitter work calls resize/setCollapsed/reset; docking calls the rest.
  */
 export interface LayoutState {
   layout: Layout;
   /** Set a preferred size, clamped to LIMITS. `null` for the timeline returns it to track-count height. */
   resize(target: ResizeTarget, px: number | null): void;
   setCollapsed(side: Side, collapsed: boolean): void;
-  /** View → Reset layout. */
+  /** View → Reset layout. Restores DEFAULT_LAYOUT and saves it at once. */
   reset(): void;
+  /** Dock a panel: join a tab group, split above or below a stack, or move into a column. */
+  movePanel(panel: PanelId, dest: DockDest): void;
+  /** Switch a stack to this tab. Leaves a collapsed column collapsed. */
+  setActive(panel: PanelId): void;
+  /** Make a panel visible: activate its tab and open its column. */
+  focusPanel(panel: PanelId): void;
+  /** Hide a panel without losing its place; see model.hidePanel. */
+  hidePanel(panel: PanelId): void;
+}
+
+export const LAYOUT_STORAGE_KEY = "tomada.layout.v1";
+/** Resizing fires continuously; write once it settles. */
+export const SAVE_DEBOUNCE_MS = 300;
+
+type KeyValue = Pick<Storage, "getItem" | "setItem">;
+
+/** localStorage, or null when the webview refuses access (private mode, blocked site data). */
+function defaultStorage(): KeyValue | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLayout(storage: KeyValue | null): Layout {
+  if (!storage) return DEFAULT_LAYOUT;
+  try {
+    const raw = storage.getItem(LAYOUT_STORAGE_KEY);
+    return raw === null ? DEFAULT_LAYOUT : model.validateLayout(raw);
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
 }
 
 const clamp = (target: ResizeTarget, px: number) => Math.round(Math.min(LIMITS[target].max, Math.max(LIMITS[target].min, px)));
 
-export const useLayout = create<LayoutState>()((set) => ({
-  layout: DEFAULT_LAYOUT,
-  resize: (target, px) =>
-    set(({ layout }) => {
-      if (target === "timeline") return { layout: { ...layout, timelineHeight: px === null ? null : clamp("timeline", px) } };
-      if (px === null) return {};
-      return { layout: { ...layout, [target]: { ...layout[target], width: clamp(target, px) } } };
-    }),
-  setCollapsed: (side, collapsed) => set(({ layout }) => ({ layout: { ...layout, [side]: { ...layout[side], collapsed } } })),
-  reset: () => set({ layout: DEFAULT_LAYOUT }),
-}));
+export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: Layout | null = null;
+
+  const write = (layout: Layout) => {
+    if (!storage) return;
+    try {
+      storage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // Quota or access errors: the layout still works for this session.
+    }
+  };
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (pending) write(pending);
+    pending = null;
+  };
+  const schedule = (layout: Layout) => {
+    pending = layout;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, SAVE_DEBOUNCE_MS);
+  };
+
+  const store = create<LayoutState>()((set, get) => {
+    const apply = (next: Layout) => {
+      if (next === get().layout) return;
+      set({ layout: next });
+      schedule(next);
+    };
+    return {
+      layout: loadLayout(storage),
+      resize: (target, px) => {
+        const { layout } = get();
+        if (target === "timeline") apply({ ...layout, timelineHeight: px === null ? null : clamp("timeline", px) });
+        else if (px !== null) apply({ ...layout, [target]: { ...layout[target], width: clamp(target, px) } });
+      },
+      setCollapsed: (side, collapsed) => {
+        const { layout } = get();
+        if (layout[side].collapsed !== collapsed) apply({ ...layout, [side]: { ...layout[side], collapsed } });
+      },
+      reset: () => {
+        pending = null;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        set({ layout: DEFAULT_LAYOUT });
+        write(DEFAULT_LAYOUT);
+      },
+      movePanel: (panel, dest) => apply(model.movePanel(get().layout, panel, dest)),
+      setActive: (panel) => apply(model.setActive(get().layout, panel)),
+      focusPanel: (panel) => apply(model.focusPanel(get().layout, panel)),
+      hidePanel: (panel) => apply(model.hidePanel(get().layout, panel)),
+    };
+  });
+  return Object.assign(store, { flush });
+}
+
+export const useLayout = createLayoutStore();
+
+// Do not lose the last resize when the window closes before the debounce fires.
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => useLayout.flush());

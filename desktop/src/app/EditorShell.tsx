@@ -17,6 +17,7 @@ import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
 import { LIMITS, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout, SHELL } from "./layout/fit";
+import { locate } from "./layout/model";
 
 function useWindowSize() {
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -43,11 +44,13 @@ export function EditorShell() {
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
   const mode = useEditor((s) => s.client.mode);
-  const dockTab = useEditor((s) => s.dockTab);
   const theme = useEditor((s) => s.theme);
   const toast = useEditor((s) => s.toast);
   const mediaOpen = useMediaOpen();
   const layout = useLayout((s) => s.layout);
+  // Until the shell renders stacks from the layout, the right dock shows the stack holding Agent.
+  const agentAt = locate(layout, "agent");
+  const dockTab = agentAt && layout[agentAt.side].stacks[agentAt.stackIndex]!.active === "properties" ? "properties" : "agent";
   const { resize, setCollapsed } = useLayout.getState();
   const win = useWindowSize();
   const [live, setLive] = useState<{ target: ResizeTarget; px: number } | null>(null);

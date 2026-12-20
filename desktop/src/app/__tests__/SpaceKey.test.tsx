@@ -119,11 +119,12 @@ describe("Space plays and pauses wherever focus is", () => {
     await user.keyboard(" ");
     expect(store.getState().railTool).toBe("media");
 
-    const dockTab = store.getState().dockTab;
+    const activeTab = () => useLayout.getState().layout.right.stacks[0]!.active;
+    const dockTab = activeTab();
     const other = screen.getByRole("tab", { name: dockTab === "agent" ? "Properties" : "Agent" });
     other.focus();
     await user.keyboard(" ");
-    expect(store.getState().dockTab).toBe(dockTab);
+    expect(activeTab()).toBe(dockTab);
 
     screen.getByRole("button", { name: "Collapse right panel" }).focus();
     await user.keyboard(" ");

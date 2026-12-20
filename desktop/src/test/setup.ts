@@ -3,10 +3,15 @@ import { afterEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { useLayout } from "../app/layout/store";
 
-// The layout store is a per-user singleton; start every test from the default layout.
+// The layout store is app-wide; start every test from the default layout and empty storage.
 afterEach(() => {
   cleanup();
   useLayout.getState().reset();
+  try {
+    window.localStorage.clear();
+  } catch {
+    // storage unavailable
+  }
 });
 
 // jsdom has no media playback; keep calls harmless and observable.

@@ -1,10 +1,10 @@
 import { createContext, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
+import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ImportResult } from "../adapter/client";
 import { clampFrame } from "../domain/time";
 import { sequenceDuration, type EditOp } from "../domain/edits";
-import { useLayout } from "../app/layout/store";
 import type {
   AgentConnection,
   Chat,
@@ -17,11 +17,10 @@ import type {
 } from "../domain/types";
 
 export type Theme = "system" | "light" | "dark";
+/** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
 export type RailTool = "media" | "audio" | "text" | "effects" | "more";
 
-/** The right column's open/collapsed state is per-user layout (app/layout), not project state. */
-const openDock = () => useLayout.getState().setCollapsed("right", false);
 
 export interface SourcePreview {
   assetId: Id;
@@ -71,7 +70,6 @@ export interface EditorState {
 
   /* Panels */
   railTool: RailTool;
-  dockTab: DockTab;
 
   /* Agent */
   connection: AgentConnection | null;
@@ -132,6 +130,7 @@ export interface EditorActions {
   toggleSnapping(): void;
 
   setRailTool(tool: RailTool): void;
+  /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
 
   newChat(): void;
@@ -253,7 +252,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
-      if (lastImport && lastImport.rejected.length > 0) useLayout.getState().setCollapsed("left", false);
+      if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
     };
 
     return {
@@ -279,7 +278,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       zoom: 1,
       snapping: true,
       railTool: "media",
-      dockTab: "agent",
       connection: null,
       chats: [],
       activeChatId: null,
@@ -461,14 +459,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
 
       setRailTool: (railTool) => set({ railTool }),
-      setDockTab: (dockTab) => {
-        set({ dockTab });
-        openDock();
-      },
+      setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 
       newChat: () => {
         const chat = blankChat(get().chats.length + 1);
-        set((s) => ({ chats: [chat, ...s.chats], activeChatId: chat.id, dockTab: "agent", picking: null }));
+        set((s) => ({ chats: [chat, ...s.chats], activeChatId: chat.id, picking: null }));
+        useLayout.getState().focusPanel("agent");
       },
       switchChat: (id) => set({ activeChatId: id, picking: null }),
       renameChat: (id, title) => set((s) => ({ chats: s.chats.map((c) => (c.id === id ? { ...c, title } : c)) })),
@@ -487,8 +483,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setEffort: (effort) => set({ effort }),
       startPick: () => {
         if (!get().activeChatId) return;
-        set((s) => ({ picking: { chatId: s.activeChatId! }, playing: false, dockTab: "agent" }));
-        openDock();
+        set((s) => ({ picking: { chatId: s.activeChatId! }, playing: false }));
+        useLayout.getState().focusPanel("agent");
       },
       cancelPick: () =>
         set((s) =>
