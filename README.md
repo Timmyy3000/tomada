@@ -19,7 +19,7 @@ What works today:
 - a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
 - an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
 - grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
-- replay: the state at any revision is rebuilt from stored operations and checked against its hash
+- replay: the state at any revision is rebuilt from stored operations and checked against its hash, with checked snapshots so a long history opens quickly
 
 ## Build and test
 
@@ -227,7 +227,7 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 - FFmpeg is used as an installed program, not bundled.
 - Embedded assets are limited to 16 MB each and 64 MB per project. Canvas sides are 16 to 4096 pixels. A render is limited to 216,000 frames.
 - Asset and media imports are not part of the edit history.
-- Every read replays history from the first revision. There are no snapshots yet.
+- A read replays history from the nearest checked snapshot, or from the first revision when there is none. A commit stores a snapshot every 32 revisions and the file keeps the newest 8, so reading an old revision of a long history can still be slow. See [docs/history.md](docs/history.md).
 - Tested on Linux with Mesa llvmpipe only. Windows and macOS are untested.
 
 ## Fixtures and licences
