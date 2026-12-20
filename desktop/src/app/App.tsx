@@ -1,0 +1,36 @@
+import { useEffect, useState } from "react";
+import { ClientContext, type TomadaClient } from "../adapter";
+import { createEditorStore, StoreContext, useEditor, type EditorState } from "../state/store";
+import { Home } from "../features/home/Home";
+import { EditorShell } from "./EditorShell";
+
+export function App({ client, initial }: { client: TomadaClient; initial?: Partial<EditorState> }) {
+  const [store] = useState(() => createEditorStore(client, initial));
+  return (
+    <ClientContext.Provider value={client}>
+      <StoreContext.Provider value={store}>
+        <ThemeSync />
+        <Screen />
+      </StoreContext.Provider>
+    </ClientContext.Provider>
+  );
+}
+
+function ThemeSync() {
+  const theme = useEditor((s) => s.theme);
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", theme);
+  }, [theme]);
+  return null;
+}
+
+function Screen() {
+  const screen = useEditor((s) => s.screen);
+  const loadHome = useEditor((s) => s.loadHome);
+  useEffect(() => {
+    void loadHome();
+  }, [loadHome]);
+  return screen === "home" ? <Home /> : <EditorShell />;
+}

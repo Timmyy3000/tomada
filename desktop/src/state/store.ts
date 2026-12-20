@@ -354,7 +354,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const message = {
           id: uid("msg"),
           role: "user" as const,
-          text: chat.draft.trim(),
+          // Removing an @token can leave doubled spaces; keep line breaks.
+          text: chat.draft.replace(/[ \t]{2,}/g, " ").trim(),
           at: Date.now(),
           references: structuredClone(chat.draftReferences),
         };
