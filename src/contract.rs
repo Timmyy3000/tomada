@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.7.0";
+pub const CONTRACT_VERSION: &str = "0.8.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -472,7 +472,7 @@ pub struct Timeline {
 }
 
 /// What an audio track is for. A label: it never changes a sample.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Dialogue,
@@ -499,6 +499,45 @@ pub struct AudioTrack {
     pub muted: bool,
     #[serde(default)]
     pub solo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
+}
+
+/// The longest attack or recovery of a duck, in seconds.
+pub const MAX_DUCK_RAMP: i64 = 10;
+
+/// Makes a track quieter while other tracks play: music under a voice.
+///
+/// The track ducks under every clip on another audio track whose role is in
+/// `by`, if that track is heard. It is placement that counts, not what the
+/// clip sounds like: a silent stretch inside such a clip still holds the
+/// track down. For each of those clips the track
+///
+/// - falls over the `attack` before the clip's first sample, so it is
+///   already down when the clip starts,
+/// - stays `depth_db` down for as long as the clip lasts, and
+/// - comes back over the `recovery` after the clip's last sample.
+///
+/// The fall and the return are straight lines of amplitude, like the ramps
+/// of a level change: over `r` samples the change comes in `r + 1` equal
+/// steps. Where several clips reach the same sample the deepest wins; ducks
+/// do not add up, so two clips closer together than a recovery and an attack
+/// leave the track part of the way down between them.
+///
+/// A duck depends on the timeline alone, never on which tracks a mix was
+/// asked for, so a track rendered alone is ducked exactly as in the full mix.
+/// Muting the tracks it ducks under, or soloing others, ends the duck with
+/// them. `timeline_inspect` lists every duck with its samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Duck {
+    /// The roles of the tracks to duck under. Sorted, each once.
+    pub by: Vec<Role>,
+    /// How far down, in decibels: below 0, no lower than the lowest gain.
+    pub depth_db: f64,
+    /// Seconds the fall takes, ending where the clip starts. 0 is a step.
+    pub attack: Time,
+    /// Seconds the return takes, starting where the clip ends. 0 is a step.
+    pub recovery: Time,
 }
 
 // ------------------------------------------------------------------ edit operations
@@ -514,6 +553,12 @@ fn zero() -> Time {
 }
 fn one_scale() -> f64 {
     1.0
+}
+fn duck_attack() -> Time {
+    Time::new(1, 5).expect("a fifth of a second")
+}
+fn duck_recovery() -> Time {
+    Time::new(1, 2).expect("half a second")
 }
 
 /// Tells an absent field (leave it) from `null` (clear it).
@@ -649,6 +694,22 @@ pub enum Op {
         muted: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<bool>,
+    },
+    /// Makes an audio track duck under the clips of other tracks, or changes
+    /// how it does. See [`Duck`]. `attack` defaults to 1/5 s and `recovery`
+    /// to 1/2 s.
+    SetDuck {
+        track: u32,
+        by: Vec<Role>,
+        depth_db: f64,
+        #[serde(default = "duck_attack")]
+        attack: Time,
+        #[serde(default = "duck_recovery")]
+        recovery: Time,
+    },
+    /// Stops an audio track ducking.
+    RemoveDuck {
+        track: u32,
     },
     /// Puts a clip back exactly as it was, with everything it held. This is
     /// what undoing `remove_clip` stores; `add_clip` is the way to make one.
@@ -1499,6 +1560,27 @@ pub struct TrackState {
     pub solo: bool,
     /// False when the track is muted, or another track is soloed and this one is not.
     pub heard: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
+}
+
+/// One clip a track ducks under, and where that lands on the output samples.
+/// The track falls over `first_sample - attack_samples .. first_sample`, is
+/// `depth_db` down over `first_sample .. end_sample` and comes back over
+/// `end_sample .. end_sample + recovery_samples`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DuckTiming {
+    /// The track that ducks.
+    pub track: u32,
+    /// The clip it ducks under, and that clip's track.
+    pub clip: String,
+    pub clip_track: u32,
+    /// That clip's output samples.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    pub attack_samples: i64,
+    pub recovery_samples: i64,
+    pub depth_db: f64,
 }
 
 /// Where a clip's fades land on the output samples.
@@ -1602,6 +1684,9 @@ pub struct AudioRender {
     /// Clips with a fade that are in this range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fades: Vec<FadeTiming>,
+    /// Ducks that reach into this range, on tracks that are in the mix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<DuckTiming>,
     /// Tracks with a clip in this range that were left out because they are
     /// muted or another track is soloed. Only among `tracks` when that is given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1633,6 +1718,9 @@ pub struct TimelineInspection {
     /// Every clip that has a fade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fades: Vec<FadeTiming>,
+    /// Every clip a ducking track ducks under, by track and then by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<DuckTiming>,
     /// Every audio track that has a clip or a setting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<TrackState>,

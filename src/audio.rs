@@ -67,6 +67,44 @@ impl Fades {
     }
 }
 
+/// One clip a track ducks under, resolved to output samples: the track is
+/// at `factor` over `first .. end`, falls there over the `attack` samples
+/// before and comes back over the `recovery` samples after.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Duck {
+    pub first: i64,
+    pub end: i64,
+    pub factor: f64,
+    pub attack: i64,
+    pub recovery: i64,
+}
+
+impl Duck {
+    /// What sample `n` of the ducking track is multiplied by. Exactly 1
+    /// outside [`Duck::touched`]. A ramp of `r` samples moves in `r + 1`
+    /// equal steps: the last sample of the fall is one step above the
+    /// bottom, and the last sample of the return is one step below full.
+    pub fn at(&self, n: i64) -> f64 {
+        let weight = if n < self.first {
+            (n - (self.first - self.attack) + 1).max(0) as f64 / (self.attack + 1) as f64
+        } else if n < self.end {
+            1.0
+        } else {
+            (self.end + self.recovery - n).max(0) as f64 / (self.recovery + 1) as f64
+        };
+        if weight == 0.0 {
+            1.0
+        } else {
+            1.0 + (self.factor - 1.0) * weight
+        }
+    }
+
+    /// The samples the duck changes: `first - attack .. end + recovery`.
+    pub fn touched(&self) -> (i64, i64) {
+        (self.first - self.attack, self.end + self.recovery)
+    }
+}
+
 /// How many samples a ramp of `ramp` seconds takes at `rate`.
 pub fn ramp_samples(ramp: Time, rate: u32) -> i64 {
     ramp.times(Time::int(rate as i64)).map(|t| t.floor()).unwrap_or(0).max(0)

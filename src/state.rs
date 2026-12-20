@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Role};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Role, MAX_DUCK_RAMP};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -408,6 +408,20 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
         return Err(invalid(format!("the two ramps of gain {:?} ({} s each) must fit inside its {} s", g.id, g.ramp, g.duration)));
     }
     Ok(())
+}
+
+/// What is set on an audio track, or what a track with nothing set has.
+fn audio_track(tl: &Timeline, track: u32) -> AudioTrack {
+    tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, duck: None })
+}
+
+/// Store what is set on an audio track. A track with nothing set has no entry.
+fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
+    tl.audio_tracks.retain(|t| t.track != after.track);
+    if after != audio_track(tl, after.track) {
+        tl.audio_tracks.push(after);
+        tl.audio_tracks.sort_by_key(|t| t.track);
+    }
 }
 
 fn valid_fades(clip: &Clip) -> Result<()> {
@@ -872,19 +886,49 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if role.is_none() && muted.is_none() && solo.is_none() {
                 return Err(invalid("set_track needs role, muted or solo"));
             }
-            let nothing = AudioTrack { track: *track, role: Role::Audio, muted: false, solo: false };
-            let before = tl.audio_tracks.iter().find(|t| t.track == *track).cloned().unwrap_or(nothing.clone());
-            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo) };
+            let before = audio_track(tl, *track);
+            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), duck: before.duck.clone() };
             if after == before {
                 return Err(invalid("set_track changes nothing"));
             }
-            tl.audio_tracks.retain(|t| t.track != *track);
-            if after != nothing {
-                tl.audio_tracks.push(after.clone());
-                tl.audio_tracks.sort_by_key(|t| t.track);
-            }
+            put_audio_track(tl, after.clone());
             let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), solo: Some(t.solo) };
             Ok((whole(after), whole(before)))
+        }
+        Op::SetDuck { track, by, depth_db, attack, recovery } => {
+            let tl = timeline(state)?;
+            if *track > MAX_TRACK {
+                return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
+            }
+            let mut by = by.clone();
+            by.sort();
+            by.dedup();
+            if by.is_empty() {
+                return Err(invalid("set_duck needs at least one role in by: the track ducks under the clips of tracks with those roles. Give tracks a role with set_track"));
+            }
+            if !depth_db.is_finite() || *depth_db >= 0.0 || *depth_db < GAIN_DB.0 {
+                return Err(invalid(format!("depth_db must be below 0 and no lower than {}; it is how far the track goes down", GAIN_DB.0)));
+            }
+            if [attack, recovery].iter().any(|t| **t < Time::ZERO || **t > Time::int(MAX_DUCK_RAMP)) {
+                return Err(invalid(format!("attack and recovery must be between 0 and {MAX_DUCK_RAMP} seconds")));
+            }
+            let duck = Duck { by, depth_db: *depth_db, attack: *attack, recovery: *recovery };
+            let before = audio_track(tl, *track);
+            if before.duck.as_ref() == Some(&duck) {
+                return Err(invalid("set_duck changes nothing"));
+            }
+            put_audio_track(tl, AudioTrack { duck: Some(duck.clone()), ..before.clone() });
+            let set = |d: Duck| Op::SetDuck { track: *track, by: d.by, depth_db: d.depth_db, attack: d.attack, recovery: d.recovery };
+            Ok((set(duck), before.duck.map_or(Op::RemoveDuck { track: *track }, set)))
+        }
+        Op::RemoveDuck { track } => {
+            let tl = timeline(state)?;
+            let before = audio_track(tl, *track);
+            let Some(d) = before.duck.clone() else {
+                return Err(invalid(format!("audio track {track} has no duck to remove")));
+            };
+            put_audio_track(tl, AudioTrack { duck: None, ..before });
+            Ok((Op::RemoveDuck { track: *track }, Op::SetDuck { track: *track, by: d.by, depth_db: d.depth_db, attack: d.attack, recovery: d.recovery }))
         }
         Op::RestoreClip { clip } => {
             if !valid_id(&clip.id) {

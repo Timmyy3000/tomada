@@ -119,7 +119,7 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
         assert!(same(&pcm, &sum(&heard)), "mute/solo {state:?}");
         assert_eq!(made.silent_tracks, (0..3u32).filter(|t| !heard[*t as usize]).collect::<Vec<_>>(), "{state:?}");
         let listed = ws.timeline_inspect(P, None, None, None).unwrap().tracks;
-        let expected: Vec<TrackState> = (0..3).map(|t| TrackState { track: t as u32, role: roles[t], muted: state[t].0, solo: state[t].1, heard: heard[t] }).collect();
+        let expected: Vec<TrackState> = (0..3).map(|t| TrackState { track: t as u32, role: roles[t], muted: state[t].0, solo: state[t].1, heard: heard[t], duck: None }).collect();
         assert_eq!(listed, expected);
     }
     // Ends with every track muted and soloed: mute wins, so nothing is heard.
@@ -144,7 +144,7 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
     let solo = ws.edit_apply(P, head, &[set(9, None, None, Some(true))], None, None).unwrap();
     assert!(mix(&mut ws, MixOptions::default()).1.iter().all(|v| *v == 0.0));
     let listed = ws.timeline_inspect(P, None, None, None).unwrap().tracks;
-    assert_eq!(listed.last(), Some(&TrackState { track: 9, role: Role::Audio, muted: false, solo: true, heard: true }));
+    assert_eq!(listed.last(), Some(&TrackState { track: 9, role: Role::Audio, muted: false, solo: true, heard: true, duck: None }));
     // Undo restores what was there, role and all; setting a track back to nothing removes its entry.
     let undone = ws.edit_undo(P, solo.revision).unwrap();
     assert!(same(&mix(&mut ws, MixOptions::default()).1, &sum(&[true, false, true])));
@@ -152,7 +152,7 @@ fn mute_wins_over_solo_and_a_role_changes_nothing() {
     assert_eq!(cleared.state_hash, plain.state_hash, "a track with nothing set is not stored");
     assert_eq!(mix(&mut ws, MixOptions::default()).0.audio_sha256, everything.audio_sha256);
     let back = ws.edit_undo(P, cleared.revision).unwrap();
-    assert_eq!(ws.timeline_inspect(P, None, None, None).unwrap().tracks[1], TrackState { track: 1, role: Role::Music, muted: true, solo: false, heard: false });
+    assert_eq!(ws.timeline_inspect(P, None, None, None).unwrap().tracks[1], TrackState { track: 1, role: Role::Music, muted: true, solo: false, heard: false, duck: None });
     assert_eq!(ws.project_replay(P).unwrap().head_revision, back.revision);
 
     // What is refused, and what the export leaves out.

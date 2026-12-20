@@ -201,9 +201,40 @@ pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
         .map(|track| {
             let set = tl.audio_tracks.iter().find(|t| t.track == track);
             let (role, muted, solo) = set.map_or((Role::Audio, false, false), |t| (t.role, t.muted, t.solo));
-            TrackState { track, role, muted, solo, heard: !muted && (!any_solo || solo) }
+            TrackState { track, role, muted, solo, heard: !muted && (!any_solo || solo), duck: set.and_then(|t| t.duck.clone()) }
         })
         .collect()
+}
+
+/// Every clip a ducking track ducks under: the clips of other heard audio
+/// tracks whose role the duck names. By ducking track, then by time.
+pub fn duck_timings(tl: &Timeline) -> Result<Vec<DuckTiming>> {
+    let states = tracks(tl);
+    let mut out = Vec::new();
+    for t in &states {
+        let Some(duck) = &t.duck else { continue };
+        let from = out.len();
+        for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.track != t.track) {
+            if !states.iter().any(|s| s.track == c.track && s.heard && duck.by.contains(&s.role)) {
+                continue;
+            }
+            let timing = clip_timing(tl, c)?;
+            if timing.first < timing.end_index {
+                out.push(DuckTiming {
+                    track: t.track,
+                    clip: c.id.clone(),
+                    clip_track: c.track,
+                    first_sample: timing.first,
+                    end_sample: timing.end_index,
+                    attack_samples: crate::audio::ramp_samples(duck.attack, tl.audio_rate),
+                    recovery_samples: crate::audio::ramp_samples(duck.recovery, tl.audio_rate),
+                    depth_db: duck.depth_db,
+                });
+            }
+        }
+        out[from..].sort_by(|a, b| (a.first_sample, a.clip_track, &a.clip).cmp(&(b.first_sample, b.clip_track, &b.clip)));
+    }
+    Ok(out)
 }
 
 /// Where the fades of every clip that has one land on the output samples, in clip order.
