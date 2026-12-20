@@ -279,6 +279,47 @@ describe("review fixes: isolation and history", () => {
     expect(store.getState().busy).toBeNull();
   });
 
+  it("a new project asked during a slow open is refused with a reason: nothing replaced, nothing orphaned", async () => {
+    const client = new FixtureClient();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = client.openProject.bind(client);
+    client.openProject = async (id) => {
+      await gate;
+      return real(id);
+    };
+    const create = vi.spyOn(client, "createProject");
+    const store = createEditorStore(client);
+    const opening = store.getState().openProject("p-walkthrough");
+    await expect(store.getState().createProject("Ctrl N", "~/Tomada")).rejects.toThrow(/still opening/);
+    expect(create).not.toHaveBeenCalled();
+    release();
+    await opening;
+    expect(store.getState().project!.name).toBe("First walkthrough");
+    expect(store.getState().busy).toBeNull();
+  });
+
+  it("a new project holds busy while it is made, so an open asked meanwhile is ignored", async () => {
+    const client = new FixtureClient();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const real = client.createProject.bind(client);
+    client.createProject = async (req) => {
+      await gate;
+      return real(req);
+    };
+    const open = vi.spyOn(client, "openProject");
+    const store = createEditorStore(client);
+    const creating = store.getState().createProject("Fresh", "~/Tomada");
+    expect(store.getState().busy).toBe("Creating project…");
+    await store.getState().openProject("p-walkthrough");
+    expect(open).not.toHaveBeenCalled();
+    release();
+    await creating;
+    expect(store.getState().project!.name).toBe("Fresh");
+    expect(store.getState().busy).toBeNull();
+  });
+
   it("shows the Media panel when arriving with rejections", async () => {
     const store = createEditorStore(rejectingClient(), { railTool: "effects" });
     await store.getState().createFromFiles([new File(["x"], "clip.mp4", { type: "video/mp4" })]);
