@@ -932,10 +932,12 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 }
             }
             // Nothing the clip holds is cut or dropped to make the trim fit.
-            for g in &clip.gains {
-                let (from, until) = (clip.start.plus(g.offset)?, clip.start.plus(g.offset)?.plus(g.duration)?);
+            // Where each level change sits on the timeline; a trim does not move them.
+            let spans = clip.gains.iter().map(|g| Ok((clip.start.plus(g.offset)?, clip.start.plus(g.offset)?.plus(g.duration)?))).collect::<Result<Vec<(Time, Time)>>>()?;
+            for (g, (from, until)) in clip.gains.iter().zip(&spans) {
                 if g.offset.is_negative() || g.offset.plus(g.duration)? > clip.duration {
-                    let limit = if *edge == Edge::Start { from } else { until };
+                    // The furthest this edge can go and still cut into none of them.
+                    let limit = if *edge == Edge::Start { spans.iter().map(|s| s.0).min() } else { spans.iter().map(|s| s.1).max() }.expect("the clip has a level change");
                     return Err(invalid(format!(
                         "trimming the {} of clip {id:?} to {new} s would cut into level change {:?}, which covers {from} .. {until} s; trim no further than {limit} s, or change it with set_gain or remove_gain first",
                         if *edge == Edge::Start { "start" } else { "end" },

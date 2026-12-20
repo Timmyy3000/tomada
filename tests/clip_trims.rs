@@ -166,7 +166,9 @@ fn a_trim_moves_one_edge_and_nothing_else() {
             &[
                 add("b", &b, Stream::Audio, 0, Time::int(3), Time::ZERO, Time::int(1)),
                 add("c", &b, Stream::Audio, 1, t(1, 10), t(1, 20), t(3, 1)),
-                add("d", &b, Stream::Audio, 2, Time::ZERO, t(7, 2), t(1, 2)),
+                add("d", &b, Stream::Audio, 2, t(1, 2), Time::int(1), t(1, 2)),
+                Op::SetGain { clip: "c".into(), id: Some("g1".into()), start: Some(Time::int(1)), end: Some(t(3, 2)), offset: None, duration: None, gain_db: -3.0, ramp: Time::ZERO },
+                Op::SetGain { clip: "c".into(), id: Some("g2".into()), start: Some(Time::int(2)), end: Some(t(5, 2)), offset: None, duration: None, gain_db: 3.0, ramp: Time::ZERO },
                 Op::SetFade { clip: "b".into(), fade_in: Some(t(1, 5)), fade_out: Some(t(1, 5)) },
             ],
             None,
@@ -189,7 +191,11 @@ fn a_trim_moves_one_edge_and_nothing_else() {
         (trim("b", Edge::Start, t(37, 10)), "less than its fades need", "no room left for the two fades, from the start"),
         (trim("c", Edge::Start, t(-1, 10)), "before the start of the timeline", "before time 0, though the source has more"),
         (trim("c", Edge::Start, t(1, 100)), "before the source begins", "before the source begins, though the timeline has room"),
-        (trim("d", Edge::End, Time::int(1)), "ends at 4 s", "past the end of the source"),
+        (trim("d", Edge::End, Time::int(4)), "ends at 4 s", "past the end of the source"),
+        (trim("d", Edge::Start, t(-1, 10)), "before the start of the timeline", "before time 0, with source to spare"),
+        (trim("c", Edge::End, t(5, 4)), "no further than 5/2 s", "an end trim that cuts two level changes names a limit that clears both"),
+        (trim("c", Edge::End, t(9, 4)), "level change \"g2\"", "the later level change alone"),
+        (trim("c", Edge::Start, t(9, 4)), "no further than 1 s", "a start trim that cuts two level changes names a limit that clears both"),
         (trim("a", Edge::End, Time::int(2)), "changes nothing", "where it is"),
         (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: None }, "exactly one", "nothing given"),
         (Op::TrimClip { id: "a".into(), edge: Edge::End, to: Some(Time::int(3)), delta_frames: Some(1) }, "exactly one", "a time and frames"),
@@ -205,9 +211,9 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     assert_eq!((status.revision, status.state_hash), (head, rest.clone()), "nothing was committed");
     // What is just allowed: touching the next clip, exactly room for the fades, all of the source, time 0.
     let edge_cases = [trim("a", Edge::End, Time::int(3)), trim("b", Edge::End, t(17, 5)), trim("c", Edge::Start, t(1, 20)), trim("c", Edge::End, t(4, 1)), trim("d", Edge::Start, Time::ZERO)];
-    let err = ws.edit_apply(P, head, &edge_cases, None, None).expect_err("d has no source before 7/2 s to cover 1/2 s more");
-    assert!(err.message.starts_with("ops[4]"), "{}", err.message);
-    let allowed = ws.edit_apply(P, head, &edge_cases[..4], None, None).unwrap();
+    let allowed = ws.edit_apply(P, head, &edge_cases, None, None).unwrap();
+    let d = clip(&mut ws, "d");
+    assert_eq!((d.start, d.source_in, d.duration), (Time::ZERO, t(1, 2), Time::int(1)), "a start may land exactly on time 0");
     let c = clip(&mut ws, "c");
     assert_eq!((c.start, c.source_in, c.duration), (t(1, 20), Time::ZERO, t(79, 20)), "all 4 s of the source but the 1/20 s that would fall before time 0");
     assert_eq!(ws.edit_undo(P, allowed.revision).unwrap().state_hash, rest, "a batch of trims undoes as one");
