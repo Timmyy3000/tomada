@@ -8,7 +8,7 @@ import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./no
 /*
  * An Editable project copy (project_export, 0.37.0) against the real engine (set TOMADA_MCP, see
  * engine.integration.test.ts), in an engine of its own as the app runs it. TOMADA_SMALL_DISK names a folder on a disk
- * with under 80 MB free, for the refusal when there's no room; CI mounts one.
+ * with under 64 MB free, which the engine always leaves spare, for the refusal when there's no room; CI mounts one.
  */
 const BIN = env("TOMADA_MCP");
 const SMALL = env("TOMADA_SMALL_DISK");
@@ -89,7 +89,8 @@ describe.skipIf(!BIN)("an Editable project copy (TOMADA_MCP)", { timeout: 60_000
     expect(await exports()).toEqual(["Hand off"]);
     expect((await fs.readdir(r.path)).sort()).toEqual(["Hand off.toma", "media"]);
     expect(steps.every((p, i) => i === 0 || p.percent >= steps[i - 1]!.percent)).toBe(true);
-    expect(steps.at(-1)).toEqual({ percent: 100, stage: "done" });
+    expect(steps.at(-1)!.percent).toBe(100);
+    expect(steps.map((p) => p.stage)).toContain("copying media");
 
     const id = "exports/Hand off/Hand off.toma";
     const copy = await client.openProject(id);
