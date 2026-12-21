@@ -302,20 +302,29 @@ fn a_cue_draws_with_its_own_font_then_the_tracks_then_the_bundled_ones() {
     let head = made(&mut ws);
     let inter = ws.asset_import(P, "Inter-Bold.otf", AssetKind::Font).unwrap().hash;
     let arabic = ws.asset_import(P, "NotoSansArabic-Bold.ttf", AssetKind::Font).unwrap().hash;
-    let style = |cue: Option<&str>, font: &str| Op::SetCaptionStyle { cue: cue.map(Into::into), font: Some(font.into()), weight: None, size: Some(24.0), position: None, background: None, reset: false };
-    // The track font has the Arabic; the cue's own font, tried first, does not.
     let imported = ws.project_status(P, None).unwrap().revision;
-    let rev = ws.edit_apply(P, imported, &[cue("a", Time::ZERO, Time::int(1), "Hello"), style(None, &arabic), style(Some("a"), &inter), Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Hello مرحبا".into()) }], None, None).unwrap().revision;
+    let style = |cue: Option<&str>, font: Option<&str>, reset: bool| Op::SetCaptionStyle { cue: cue.map(Into::into), font: font.map(Into::into), weight: None, size: Some(24.0), position: None, background: None, reset };
     let bare = frame(&mut ws, head, 10);
-    let shown = frame(&mut ws, rev, 10);
-    assert!(white(&shown, H / 2, H) > 50);
+
+    // The Arabic drawn with the track's font.
+    let made = ws.edit_apply(P, imported, &[cue("a", Time::ZERO, Time::int(1), "Hi"), style(None, Some(&arabic), false), Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("مرحبا".into()) }], None, None).unwrap().revision;
+    let track_font = frame(&mut ws, made, 10);
+    assert_ne!(track_font, bare);
+    // The cue's own font, tried first, has no Arabic: the track's draws it, the same pixels.
+    let own = ws.edit_apply(P, made, &[style(Some("a"), Some(&inter), false)], None, None).unwrap().revision;
+    assert_eq!(frame(&mut ws, own, 10), track_font);
+    // The chain changed, so the comparison expects the cue's frames to change; none did.
+    let compared = serde_json::to_value(ws.render_compare(P, made, own, None, None).unwrap()).unwrap();
+    assert_eq!((&compared["affected_frames"], &compared["differing_frames"]), (&serde_json::json!([[0, 30]]), &serde_json::json!([])), "{compared}");
     // Without the track font nothing has the Arabic, so the edit is refused.
-    let msg = refused(&mut ws, rev, &[Op::SetCaptionStyle { cue: None, font: None, weight: None, size: None, position: None, background: None, reset: true }]);
+    let msg = refused(&mut ws, own, &[style(None, None, true)]);
     assert!(msg.contains("U+0645"), "{msg}");
-    // Changing the track font changes the frames of a cue with its own font: they are drawn again.
-    let latin = ws.edit_apply(P, rev, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Hello".into()) }], None, None).unwrap().revision;
-    let swapped = ws.edit_apply(P, latin, &[style(None, &inter)], None, None).unwrap().revision;
-    let compared = serde_json::to_value(ws.render_compare(P, latin, swapped, None, None).unwrap()).unwrap();
-    assert_eq!(compared["unexpected_frames"], serde_json::json!([]), "{compared}");
-    assert_ne!(frame(&mut ws, swapped, 10), bare);
+
+    // Latin text with no font of its own: a new track font draws it anew, and
+    // the comparison expects exactly those frames to change.
+    let latin = ws.edit_apply(P, own, &[style(Some("a"), None, true), Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Hello".into()) }, style(None, Some(&inter), false)], None, None).unwrap().revision;
+    let plain = ws.edit_apply(P, latin, &[style(None, None, true)], None, None).unwrap().revision;
+    let compared = serde_json::to_value(ws.render_compare(P, latin, plain, None, None).unwrap()).unwrap();
+    assert_eq!((&compared["affected_frames"], &compared["unexpected_frames"]), (&serde_json::json!([[0, 30]]), &serde_json::json!([])), "{compared}");
+    assert_ne!(compared["differing_frames"], serde_json::json!([]), "Inter and DM Sans draw Hello differently: {compared}");
 }
