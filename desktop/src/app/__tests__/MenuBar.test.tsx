@@ -74,6 +74,12 @@ describe("editor menu bar (24H–L)", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(bar().contains(document.activeElement)).toBe(false);
     expect(document.activeElement).not.toBe(document.body);
+    // Shift+Tab from a later title leaves the bar backwards too.
+    top("File").focus();
+    await user.keyboard("{ArrowRight}");
+    expect(top("Edit")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(bar().contains(document.activeElement)).toBe(false);
     // Into the bar with Alt, out by clicking elsewhere; later Escape from the bar doesn't jump back to that old control.
     const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
     play.focus();

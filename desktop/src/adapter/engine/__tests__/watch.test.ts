@@ -20,7 +20,7 @@ function engine(diff: Partial<TimelineDiff> = {}) {
   let watchRevision = 1;
   const fail = { diff: 0, status: 0 };
   const status = (): EngineStatus => ({
-    contract: "0.18.0",
+    contract: "0.23.0",
     revision: 1,
     head_revision: 1,
     state_hash: "1",
