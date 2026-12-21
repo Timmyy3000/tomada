@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.19.0";
+pub const CONTRACT_VERSION: &str = "0.20.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -40,6 +40,9 @@ pub enum Code {
     /// The input uses something this build does not draw, such as an SVG
     /// stroke or gradient. The message names it. Nothing was changed.
     Unsupported,
+    /// The call was cancelled before it finished. Any file it had started
+    /// was removed; nothing else changed.
+    Cancelled,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1273,6 +1276,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Render the tip of this branch. Not with `revision`. Default: main's tip.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -1342,6 +1348,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Mix the tip of this branch. Not with `revision`. Default: main's tip.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]

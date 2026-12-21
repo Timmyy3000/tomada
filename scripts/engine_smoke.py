@@ -190,6 +190,14 @@ def main():
     first_frame_hash = sha256(frame["path"])
     preview = engine.call("render_range", project=P, output="preview.mp4", start=0, end=1)
     check("one second renders to an MP4 with sound", pathlib.Path(preview["path"]).stat().st_size > 1000 and preview["end_frame"] - preview["first_frame"] == 30, preview.get("path"))
+    # Progress for a call that asks for it, before its reply; a cancelled call answers cancelled and writes nothing.
+    before = len(engine.notes)
+    engine.request("tools/call", {"name": "render_range", "arguments": {"project": P, "output": "progress.mp4", "start": 0, "end": 1}, "_meta": {"progressToken": "smoke"}})
+    steps = [n["params"]["progress"] for n in engine.notes[before:] if n.get("method") == "notifications/progress" and n["params"]["progressToken"] == "smoke"]
+    check("a render with a progress token reports rising progress up to 100 before it replies", bool(steps) and steps == sorted(set(steps)) and steps[-1] == 100, steps)
+    engine.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": engine.id + 1, "reason": "smoke"}})
+    stopped = engine.request("tools/call", {"name": "render_range", "arguments": {"project": P, "output": "cancelled.mp4"}})
+    check("a cancelled render answers cancelled and leaves no file", stopped["isError"] and stopped["structuredContent"]["error"]["code"] == "cancelled" and not (root / "cancelled.mp4").exists(), stopped["structuredContent"])
     sound = engine.call("render_audio", project=P, output="preview.wav", start=0, end="1/2")
     check("half a second of sound renders to a WAV", pathlib.Path(sound["path"]).read_bytes()[:4] == b"RIFF" and sound["end_sample"] - sound["first_sample"] == 24000, sound.get("path"))
     # Faders: a track level and the master level, one edit; the peak falls by both; one undo restores it all.

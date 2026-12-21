@@ -41,4 +41,4 @@ pub mod watch;
 mod workspace;
 
 pub use contract::*;
-pub use workspace::{CacheConfig, MixOptions, Workspace};
+pub use workspace::{CacheConfig, Job, MixOptions, Workspace};

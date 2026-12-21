@@ -159,7 +159,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
 | `timeline_inspect` | Where each clip lands on the output grid and which source frames and samples each run uses. No rendering. |
 | `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. |
-| `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. |
+| `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](docs/engine-process.md)). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
 | `cache_status` | The frame cache: directory, limit, size and counts since the server started. |

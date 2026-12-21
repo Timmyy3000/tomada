@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rusqlite::Connection;
@@ -111,6 +113,67 @@ struct Mixed {
     sources: AudioReuse,
 }
 
+/// How a long call is followed and stopped: a flag another thread sets to
+/// cancel it, and a function told how far it has got. Cloning shares both.
+/// A workspace runs every call under its job; see [`Workspace::set_job`].
+#[derive(Clone)]
+pub struct Job {
+    cancel: Arc<AtomicBool>,
+    report: Option<Arc<dyn Fn(f64, &str) + Send + Sync>>,
+    /// The share of the whole call the current stage covers.
+    range: (f64, f64),
+}
+
+impl Default for Job {
+    fn default() -> Job {
+        Job::new()
+    }
+}
+
+impl Job {
+    /// A job that reports nothing until given [`Job::on_progress`].
+    pub fn new() -> Job {
+        Job { cancel: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0) }
+    }
+
+    /// Be told how far a call has got: a fraction from 0 to 1 of the whole
+    /// call, never going back, and what it is doing.
+    pub fn on_progress(mut self, report: impl Fn(f64, &str) + Send + Sync + 'static) -> Job {
+        self.report = Some(Arc::new(report));
+        self
+    }
+
+    /// Ask the call to stop. It stops at its next frame or clip, removes any
+    /// file it had started, and fails with [`Code::Cancelled`].
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(Error::new(Code::Cancelled, "cancelled: the call was stopped before it finished, and any file it had started was removed"));
+        }
+        Ok(())
+    }
+
+    /// `within` of the current stage is done.
+    fn progress(&self, within: f64, doing: &str) {
+        if let Some(report) = &self.report {
+            let (lo, hi) = self.range;
+            report(lo + (hi - lo) * within.clamp(0.0, 1.0), doing);
+        }
+    }
+
+    /// The stage from `lo` to `hi` of the whole call.
+    fn stage(&mut self, lo: f64, hi: f64) {
+        self.range = (lo, hi);
+    }
+}
+
 pub struct Workspace {
     root: Root,
     /// Created on first render and kept for the life of the workspace.
@@ -135,6 +198,8 @@ pub struct Workspace {
     author: Option<String>,
     /// The projects this workspace watches for commits by anyone.
     watches: Watches,
+    /// The job the current call runs under.
+    job: Job,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -515,7 +580,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -835,6 +900,14 @@ impl Workspace {
         self.author = author.map(str::to_string);
     }
 
+    /// Run the calls that follow under `job`, which another thread can
+    /// cancel and which is told how far each render has got: `render_range`,
+    /// `render_audio`, and every other call that mixes sound or draws frames.
+    /// Returns the job it replaces.
+    pub fn set_job(&mut self, job: Job) -> Job {
+        std::mem::replace(&mut self.job, job)
+    }
+
     /// Watch a branch of a project for commits made by anyone, this
     /// workspace included. The server sends what [`Workspace::poll_watches`]
     /// finds as notifications; an SDK caller calls it itself.
@@ -1117,7 +1190,10 @@ impl Workspace {
         let mut black: Option<Vec<u8>> = None;
         // One decoder for each clip being read.
         let mut readers: HashMap<usize, FrameReader> = HashMap::new();
+        let job = self.job.clone();
         for (offset, stack) in stacks.iter().enumerate() {
+            job.check()?;
+            job.progress(offset as f64 / stacks.len() as f64, "drawing frames");
             let k = first + offset as i64;
             let key = keys[offset];
             if let Some(key) = key {
@@ -1342,7 +1418,10 @@ impl Workspace {
         let count = (end - first).max(0) as usize;
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
         let (mut reused, mut decoded) = (0, 0);
-        for span in &spans {
+        let job = self.job.clone();
+        for (done, span) in spans.iter().enumerate() {
+            job.check()?;
+            job.progress(done as f64 / spans.len() as f64, "mixing sound");
             let info = &library[&span.media].info;
             // Source positions before the first sample are silence.
             let skip = (-span.source_first_sample).max(0);
@@ -1417,6 +1496,17 @@ impl Workspace {
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
         Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources })
+    }
+
+    /// The revision a render reads: the one given, or the tip of the branch
+    /// given, read once so the whole render comes from that one state
+    /// however the branch moves meanwhile. Neither: main's tip.
+    fn pinned(&mut self, project: &str, revision: Option<i64>, branch: Option<&str>) -> Result<Option<i64>> {
+        match (revision, branch) {
+            (Some(_), Some(_)) => Err(Error::new(Code::InvalidRequest, "give revision or branch, not both")),
+            (_, None) => Ok(revision),
+            (None, Some(branch)) => Ok(Some(store::tip(&self.open(project)?, branch)?)),
+        }
     }
 
     /// The sample range a request names: the first sample at or after each
@@ -1500,6 +1590,7 @@ impl Workspace {
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
+        self.job.stage(0.0, 0.9);
         let (mixed, master_gain_db, normalization) = match options.loudness_target {
             None => {
                 let master_gain_db = Self::master(options)?;
@@ -1549,9 +1640,14 @@ impl Workspace {
             }
         };
         let sample_peak = mixed.pcm.iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
+        self.job.stage(0.9, 1.0);
+        self.job.progress(0.0, "writing the file");
         let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
+        self.job.check()?;
         let path = pending.commit()?;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         Ok(AudioRender {
             path: path.to_string_lossy().into_owned(),
             revision,
@@ -1702,6 +1798,7 @@ impl Workspace {
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
+        self.job.stage(0.0, 0.05);
         let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
@@ -1709,6 +1806,7 @@ impl Workspace {
         let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
         let mut all = Sha256::new();
         let mut each = frame_hashes.then(Vec::new);
+        self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
             all.update(rgb);
             if let Some(each) = each.as_mut() {
@@ -1716,10 +1814,17 @@ impl Workspace {
             }
             encoder.frame(rgb)
         })?;
+        self.job.stage(0.97, 1.0);
+        self.job.progress(0.0, "finishing the file");
+        self.job.check()?;
         encoder.finish()?;
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
+        // Cancelled while the file was finished: it is removed, not published.
+        self.job.check()?;
         let path = pending.commit()?;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         Ok(RangeRender {
@@ -2202,7 +2307,10 @@ impl Workspace {
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes, clean } => out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?),
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
+                let revision = self.pinned(&project, revision, branch.as_deref())?;
+                out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?)
+            }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
@@ -2215,7 +2323,8 @@ impl Workspace {
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
+            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
+                let revision = self.pinned(&project, revision, branch.as_deref())?;
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {

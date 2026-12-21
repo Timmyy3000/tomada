@@ -27,7 +27,7 @@ tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-di
 
 - Input and output carry one JSON-RPC 2.0 object per line, in UTF-8, ended by a newline. There are no length headers. A carriage return before the newline is accepted.
 - The error stream carries lines for people, each starting with `[tomada]`. Read it so it cannot fill up; do not parse it.
-- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: only after `project_watch`, and never inside another message. A client that never watches never receives one. A render does not return until its file is written, so a client that wants to stay responsive renders short ranges.
+- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: after `project_watch`, and for a call that asked for progress, never inside another message. A client that never watches and never asks for progress never receives one. A render does not return until its file is written; follow it with progress, stop it with a cancel (below), or run it on a second server so the first stays free for edits.
 
 The handshake is two lines:
 
@@ -45,6 +45,20 @@ Every operation is a `tools/call`:
 ```
 
 In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
+
+## Progress and cancel
+
+A long render can be followed and stopped. Both are standard MCP.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"render_range","arguments":{"project":"film.toma","output":"cut.mp4","branch":"main"},"_meta":{"progressToken":"export-7"}}}
+{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"export-7","progress":42.5,"total":100,"message":"drawing frames"}}
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"the user pressed cancel"}}
+```
+
+- **Progress.** A `tools/call` with `_meta.progressToken` is sent `notifications/progress` while it runs, at most every 100 ms, always before its reply. `progress` rises from 0 to 100 of `total` 100 and never goes back; the last is 100. `message` says what it is doing: `mixing sound`, `drawing frames`, `finishing the file`, `writing the file`, `done`. `render_range` and `render_audio` report through their whole run; any other call that mixes sound or draws frames reports while it does.
+- **Cancel.** `notifications/cancelled` with the call's `requestId` stops a render at its next frame or clip, or before its file is published. The call is then answered with the error `cancelled`; MCP lets a client ignore that reply, and the server sends it so a client that waits for every reply is never left waiting. The file the render had started is removed and nothing else changes. A cancel that comes before its call is answered the same way without running it. A call with nothing to stop part-way, such as an edit, runs to its end once started.
+- **Which revision.** `render_range` and `render_audio` take `branch` as well as `revision`, not both. The branch's tip is read once when the call starts, so an export made while editing goes on is wholly of that one revision, which its result names.
 
 ## Watching a project
 

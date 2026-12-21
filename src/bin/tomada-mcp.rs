@@ -66,7 +66,7 @@ fn main() {
         Some(path) => eprintln!("[tomada] frame cache: {path} (limit {} bytes, {} bytes in {} frames)", status.max_bytes, status.bytes, status.entries),
         None => eprintln!("[tomada] frame cache: off"),
     }
-    if let Err(e) = tomada::mcp::serve(&mut workspace, std::io::stdin().lock(), std::io::stdout()) {
+    if let Err(e) = tomada::mcp::serve(&mut workspace, std::io::BufReader::new(std::io::stdin()), std::io::stdout()) {
         eprintln!("[tomada] {e}");
         std::process::exit(1);
     }

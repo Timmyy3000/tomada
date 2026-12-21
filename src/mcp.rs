@@ -47,6 +47,7 @@ pub fn tools() -> Value {
     let expected = json!({ "type": "integer", "description": "The head revision this edit was planned against. The edit is refused if the head has moved." });
     let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Exact seconds: an integer or a fraction string such as \"3/2\" or \"1001/30000\".") });
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
+    let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
     let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
@@ -334,7 +335,7 @@ pub fn tools() -> Value {
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }), &["project"]),
         tool("render_range", "Render a time range of a revision to a video file with sound, inside the workspace. .mkv is lossless (FFV1 and float PCM) and decodes to exactly the hashed frames and samples; .mp4 is H.264 and AAC for viewing. Composited frames already in the frame cache are reused and the rest are drawn and stored; reuse lists the reused and the rendered frame ranges. Returns the frame and sample range rendered, hashes of the frames and the mix, and what each run of frames showed.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .mkv or .mp4. Its directory must exist." },
-                    "revision": revision, "start": range_start, "end": range_end,
+                    "revision": revision, "branch": render_branch, "start": range_start, "end": range_end,
                     "overwrite": { "type": "boolean", "description": "Replace an existing file of the same type at that path. Default false." },
                     "frame_hashes": { "type": "boolean", "description": "Also return one hash per frame. Default false." },
                     "clean": clean }),
@@ -357,7 +358,7 @@ pub fn tools() -> Value {
             json!({}), &[]),
         tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav inside the workspace, cut at exact samples: the first sample at or after start up to the first at or after end. Every sample is the sum of the clips there, each under its level changes, times one level for the whole mix. With master_gain_db (default 0) that level is fixed, so the same range of two revisions can be compared sample for sample, and any range equals the same samples of a longer render. With loudness_target the whole programme is measured first, whatever range is asked for, and one level brings it to that integrated loudness unless the true peak would pass peak_ceiling, in which case the level is set by the ceiling and limited_by_ceiling is true; normalization reports the measurement before and after. Nothing is compressed or limited. Returns the sample range, a hash of the samples, the clips and level changes inside the range, and how many clips were read from cached decoded sound.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .wav. Its directory must exist." },
-                    "revision": revision,
+                    "revision": revision, "branch": render_branch,
                     "start": time("Start of the range. The first sample at or after it. Default 0"),
                     "end": time("End of the range (exclusive). Default the end of the timeline"),
                     "tracks": tracks, "master_gain_db": master,
@@ -439,21 +440,31 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 Ok(request) => ws.execute(request),
                 Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {e}"))),
             };
-            let (mut body, is_error) = match outcome {
-                Ok(v) => (v, false),
-                Err(e) => (json!({ "error": e }), true),
-            };
-            // Samples go once, in structuredContent; the text says what they are.
-            let samples = body.as_object_mut().and_then(|o| o.remove("pcm"));
-            let text = body.to_string();
-            if let (Some(samples), Some(o)) = (samples, body.as_object_mut()) {
-                o.insert("pcm".into(), samples);
-            }
-            reply(&id, json!({ "content": [{ "type": "text", "text": text }], "structuredContent": body, "isError": is_error }))
+            call_reply(&id, outcome)
         }
         other => failure(&id, -32601, format!("method {other:?} is not supported")),
     })
 }
+
+/// The reply to a tool call: the result, or the error as a tool error.
+fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
+    let (mut body, is_error) = match outcome {
+        Ok(v) => (v, false),
+        Err(e) => (json!({ "error": e }), true),
+    };
+    // Samples go once, in structuredContent; the text says what they are.
+    let samples = body.as_object_mut().and_then(|o| o.remove("pcm"));
+    let text = body.to_string();
+    if let (Some(samples), Some(o)) = (samples, body.as_object_mut()) {
+        o.insert("pcm".into(), samples);
+    }
+    reply(id, json!({ "content": [{ "type": "text", "text": text }], "structuredContent": body, "isError": is_error }))
+}
+
+/// How often a call's progress is sent at most.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+/// Cancels kept for requests not yet started.
+const EARLY_CANCELS: usize = 1024;
 
 /// What a watch found, as the notification a client receives:
 /// `notifications/tomada/revision`, `notifications/tomada/media` or
@@ -467,17 +478,65 @@ pub fn notification(event: &WatchEvent) -> Value {
     json!({ "jsonrpc": "2.0", "method": method, "params": params })
 }
 
-/// Serve until stdin closes. Only protocol messages go to `output`: replies
-/// in the order of the requests, and between them the notifications of
-/// watched projects, which a second thread looks at every
-/// [`crate::watch::INTERVAL`]. Each message is one whole line.
-pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
-    let output = std::sync::Mutex::new(output);
-    let send = |message: &Value| -> std::io::Result<()> {
+/// Serve until `input` closes. Only protocol messages go to `output`:
+/// replies in the order of the requests, and between them the notifications
+/// of watched projects, which a second thread looks at every
+/// [`crate::watch::INTERVAL`], and the progress of calls that ask for it.
+/// Each message is one whole line.
+///
+/// A third thread reads `input`, so a call can be cancelled while it runs:
+/// `notifications/cancelled` with its `requestId` stops a render at its
+/// next frame or clip, and the call is answered with the error `cancelled`.
+/// A call cancelled before it starts is answered so without running. A
+/// `tools/call` with `_meta.progressToken` is sent `notifications/progress`
+/// as it goes, at most every 100 ms: `progress` from 0 to 100 of `total`
+/// 100, and `message`, what it is doing.
+pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: impl Write + Send + 'static) -> std::io::Result<()> {
+    use std::sync::{Arc, Mutex};
+    let output = Arc::new(Mutex::new(output));
+    fn send_to(output: &Mutex<impl Write>, message: &Value) -> std::io::Result<()> {
         let mut out = output.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(out, "{message}")?;
         out.flush()
-    };
+    }
+    let send = |message: &Value| send_to(&output, message);
+    // The call running now, by its id, and cancels that came before their call.
+    let running: Arc<Mutex<Option<(String, crate::Job)>>> = Arc::default();
+    let early: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (lines, requests) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    {
+        let (running, early) = (running.clone(), early.clone());
+        // Not scoped: it may sit in a read after the requests end, and the
+        // process ending is what ends it.
+        std::thread::spawn(move || {
+            for line in input.lines() {
+                let line = match line {
+                    Ok(line) => line,
+                    Err(e) => {
+                        let _ = lines.send(Err(e));
+                        return;
+                    }
+                };
+                let cancel = serde_json::from_str::<Value>(&line).ok().filter(|m| m.get("method").and_then(Value::as_str) == Some("notifications/cancelled"));
+                if let Some(message) = cancel {
+                    let Some(id) = message.get("params").and_then(|p| p.get("requestId")).map(Value::to_string) else { continue };
+                    match running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        Some((now, job)) if *now == id => job.cancel(),
+                        _ => {
+                            let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
+                            early.push(id);
+                            let extra = early.len().saturating_sub(EARLY_CANCELS);
+                            early.drain(..extra);
+                        }
+                    }
+                    continue;
+                }
+                if lines.send(Ok(line)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
     let watches = ws.watches();
     let done = std::sync::atomic::AtomicBool::new(false);
     // Tells the watcher to stop however the request loop ends, a panic
@@ -508,15 +567,53 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
         });
         let _stop = Stop(&done, &watches);
         let served = (|| {
-            for line in input.lines() {
+            for line in requests {
                 let line = line?;
                 if line.trim().is_empty() {
                     continue;
                 }
-                let response = match serde_json::from_str::<Value>(&line) {
-                    Ok(msg) => handle(ws, &msg),
-                    Err(e) => Some(failure(&Value::Null, -32700, format!("parse error: {e}"))),
+                let msg = match serde_json::from_str::<Value>(&line) {
+                    Ok(msg) => msg,
+                    Err(e) => {
+                        send(&failure(&Value::Null, -32700, format!("parse error: {e}")))?;
+                        continue;
+                    }
                 };
+                let id = msg.get("id").map(Value::to_string);
+                let call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+                let mut job = crate::Job::new();
+                let token = msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get("progressToken")).cloned();
+                if let Some(token) = token.filter(|_| call) {
+                    let output = output.clone();
+                    let sent: Mutex<Option<(std::time::Instant, f64)>> = Mutex::new(None);
+                    job = job.on_progress(move |fraction, doing| {
+                        let progress = (fraction * 1000.0).floor() / 10.0;
+                        let mut sent = sent.lock().unwrap_or_else(|e| e.into_inner());
+                        // Never back, never the same, and not more often than every 100 ms unless done.
+                        if sent.is_some_and(|(at, last)| progress <= last || (progress < 100.0 && at.elapsed() < PROGRESS_EVERY)) {
+                            return;
+                        }
+                        *sent = Some((std::time::Instant::now(), progress));
+                        let _ = send_to(&output, &json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": progress, "total": 100, "message": doing } }));
+                    });
+                }
+                if let Some(id) = id.filter(|_| call) {
+                    // The reader holds this lock while it files a cancel, so
+                    // one is either already filed here or finds the call running.
+                    let mut now = running.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(at) = early.iter().position(|e| *e == id) {
+                        early.remove(at);
+                        drop((early, now));
+                        send(&call_reply(&msg["id"], Err(crate::Error::new(crate::Code::Cancelled, "cancelled before it started; nothing was done"))))?;
+                        continue;
+                    }
+                    *now = Some((id, job.clone()));
+                }
+                ws.set_job(job);
+                let response = handle(ws, &msg);
+                ws.set_job(crate::Job::new());
+                *running.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(response) = response {
                     send(&response)?;
                 }
