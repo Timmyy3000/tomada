@@ -13,7 +13,7 @@ import styles from "./PropertiesPanel.module.css";
 function CutHeader({ project, from, to, at }: { project: Project; from: Clip; to: Clip; at: number }) {
   const track = project.sequence.tracks.find((t) => t.id === from.trackId);
   return (
-    <header className={styles.header}>
+    <header className={`${styles.header} ${styles.cutHeader}`}>
       <div className={styles.pair}>
         <PairThumb project={project} clip={from} />
         <ArrowRight size={14} aria-hidden />

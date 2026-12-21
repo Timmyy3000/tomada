@@ -47,6 +47,7 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(store.getState().transitionPreview).toEqual({ id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 });
     expect(dissolveTile()).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
+    expect(dissolveTile()).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Holds 6 frames at each edge to keep the cut at 0:06.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(store.getState().transitionPreview).toBeNull();
@@ -66,6 +67,10 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.4 s");
     expect(screen.getByTestId("transition-frames")).toHaveTextContent("12 frames");
     expect(screen.getByText("Holds 6 frames at each edge. Clip timing and audio stay unchanged.")).toBeInTheDocument();
+    // Effects stays on the new dissolve, not back at "Point at a cut".
+    expect(screen.getByRole("tab", { name: "Transitions" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
+    expect(screen.getByText("On the cut at 0:06. Drag its edges on the timeline, or change it in Properties.")).toBeInTheDocument();
     await act(() => store.getState().undo());
     expect(transitions(store)).toBeUndefined();
     expect(store.getState().selectedTransitionId).toBeNull();

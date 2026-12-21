@@ -5,7 +5,7 @@ import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
 import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
 import { formatCompact } from "../../domain/time";
-import { cutOf, defaultSides, newTransitionId, transitionProblem } from "../../domain/transitions";
+import { cutOf, defaultSides, newTransitionId, transitionAt, transitionProblem, transitionsOf } from "../../domain/transitions";
 import type { Clip, MediaAsset, Project, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { usePoster } from "../media/posters";
@@ -54,6 +54,7 @@ export function EffectsPanel() {
   const preview = useEditor((s) => s.effectPreview);
   const selectedCut = useEditor((s) => s.selectedCut);
   const tpreview = useEditor((s) => s.transitionPreview);
+  const selectedTransitionId = useEditor((s) => s.selectedTransitionId);
   const [tab, setTab] = useState<Tab>("Filters");
   const [query, setQuery] = useState("");
   const clip = project ? filterTarget(project, selected) : undefined;
@@ -63,13 +64,16 @@ export function EffectsPanel() {
   useEffect(() => {
     if (stale) api.getState().setEffectPreview(null);
   }, [stale, api]);
-  // A + on a cut opens Transitions (17C).
+  // A + on a cut, or a dissolve picked or just applied, opens Transitions (17C).
   useEffect(() => {
-    if (selectedCut) setTab("Transitions");
-  }, [selectedCut]);
+    if (selectedCut || selectedTransitionId) setTab("Transitions");
+  }, [selectedCut, selectedTransitionId]);
   if (!project) return null;
 
-  const cut = selectedCut && cutOf(project.sequence, selectedCut.from, selectedCut.to);
+  // After Apply the cut's selection becomes its dissolve's: the panel stays on that cut.
+  const applied = transitionsOf(project.sequence).find((t) => t.id === selectedTransitionId);
+  const on = selectedCut ?? applied;
+  const cut = on && cutOf(project.sequence, on.from, on.to);
   const thumbClip = tab === "Transitions" && cut ? project.sequence.clips.find((c) => c.id === cut.from) : clip;
   const asset = thumbClip && project.media.find((m) => m.id === thumbClip.assetId);
   const name = clip ? clipName(project.media, clip, "clip") : "";
@@ -92,7 +96,7 @@ export function EffectsPanel() {
     api.getState().setEffectPreview(null);
     api.getState().setTransitionPreview(null);
   };
-  const pressed = (id: string) => (id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null : false);
+  const pressed = (id: string) => (id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null || !!(cut && transitionAt(project.sequence, cut.from, cut.to)) : false);
 
   return (
     <div
@@ -182,6 +186,16 @@ function TransitionFooter({ project, cut, picked, onCancel }: { project: Project
   const { fps } = project.sequence;
   if (!cut) return <p className={styles.note}>Point at a cut between two clips on a picture track and press + to pick a transition for it.</p>;
   const at = formatCompact(cut.at, fps);
+  const existing = transitionAt(project.sequence, cut.from, cut.to);
+  if (!picked && existing)
+    return (
+      <>
+        <div className={styles.summary}>
+          <span>Dissolve · {formatSeconds(existing.before + existing.after, fps)}</span>
+        </div>
+        <p className={styles.note}>On the cut at {at}. Drag its edges on the timeline, or change it in Properties.</p>
+      </>
+    );
   if (!picked) return <p className={styles.note}>Pick a transition for the cut at {at}. Only the viewer changes until you apply it.</p>;
   const locked = project.sequence.clips.some((c) => (c.id === cut.from || c.id === cut.to) && project.sequence.tracks.find((t) => t.id === c.trackId)?.locked);
   const blocked = api.getState().unsupported("addTransition") ?? transitionProblem(project.sequence, picked) ?? (locked ? "The cut is on a locked track." : null);

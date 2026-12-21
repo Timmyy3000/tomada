@@ -66,6 +66,22 @@ describe("dissolve in the viewer (17C/D)", () => {
     expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
   });
 
+  it("Play preview stops where the dissolve ends", async () => {
+    const store = await setup();
+    act(() => store.getState().selectCut({ from: "c-street", to: "c-interview" }));
+    act(() => store.getState().setTransitionPreview(DISSOLVE));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Play preview" }));
+    expect(store.getState().playing).toBe(true);
+    act(() => store.setState({ frame: 186 }));
+    expect(store.getState().playing).toBe(false);
+    expect(store.getState().frame).toBe(186);
+    // An ordinary play afterwards runs on past it.
+    act(() => store.getState().setPlaying(true));
+    act(() => store.setState({ frame: 190 }));
+    expect(store.getState().playing).toBe(true);
+    act(() => store.getState().setPlaying(false));
+  });
+
   it("shows nothing extra away from a dissolve", async () => {
     const store = await setup();
     act(() => store.getState().seek(180));

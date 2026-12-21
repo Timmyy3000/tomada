@@ -256,6 +256,18 @@ function ViewerBody({ project }: { project: Project }) {
   const expanded = useEditor((s) => s.expanded);
   const previewLabel = useEditor((s) => s.effectPreview?.label);
   const transitionPreview = useEditor((s) => s.transitionPreview);
+  /** Where Play preview stops: the end of the dissolve it plays. Any other stop or start forgets it. */
+  const previewStop = useRef<Frames | null>(null);
+  useEffect(() => {
+    const stop = previewStop.current;
+    if (stop === null) return;
+    if (!playing) previewStop.current = null;
+    else if (frame >= stop) {
+      previewStop.current = null;
+      api.getState().setPlaying(false);
+      api.getState().seek(stop);
+    }
+  }, [frame, playing, api]);
   const [reverse, setReverse] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -514,8 +526,10 @@ function ViewerBody({ project }: { project: Project }) {
             compact
             className={styles.playPreview}
             onClick={() => {
-              // A second ahead of the dissolve, so it is seen coming in. ponytail: plays on past it; stop is the user's.
-              api.getState().seek(Math.max(0, spanOf(previewCut, transitionPreview!).start - fps));
+              // A second ahead of the dissolve, so it is seen coming in; it stops where the dissolve ends.
+              const span = spanOf(previewCut, transitionPreview!);
+              api.getState().seek(Math.max(0, span.start - fps));
+              previewStop.current = span.end;
               api.getState().setPlaying(true);
             }}
           >
