@@ -50,7 +50,6 @@ const PNG_MEMO_BYTES: usize = 64 << 20;
 
 /// The file in the cache directory that notes the decoder's identity.
 const DECODER_NOTE: &str = "decoder.id";
-const ADAPTER_NOTE: &str = "adapter.json";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
 /// A player's first sound from deeper than this into a source, in seconds,
@@ -522,9 +521,6 @@ pub struct Workspace {
     /// The identity of the decoder, and whether the decoder itself gave it
     /// to this process or it was read from a note an earlier one left.
     decoder: Option<(String, bool)>,
-    /// The adapter that draws, and whether it was asked of the GPU rather
-    /// than read from the note an earlier process left; see [`Workspace::adapter_noted`].
-    adapter: Option<(Adapter, bool)>,
     /// Who the revisions this workspace commits are recorded as made by.
     author: Option<String>,
     /// The projects this workspace watches for commits by anyone.
@@ -925,7 +921,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, adapter: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -973,6 +969,8 @@ impl Workspace {
     pub fn cache_clear(&mut self) -> CacheCleared {
         // Peaks kept in memory go too: the next call decodes, after checking the file.
         self.peaks_memo = None;
+        // And the last PNG, so a cleared frame is drawn and kept again.
+        self.png_memo = None;
         self.cache.as_mut().map_or(CacheCleared { entries: 0, bytes: 0 }, |cache| cache.clear())
     }
 
@@ -995,7 +993,7 @@ impl Workspace {
         field(&mut h, "tomada frame", &[1]);
         field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
         if drawn {
-            let adapter = self.adapter_noted()?;
+            let adapter = self.renderer()?.adapter().clone();
             for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
                 field(&mut h, name, value.as_bytes());
             }
@@ -1005,28 +1003,6 @@ impl Workspace {
         field(&mut h, "canvas", &[scene.canvas.width.to_le_bytes(), scene.canvas.height.to_le_bytes()].concat());
         field(&mut h, "frame rate", rate.to_string().as_bytes());
         Ok(h)
-    }
-
-    /// The adapter that draws, without starting the GPU, when an earlier
-    /// process of this build, choosing adapters the same way, left a note of
-    /// it beside the cache. Good for finding frames that are already drawn;
-    /// anything about to draw starts the GPU, which replaces the note.
-    fn adapter_noted(&mut self) -> Result<Adapter> {
-        if let Some((adapter, _)) = &self.adapter {
-            return Ok(adapter.clone());
-        }
-        let noted = || -> Option<Adapter> {
-            let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(ADAPTER_NOTE)).ok()?;
-            let (chooser, adapter) = note.split_once('\n')?;
-            (chooser == adapter_chooser()).then(|| serde_json::from_str(adapter).ok()).flatten()
-        };
-        match noted() {
-            Some(adapter) => {
-                self.adapter = Some((adapter.clone(), false));
-                Ok(adapter)
-            }
-            None => Ok(self.renderer()?.adapter().clone()),
-        }
     }
 
     /// The identity of the decoder, asked of the decoder itself once per process.
@@ -1761,12 +1737,6 @@ impl Workspace {
                 // Started early and failed: try once more here, for the error of this call.
                 _ => Renderer::new()?,
             });
-            let adapter = self.renderer.as_ref().unwrap().adapter().clone();
-            // Leave a note beside the cache for the next process.
-            if let Some(cache) = self.cache.as_ref() {
-                let _ = std::fs::write(cache.dir().join(ADAPTER_NOTE), format!("{}\n{}", adapter_chooser(), serde_json::to_string(&adapter).expect("an adapter serialises")));
-            }
-            self.adapter = Some((adapter, true));
         }
         Ok(self.renderer.as_mut().unwrap())
     }
@@ -1968,14 +1938,6 @@ impl Workspace {
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
-        // The same for keys made from a noted adapter, when something is about to be drawn.
-        let draws = direct.iter().zip(&expected).any(|(direct, expected)| !direct && !expected);
-        if draws && self.adapter.as_ref().is_some_and(|(_, asked)| !asked) {
-            let noted = self.adapter_noted()?;
-            if *self.renderer()?.adapter() != noted {
-                return self.frames_held(conn, state, library, first, end, clean, sink);
-            }
-        }
 
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
@@ -1998,8 +1960,9 @@ impl Workspace {
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
-                if let Some(m) = self.png_memo.as_ref().filter(|m| m.key == key) {
-                    // The last PNG's frame, still in memory: no need to read it from the cache.
+                let remembered = self.png_memo.as_ref().is_some_and(|m| m.key == key) && self.cache.as_mut().is_some_and(|cache| cache.has(&key));
+                if let Some(m) = self.png_memo.as_ref().filter(|_| remembered) {
+                    // The last PNG's frame, still in memory and still in the cache: no need to read it.
                     let rgb = m.rgb.clone();
                     sink(k, &rgb)?;
                     memo = Some((key, rgb));
@@ -2831,7 +2794,7 @@ impl Workspace {
             warnings: timeline::warnings(tl, &library, &clips, &video),
             video,
             audio,
-            adapter: if composited { Some(self.adapter_noted()?) } else { None },
+            adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
             reuse: reuse_of(self.mode(clean), first_frame, &how),
         })
     }
@@ -2887,7 +2850,7 @@ impl Workspace {
             incremental_frames_sha256: hex(&all.finalize()),
             clean_frames_sha256: hex(&clean_all.finalize()),
             reuse: reuse_of(self.mode(false), first_frame, &incremental.how),
-            adapter: if incremental.composited { Some(self.adapter_noted()?) } else { None },
+            adapter: if incremental.composited { Some(self.renderer()?.adapter().clone()) } else { None },
         })
     }
 
@@ -3086,7 +3049,7 @@ impl Workspace {
             self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
         }
         // Named only when the GPU drew the picture, now or when it was cached.
-        let adapter = if drawn { Some(self.adapter_noted()?) } else { None };
+        let adapter = if drawn { Some(self.renderer()?.adapter().clone()) } else { None };
         timing::add("output: name the adapter", clock);
         timing::report("png", 1);
         Ok(Render {
@@ -3367,8 +3330,3 @@ impl Workspace {
     }
 }
 
-/// What decides which adapter draws, besides the machine: this build and
-/// `TOMADA_ADAPTER`. A noted adapter stands only while both are the same.
-fn adapter_chooser() -> String {
-    format!("{} {:?}", env!("TOMADA_BUILD_ID"), std::env::var("TOMADA_ADAPTER").ok())
-}

@@ -1,7 +1,6 @@
 //! A preview that is a source frame as it is starts no GPU and names no
 //! adapter, now or from the frame cache in a new process; a new process finds
-//! cached frames without asking the decoder who it is or starting the GPU
-//! to learn the adapter; the same frame asked
+//! cached frames without asking the decoder who it is; the same frame asked
 //! for again is written from the last PNG. Needs ffmpeg.
 
 use std::path::PathBuf;
@@ -56,7 +55,7 @@ fn a_source_frame_preview_starts_no_gpu_and_a_repeat_is_written_from_memory() {
     let again = ws.render_frame_png(P, "a.png", None, 10, true).unwrap();
     assert_eq!((&again.pixels_sha256, &again.file_sha256), (&first.pixels_sha256, &first.file_sha256));
     assert_eq!(ws.output_counters().0, 1, "written from the memo");
-    assert_eq!(std::fs::read(&again.path).unwrap().len() as u64, std::fs::metadata(&again.path).unwrap().len());
+    assert!(again.path.ends_with("a.png") && std::path::Path::new(&again.path).exists());
     assert!(!ws.gpu_started());
     // A clean render is drawn from the project alone, past the memo and the cache.
     ws.render_frame_png_clean(P, "a.png", None, 10, true).unwrap();
@@ -78,19 +77,10 @@ fn a_source_frame_preview_starts_no_gpu_and_a_repeat_is_written_from_memory() {
     let mut third = root.cached();
     let cached = third.render_frame_png(P, "d.png", Some(moved.revision), 10, true).unwrap();
     assert_eq!((cached.reuse.as_ref().unwrap().reused, &cached.adapter, &cached.pixels_sha256), (1, &drawn.adapter, &drawn.pixels_sha256));
-    assert!(!third.gpu_started(), "the adapter noted by the last process names the keys of drawn frames");
-    drop(third);
 
-    // A note naming another adapter: the frame is drawn, the GPU says which adapter
-    // draws, the keys are made again with it, and the note is put right.
-    let note = root.0.join("cache").join("adapter.json");
-    let text = std::fs::read_to_string(&note).unwrap();
-    let real = drawn.adapter.as_ref().unwrap();
-    std::fs::write(&note, text.replace(&format!("\"name\":{}", serde_json::to_string(&real.name).unwrap()), "\"name\":\"Another GPU\"")).unwrap();
-    assert_ne!(std::fs::read_to_string(&note).unwrap(), text);
-    let mut fourth = root.cached();
-    let redrawn = fourth.render_frame_png(P, "e.png", Some(moved.revision), 10, true).unwrap();
-    assert_eq!((&redrawn.adapter, &redrawn.pixels_sha256), (&drawn.adapter, &drawn.pixels_sha256));
-    assert_eq!(redrawn.reuse.as_ref().unwrap().reused, 1, "found again under the keys of the adapter that draws");
-    assert_eq!(std::fs::read_to_string(&note).unwrap(), text);
+    // Cleared: the frame is drawn again and kept again, not answered from memory.
+    third.cache_clear();
+    let redrawn = third.render_frame_png(P, "e.png", Some(moved.revision), 10, true).unwrap();
+    assert_eq!((redrawn.reuse.as_ref().unwrap().reused, &redrawn.pixels_sha256), (0, &drawn.pixels_sha256));
+    assert_eq!(third.cache_status().entries, 1);
 }
