@@ -22,7 +22,8 @@ every number.
                 "waived" with a reason may be over its budget; it still
                 fails when it is slower than its baseline.
     --update    write this run's numbers into the baseline for --machine
-    --only A,B  measure only the groups named: imports, seek, agent, render, live, pcm
+    --only A,B  measure only the groups named: imports, seek, agent, render, live, pcm,
+                and the opt-in peaks
 
     --timing-log FILE  enable TOMADA_TIMING and append engine stderr for diagnostic runs
     Additional opt-in groups: preview1080
@@ -61,6 +62,10 @@ What it measures:
             (started from a seek), the next piece read on from the decoder
             left there, and an edit_apply on a second server while the first
             starts a deep window
+  peaks     (opt-in) on an hour of 48 kHz stereo AAC speech-like sound
+            with a pause every minute: the first media_peaks, which decodes
+            it all; then, in a new server, a 2000-column outline of the hour
+            and media_silences, both read from the cached levels
 """
 import argparse, hashlib, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 
@@ -597,6 +602,26 @@ def pcm_deep(server, work, media):
     return out
 
 
+def peaks(server, work, media):
+    """media_peaks of an hour, cold and from the cache, and media_silences."""
+    root = fresh(work, "peaks")
+    link_media(root, media, ["hour-sound.m4a"])
+    P = "peaks.toma"
+    out = {}
+    with Engine(server, root) as engine:
+        engine.call("project_create", project=P, width=320, height=180, frame_rate=30)
+        sound = engine.call("media_import", project=P, path="hour-sound.m4a")["hash"]
+        out["peaks_60min_cold_ms"], made = engine.timed("media_peaks", project=P, media=sound, columns=2000)
+        if made["cached"] or made["count"] != 2000:
+            sys.exit(f"media_peaks of the hour: {made}")
+    with Engine(server, root) as engine:
+        out["peaks_60min_cached_ms"], read = engine.timed("media_peaks", project=P, media=sound, columns=2000)
+        out["silences_60min_cached_ms"], quiet = engine.timed("media_silences", project=P, media=sound)
+        if not read["cached"] or read["peaks"] != made["peaks"] or quiet["count"] < 59:
+            sys.exit(f"cached peaks of the hour: {read['cached']}, {quiet['summary']}")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", required=True)
@@ -630,6 +655,10 @@ def main():
         print("making long-sound.m4a (10 min)", flush=True)
         ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=600", "-af", "volume=0.3", "-c:a", "aac", "-ac", "2", str(media / "long-sound.part.m4a"))
         (media / "long-sound.part.m4a").replace(media / "long-sound.m4a")
+    if "peaks" in selected and not (media / "hour-sound.m4a").is_file():
+        print("making hour-sound.m4a (60 min)", flush=True)
+        ffmpeg("-f", "lavfi", "-i", "aevalsrc=exprs=0.3*sin(2*PI*220*t)*gt(mod(t\\,60)\\,1):s=48000:d=3600", "-c:a", "aac", "-ac", "2", str(media / "hour-sound.part.m4a"))
+        (media / "hour-sound.part.m4a").replace(media / "hour-sound.m4a")
     if set(selected) & {"agent", "live"}:
         video(media / "small.mp4", "320x180", 30, 2)
     if "seek" in selected:
@@ -649,6 +678,7 @@ def main():
         "agent": lambda: agent(server, work, media),
         "render": lambda: render(server, work, media),
         "live": lambda: live(server, work, media),
+        "peaks": lambda: peaks(server, work, media),
     }
     probe = Engine(server, fresh(work, "probe"), cache=False)
     engine_info = probe.info
