@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useLayout } from "../../app/layout/store";
+import { isVisible } from "../../app/layout/model";
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Maximize2, Minimize2, Search, type LucideIcon } from "lucide-react";
 import { Button } from "../../components/Button";
@@ -72,6 +74,16 @@ export function EffectsPanel() {
     if (stale) api.getState().setEffectPreview(null);
     if (staleMotion) api.getState().setMotionPreview(null);
   }, [stale, staleMotion, api]);
+  // The panel stays mounted when its column collapses or another tab covers it: a preview left then would show
+  // in the viewer with no Apply or Cancel on screen, so it goes, unsaved.
+  const shown = useLayout((s) => isVisible(s.layout, "media"));
+  useEffect(() => {
+    if (shown) return;
+    const st = api.getState();
+    if (st.effectPreview) st.setEffectPreview(null);
+    if (st.transitionPreview) st.setTransitionPreview(null);
+    if (st.motionPreview) st.setMotionPreview(null);
+  }, [shown, api]);
   // A + on a cut, or a dissolve picked or just applied, opens Transitions (17C).
   useEffect(() => {
     if (selectedCut || selectedTransitionId) setTab("Transitions");

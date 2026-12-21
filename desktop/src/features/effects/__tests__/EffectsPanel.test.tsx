@@ -5,6 +5,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../../properties/PropertiesPanel";
 import { EffectsPanel } from "../EffectsPanel";
+import { useLayout } from "../../../app/layout/store";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -30,6 +31,20 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     expect(screen.getByText("Select a clip on the timeline to try a filter on it.")).toBeInTheDocument();
     await user.click(tile("Blur"));
     expect(store.getState().effectPreview).toBeNull();
+  });
+
+  it("drops the Blur preview when the left column collapses, as Apply and Cancel go off screen (review)", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    await user.click(tile("Blur"));
+    expect(store.getState().effectPreview).not.toBeNull();
+    try {
+      act(() => useLayout.getState().setCollapsed("left", true));
+      expect(store.getState().effectPreview).toBeNull();
+      expect(product(store).effects).toBeUndefined();
+    } finally {
+      act(() => useLayout.getState().reset());
+    }
   });
 
   it("previews Blur 12 px in the viewer only, and Cancel saves nothing", async () => {

@@ -5,6 +5,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../../properties/PropertiesPanel";
 import { EffectsPanel } from "../EffectsPanel";
+import { useLayout } from "../../../app/layout/store";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -63,6 +64,20 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     await user.click(screen.getByRole("tab", { name: "Filters" }));
     expect(store.getState().transitionPreview).toBeNull();
     expect(transitions(store)).toBeUndefined();
+  });
+
+  it("drops the dissolve preview when the left column collapses, as Apply and Cancel go off screen (review)", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    expect(store.getState().transitionPreview).not.toBeNull();
+    try {
+      act(() => useLayout.getState().setCollapsed("left", true));
+      expect(store.getState().transitionPreview).toBeNull();
+      expect(transitions(store)).toBeUndefined();
+    } finally {
+      act(() => useLayout.getState().reset());
+    }
   });
 
   it("applies to the cut as one edit, selects it, and Properties reads it back", async () => {
