@@ -29,7 +29,7 @@ describe("editor menu bar (24H–L)", () => {
     const user = await editor();
     expect(within(bar()).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["File", "Edit", "View", "Help"]);
     await user.click(top("File"));
-    expect(labels("File")).toEqual(["New project…", "Open project…", "Export…", "Back to Home"]);
+    expect(labels("File")).toEqual(["New project…", "Open project…", "Export", "Back to Home"]);
     await user.hover(top("Edit")); // with a menu open, pointing at another title opens that one
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split all eligible tracks", "Trim start to playhead", "Trim end to playhead", "Ripple delete", "Settings…"]);
     expect(within(menu("Edit")).getByRole("menuitem", { name: /Split at playhead/ })).toHaveAttribute("aria-keyshortcuts", "Control+K");

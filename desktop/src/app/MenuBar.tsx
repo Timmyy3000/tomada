@@ -63,7 +63,7 @@ export function MenuBar() {
         { label: "New project…", keys: "Ctrl+N", run: askNewProject },
         { label: "Open project…", keys: "Ctrl+O", run: () => s.goHome("open") },
         "separator",
-        { label: "Export…", disabled: exportBlocked !== null || exporting, run: () => s.exportVideo() },
+        { label: "Export", disabled: exportBlocked !== null || exporting, run: () => s.exportVideo() },
         "separator",
         { label: "Back to Home", run: () => s.goHome() },
       ],
