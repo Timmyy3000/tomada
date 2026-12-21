@@ -114,7 +114,7 @@ Animatable properties, with the same units as their static form:
 - When a clip's start is trimmed, its keys shift so that each stays on the
   same source frame.
 - A key that ends up outside the clip is kept and still shapes the values
-  inside it. Adding a key requires `0 ≤ at ≤ duration`.
+  inside it. It can still be changed, moved back into the clip or removed.
 
 **Values between and around keys**
 - Before the first key, the property holds the first key's value.
@@ -149,6 +149,23 @@ is written `"property": "effect", "effect": "fx1", "param": "radius"`.
 { "op": "clear_keyframes", "clip": "product", "property": "scale" }
 ```
 
+Keyframe ops are refused with `invalid_op` when any of the following holds:
+- the clip is an audio clip;
+- the property names an effect id the clip does not have, or a parameter
+  that effect does not have;
+- `set_keyframe` makes a new key outside `0 ≤ at ≤ duration`. Changing a key
+  that is already there is allowed wherever that key is;
+- `move_keyframe` has `to` outside `0 ≤ to ≤ duration`, or `to` already has
+  a key;
+- the value has the wrong form. `position` takes `{ "x", "y" }` and every
+  other property takes a number;
+- the value is outside the range the property's static form accepts. Those
+  are the ranges of `set_transform` and of the effect's parameters (opacity 0
+  to 1, radius 0 to 100). A value out of range is refused, not clamped.
+
+`move_keyframe` and `remove_keyframe` with no key at `from` or `at` answer
+`not_found`. So does `clear_keyframes` on a property with no keys.
+
 **Undo**
 - One `edit_apply` is one undo entry.
 - During a drag, show the moved key locally and send one `move_keyframe`
@@ -162,7 +179,8 @@ Presets are not engine ops. A preset is a set of keyframe ops in one
 numbers. The worked Zoom in example on a clip from 11.8 s to 17.8 s is:
 
 ```jsonc
-{ "op": "edit_apply", "ops": [
+// The edit_apply call's arguments
+{ "project": "promo.toma", "expected_revision": 41, "ops": [
   { "op": "clear_keyframes", "clip": "product", "property": "scale" },   // only after "Replace"
   { "op": "set_keyframe", "clip": "product", "property": "scale", "at": "1/5",  "value": 0.30 },
   { "op": "set_keyframe", "clip": "product", "property": "scale", "at": "21/5", "value": 0.38, "ease": "smooth" } ] }
@@ -212,6 +230,9 @@ These ops are refused when any of the following holds:
 - the clips are not on one video track with no gap between them;
 - either side is negative, or both are 0;
 - `before` is longer than `from`, or `after` is longer than `to`;
+- the transition would overlap another transition on the same clip. A clip
+  between two transitions must hold the `after` of the one into it plus the
+  `before` of the one out of it;
 - the cut already has a transition.
 
 **When an edit separates the clips**
@@ -219,6 +240,8 @@ These ops are refused when any of the following holds:
   longer meet removes the transition in the same commit, with a note in the
   commit's `notes`.
 - A side that no longer fits its clip is shortened to fit, also with a note.
+  Two transitions that would then overlap on one clip are both shortened,
+  in proportion to their sides, so that they meet.
 
 ## Not in this version
 
