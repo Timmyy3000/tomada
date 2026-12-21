@@ -1259,7 +1259,8 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if (fps, rate) == (tl.frame_rate, tl.audio_rate) {
                 return Err(invalid("set_timeline_rates changes nothing"));
             }
-            for c in &tl.clips {
+            // A new edit only: an undo or replay of a stored one goes back exactly as it came.
+            for c in tl.clips.iter().filter(|_| check.is_some()) {
                 let (old, new) = match c.stream {
                     Stream::Video => (tl.frame_rate, fps),
                     Stream::Audio => (Time::int(tl.audio_rate as i64), Time::int(rate as i64)),

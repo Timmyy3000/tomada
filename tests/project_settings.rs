@@ -116,6 +116,16 @@ fn set_timeline_rates_moves_no_time_and_refuses_a_clip_that_would_hold_no_frame(
     assert!(e.message.contains("\"x\"") && e.message.contains("no frame"), "{}", e.message);
     let e = ws.edit_apply(P, sliver.revision, &[Op::SetTimelineRates { frame_rate: None, audio_rate: None, resamplers: vec![] }], None, None).unwrap_err();
     assert!(e.message.contains("changes nothing"), "{}", e.message);
+
+    // A clip that holds a frame only at the new rate: [1/25, 1/25 + 1/200) holds none at 30 fps
+    // and frame 1 at 24. The rate change and its undo and redo all go through.
+    let tiny = Op::AddClip { id: Some("y".into()), media: pic.clone(), stream: Stream::Video, track: 2, start: t(1, 25), source_in: Time::ZERO, duration: t(1, 200), gains: vec![], resampler: None, framing: None };
+    let placed = ws.edit_apply(P, sliver.revision, &[Op::RemoveClip { id: "x".into() }, tiny], None, None).unwrap();
+    let slower = ws.edit_apply(P, placed.revision, &[Op::SetTimelineRates { frame_rate: Some(Time::int(24)), audio_rate: None, resamplers: vec![] }], None, None).unwrap();
+    let back = ws.edit_undo(P, slower.revision).unwrap();
+    assert_eq!(back.state_hash, placed.state_hash, "undo restores 30 fps although y then holds no frame again");
+    assert_eq!(ws.edit_redo(P, back.revision).unwrap().state_hash, slower.state_hash);
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, slower.state_hash);
 }
 
 #[test]
