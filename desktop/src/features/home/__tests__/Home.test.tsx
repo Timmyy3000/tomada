@@ -18,6 +18,13 @@ const renderHome = (client = new FixtureClient()) => {
 };
 
 describe("Home", () => {
+  it("shows the outlined wordmark, not the old text lockup", async () => {
+    renderHome();
+    const banner = await screen.findByRole("banner");
+    expect(within(banner).getByRole("img", { name: "Tomada" })).toBeInTheDocument();
+    expect(banner).not.toHaveTextContent("tomada");
+  });
+
   it("says plainly that it is demo mode", async () => {
     renderHome();
     expect(await screen.findByRole("note", { name: /^Demo mode\. .*nothing is saved to disk/ })).toHaveTextContent("Demo mode· sample projects, nothing is saved");
