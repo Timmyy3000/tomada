@@ -115,4 +115,27 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(screen.getByRole("button", { name: "Apply to cut" })).toBeDisabled();
     expect(screen.getByText("The engine has no transitions yet.")).toBeInTheDocument();
   });
+
+  it("drops an unsaved dissolve and its cut when the rail leaves Effects (review P2)", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    expect(store.getState().transitionPreview).not.toBeNull();
+    act(() => store.getState().setRailTool("media"));
+    expect(store.getState().transitionPreview).toBeNull();
+    expect(store.getState().selectedCut).toBeNull();
+    expect(transitions(store) ?? []).toEqual([]);
+  });
+
+  it("forgets the cut, the dissolve and its preview when a project is opened again (review P2)", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    await act(() => store.getState().openProject("p-walkthrough"));
+    expect(store.getState().selectedCut).toBeNull();
+    expect(store.getState().transitionPreview).toBeNull();
+    act(() => store.getState().selectTransition("tr-gone"));
+    await act(() => store.getState().openProject("p-walkthrough"));
+    expect(store.getState().selectedTransitionId).toBeNull();
+  });
 });

@@ -602,6 +602,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
         effectPreview: null,
+        // A cut, dissolve or preview from the project before means nothing here (review P2).
+        selectedCut: null,
+        selectedTransitionId: null,
+        transitionPreview: null,
         selectedAssetId: null,
         playTarget: "timeline",
         frame: 0,
@@ -1027,7 +1031,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null } : {}) }),
+      // Leaving Effects drops an unsaved preview, a filter's or a dissolve's: its Apply and Cancel go with it.
+      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       selectCut: (selectedCut) =>
         set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, effectPreview: null } : {}) }),
