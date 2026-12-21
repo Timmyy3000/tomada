@@ -90,8 +90,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{}.{}.{call}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("record"), std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -141,18 +140,22 @@ impl Session {
         let _ = std::fs::remove_file(self.record_path());
     }
 
-    /// Delete other runs' records not written for `STALE`: their app is gone. Never this process's.
+    /// Delete other runs' records not written for `STALE`: their app is gone. Never this process's. Also
+    /// temporary files left that long, by a run that stopped between writing one and renaming it.
     pub fn prune(&self, now: SystemTime) {
-        let Ok(entries) = std::fs::read_dir(self.home.join("sessions")) else { return };
         let own = self.record_path();
-        for e in entries.flatten() {
-            let path = e.path();
-            if path == own || path.extension().and_then(|x| x.to_str()) != Some("json") {
-                continue;
-            }
-            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age > STALE);
-            if old {
-                let _ = std::fs::remove_file(path);
+        for (dir, records) in [(self.home.join("sessions"), true), (self.home.clone(), false)] {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                let ext = path.extension().and_then(|x| x.to_str());
+                if path == own || !(ext == Some("tmp") || records && ext == Some("json")) {
+                    continue;
+                }
+                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age > STALE);
+                if old {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
     }
@@ -299,6 +302,37 @@ mod tests {
         std::fs::write(sessions.join("999998.json"), b"{}").unwrap();
         s.prune(SystemTime::now());
         assert!(sessions.join("999998.json").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn prunes_temporary_files_a_stopped_run_left_and_never_other_files() {
+        let home = temp_home("prune-tmp");
+        let s = Session::new(home.clone(), "0.1.0");
+        s.write().unwrap();
+        s.set_roots(&[]).unwrap();
+        let sessions = home.join("sessions");
+        let orphans = [sessions.join(".999999.json.999999.0.tmp"), home.join(".roots.json.999999.0.tmp")];
+        for o in &orphans {
+            std::fs::write(o, b"{").unwrap();
+        }
+        s.prune(SystemTime::now());
+        assert!(orphans.iter().all(|o| o.exists()), "a run may be renaming it now");
+        s.prune(SystemTime::now() + Duration::from_secs(120));
+        assert!(orphans.iter().all(|o| !o.exists()));
+        assert!(home.join("roots.json").exists() && s.record_path().exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let home = temp_home("rename-fails");
+        // A folder where the file should go: the rename fails after the temporary file was written.
+        let target = home.join("roots.json");
+        std::fs::create_dir_all(target.join("blocker")).unwrap();
+        assert!(write_atomic(&target, b"{}").is_err());
+        let left: Vec<_> = std::fs::read_dir(&home).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("roots.json")]);
         let _ = std::fs::remove_dir_all(home);
     }
 }
