@@ -25,11 +25,25 @@ export function onPath(names: string[], path = process.env.PATH ?? ""): string |
 
 const windows = process.platform === "win32";
 
-/** The installed Claude: TOMADA_CLAUDE, or claude on PATH. Never the SDK's own copy. */
-const claudeExe = process.env.TOMADA_CLAUDE || onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+/**
+ * A developer override from the environment. The sidecar build defines TOMADA_RELEASE, so a release ignores them all:
+ * nothing in the environment can point it at another program.
+ */
+const devEnv = (name: string): string | undefined => (process.env.TOMADA_RELEASE === "1" ? undefined : process.env[name] || undefined);
+
+/** The workspace, fixed for the host's life: `--root <folder>`, the open project's folder. */
+const rootAt = process.argv.indexOf("--root");
+const root = rootAt > 0 ? process.argv[rootAt + 1] : undefined;
+if (!root) {
+  process.stderr.write("tomada-agent: --root <folder> is required.\n");
+  process.exit(2);
+}
+
+/** The installed Claude: claude on PATH (TOMADA_CLAUDE in development). Never the SDK's own copy. */
+const claudeExe = devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
 
 /** The installed Codex: TOMADA_CODEX, or codex on PATH. */
-const codexExe = process.env.TOMADA_CODEX || onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
+const codexExe = devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
 
 function startCodex(): CodexProcess {
   const exe = codexExe ?? "codex";
@@ -62,8 +76,10 @@ function startCodex(): CodexProcess {
 }
 
 const host = new AgentHost(
-  { claude: new ClaudeProvider(query, process.env.TOMADA_CLAUDE_BUNDLED === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
+  { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
   (o) => process.stdout.write(`${JSON.stringify(o)}\n`),
+  // Tomada's MCP is the host's own (slice 3 forwards it to the app's engine); none until then.
+  { cwd: root, mcp: null },
 );
 
 createInterface({ input: process.stdin })

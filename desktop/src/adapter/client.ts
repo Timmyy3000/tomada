@@ -217,7 +217,8 @@ export interface TomadaClient {
    */
   transcribe?(projectId: Id, request: { trackId: Id; language: string }, options: { onProgress?: (p: TranscribeProgress) => void; signal?: AbortSignal }): Promise<TranscribeResult>;
 
-  agentConnection(): Promise<AgentConnection>;
+  /** The agent the editor can use for a project: the providers installed, as models. */
+  agentConnection(projectId?: Id): Promise<AgentConnection>;
   /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult>;
   /** Answers an agent's `approval.needed`. */

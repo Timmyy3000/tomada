@@ -156,13 +156,13 @@ export function demoAgentTurn(): ProviderEvent[] {
   return [
     { type: "turn.started", turnId },
     { type: "text.delta", turnId, text: "Moving the screen recording to 00:12." },
-    { type: "tool.started", turnId, toolId: "s1", name: "timeline_read", server: "tomada" },
+    { type: "tool.started", turnId, toolId: "s1", name: "timeline_inspect", server: "tomada" },
     { type: "tool.finished", turnId, toolId: "s1", ok: true },
     { type: "approval.needed", turnId, approvalId: "a1", title: "Read a file outside the workspace", detail: "C:/Users/me/Desktop/launch-script.txt" },
     { type: "tool.started", turnId, toolId: "s2", name: "edit_apply", server: "tomada" },
     { type: "tool.finished", turnId, toolId: "s2", ok: true },
     { type: "edit.landed", turnId, toolId: "s2", tool: "edit_apply", revision: 2 },
-    { type: "text.delta", turnId, text: " Moved the demo 4 seconds earlier. Captions and music are unchanged." },
+    { type: "text.delta", turnId, text: "Moved the demo 4 seconds earlier. Captions and music are unchanged." },
     { type: "turn.done", turnId, status: "completed" },
   ];
 }

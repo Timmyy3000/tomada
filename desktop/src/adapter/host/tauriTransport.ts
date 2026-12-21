@@ -44,9 +44,9 @@ export function spawnEngine(root: string): Promise<LineTransport> {
   return spawnSidecar(ENGINE_SIDECAR, ["--root", stripVerbatimPrefix(root), "--no-app"], "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
 }
 
-/** Start the agent host (agent-host/, built by `bun run build:agent`): newline JSON on stdio, like the engine. */
-export function spawnAgentHost(): Promise<LineTransport> {
-  return spawnSidecar(AGENT_SIDECAR, [], "the agent host", "Build it with bun run build:agent, then restart the app.");
+/** Start the agent host (agent-host/, built by `bun run build:agent`) on a folder: newline JSON on stdio, like the engine. */
+export function spawnAgentHost(root: string): Promise<LineTransport> {
+  return spawnSidecar(AGENT_SIDECAR, ["--root", stripVerbatimPrefix(root)], "the agent host", "Build it with bun run build:agent, then restart the app.");
 }
 
 async function spawnSidecar(name: string, args: string[], what: string, fix: string): Promise<LineTransport> {

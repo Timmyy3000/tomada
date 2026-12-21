@@ -21,8 +21,8 @@ const VERSION = "0.1.0";
  */
 export const LOCKED_FEATURES = ["shell_tool", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
 
-/** The Codex release the lock was checked on, against every model its picker listed. Another major version is refused. */
-export const VERIFIED_CODEX = "0.179";
+/** Codex releases (major.minor) the lock was checked on, against every model the picker listed. Any other is refused. */
+export const VERIFIED_CODEX = ["0.179"];
 
 const UNSUPPORTED = "This Codex version isn't supported yet.";
 
@@ -44,6 +44,8 @@ interface Turn {
   id: string | null;
   emit: (e: ProviderEvent) => void;
   done: () => void;
+  /** Stop was asked for, maybe before Codex gave the turn an id: turn/interrupt goes out once it has one. */
+  stop: boolean;
 }
 
 type Item = { type: string; id: string; server?: string; tool?: string; arguments?: unknown; command?: string; status?: string; result?: { content: unknown[] } | null; error?: { message: string } | null; exitCode?: number | null };
@@ -80,7 +82,7 @@ class CodexSession implements AgentSession {
       emit({ type: "session", sessionId: this.threadId });
     }
     return new Promise<void>((resolve) => {
-      const turn: Turn = { id: null, emit, done: resolve };
+      const turn: Turn = { id: null, emit, done: resolve, stop: false };
       this.turn = turn;
       const params = {
         threadId: this.threadId,
@@ -88,12 +90,7 @@ class CodexSession implements AgentSession {
         ...(this.options.effort ? { effort: this.options.effort } : {}),
       };
       this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
-        (r) => {
-          if (turn.id === null) {
-            turn.id = r.turn.id;
-            emit({ type: "turn.started", turnId: r.turn.id });
-          }
-        },
+        (r) => this.started(turn, r.turn.id),
         (e: Error) => this.finish(turn, "failed", e.message),
       );
     });
@@ -108,10 +105,26 @@ class CodexSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     const turn = this.turn;
-    if (!turn?.id) return;
+    if (!turn || turn.stop) return;
+    turn.stop = true;
     // Waiting approvals are declined: the turn is going.
     for (const id of [...this.approvals.keys()]) this.approve(id, false);
-    await this.peer.request("turn/interrupt", { threadId: this.threadId, turnId: turn.id }).catch(() => {});
+    if (turn.id) await this.sendInterrupt(turn.id);
+  }
+
+  private sendInterrupt(turnId: string): Promise<void> {
+    return this.peer.request("turn/interrupt", { threadId: this.threadId, turnId }).then(
+      () => {},
+      () => {},
+    );
+  }
+
+  /** Codex gave the turn its id: say it started, and stop it now if Stop came first. */
+  private started(turn: Turn, id: string): void {
+    if (turn.id !== null) return;
+    turn.id = id;
+    turn.emit({ type: "turn.started", turnId: id });
+    if (turn.stop) void this.sendInterrupt(id);
   }
 
   close(): void {
@@ -136,10 +149,7 @@ class CodexSession implements AgentSession {
     const turn = this.turn;
     if (!turn || params.threadId !== this.threadId) return;
     const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id ?? turn.id ?? "";
-    if (turn.id === null && turnId) {
-      turn.id = turnId;
-      turn.emit({ type: "turn.started", turnId });
-    }
+    if (turnId) this.started(turn, turnId);
     switch (method) {
       case "item/agentMessage/delta":
         turn.emit({ type: "text.delta", turnId, text: String(params.delta ?? "") });
@@ -190,8 +200,9 @@ class CodexSession implements AgentSession {
         turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}) });
       });
     switch (method) {
+      // Commands are never allowed in a Tomada session, so the user isn't asked.
       case "item/commandExecution/requestApproval":
-        return ask("Run a command", (params.command as string | undefined) ?? (params.reason as string | undefined), (allow) => ({ decision: allow ? "accept" : "decline" }));
+        return Promise.resolve({ decision: "decline" });
       case "item/fileChange/requestApproval":
         return ask("Change files", (params.reason as string | undefined) ?? (params.grantRoot as string | undefined), (allow) => ({ decision: allow ? "accept" : "decline" }));
       case "mcpServer/elicitation/request":
@@ -240,7 +251,9 @@ export class CodexProvider implements AgentProvider {
     try {
       const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
       const version = codexVersion(init.userAgent);
-      if (!version || version.split(".")[0] !== VERIFIED_CODEX.split(".")[0]) throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX}; this is ${version ?? "an unknown version"}.`);
+      if (!version || !VERIFIED_CODEX.includes(version.split(".").slice(0, 2).join("."))) {
+        throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX.join(", ")}; this is ${version ?? "an unknown version"}.`);
+      }
       peer.notify("initialized");
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
       const read = await peer.request<{ config: { mcp_servers?: Record<string, unknown> | null } }>("config/read", { cwd: options.cwd });

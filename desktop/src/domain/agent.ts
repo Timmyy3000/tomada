@@ -17,7 +17,11 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
     case "text.delta":
       return { ...m, text: m.text + e.text };
     case "tool.started":
-      return activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), state: "running" }] });
+      // Text after a tool starts a new paragraph: progress before it doesn't run into the answer.
+      return {
+        ...activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), state: "running" }] }),
+        text: m.text && !m.text.endsWith("\n\n") ? `${m.text.trimEnd()}\n\n` : m.text,
+      };
     case "tool.finished":
       return activity({ steps: a.steps.map((s) => (s.id === e.toolId ? { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) } : s)) });
     case "approval.needed":

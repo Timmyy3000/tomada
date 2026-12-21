@@ -38,7 +38,35 @@ describe("an agent turn in the panel", () => {
     expect(await screen.findByText("1 edit on the timeline")).toBeInTheDocument();
     expect(screen.getByText("Moving the screen recording to 00:12. Moved the demo 4 seconds earlier. Captions and music are unchanged.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
-    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["timeline read", "Editing the cut"]);
+    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Read the timeline", "Edit the timeline"]);
+    // Progress before a tool and the answer after it are separate paragraphs.
+    expect(screen.getByText(/Moving the screen recording/).textContent).toBe("Moving the screen recording to 00:12.\n\nMoved the demo 4 seconds earlier. Captions and music are unchanged.");
+  });
+
+  it("answers only the running turn's question, though a new session's ids start again", async () => {
+    const store = createEditorStore(new FixtureClient({ agentTurn: demoAgentTurn(), transcribeTick: 1 }));
+    await store.getState().openProject("p-walkthrough");
+    const asks = () => store.getState().chats[0]!.messages.flatMap((m) => m.activity?.asks ?? []);
+    const waitAsk = async (n: number) => {
+      while (asks().length < n) await new Promise((r) => setTimeout(r, 1));
+    };
+    for (const [n, allow] of [
+      [1, true],
+      [2, false],
+    ] as const) {
+      store.getState().setDraft(`request ${n}`);
+      const sent = store.getState().send();
+      await waitAsk(n);
+      store.getState().answerAgent("a1", allow);
+      await sent;
+    }
+    expect(asks().map((q) => [q.id, q.answer])).toEqual([
+      ["a1", "allowed"],
+      ["a1", "declined"],
+    ]);
+    // Nothing is waiting now: an answer to a1 changes nothing.
+    store.getState().answerAgent("a1", true);
+    expect(asks().map((q) => q.answer)).toEqual(["allowed", "declined"]);
   });
 
   it("stops a turn, and leaves the question it was waiting on declined", async () => {

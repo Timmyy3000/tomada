@@ -89,9 +89,13 @@ describe("Codex through codex app-server", () => {
     const on = fakeCodex(LOCKED_FEATURES.map((name) => ({ name, enabled: name === "view_image" })));
     await expect(new CodexProvider(() => on.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Tomada couldn't turn off: view_image.");
 
-    const next = fakeCodex(undefined, "codex/1.0.0 (Windows)");
-    await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("This Codex version isn't supported yet. Tomada was checked with Codex 0.179; this is 1.0.0.");
-    expect(next.sent.some((m) => m.method === "thread/start")).toBe(false);
+    for (const version of ["1.0.0", "0.180.0", "0.178.3"]) {
+      const next = fakeCodex(undefined, `codex/${version} (Windows)`);
+      await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow(`This Codex version isn't supported yet. Tomada was checked with Codex 0.179; this is ${version}.`);
+      expect(next.sent.some((m) => m.method === "thread/start")).toBe(false);
+    }
+    const patch = fakeCodex(undefined, "codex/0.179.4 (Windows)");
+    await expect(new CodexProvider(() => patch.proc).open({ cwd: "C:/work", mcp: null })).resolves.toBeTruthy();
     expect(codexVersion("tomada/0.181.2 (Windows 10.0.26300; x86_64) xterm")).toBe("0.181.2");
   });
 
@@ -109,21 +113,33 @@ describe("Codex through codex app-server", () => {
     expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex tried to run a command, which Tomada doesn't allow, so the request was stopped." });
   });
 
-  it("asks the user before a command and answers Codex in its shape", async () => {
+  it("declines every command without asking the user, after the tripwire too", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("Look around", (e) => events.push(e));
     await flush();
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-1", item: { type: "commandExecution", id: "c1", command: "dir C:\\Windows", status: "inProgress" } });
     codex.ask(90, "item/commandExecution/requestApproval", { threadId: "th-1", turnId: "tu-1", itemId: "c1", command: "dir C:\\Windows" });
     await flush();
-    const ask = events.find((e) => e.type === "approval.needed") as Extract<ProviderEvent, { type: "approval.needed" }>;
-    expect(ask).toMatchObject({ title: "Run a command", detail: "dir C:\\Windows" });
-    session.approve(ask.approvalId, false);
-    await flush();
+    expect(events.some((e) => e.type === "approval.needed")).toBe(false);
     expect(codex.sent.find((m) => m.id === 90)).toEqual({ id: 90, result: { decision: "decline" } });
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
     await done;
+  });
+
+  it("keeps a Stop that comes before Codex has given the turn an id, and sends it once it has", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Go", (e) => events.push(e));
+    await session.interrupt();
+    expect(codex.sent.some((m) => m.method === "turn/interrupt")).toBe(false);
+    await flush();
+    expect(codex.sent.filter((m) => m.method === "turn/interrupt").map((m) => m.params)).toEqual([{ threadId: "th-1", turnId: "tu-1" }]);
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "interrupted", error: null } });
+    await done;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "interrupted" });
   });
 
   it("interrupts a turn, declining what waits, and ends it as Codex reports", async () => {

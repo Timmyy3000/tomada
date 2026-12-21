@@ -1,13 +1,23 @@
-import type { AgentEvent, AgentProvider, AgentSession, ProviderId, SessionOptions } from "./events";
+import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId } from "./events";
 
 /*
  * The agent host: one session per chat, on the provider the chat uses. The app sends commands and gets back the one
  * event stream, each event marked with its chat. One turn at a time per chat.
+ *
+ * What a session may reach is fixed when the host starts, never taken from a command: the workspace comes from its
+ * --root argument and Tomada's MCP is the host's own. A command picks only the model, effort and session to resume.
  */
+
+/** What a chat may choose for its session. */
+export interface OpenOptions {
+  model?: string;
+  effort?: string;
+  resume?: string;
+}
 
 export type HostCommand =
   | { cmd: "status" }
-  | { cmd: "open"; chatId: string; provider: ProviderId; options: SessionOptions }
+  | { cmd: "open"; chatId: string; provider: ProviderId; options: OpenOptions }
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; allow: boolean }
   | { cmd: "interrupt"; chatId: string }
@@ -25,6 +35,8 @@ export class AgentHost {
   constructor(
     private readonly providers: Record<ProviderId, AgentProvider>,
     private readonly out: (o: HostOutput) => void,
+    /** Fixed at start: the workspace every session works in, and Tomada's MCP. */
+    private readonly fixed: { cwd: string; mcp: McpEndpoint | null },
   ) {}
 
   async handle(c: HostCommand): Promise<void> {
@@ -36,7 +48,12 @@ export class AgentHost {
         open?.session.close();
         this.sessions.delete(c.chatId);
         try {
-          const session = await this.providers[c.provider].open(c.options);
+          const provider = c.provider === "claude" || c.provider === "codex" ? this.providers[c.provider] : null;
+          if (!provider) return fail("Tomada doesn't know that provider.");
+          // Only the chat's choices are read from the command; anything else in it is ignored.
+          const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+          const { model, effort, resume } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume) };
+          const session = await provider.open({ ...this.fixed, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}) });
           this.sessions.set(c.chatId, { session, busy: false });
           this.out({ type: "opened", chatId: c.chatId });
         } catch (e) {

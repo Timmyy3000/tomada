@@ -5,18 +5,47 @@ import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import styles from "./AgentPanel.module.css";
 
-/** What a step is doing, in the user's words. Tools Tomada doesn't know keep their own name. */
+/** Each step in the user's words, one sentence-case label per tool: Tomada's MCP tools and the providers' own. */
 const STEP_LABEL: Record<string, string> = {
-  edit_apply: "Editing the cut",
-  edit_undo: "Undoing an edit",
-  Read: "Reading a file",
-  Glob: "Finding files",
-  Grep: "Searching files",
-  shell: "Running a command",
-  "file change": "Changing files",
-  "web search": "Searching the web",
+  project_create: "Create a project",
+  project_status: "Read the project",
+  project_replay: "Replay the project",
+  project_watch: "Watch the project",
+  project_unwatch: "Stop watching the project",
+  timeline_inspect: "Read the timeline",
+  timeline_diff: "Compare timeline versions",
+  timeline_export: "Export the timeline",
+  layer_inspect: "Inspect a layer",
+  history_list: "Read the history",
+  branch_create: "Create a branch",
+  edit_apply: "Edit the timeline",
+  edit_undo: "Undo an edit",
+  edit_redo: "Redo an edit",
+  asset_import: "Import media",
+  media_import: "Import media",
+  media_verify: "Check media",
+  media_peaks: "Read audio levels",
+  media_silences: "Find silences",
+  audio_measure: "Measure loudness",
+  audio_prewarm: "Prepare audio",
+  render_png: "Render a frame",
+  render_range: "Render a range",
+  render_compare: "Compare renders",
+  render_verify: "Check a render",
+  render_audio: "Render audio",
+  render_pcm_window: "Render audio",
+  cache_status: "Check the cache",
+  cache_clear: "Clear the cache",
+  app_session: "Read the app session",
+  Read: "Read a file",
+  Glob: "Find files",
+  Grep: "Search files",
+  shell: "Run a command",
+  "file change": "Change files",
+  "web search": "Search the web",
 };
-const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ");
+/** A tool missing from the map: its own name, in sentence case. */
+const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -41,7 +70,7 @@ export function AgentTurn({ message }: { message: ChatMessage & { activity: Agen
           <span>{workingLabel(a, message.text !== "")}</span>
         </p>
       )}
-      {message.text && <div className={styles.turnText}>{message.text}</div>}
+      {message.text.trim() && <div className={styles.turnText}>{message.text.trimEnd()}</div>}
       {a.asks.map((q) => (
         <div key={q.id} className={styles.ask} role="group" aria-label={q.title}>
           <p className={styles.askTitle}>{q.title}</p>

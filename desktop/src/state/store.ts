@@ -633,7 +633,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
-      const [connection, history] = await Promise.all([client.agentConnection(), client.historyState(project.id)]);
+      const [connection, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
       if (mine !== session) return;
       const model = connection.models[0];
       const chat = blankChat(1);
@@ -1235,13 +1235,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         ]);
       },
       answerAgent: (approvalId, allow) => {
-        const chatId = get().activeChatId;
-        if (!chatId) return;
-        client.approveAgent?.(chatId, approvalId, allow);
+        const chat = selectActiveChat(get());
+        // Ids are the provider session's own and start again with each session: only the running turn's open question.
+        const waiting = (q: { id: string; answer?: string }) => q.id === approvalId && !q.answer;
+        const turn = chat?.messages.find((m) => m.activity?.status === "working" && m.activity.asks.some(waiting));
+        if (!chat || !turn) return;
+        client.approveAgent?.(chat.id, approvalId, allow);
         updateChat((c) => ({
           ...c,
           messages: c.messages.map((m) =>
-            m.activity?.asks.some((q) => q.id === approvalId) ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (q.id === approvalId ? { ...q, answer: allow ? ("allowed" as const) : ("declined" as const) } : q)) } } : m,
+            m.id === turn.id && m.activity ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (waiting(q) ? { ...q, answer: allow ? ("allowed" as const) : ("declined" as const) } : q)) } } : m,
           ),
         }));
       },

@@ -360,8 +360,7 @@
 .activity { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 .activity summary { cursor: pointer; width: fit-content; }
 .activity ul { margin: var(--space-4) 0 0; padding: 0; list-style: none; }
-.step { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-4) 0; border-bottom: var(--stroke-control) solid var(--color-rule); }
-.step:last-child { border-bottom: 0; }
+.step { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-4) 0; }
 .step svg, .stepDot { flex: none; }
 .step[data-state="failed"] svg { color: var(--color-error); }
 .stepDot { width: 6px; height: 6px; margin: 0 3px; border-radius: 50%; background: currentColor; }

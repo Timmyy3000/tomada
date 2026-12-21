@@ -55,6 +55,8 @@ interface Turn {
   emit: (e: ProviderEvent) => void;
   done: () => void;
   interrupted: boolean;
+  /** The interrupt was sent again once Claude was seen working on the turn, in case the first came too early. */
+  reinterrupted?: boolean;
 }
 
 class ClaudeSession implements AgentSession {
@@ -75,7 +77,7 @@ class ClaudeSession implements AgentSession {
     const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
       new Promise((resolve) => {
         const turn = this.turn;
-        if (!turn) return resolve({ behavior: "deny", message: "No turn is running." });
+        if (!turn || turn.interrupted) return resolve({ behavior: "deny", message: turn ? "The user stopped the request." : "No turn is running." });
         const approvalId = `a${this.nextApproval++}`;
         const answer = (allow: boolean) => {
           this.approvals.delete(approvalId);
@@ -173,6 +175,11 @@ class ClaudeSession implements AgentSession {
     }
     const turn = this.turn;
     if (!turn) return;
+    // Stop can arrive before Claude has picked the message up, when the interrupt does nothing: send it again.
+    if (turn.interrupted && !turn.reinterrupted && m.type !== "result") {
+      turn.reinterrupted = true;
+      void this.query.interrupt().catch(() => {});
+    }
     switch (m.type) {
       case "stream_event": {
         // The main agent's text only: a subagent's stream is its own.

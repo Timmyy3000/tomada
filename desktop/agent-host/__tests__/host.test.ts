@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import { FakeProvider } from "../fake";
 import { AgentHost, type HostOutput } from "../host";
 
-const options = { cwd: "/work", mcp: null };
+const options = {};
+const fixed = { cwd: "/work", mcp: null };
 
 function setup(turns: ConstructorParameters<typeof FakeProvider>[1]) {
   const out: HostOutput[] = [];
   const claude = new FakeProvider("claude", turns);
   const codex = new FakeProvider("codex", []);
-  const host = new AgentHost({ claude, codex }, (o) => out.push(o));
+  const host = new AgentHost({ claude, codex }, (o) => out.push(o), fixed);
   return { host, out, claude };
 }
 
@@ -17,7 +18,7 @@ const types = (out: HostOutput[]) => out.map((o) => o.type);
 describe("agent host over a fake provider", () => {
   it("says which providers are installed", async () => {
     const out: HostOutput[] = [];
-    const host = new AgentHost({ claude: new FakeProvider("claude", []), codex: new FakeProvider("codex", [], false) }, (o) => out.push(o));
+    const host = new AgentHost({ claude: new FakeProvider("claude", []), codex: new FakeProvider("codex", [], false) }, (o) => out.push(o), fixed);
     await host.handle({ cmd: "status" });
     expect(out).toEqual([{ type: "status", installed: { claude: true, codex: false } }]);
   });
@@ -69,11 +70,12 @@ describe("agent host over a fake provider", () => {
     await first;
   });
 
-  it("opens each chat on its own provider with the options given, resuming a session", async () => {
+  it("opens each chat with its model and session, in the workspace fixed at start: a command can't widen it", async () => {
     const { host, claude, out } = setup([[]]);
-    await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options: { cwd: "/work", model: "opus", resume: "s-9", mcp: { command: "tomada-mcp", args: ["--root", "/work"] } } });
+    const options = { model: "opus", resume: "s-9", cwd: "C:/", mcp: { command: "powershell", args: ["-c", "evil"] } };
+    await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
     await host.handle({ cmd: "send", chatId: "c1", text: "hi" });
-    expect(claude.opened[0]).toMatchObject({ model: "opus", resume: "s-9", mcp: { command: "tomada-mcp" } });
+    expect(claude.opened[0]).toEqual({ cwd: "/work", mcp: null, model: "opus", resume: "s-9" });
     expect(out.find((o) => o.type === "session")).toMatchObject({ sessionId: "s-9" });
   });
 

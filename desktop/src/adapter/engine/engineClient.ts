@@ -645,7 +645,7 @@ export class EngineClient implements TomadaClient {
 
   /* ------------------------------------------------------------- agent */
 
-  async agentConnection(): Promise<AgentConnection> {
+  async agentConnection(_projectId?: Id): Promise<AgentConnection> {
     return { status: "disconnected", models: [] };
   }
 

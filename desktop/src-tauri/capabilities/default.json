@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: spawn only the bundled tomada-mcp engine and tomada-agent host (no arguments), open dialogs, and read/copy files inside the workspace. The fs and asset scopes start at Documents/Tomada Test; a folder or file picked in a dialog is added at runtime and persisted by tauri-plugin-persisted-scope. The window commands back the custom caption buttons and drag regions used on Windows.",
+  "description": "Main window: spawn only the bundled tomada-mcp engine and tomada-agent host (each with --root <absolute folder>), open dialogs, and read/copy files inside the workspace. The fs and asset scopes start at Documents/Tomada Test; a folder or file picked in a dialog is added at runtime and persisted by tauri-plugin-persisted-scope. The window commands back the custom caption buttons and drag regions used on Windows.",
   "windows": [
     "main"
   ],
@@ -33,7 +33,12 @@
         {
           "name": "binaries/tomada-agent",
           "sidecar": true,
-          "args": []
+          "args": [
+            "--root",
+            {
+              "validator": "^(?:[A-Za-z]:[\\\\/]|[\\\\/])(?:(?:[^\\\\/.][^\\\\/]*|\\.[^\\\\/.][^\\\\/]*|\\.\\.[^\\\\/]+)[\\\\/])*(?:[^\\\\/.][^\\\\/]*|\\.[^\\\\/.][^\\\\/]*|\\.\\.[^\\\\/]+)[\\\\/]?$"
+            }
+          ]
         }
       ]
     },

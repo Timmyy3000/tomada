@@ -36,8 +36,8 @@ export class DesktopEngineClient extends EngineClient {
     private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
-    /** Starts the agent host, on the first agent request. */
-    agentHost: () => Promise<LineTransport> = spawnAgentHost,
+    /** Starts the agent host on a folder, on the first agent request. */
+    agentHost: (root: string) => Promise<LineTransport> = spawnAgentHost,
   ) {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
@@ -48,17 +48,22 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
-    this.agent = new AgentLink(agentHost, workspace);
+    this.agent = new AgentLink(agentHost);
   }
 
   private readonly agent: AgentLink;
 
-  override agentConnection(): Promise<AgentConnection> {
-    return this.agent.connection();
+  override agentConnection(projectId?: string): Promise<AgentConnection> {
+    return this.agent.connection(projectId ? this.projectFolder(projectId) : this.workspace);
   }
 
-  override sendAgentMessage(_projectId: string, chatId: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
-    return this.agent.send(chatId, message, model, onEvent);
+  /** The project's folder: the agent's workspace while that project is open. */
+  private projectFolder(projectId: string): string {
+    return this.os.resolveInWorkspace(this.workspace, projectId).replace(/[\\/][^\\/]*$/, "");
+  }
+
+  override sendAgentMessage(projectId: string, chatId: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+    return this.agent.send(chatId, this.projectFolder(projectId), message, model, onEvent);
   }
 
   approveAgent(chatId: string, approvalId: string, allow: boolean): void {
