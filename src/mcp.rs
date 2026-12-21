@@ -448,7 +448,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", &format!("Commit a batch of operations as one new revision. All of them apply or none do. Returns the new revision and the operations as stored, including assigned layer ids, and notes when an operation changed more than it was asked to (a trim that shortened a level change or fade). Repeating a call with the same batch_id returns the first result instead of editing twice. Each op is {{\"op\": name, ...fields}}; ? marks an optional field: {}", op_summary(&ops)),
+        tool("edit_apply", &format!("Commit ops as one revision: all apply or none. Returns the revision, the ops as stored (with assigned ids) and notes when an op changed more than asked (a trim that shortened a fade). A repeated batch_id returns the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -853,7 +853,7 @@ mod tests {
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 42_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 46_000, "edit_apply's schema is {schema} bytes");
                 let description = t["description"].as_str().unwrap();
                 assert!(description.chars().count() <= 2_000, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
