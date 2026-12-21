@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.22.0";
+pub const CONTRACT_VERSION: &str = "0.23.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1205,6 +1205,15 @@ pub enum Request {
     },
     AssetImport { project: String, path: String, kind: AssetKind },
     MediaImport { project: String, path: String },
+    /// Read the whole of each media file and check it is the content
+    /// imported (decision 0044): what an ordinary use checks only by size,
+    /// modified time and a sampled fingerprint.
+    MediaVerify {
+        project: String,
+        /// Hashes to check. Default every media of the project.
+        #[serde(default)]
+        media: Option<Vec<String>>,
+    },
     BranchCreate { project: String, name: String, revision: i64 },
     EditApply {
         project: String,
@@ -1434,6 +1443,7 @@ pub const TOOLS: &[&str] = &[
     "layer_inspect",
     "project_replay",
     "media_import",
+    "media_verify",
     "branch_create",
     "timeline_inspect",
     "render_range",
@@ -2041,6 +2051,35 @@ pub struct PcmWindow {
     /// the encoder substituted noise, by noise of the same level. Windows of
     /// one play run still join with no seam.
     pub exact: bool,
+}
+
+/// What [`Request::MediaVerify`] found, one entry per media checked.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaVerified {
+    pub media: Vec<MediaCheck>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaCheck {
+    pub hash: String,
+    pub name: String,
+    /// Where the project last saw the file, relative to the workspace root.
+    pub path: String,
+    pub status: MediaCheckStatus,
+    /// For a changed file, the SHA-256 it has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_sha256: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaCheckStatus {
+    /// The whole file is the content imported.
+    Ok,
+    /// No file at the path.
+    Missing,
+    /// A file is there, with other content.
+    Changed,
 }
 
 /// What [`Request::AudioPrewarm`] did: the range it covered and how many

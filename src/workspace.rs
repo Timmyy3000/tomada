@@ -465,6 +465,11 @@ pub struct Workspace {
     /// Content hashes of media files already read, valid while size and
     /// modification time are unchanged.
     hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
+    /// The project whose library was loaded last, and its media stamps by
+    /// hash: how [`Workspace::locate`] knows a file without reading it all.
+    stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
+    /// Media files read whole to hash them. For tests.
+    full_hashes: u64,
     /// Decoders left part-way through a file by the last request, newest
     /// last, by file and frame size. The next request for frames just ahead
     /// of one reads on from it. Each is a waiting FFmpeg process.
@@ -856,6 +861,14 @@ fn file_sha256(file: &Path) -> std::io::Result<String> {
     }
 }
 
+/// Nanoseconds since the Unix epoch; before it counts down.
+fn nanos(t: SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i64,
+        Err(e) => -(e.duration().as_nanos() as i64),
+    }
+}
+
 fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
     pcm.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
@@ -872,7 +885,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1119,6 +1132,13 @@ impl Workspace {
         let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
         store::import_media(&mut conn, &info, &index)?;
+        // What the file looks like now, so a later process need not read it all.
+        if let Ok(meta) = std::fs::metadata(&file) {
+            if let (Ok(modified), Ok(sample)) = (meta.modified(), media::sampled_fingerprint(&file, meta.len())) {
+                let stamp = store::Stamp { size: meta.len(), modified_ns: nanos(modified), sample };
+                store::set_media_stamp(&conn, &info.hash, &stamp)?;
+            }
+        }
         Ok(info)
     }
 
@@ -1148,6 +1168,12 @@ impl Workspace {
         self.sound_starts
     }
 
+    /// How many media files this workspace has read whole to hash. For tests.
+    #[doc(hidden)]
+    pub fn media_full_hashes(&self) -> u64 {
+        self.full_hashes
+    }
+
     /// How many sound decoders are waiting for a request that reads on. For tests.
     #[doc(hidden)]
     pub fn kept_sound_decoders(&self) -> usize {
@@ -1163,14 +1189,83 @@ impl Workspace {
                 return Ok(hash.clone());
             }
         }
+        self.full_hashes += 1;
         let hash = file_sha256(file).map_err(io)?;
         self.hashed.insert(file.to_path_buf(), (stamp.0, stamp.1, hash.clone()));
         Ok(hash)
     }
 
-    /// The file behind a media record, verified by content. A missing or
-    /// changed file is an error naming the exact media needed; nothing else
-    /// is ever used in its place.
+    /// Read the whole of each media file, or of those named, and check it
+    /// is the content imported. A file that is records a fresh stamp, so
+    /// later uses check it quickly again.
+    pub fn media_verify(&mut self, project: &str, only: Option<&[String]>) -> Result<MediaVerified> {
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        let mut hashes: Vec<&String> = match only {
+            Some(only) => {
+                for hash in only {
+                    if !library.contains_key(hash) {
+                        return Err(Error::new(Code::NotFound, format!("media {hash} is not imported in this project")));
+                    }
+                }
+                only.iter().collect()
+            }
+            None => library.keys().collect(),
+        };
+        hashes.sort();
+        hashes.dedup();
+        let mut out = Vec::new();
+        for hash in hashes {
+            self.job.check()?;
+            let info = &library[hash].info;
+            let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let mut check = MediaCheck { hash: hash.clone(), name: info.name.clone(), path: info.path.clone(), status: MediaCheckStatus::Missing, found_sha256: None };
+            if let Ok(file) = self.root.existing(&info.path, &extension) {
+                let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+                let meta = std::fs::metadata(&file).map_err(io)?;
+                self.full_hashes += 1;
+                let found = file_sha256(&file).map_err(io)?;
+                if found == *hash {
+                    check.status = MediaCheckStatus::Ok;
+                    let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
+                    let stamp = store::Stamp { size, modified_ns: nanos(modified), sample: media::sampled_fingerprint(&file, size).map_err(io)? };
+                    store::set_media_stamp(&conn, hash, &stamp)?;
+                    self.stamps.1.insert(hash.clone(), stamp);
+                    self.hashed.insert(file, (size, modified, found));
+                } else {
+                    check.status = MediaCheckStatus::Changed;
+                    check.found_sha256 = Some(found);
+                }
+            }
+            out.push(check);
+        }
+        Ok(MediaVerified { media: out })
+    }
+
+    /// A project's media, with their stamps ready for [`Workspace::locate`].
+    fn library(&mut self, conn: &Connection) -> Result<Library> {
+        let library = store::media_library(conn)?;
+        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
+        Ok(library)
+    }
+
+    /// Record a checked file's stamp in the project its library came from.
+    /// A project that cannot be written to is checked again next time.
+    fn keep_stamp(&mut self, hash: &str, stamp: store::Stamp) {
+        if let Some(project) = &self.stamps.0 {
+            if let Ok(conn) = store::open(project) {
+                let _ = store::set_media_stamp(&conn, hash, &stamp);
+            }
+        }
+        self.stamps.1.insert(hash.to_string(), stamp);
+    }
+
+    /// The file behind a media record, checked against what was imported. A
+    /// missing or changed file is an error naming the exact media needed;
+    /// nothing else is ever used in its place. A file whose size and modified
+    /// time match its stamp is taken as it is; if only the time moved, a
+    /// sampled fingerprint decides; without a stamp the whole file is hashed
+    /// once and a stamp recorded (decision 0044).
     fn locate(&mut self, media: &MediaInfo) -> Result<PathBuf> {
         let extension = Path::new(&media.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
@@ -1178,10 +1273,35 @@ impl Workspace {
             .root
             .existing(&media.path, &extension)
             .map_err(|_| Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)))?;
-        let found = self.hash_of(&file)?;
-        if found != media.hash {
-            return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {found}); {wanted} is needed and a different file is never used in its place", media.path)));
+        let changed = |how: String| Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported ({how}); {wanted} is needed and a different file is never used in its place", media.path));
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+        let meta = std::fs::metadata(&file).map_err(io)?;
+        let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
+        if let Some((len, time, hash)) = self.hashed.get(&file) {
+            if (*len, *time) == (size, modified) && *hash == media.hash {
+                return Ok(file);
+            }
         }
+        let modified_ns = nanos(modified);
+        if let Some(stamp) = self.stamps.1.get(&media.hash).cloned() {
+            if stamp.size != size {
+                return Err(changed(format!("{size} bytes, not {}", stamp.size)));
+            }
+            if stamp.modified_ns != modified_ns {
+                if media::sampled_fingerprint(&file, size).map_err(io)? != stamp.sample {
+                    return Err(changed("its sampled content differs".into()));
+                }
+                self.keep_stamp(&media.hash, store::Stamp { modified_ns, ..stamp });
+            }
+        } else {
+            let found = self.hash_of(&file)?;
+            if found != media.hash {
+                return Err(changed(format!("sha256 is now {found}")));
+            }
+            let sample = media::sampled_fingerprint(&file, size).map_err(io)?;
+            self.keep_stamp(&media.hash, store::Stamp { size, modified_ns, sample });
+        }
+        self.hashed.insert(file.clone(), (size, modified, media.hash.clone()));
         Ok(file)
     }
 
@@ -1379,7 +1499,7 @@ impl Workspace {
         if !(0..frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
-        let library = store::media_library(conn)?;
+        let library = self.library(conn)?;
         let mut out = None;
         let pass = self.frames(conn, state, &library, frame, frame + 1, clean, |_, rgb| {
             out = Some(rgb.to_vec());
@@ -2039,7 +2159,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
@@ -2133,7 +2253,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
         let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
         Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
@@ -2152,7 +2272,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         drop(conn);
         let rate = tl.audio_rate as i64;
         let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
@@ -2194,7 +2314,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         drop(conn);
         let rate = tl.audio_rate as i64;
         let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
@@ -2219,7 +2339,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let frames = timeline::frames(tl)?;
         let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(tl, start, end)? };
         let video = timeline::video_spans(tl, &timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?, first_frame)?;
@@ -2281,7 +2401,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
@@ -2364,7 +2484,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a verification is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
@@ -2430,7 +2550,7 @@ impl Workspace {
         let (_, state_a, _) = store::replay(&conn, Some(a))?;
         let (_, state_b, _) = store::replay(&conn, Some(b))?;
         let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         // The range covers whichever version is longer.
         let longer = if timeline::frames(tl_a)? >= timeline::frames(tl_b)? { tl_a } else { tl_b };
         let (first_frame, end_frame) = timeline::frame_range(longer, start, end)?;
@@ -2492,7 +2612,7 @@ impl Workspace {
     pub fn timeline_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, absolute_media_paths: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let pending = self.root.begin(output, "otio", overwrite, &self.kept(project, &library))?;
         let root = self.root.path().to_path_buf();
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
@@ -2817,6 +2937,7 @@ impl Workspace {
             Request::ProjectStatus { project, revision } => out(self.project_status(&project, revision)?),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
+            Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)

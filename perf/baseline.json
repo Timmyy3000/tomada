@@ -50,7 +50,9 @@
     "export_edited_clean_10s_ms": 1500,
     "export_repeat_10s_ms": 500,
     "export_frame_cache_only_10s_ms": 500,
-    "pcm_deep_seek_ms": 200
+    "pcm_deep_seek_ms": 200,
+    "first_use_cached_ms": 100,
+    "long60_first_use_cached_ms": 100
   },
   "machines": {
     "vps": {
@@ -88,9 +90,9 @@
         "live_idle_cpu_percent": 0.4
       },
       "waived": {
-        "seek_cold_start_ms": "the first frame from a new server hashes the whole file to check it is the one imported, and starts the GPU; a jump in a running server is seek_jump_ms",
-        "seek_cold_middle_ms": "the first frame from a new server hashes the whole file to check it is the one imported, and starts the GPU; a jump in a running server is seek_jump_ms",
-        "seek_cold_end_ms": "the first frame from a new server hashes the whole file to check it is the one imported, and starts the GPU; a jump in a running server is seek_jump_ms",
+        "seek_cold_start_ms": "the first frame from a new server starts the GPU, a software one on this machine, and FFmpeg; the lazy GPU slice cuts it; a jump in a running server is seek_jump_ms",
+        "seek_cold_middle_ms": "the first frame from a new server starts the GPU, a software one on this machine, and FFmpeg; the lazy GPU slice cuts it; a jump in a running server is seek_jump_ms",
+        "seek_cold_end_ms": "the first frame from a new server starts the GPU, a software one on this machine, and FFmpeg; the lazy GPU slice cuts it; a jump in a running server is seek_jump_ms",
         "import_clip_ms": "import decodes the whole file to index it, and one server takes imports one at a time; the import slice fixes it",
         "import_batch20_serial_ms": "import decodes the whole file to index it, and one server takes imports one at a time; the import slice fixes it",
         "import_batch20_burst_ms": "import decodes the whole file to index it, and one server takes imports one at a time; the import slice fixes it",
@@ -102,7 +104,9 @@
         "live_idle_cpu_percent": "on this shared virtual machine a thread that only sleeps and wakes 20 times a second already measures about 0.17% of a core (85 microseconds a wake-up, by perf stat), so the 0.1% budget cannot be met here at a 50 ms interval; the budget is judged on windows-reference",
         "pcm_window_miss_ms": "a window over sources not yet in the cache waits for FFmpeg to start and decode them, about 170 ms a process on this shared machine (they run side by side); a player avoids it with audio_prewarm; the budget is judged on windows-reference",
         "pcm_deep_seek_ms": "a deep window starts FFmpeg from a seek, about 170 ms a process on this shared machine, then decodes a second of preroll; the budget is judged on windows-reference",
-        "edit_during_pcm_ms": "on this shared machine an edit of this project takes 45 to 80 ms with nothing else running; the budget is judged on windows-reference"
+        "edit_during_pcm_ms": "on this shared machine an edit of this project takes 45 to 80 ms with nothing else running; the budget is judged on windows-reference",
+        "first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
+        "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it"
       },
       "contract": "0.19.0",
       "updated": "2026-12-21",
@@ -160,21 +164,25 @@
         "export_frame_cache_only_10s_ms": 3898.74,
         "export_edited_10s_ms": 8246.22,
         "export_edited_clean_10s_ms": 9252.02,
-        "pcm_window_miss_ms": 88.71,
-        "pcm_window_hit_p95_ms": 6.08,
-        "audio_prewarm_3s_ms": 189.05,
-        "pcm_window_prewarmed_ms": 6.91,
-        "pcm_deep_seek_ms": 510.25,
-        "pcm_deep_next_ms": 8.0,
-        "edit_during_pcm_ms": 5.67
+        "pcm_window_miss_ms": 82.15,
+        "pcm_window_hit_p95_ms": 6.12,
+        "audio_prewarm_3s_ms": 178.91,
+        "pcm_window_prewarmed_ms": 6.15,
+        "pcm_deep_seek_ms": 148.24,
+        "pcm_deep_next_ms": 4.63,
+        "edit_during_pcm_ms": 5.66
       },
-      "waived": {},
+      "waived": {
+        "first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
+        "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it"
+      },
       "contract": "0.18.0",
       "updated": "2026-12-21",
       "reasons": [
         "2026-12-20: first PC baseline",
         "2026-12-21: operator run of 0.18.0 (10c17c5), --runs 5, app closed, JSON perf-10c17c5.json; pcm rows from the 0.19.0 (63f79fa) run",
-        "2026-12-21: pcm rows from the operator's 0.21.0 (40a74c8) run, perf-40a74c8.json"
+        "2026-12-21: pcm rows from the operator's 0.21.0 (40a74c8) run, perf-40a74c8.json",
+        "2026-12-21: pcm rows from the operator's 0.22.0 (bb53d66) run, perf-bb53d66.json (sha fb380e86); first_use_cached rows waived until the lazy GPU slice"
       ]
     }
   }

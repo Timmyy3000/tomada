@@ -10,6 +10,7 @@
 //! the history, and a file without the table, or with a bad one, opens the
 //! same way, only slower. See [`replay`].
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -809,6 +810,44 @@ pub fn media_library(conn: &Connection) -> Result<Library> {
         out.insert(hash, media_row(info, index)?);
     }
     Ok(out)
+}
+
+/// What a media file looked like when its content was last checked: its
+/// size, modified time and a sampled fingerprint (decision 0044). Kept in a
+/// side table outside the state and its hash, which engines that predate it
+/// never read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub modified_ns: i64,
+    pub sample: String,
+}
+
+const STAMPS: &str = "CREATE TABLE IF NOT EXISTS media_stamps (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, modified_ns INTEGER NOT NULL, sample TEXT NOT NULL)";
+
+/// The stamps of a project's media, by hash. A project without the table has none.
+pub fn media_stamps(conn: &Connection) -> Result<HashMap<String, Stamp>> {
+    let mut out = HashMap::new();
+    let Ok(mut q) = conn.prepare("SELECT hash, size, modified_ns, sample FROM media_stamps") else {
+        return Ok(out);
+    };
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, Stamp { size: r.get::<_, i64>(1)? as u64, modified_ns: r.get(2)?, sample: r.get(3)? }))).map_err(db)?;
+    for row in rows {
+        let (hash, stamp) = row.map_err(db)?;
+        out.insert(hash, stamp);
+    }
+    Ok(out)
+}
+
+/// Record a media file's stamp after its content was checked.
+pub fn set_media_stamp(conn: &Connection, hash: &str, stamp: &Stamp) -> Result<()> {
+    conn.execute_batch(STAMPS).map_err(db)?;
+    conn.execute(
+        "INSERT INTO media_stamps VALUES (?1, ?2, ?3, ?4) ON CONFLICT(hash) DO UPDATE SET size = excluded.size, modified_ns = excluded.modified_ns, sample = excluded.sample",
+        params![hash, stamp.size as i64, stamp.modified_ns, stamp.sample],
+    )
+    .map_err(db)?;
+    Ok(())
 }
 
 /// Record a linked media file under its content hash. Importing the same

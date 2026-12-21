@@ -614,3 +614,25 @@ impl Drop for Encoder {
         let _ = self.child.wait();
     }
 }
+
+/// A hash of a file's size and its first, middle and last megabyte: the
+/// whole file when it is no longer than three. A few milliseconds, against
+/// seconds for a full SHA-256 of a long recording (decision 0044).
+pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const MB: u64 = 1 << 20;
+    let mut f = std::fs::File::open(file)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"tomada sampled fingerprint 1");
+    hasher.update(size.to_le_bytes());
+    let starts = if size <= 3 * MB { vec![(0, size)] } else { vec![(0, MB), (size / 2 - MB / 2, MB), (size - MB, MB)] };
+    let mut buf = Vec::new();
+    for (start, len) in starts {
+        f.seek(SeekFrom::Start(start))?;
+        buf.resize(len as usize, 0);
+        f.read_exact(&mut buf)?;
+        hasher.update(&buf);
+    }
+    Ok(crate::state::hex(&hasher.finalize()))
+}

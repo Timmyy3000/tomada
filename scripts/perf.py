@@ -249,6 +249,13 @@ def seek(server, work, media, long_name, frames, tag):
     out[f"{tag}preview_warm_ms"], again = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
     if again.get("reuse", {}).get("reused") != 1:
         sys.exit(f"the warm preview did not come from the frame cache: {again.get('reuse')}")
+    engine.close()
+    # A new process asked for that same cached frame: all it has to do is find the
+    # file and check it is the one imported, which reads a stamp, not the file.
+    engine = Engine(server, root, cache=True)
+    out[f"{tag}first_use_cached_ms"], again = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
+    if again.get("reuse", {}).get("reused") != 1:
+        sys.exit(f"the first use in a new process did not come from the frame cache: {again.get('reuse')}")
     # A 29.97 fps file on a 30 fps timeline of the file's own size: the frame is the
     # source frame itself, with nothing drawn, and the same preview again must still be kept.
     link_media(root, media, ["ntsc.mp4"])
