@@ -21,8 +21,28 @@ export const BLUR_RANGE = { min: 0, max: 100 };
 
 export const effectsOf = (c: Clip): Effect[] => c.effects ?? [];
 
-/** The total blur radius the clip shows, in frame pixels: bypassed effects don't count. */
-export const blurOf = (effects: Effect[]): number => effects.reduce((sum, e) => (e.effect === "blur" && !e.bypass ? sum + e.radius : sum), 0);
+/** The contract's caps (0.29): a clip's blurs together, as √(r₁² + r₂² + …) with bypassed ones, and its stack length. */
+export const MAX_STACKED_BLUR = 192;
+export const MAX_EFFECTS = 32;
+export const BLUR_LIMIT = "This clip's blur is already at its limit.";
+
+const stacked = (effects: Effect[]) => Math.sqrt(effects.reduce((sum, e) => sum + e.radius * e.radius, 0));
+
+/** The blur the clip shows, in frame pixels: blurs in one stack draw as one, σ = √(σ₁² + σ₂²); bypassed ones don't count. */
+export const blurOf = (effects: Effect[]): number => stacked(effects.filter((e) => e.effect === "blur" && !e.bypass));
+
+/** The largest radius effect `id` may take (a new one when absent) with the rest of the stack as it is. */
+export const maxRadius = (effects: Effect[], id?: Id): number =>
+  Math.min(BLUR_RANGE.max, Math.floor(Math.sqrt(Math.max(0, MAX_STACKED_BLUR ** 2 - stacked(effects.filter((e) => e.id !== id)) ** 2))));
+
+/** Why the engine would refuse this effect op, in words for the user, or null. */
+export function effectProblem(effects: Effect[], op: EffectOp): string | null {
+  if (op.type === "removeEffect") return effects.some((e) => e.id === op.id) ? null : "That effect isn't on this clip any more.";
+  if (op.type === "addEffect" && effects.length >= MAX_EFFECTS) return `A clip holds at most ${MAX_EFFECTS} effects.`;
+  if (op.type === "updateEffect" && !effects.some((e) => e.id === op.id)) return "That effect isn't on this clip any more.";
+  const next = applyEffectOp(effects, op);
+  return next !== effects && stacked(next) > MAX_STACKED_BLUR ? BLUR_LIMIT : null;
+}
 
 /** A new effect id unique within the clip's stack. */
 export function newEffectId(c: Clip): Id {
@@ -32,7 +52,7 @@ export function newEffectId(c: Clip): Id {
   return `fx${i}`;
 }
 
-export const clampRadius = (v: number) => Math.round(Math.min(BLUR_RANGE.max, Math.max(BLUR_RANGE.min, v)));
+export const clampRadius = (v: number, max = BLUR_RANGE.max) => Math.round(Math.min(max, Math.max(BLUR_RANGE.min, v)));
 
 type EffectOp = Extract<EditOp, { type: "addEffect" | "updateEffect" | "removeEffect" }>;
 

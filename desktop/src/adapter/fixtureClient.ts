@@ -1,5 +1,6 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
+import { effectProblem } from "../domain/effects";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { AgentSendResult, Capability, EditResult, ImportResult, NewProject, TomadaClient } from "./client";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
@@ -127,6 +128,11 @@ export class FixtureClient implements TomadaClient {
 
   async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1]) {
     const project = this.require(projectId);
+    // The demo refuses what the engine would (0.29 effect caps), with the same plain reason.
+    if (op.type === "addEffect" || op.type === "updateEffect" || op.type === "removeEffect") {
+      const why = effectProblem(project.sequence.clips.find((c) => c.id === op.clipId)?.effects ?? [], op);
+      if (why) throw new Error(why);
+    }
     const durations = new Map(project.media.map((m) => [m.id, m.duration]));
     const next = applyEdit(project.sequence, op, (id) => durations.get(id) ?? Number.MAX_SAFE_INTEGER);
     // An edit that changes nothing (a trim clamped to zero) is not a step to undo.

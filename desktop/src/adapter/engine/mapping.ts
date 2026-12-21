@@ -1,6 +1,7 @@
 import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
+import { effectProblem } from "../../domain/effects";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
@@ -580,8 +581,12 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "addEffect":
     case "updateEffect":
     case "removeEffect":
-      clipOf(ctx, op.clipId);
+    {
+      // Bypass is counted in the cap, so it plays no part here.
+      const why = effectProblem((clipOf(ctx, op.clipId).effects ?? []).map(({ bypass: _b, ...e }) => e), op);
+      if (why) throw invalid(why);
       return [effectOp(op)];
+    }
 
     case "props":
     case "value":

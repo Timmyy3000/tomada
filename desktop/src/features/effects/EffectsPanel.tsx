@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { Button } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
-import { DEFAULT_BLUR_RADIUS, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
+import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { usePoster } from "../media/posters";
@@ -45,7 +45,8 @@ export function EffectsPanel() {
   const name = clip ? clipName(project.media, clip, "clip") : "";
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;
   const locked = clip ? project.sequence.tracks.find((t) => t.id === clip.trackId)?.locked : false;
-  const blocked = api.getState().unsupported("addEffect") ?? (locked ? `${name} is on a locked track.` : null);
+  const full = clip && effectProblem(effectsOf(clip), { type: "addEffect", clipId: clip.id, effect: { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS } });
+  const blocked = api.getState().unsupported("addEffect") ?? (locked ? `${name} is on a locked track.` : full || null);
   const tiles = TILES[tab].filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
   const radius = picked?.effects.at(-1)?.radius ?? DEFAULT_BLUR_RADIUS;
 

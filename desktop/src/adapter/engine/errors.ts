@@ -42,6 +42,13 @@ const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A
  * pattern names its own groups; anything that doesn't match falls through.
  */
 const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
+  // Effect refusals (0.29), all invalid_op.
+  { re: /^the blurs of clip "[^"]*" add up to/i, say: () => "This clip's blur is already at its limit." },
+  { re: /^clip "[^"]*" has no effect "[^"]*"/i, say: () => "That effect isn't on this clip any more." },
+  { re: /^clip "[^"]*" already has an effect with id/i, say: () => "That effect is already on this clip." },
+  { re: /^clip "[^"]*" is an audio clip; effects need a video clip/i, say: () => "Effects go on picture clips, not sound." },
+  { re: /^a clip holds at most (\d+) effects/i, say: ([n]) => `A clip holds at most ${n} effects.` },
+  { re: /^a blur radius must be from/i, say: () => "A blur radius is 0 to 100 px." },
   {
     re: /^"(.+)" has (\d+) audio channels/i,
     say: ([name, n]) => `${name} can't be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,

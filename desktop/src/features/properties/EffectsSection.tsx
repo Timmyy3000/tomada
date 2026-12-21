@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
-import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf } from "../../domain/effects";
+import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -32,6 +32,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         <BlurRows
           key={e.id}
           effect={e}
+          max={maxRadius(effects, e.id)}
           disabled={blocked}
           onUpdate={(patch, label, undoLabel) => edit({ type: "updateEffect", clipId: clip.id, id: e.id, patch }, label, undoLabel)}
           onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
@@ -54,8 +55,11 @@ function BlurRows({
   onUpdate,
   onRemove,
   onDrag,
+  max,
 }: {
   effect: Effect;
+  /** The most this blur may take with the rest of the stack (the 192 cap). */
+  max: number;
   disabled: string | null;
   name: string;
   onUpdate: (patch: { radius?: number; bypass?: boolean }, label: string, undoLabel: string) => void;
@@ -67,7 +71,7 @@ function BlurRows({
   const [text, setText] = useState<string | null>(null);
   const radius = draft ?? effect.radius;
   const setRadius = (v: number) => {
-    const r = clampRadius(v);
+    const r = clampRadius(v, max);
     if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
   };
   const endDrag = () => {
@@ -113,7 +117,7 @@ function BlurRows({
           disabled={!!disabled}
           aria-valuetext={`${radius} px`}
           onChange={(e) => {
-            const v = Number(e.currentTarget.value);
+            const v = Math.min(max, Number(e.currentTarget.value));
             setDraft(v);
             onDrag(v);
           }}

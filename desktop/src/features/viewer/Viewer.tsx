@@ -701,7 +701,8 @@ type EffectPreview = EditorState["effectPreview"];
  */
 export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview): string | undefined {
   const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip));
-  return radius > 0 ? `blur(calc(${radius / seq.frame.width} * 100cqw))` : undefined;
+  // The engine's kernel is a Gaussian with σ = radius / 3; CSS blur() takes σ.
+  return radius > 0 ? `blur(calc(${radius / 3 / seq.frame.width} * 100cqw))` : undefined;
 }
 
 /**

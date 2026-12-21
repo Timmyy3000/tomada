@@ -133,3 +133,15 @@ describe("engine errors in plain words", () => {
     expect(plainError(undefined)).toEqual({ text: "That didn't work." });
   });
 });
+
+describe("effect refusals (0.29, all invalid_op)", () => {
+  it("says each in plain words", () => {
+    const say = (m: string) => plainEngineError("invalid_op", `ops[0]: ${m}${FOOTER}`).text;
+    expect(say(`the blurs of clip "product" add up to a radius of 197.1 (the square root of the sum of their squares, bypassed ones included); at most 192 is drawn`)).toBe("This clip's blur is already at its limit.");
+    expect(say(`clip "product" has no effect "fx1"`)).toBe("That effect isn't on this clip any more.");
+    expect(say(`clip "product" already has an effect with id "fx1"`)).toBe("That effect is already on this clip.");
+    expect(say(`clip "music" is an audio clip; effects need a video clip`)).toBe("Effects go on picture clips, not sound.");
+    expect(say("a clip holds at most 32 effects")).toBe("A clip holds at most 32 effects.");
+    expect(say("a blur radius must be from 0 to 100 pixels, not 120")).toBe("A blur radius is 0 to 100 px.");
+  });
+});

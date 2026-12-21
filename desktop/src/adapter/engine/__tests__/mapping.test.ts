@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, effectOp, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { deriveLinks, effectOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -476,6 +476,22 @@ describe("clip volume (10D)", () => {
 });
 
 describe("effects (group 17 contract preview)", () => {
+  it("refuses past the stacked blur cap before sending, as invalid_op in plain words", () => {
+    const full = { ...clip("p", "video", 0, "0", "1"), effects: [100, 100, 100].map((radius, i) => ({ id: `fx${i + 1}`, effect: "blur" as const, radius, ...(i === 2 ? { bypass: true } : {}) })) };
+    const c = ctx([full]);
+    // As the 0.29 pin bump will: the "no effects yet" lines come out.
+    const kept = { ...UNSUPPORTED_EDITS };
+    delete UNSUPPORTED_EDITS.addEffect;
+    delete UNSUPPORTED_EDITS.removeEffect;
+    try {
+    expect(toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 80 } }, c)).toEqual([{ op: "add_effect", clip: "p", effect: "blur", radius: 80, id: "fx4" }]);
+    expect(() => toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 92 } }, c)).toThrow("This clip's blur is already at its limit.");
+    expect(() => toEngineOps({ type: "removeEffect", clipId: "p", id: "fx9" }, c)).toThrow(expect.objectContaining({ code: "invalid_op", message: "That effect isn't on this clip any more." }));
+    } finally {
+      Object.assign(UNSUPPORTED_EDITS, kept);
+    }
+  });
+
   it("maps each effect op to its engine op, one to one", () => {
     expect(effectOp({ type: "addEffect", clipId: "product", effect: { id: "fx1", effect: "blur", radius: 12 } })).toEqual({ op: "add_effect", clip: "product", effect: "blur", radius: 12, id: "fx1" });
     expect(effectOp({ type: "addEffect", clipId: "product", effect: { id: "fx2", effect: "blur", radius: 4 }, index: 0 })).toEqual({ op: "add_effect", clip: "product", effect: "blur", radius: 4, id: "fx2", index: 0 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit } from "../edits";
-import { applyEffectOp, blurOf, clampRadius, newEffectId } from "../effects";
+import { applyEffectOp, BLUR_LIMIT, blurOf, clampRadius, effectProblem, maxRadius, newEffectId } from "../effects";
 import type { Clip, Effect, Sequence } from "../types";
 import { blurFilter } from "../../features/viewer/Viewer";
 
@@ -11,7 +11,8 @@ const blur = (id: string, radius: number, bypass?: true): Effect => ({ id, effec
 describe("clip effects (17A/B)", () => {
   it("adds blur radii in stack order, skipping bypassed ones", () => {
     expect(blurOf([])).toBe(0);
-    expect(blurOf([blur("fx1", 12), blur("fx2", 3, true), blur("fx3", 4)])).toBe(16);
+    // Blurs in one stack draw as one: √(12² + 4²); the bypassed one doesn't show.
+    expect(blurOf([blur("fx1", 12), blur("fx2", 3, true), blur("fx3", 4)])).toBeCloseTo(Math.hypot(12, 4));
   });
 
   it("gives each new effect an id no other effect on the clip has", () => {
@@ -55,9 +56,34 @@ describe("clip effects (17A/B)", () => {
   it("draws blur in the viewer as a share of the frame width, preview first", () => {
     const blurred = { ...clip, effects: [blur("fx1", 12)] };
     expect(blurFilter(clip, seq, null)).toBeUndefined();
-    expect(blurFilter(blurred, seq, null)).toBe(`blur(calc(${12 / 1920} * 100cqw))`);
+    expect(blurFilter(blurred, seq, null)).toBe(`blur(calc(${12 / 3 / 1920} * 100cqw))`);
     expect(blurFilter({ ...clip, effects: [blur("fx1", 12, true)] }, seq, null)).toBeUndefined();
-    expect(blurFilter(blurred, seq, { clipId: "c", effects: [blur("fx1", 24)] })).toBe(`blur(calc(${24 / 1920} * 100cqw))`);
-    expect(blurFilter(blurred, seq, { clipId: "other", effects: [] })).toBe(`blur(calc(${12 / 1920} * 100cqw))`);
+    expect(blurFilter(blurred, seq, { clipId: "c", effects: [blur("fx1", 24)] })).toBe(`blur(calc(${24 / 3 / 1920} * 100cqw))`);
+    expect(blurFilter(blurred, seq, { clipId: "other", effects: [] })).toBe(`blur(calc(${12 / 3 / 1920} * 100cqw))`);
+  });
+});
+
+describe("the stacked blur cap (contract 0.29)", () => {
+  const add = (radius: number) => ({ type: "addEffect" as const, clipId: "c", effect: blur("fx9", radius) });
+  const three = [blur("fx1", 100), blur("fx2", 100), blur("fx3", 100, true)];
+  it("counts √(r₁² + r₂² + …) with bypassed ones, as the engine's tests/clip_effects.rs does", () => {
+    expect(effectProblem([blur("fx1", 100)], add(100))).toBeNull(); // 141
+    expect(effectProblem(three, add(80))).toBeNull(); // 191
+    expect(effectProblem(three, add(92))).toBe(BLUR_LIMIT); // 197
+    expect(effectProblem(three, { type: "updateEffect", clipId: "c", id: "fx3", patch: { bypass: false } })).toBeNull();
+  });
+  it("refuses a radius change past the cap, and gives the most each blur may take", () => {
+    const four = [...three, blur("fx4", 80)];
+    expect(effectProblem(four, { type: "updateEffect", clipId: "c", id: "fx4", patch: { radius: 92 } })).toBe(BLUR_LIMIT);
+    expect(maxRadius(four, "fx4")).toBe(82); // √(3 × 100² + 82²) = 191.6, 83 is 192.1
+    expect(maxRadius([blur("fx1", 100)], "fx1")).toBe(100);
+    expect(maxRadius(four)).toBe(21); // room for one more, up to 21
+    expect(maxRadius([...three, blur("fx4", 82)])).toBe(11);
+    expect(clampRadius(95, maxRadius(four, "fx4"))).toBe(82);
+  });
+  it("refuses a missing effect and a 33rd one", () => {
+    expect(effectProblem([], { type: "removeEffect", clipId: "c", id: "fx1" })).toBe("That effect isn't on this clip any more.");
+    const many = Array.from({ length: 32 }, (_, i) => blur(`fx${i + 1}`, 1));
+    expect(effectProblem(many, add(1))).toBe("A clip holds at most 32 effects.");
   });
 });
