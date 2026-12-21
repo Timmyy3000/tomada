@@ -30,7 +30,7 @@ What does not change: every sample of that clip outside the interval, and every 
 
 ### When the clip is trimmed
 
-`trim_clip` keeps every level change at the same time on the timeline and on the same sound. Trimming the clip's start changes the stored offset of each level change by the same amount, so nothing audible moves. A trim that would cut into a level change, even by one sample, is refused and names it: the engine does not shorten or drop a level change to make a trim fit, because shortening one moves its ramps onto samples that were at full change. Trim up to its edge, or change it with `set_gain` or `remove_gain` first.
+`trim_clip` keeps every level change at the same time on the timeline and on the same sound. Trimming the clip's start changes the stored offset of each level change by the same amount, so nothing audible moves. A trim that cuts into a level change shortens it to the clip, and removes it when nothing of it is left. Its ramps then sit at its new ends, and are shortened if the two no longer fit, so samples near the new edge can change level; the commit's `notes` name each level change and its new interval, and an undo restores it exactly.
 
 `split_clip` gives each level change to the clip it lies in. A level change without a ramp that the cut crosses is divided at the cut, one part in each clip under the same id: the same samples are multiplied by the same level. A level change with a ramp cannot be divided without changing samples, so a cut across one is refused and names it; cut at one of its ends, or change it first. `join_clips` puts the two parts of a divided level change back together as one.
 
@@ -41,7 +41,7 @@ What does not change: every sample of that clip outside the interval, and every 
 ```
 
 - This is the plain volume of a clip. Every sample of the clip is multiplied by 10^(gain_db / 20); `gain_db` runs from -120 to 24, and 0 puts the clip back to its source level and is not stored.
-- It belongs to the clip, not to a stretch of time. `trim_clip` and `move_clip` leave it alone, `split_clip` gives it to both parts, and `join_clips` needs the two parts to have the same level. A level change made with `set_gain` over the whole clip is not the same thing: a trim that cuts into it is refused.
+- It belongs to the clip, not to a stretch of time. `trim_clip` and `move_clip` leave it alone, `split_clip` gives it to both parts, and `join_clips` needs the two parts to have the same level. A level change made with `set_gain` over the whole clip is not the same thing: a trim that cuts into it shortens it.
 - It multiplies with the clip's fades, its level changes and its track's duck; a clip at -6 with a level change of -6 over one word plays that word at -12.
 - A clip with a level shows `gain_db` in `timeline_inspect` and `project_status`. It is an edit like any other and undoes exactly.
 - A project with a clip level needs contract 0.16.0. An older engine reports `newer_format`.
@@ -56,7 +56,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - A fade of `n` whole samples (`floor(seconds × rate)`) is a straight line of amplitude in `n + 1` equal steps. The clip's first sample is at `1 / (n + 1)` of its level and sample `n` is the first at full level. The end mirrors it. No sample of the clip is silenced outright, and no sample outside the fades changes. A fade shorter than one sample changes nothing.
 - The two fades must fit in the clip. They may fill it.
 - Where a fade and a level change cover the same sample, the two factors are multiplied first and the sample is scaled and rounded once.
-- A fade belongs to an edge of its clip. `trim_clip` leaves it the same length at the new edge, and refuses a trim that leaves less room than the two fades need; shorten them with `set_fade` first.
+- A fade belongs to an edge of its clip. `trim_clip` leaves it the same length at the new edge. When the clip gets too short for both, they are shortened, the one at the trimmed edge first, and the commit's `notes` say so.
 - `split_clip` leaves the fade in with the first clip and the fade out with the second, and puts no fade at the cut, so no sample changes. A cut inside a fade is refused; shorten the fade with `set_fade` first.
 - Fades belong to the clip: they move with it in time and from track to track, and undoing `remove_clip` puts the clip back with them (the stored undo is `restore_clip`, which carries the whole clip).
 - Clips cannot overlap on one track. A crossfade is a clip fading out on one track under a clip fading in on another.

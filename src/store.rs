@@ -676,7 +676,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
             if hash.as_deref() != Some(request_hash.as_str()) {
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
-            return Ok(Commit { revision, parent, state_hash, ops: json(&ops, "operations")?, retried: true });
+            return Ok(Commit { revision, parent, state_hash, ops: json(&ops, "operations")?, retried: true, notes: Vec::new() });
         }
     }
 
@@ -688,11 +688,16 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let mut state = base.state.clone();
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
+    let mut notes = Vec::new();
     for (i, op) in ops.iter().enumerate() {
+        let before = state.clone();
         let (s, inv) = state::apply(&mut state, op, revision, i, Some(&Check(&tx))).map_err(|mut e| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         })?;
+        if let Op::TrimClip { id, .. } = op {
+            notes.extend(state::trim_notes(&before, &state, id));
+        }
         stored.push(s);
         inverse.push(inv);
     }
@@ -709,7 +714,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     record_author(&tx, revision, author)?;
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
-    Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false })
+    Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes })
 }
 
 /// Undo the newest edit on `branch` that has not been undone, as a new

@@ -245,7 +245,7 @@ fn a_resampled_clip_is_edited_and_replayed_like_any_other() {
     ws.edit_apply(P, 3, &[Op::RemoveClip { id: "cd".into() }], None, None).unwrap();
     assert_eq!(ws.edit_undo(P, 4).unwrap().state_hash, before.state_hash);
     assert_eq!(clip(&mut ws, "cd"), was);
-    ws.edit_apply(P, 5, &[Op::TrimClip { id: "cd".into(), edge: tomada::Edge::End, to: Some(Time::int(2)), delta_frames: None }], None, None).unwrap();
+    ws.edit_apply(P, 5, &[Op::TrimClip { id: "cd".into(), edge: tomada::Edge::End, to: Some(Time::int(2)), delta_frames: None, restore: None }], None, None).unwrap();
     assert_eq!(clip(&mut ws, "cd").resampler, was.resampler);
     assert_eq!(ws.edit_undo(P, 6).unwrap().state_hash, before.state_hash);
     assert!(same(&render(&mut ws, MixOptions::default()).1, &whole));

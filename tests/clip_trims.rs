@@ -60,7 +60,7 @@ fn clip(ws: &mut Workspace, id: &str) -> Clip {
 }
 
 fn trim(id: &str, edge: Edge, to: Time) -> Op {
-    Op::TrimClip { id: id.into(), edge, to: Some(to), delta_frames: None }
+    Op::TrimClip { id: id.into(), edge, to: Some(to), delta_frames: None, restore: None }
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
@@ -125,17 +125,23 @@ fn a_trim_moves_one_edge_and_nothing_else() {
         (trim("a", Edge::Start, t(3, 4)), t(3, 4), Time::int(3), "the start out past where it began, into more of the source"),
         (trim("a", Edge::End, t(5, 2)), t(3, 4), t(5, 2), "the end half a second earlier"),
         (trim("a", Edge::End, t(7, 2)), t(3, 4), t(7, 2), "the end out into more of the source"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::Start, to: None, delta_frames: Some(6) }, t(19, 20), t(7, 2), "the start six frames later"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(-45) }, t(19, 20), Time::int(2), "the end 45 frames earlier, to where the level change ends"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::Start, to: None, delta_frames: Some(6), restore: None }, t(19, 20), t(7, 2), "the start six frames later"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(-45), restore: None }, t(19, 20), Time::int(2), "the end 45 frames earlier, to where the level change ends"),
         (trim("a", Edge::Start, t(150_001, 100_000)), t(150_001, 100_000), Time::int(2), "the start between samples, just inside the level change's start"),
     ];
     let mut history = vec![(head, ws.project_status(P, None).unwrap().state_hash)];
     for (i, (op, new_start, new_end, what)) in steps.iter().enumerate() {
         if i == 6 {
-            // That last one cuts into the level change by a hair: refused. Up to its start is fine.
-            let e = ws.edit_apply(P, head, std::slice::from_ref(op), None, None).unwrap_err();
-            assert!(e.code == Code::InvalidOp && e.message.contains("level change \"word\"") && e.message.contains("no further than 3/2 s"), "{}", e.message);
-            let done = ws.edit_apply(P, head, &[trim("a", Edge::Start, t(3, 2))], None, None).unwrap();
+            // That last one cuts into the level change by a hair: it is shortened to the clip, said so, and undone exactly.
+            let cut = ws.edit_apply(P, head, std::slice::from_ref(op), None, None).unwrap();
+            assert_eq!(cut.notes, ["level change \"word\" of clip \"a\" now covers 150001/100000 .. 2 s (was 3/2 .. 2 s)"]);
+            let g = &clip(&mut ws, "a").gains[0];
+            assert_eq!((g.offset, g.duration, g.ramp), (Time::ZERO, t(49_999, 100_000), t(1, 100)));
+            let back = ws.edit_undo(P, cut.revision).unwrap();
+            assert_eq!(back.state_hash, ws.project_status(P, Some(head)).unwrap().state_hash, "the undo restores the level change exactly");
+            // Up to its start leaves it whole.
+            let done = ws.edit_apply(P, back.revision, &[trim("a", Edge::Start, t(3, 2))], None, None).unwrap();
+            assert!(done.notes.is_empty());
             head = done.revision;
             (start, end) = (t(3, 2), *new_end);
             assert_eq!(clip(&mut ws, "a").gains[0].offset, Time::ZERO, "the level change now starts with the clip");
@@ -158,7 +164,7 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     // The clip is now exactly the level change, with both fades inside it: 3/2 s .. 2 s.
     assert_eq!((start, end), (t(3, 2), Time::int(2)));
 
-    // What is refused. Nothing is cut, dropped or clamped to make a trim fit, and nothing is committed.
+    // What is refused: a trim that would leave no clip, leave the source or the timeline, or overlap. Nothing is committed.
     let other = ws
         .edit_apply(
             P,
@@ -178,8 +184,6 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     head = other.revision;
     let rest = ws.project_status(P, None).unwrap().state_hash;
     for (op, says, why) in [
-        (trim("a", Edge::Start, t(7, 4)), "level change \"word\"", "cuts into the level change from the start"),
-        (trim("a", Edge::End, t(19, 10)), "no further than 2 s", "cuts into the level change from the end"),
         (trim("a", Edge::Start, Time::int(2)), "nothing of the clip would be left", "the start at the end"),
         (trim("a", Edge::Start, Time::int(5)), "nothing of the clip would be left", "the start past the end"),
         (trim("a", Edge::End, t(3, 2)), "nothing of the clip would be left", "the end at the start"),
@@ -187,19 +191,14 @@ fn a_trim_moves_one_edge_and_nothing_else() {
         (trim("a", Edge::Start, t(2, 5)), "before the source begins", "more source than there is, at the start"),
         (trim("a", Edge::End, t(19, 4)), "ends at 4 s", "more source than there is, at the end"),
         (trim("a", Edge::End, t(7, 2)), "overlap", "into the next clip on the track"),
-        (trim("b", Edge::End, t(33, 10)), "less than its fades need", "no room left for the two fades"),
-        (trim("b", Edge::Start, t(37, 10)), "less than its fades need", "no room left for the two fades, from the start"),
         (trim("c", Edge::Start, t(-1, 10)), "before the start of the timeline", "before time 0, though the source has more"),
         (trim("c", Edge::Start, t(1, 100)), "before the source begins", "before the source begins, though the timeline has room"),
         (trim("d", Edge::End, Time::int(4)), "ends at 4 s", "past the end of the source"),
         (trim("d", Edge::Start, t(-1, 10)), "before the start of the timeline", "before time 0, with source to spare"),
-        (trim("c", Edge::End, t(5, 4)), "no further than 5/2 s", "an end trim that cuts two level changes names a limit that clears both"),
-        (trim("c", Edge::End, t(9, 4)), "level change \"g2\"", "the later level change alone"),
-        (trim("c", Edge::Start, t(9, 4)), "no further than 1 s", "a start trim that cuts two level changes names a limit that clears both"),
         (trim("a", Edge::End, Time::int(2)), "changes nothing", "where it is"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: None }, "exactly one", "nothing given"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: Some(Time::int(3)), delta_frames: Some(1) }, "exactly one", "a time and frames"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(0) }, "changes nothing", "no frames"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: None, restore: None }, "exactly one", "nothing given"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: Some(Time::int(3)), delta_frames: Some(1), restore: None }, "exactly one", "a time and frames"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(0), restore: None }, "changes nothing", "no frames"),
     ] {
         let e = ws.edit_apply(P, head, std::slice::from_ref(&op), None, None).expect_err(why);
         assert!(e.code == Code::InvalidOp && e.message.contains(says), "{why}: {}", e.message);
@@ -217,7 +216,27 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     assert_eq!((d.start, d.source_in, d.duration), (Time::ZERO, t(1, 2), Time::int(1)), "a start may land exactly on time 0");
     let c = clip(&mut ws, "c");
     assert_eq!((c.start, c.source_in, c.duration), (t(1, 20), Time::ZERO, t(79, 20)), "all 4 s of the source but the 1/20 s that would fall before time 0");
-    assert_eq!(ws.edit_undo(P, allowed.revision).unwrap().state_hash, rest, "a batch of trims undoes as one");
+    let undone = ws.edit_undo(P, allowed.revision).unwrap();
+    assert_eq!(undone.state_hash, rest, "a batch of trims undoes as one");
+    head = undone.revision;
+
+    // What a trim cuts into is shortened, never refused; the notes say what, and an undo restores it.
+    for (op, notes) in [
+        (trim("a", Edge::Start, t(7, 4)), vec!["level change \"word\" of clip \"a\" now covers 7/4 .. 2 s (was 3/2 .. 2 s)", "the fade in of clip \"a\" is now 1/20 s (was 1/10 s)"]),
+        (trim("c", Edge::End, t(9, 4)), vec!["level change \"g2\" of clip \"c\" now covers 2 .. 9/4 s (was 2 .. 5/2 s)"]),
+        (trim("c", Edge::End, t(5, 4)), vec!["level change \"g1\" of clip \"c\" now covers 1 .. 5/4 s (was 1 .. 3/2 s)", "level change \"g2\" of clip \"c\" was removed: nothing of it is left in the clip"]),
+        (trim("c", Edge::Start, t(9, 4)), vec!["level change \"g1\" of clip \"c\" was removed: nothing of it is left in the clip", "level change \"g2\" of clip \"c\" now covers 9/4 .. 5/2 s (was 2 .. 5/2 s)"]),
+        (trim("b", Edge::End, t(33, 10)), vec!["the fade out of clip \"b\" is now 1/10 s (was 1/5 s)"]),
+        (trim("b", Edge::Start, t(37, 10)), vec!["the fade in of clip \"b\" is now 1/10 s (was 1/5 s)"]),
+    ] {
+        let done = ws.edit_apply(P, head, std::slice::from_ref(&op), None, None).unwrap();
+        assert_eq!(done.notes, notes, "{op:?}");
+        let undone = ws.edit_undo(P, done.revision).unwrap();
+        assert_eq!(undone.state_hash, rest, "{op:?}: undone exactly");
+        let redone = ws.edit_redo(P, undone.revision).unwrap();
+        assert_eq!(redone.state_hash, done.state_hash, "{op:?}: redone the same");
+        head = ws.edit_undo(P, redone.revision).unwrap().revision;
+    }
 
     // Undo walks back through every trim to the same states, and a new process replays them all.
     let head_now = ws.project_status(P, None).unwrap().revision;
@@ -257,7 +276,7 @@ fn picture_and_sound_trim_together_or_not_at_all() {
         .unwrap();
     let before = ws.render_range(P, "before.mkv", None, None, None, false, true).unwrap();
     let (frames, sound_before) = (before.frame_hashes.clone().unwrap(), track(&mut ws, 0, 1));
-    let both = |edge: Edge, frames: i64| -> Vec<Op> { ["v", "s"].iter().map(|id| Op::TrimClip { id: (*id).into(), edge, to: None, delta_frames: Some(frames) }).collect() };
+    let both = |edge: Edge, frames: i64| -> Vec<Op> { ["v", "s"].iter().map(|id| Op::TrimClip { id: (*id).into(), edge, to: None, delta_frames: Some(frames), restore: None }).collect() };
 
     // Six frames off the front of both, as one revision.
     let cut = ws.edit_apply(P, made.revision, &both(Edge::Start, 6), None, None).unwrap();
@@ -275,9 +294,11 @@ fn picture_and_sound_trim_together_or_not_at_all() {
     let undone = ws.edit_undo(P, cut.revision).unwrap();
     assert_eq!(undone.state_hash, made.state_hash);
 
-    // The sound cannot lose its first 20 frames without cutting into its level change, so the picture does not either.
-    let e = ws.edit_apply(P, undone.revision, &both(Edge::Start, 20), None, None).unwrap_err();
-    assert!(e.message.starts_with("ops[1]") && e.message.contains("level change \"word\"") && e.message.contains("Nothing was committed"), "{}", e.message);
+    // Twenty frames off both cut into the sound's level change: it is shortened with the clip, and one undo restores both.
+    let deeper = ws.edit_apply(P, undone.revision, &both(Edge::Start, 20), None, None).unwrap();
+    assert_eq!(deeper.notes, ["level change \"word\" of clip \"s\" now covers 2/3 .. 3/4 s (was 1/2 .. 3/4 s)"]);
+    let undone = ws.edit_undo(P, deeper.revision).unwrap();
+    assert_eq!(undone.state_hash, made.state_hash);
     // Nor can the two grow past the picture's source, though the sound has more.
     let e = ws.edit_apply(P, undone.revision, &both(Edge::End, 30), None, None).unwrap_err();
     assert!(e.message.starts_with("ops[0]") && e.message.contains("ends at 2001/1000 s"), "{}", e.message);

@@ -47,6 +47,35 @@ pub fn parse_color(s: &str) -> Option<[u8; 3]> {
     Some([c(0)?, c(2)?, c(4)?])
 }
 
+/// What a trim of clip `id` shortened or removed beyond its own edge, in
+/// timeline seconds, for the commit's notes.
+pub fn trim_notes(before: &State, after: &State, id: &str) -> Vec<String> {
+    let find = |s: &State| s.timeline.as_ref().and_then(|tl| tl.clips.iter().find(|c| c.id == id).cloned());
+    let (Some(was), Some(now)) = (find(before), find(after)) else { return Vec::new() };
+    let span = |c: &Clip, g: &Gain| -> Option<String> { Some(format!("{} .. {} s", c.start.plus(g.offset).ok()?, c.start.plus(g.offset).ok()?.plus(g.duration).ok()?)) };
+    let mut out = Vec::new();
+    for g in &was.gains {
+        match now.gains.iter().find(|n| n.id == g.id) {
+            None => out.push(format!("level change {:?} of clip {id:?} was removed: nothing of it is left in the clip", g.id)),
+            Some(n) if (n.offset, n.duration, n.ramp) != (g.offset, g.duration, g.ramp) || was.start != now.start => {
+                let (a, b) = (span(&was, g).unwrap_or_default(), span(&now, n).unwrap_or_default());
+                if a != b || n.ramp != g.ramp {
+                    let ramp = if n.ramp != g.ramp { format!(", its ramps {} s instead of {} s", n.ramp, g.ramp) } else { String::new() };
+                    out.push(format!("level change {:?} of clip {id:?} now covers {b}{ramp} (was {a})", g.id));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    if was.fade_in != now.fade_in {
+        out.push(format!("the fade in of clip {id:?} is now {} s (was {} s)", now.fade_in, was.fade_in));
+    }
+    if was.fade_out != now.fade_out {
+        out.push(format!("the fade out of clip {id:?} is now {} s (was {} s)", now.fade_out, was.fade_out));
+    }
+    out
+}
+
 /// Longest target duration, in seconds: 24 hours.
 const MAX_TARGET_SECONDS: i64 = 86_400;
 
@@ -1006,10 +1035,26 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let op = |(start, on): (Time, u32)| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None, track: track.map(|_| on) };
             Ok((op(new), op(old)))
         }
-        Op::TrimClip { id, edge, to, delta_frames } => {
+        Op::TrimClip { id, edge, to, delta_frames, restore } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
             let was = tl.clips[i].clone();
+            if let Some(clip) = restore {
+                // The stored inverse of a trim that shortened what the clip held: put it back whole.
+                if check.is_some() {
+                    return Err(invalid("restore is set by the engine when it undoes a trim; leave it out"));
+                }
+                if clip.id != *id {
+                    return Err(invalid(format!("restore holds clip {:?}, not {id:?}", clip.id)));
+                }
+                tl.clips.remove(i);
+                if let Err(e) = place_clip(tl, (**clip).clone()) {
+                    tl.clips.insert(i, was);
+                    return Err(e);
+                }
+                let back = if *edge == Edge::Start { was.start } else { was.start.plus(was.duration)? };
+                return Ok((op.clone(), Op::TrimClip { id: id.clone(), edge: *edge, to: Some(back), delta_frames: None, restore: None }));
+            }
             let (start, end) = (was.start, was.start.plus(was.duration)?);
             let old = if *edge == Edge::Start { start } else { end };
             let new = match (to, delta_frames) {
@@ -1051,25 +1096,29 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     clip.duration = new.minus(start)?;
                 }
             }
-            // Nothing the clip holds is cut or dropped to make the trim fit.
-            // Where each level change sits on the timeline; a trim does not move them.
-            let spans = clip.gains.iter().map(|g| Ok((clip.start.plus(g.offset)?, clip.start.plus(g.offset)?.plus(g.duration)?))).collect::<Result<Vec<(Time, Time)>>>()?;
-            for (g, (from, until)) in clip.gains.iter().zip(&spans) {
-                if g.offset.is_negative() || g.offset.plus(g.duration)? > clip.duration {
-                    // The furthest this edge can go and still cut into none of them.
-                    let limit = if *edge == Edge::Start { spans.iter().map(|s| s.0).min() } else { spans.iter().map(|s| s.1).max() }.expect("the clip has a level change");
-                    return Err(invalid(format!(
-                        "trimming the {} of clip {id:?} to {new} s would cut into level change {:?}, which covers {from} .. {until} s; trim no further than {limit} s, or change it with set_gain or remove_gain first",
-                        if *edge == Edge::Start { "start" } else { "end" },
-                        g.id
-                    )));
+            // What the new edge cuts into is shortened to fit, never refused (founder rule):
+            // level changes to the clip, dropped when nothing is left; fades, the trimmed edge's first.
+            let mut kept = Vec::new();
+            for g in &clip.gains {
+                let from = if g.offset.is_negative() { Time::ZERO } else { g.offset };
+                let until = if g.offset.plus(g.duration)? > clip.duration { clip.duration } else { g.offset.plus(g.duration)? };
+                if until <= from {
+                    continue;
                 }
+                let duration = until.minus(from)?;
+                let half = duration.over(Time::int(2))?;
+                kept.push(Gain { offset: from, duration, ramp: if g.ramp > half { half } else { g.ramp }, ..g.clone() });
             }
+            clip.gains = kept;
             if clip.fade_in.plus(clip.fade_out)? > clip.duration {
-                return Err(invalid(format!(
-                    "clip {id:?} would be {} s long, less than its fades need ({} s in, {} s out); shorten them with set_fade first",
-                    clip.duration, clip.fade_in, clip.fade_out
-                )));
+                let room = |other: Time| -> Result<Time> { Ok(if other > clip.duration { Time::ZERO } else { clip.duration.minus(other)? }) };
+                if *edge == Edge::Start {
+                    clip.fade_in = std::cmp::min(clip.fade_in, room(clip.fade_out)?);
+                    clip.fade_out = std::cmp::min(clip.fade_out, room(clip.fade_in)?);
+                } else {
+                    clip.fade_out = std::cmp::min(clip.fade_out, room(clip.fade_in)?);
+                    clip.fade_in = std::cmp::min(clip.fade_in, room(clip.fade_out)?);
+                }
             }
             if let Some(check) = check {
                 // Only the checks: a trim never changes how a clip is resampled.
@@ -1080,8 +1129,14 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 tl.clips.insert(i, was);
                 return Err(e);
             }
-            let op = |to| Op::TrimClip { id: id.clone(), edge: *edge, to: Some(to), delta_frames: None };
-            Ok((op(new), op(old)))
+            // Shortened something it held: the inverse carries the clip as it was, for an exact undo.
+            let now = &tl.clips[find_clip(tl, id)?];
+            let shortened = now.gains.len() != was.gains.len() || now.gains.iter().zip(&was.gains).any(|(a, b)| (a.duration, a.ramp) != (b.duration, b.ramp)) || (now.fade_in, now.fade_out) != (was.fade_in, was.fade_out);
+            let restore = shortened.then(|| Box::new(was.clone()));
+            Ok((
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(new), delta_frames: None, restore: None },
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(old), delta_frames: None, restore },
+            ))
         }
         Op::SplitClip { id, at, frame, new_id } => {
             let tl = timeline(state)?;
@@ -1216,6 +1271,43 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let leveled = before.gain_db != 0.0 || after.gain_db != 0.0;
             let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), gain_db: leveled.then_some(t.gain_db), solo: Some(t.solo) };
             Ok((whole(after), whole(before)))
+        }
+        Op::MoveTrack { stream, from, to } => {
+            let tl = timeline(state)?;
+            if *from > MAX_TRACK || *to > MAX_TRACK {
+                return Err(invalid(format!("tracks are numbered 0 to {MAX_TRACK}")));
+            }
+            if from == to {
+                return Err(invalid("move_track changes nothing: from and to are the same track"));
+            }
+            let used = tl.clips.iter().any(|c| c.stream == *stream && c.track == *from) || (*stream == Stream::Audio && tl.audio_tracks.iter().any(|t| t.track == *from));
+            if !used {
+                return Err(invalid(format!("{stream:?} track {from} has no clips{} to move", if *stream == Stream::Audio { " or settings" } else { "" })));
+            }
+            // Where each track of this kind lands: `from` to `to`, the ones between one step toward `from`.
+            let (f, t) = (*from, *to);
+            let place = |n: u32| -> u32 {
+                if n == f {
+                    t
+                } else if f < t && n > f && n <= t {
+                    n - 1
+                } else if t < f && n >= t && n < f {
+                    n + 1
+                } else {
+                    n
+                }
+            };
+            for c in tl.clips.iter_mut().filter(|c| c.stream == *stream) {
+                c.track = place(c.track);
+            }
+            tl.clips.sort_by(|a, b| (a.stream, a.track, a.start, &a.id).cmp(&(b.stream, b.track, b.start, &b.id)));
+            if *stream == Stream::Audio {
+                for s in tl.audio_tracks.iter_mut() {
+                    s.track = place(s.track);
+                }
+                tl.audio_tracks.sort_by_key(|s| s.track);
+            }
+            Ok((op.clone(), Op::MoveTrack { stream: *stream, from: *to, to: *from }))
         }
         Op::SetCanvas { width, height, places } => {
             if check.is_some() && !places.is_empty() {

@@ -123,7 +123,7 @@ Anything running as the user can write these records, so they can widen what a s
 - **A project from a newer engine is not a damaged project.** A call that fails with `newer_format` means the file holds something only a newer engine writes; the message names that engine's contract. Tell the user to update. `corrupt` means the file failed verification.
 - **Every edit names the revision it was made against.** `edit_apply` and `edit_undo` take `expected_revision`, the tip the client last saw. If the project has moved on, the call is refused with `stale_revision` and the current tip. A `batch_id` makes a retry after a lost reply safe: the same id with the same content returns the first result.
 - **A batch is all or nothing.** The `ops` of one `edit_apply` become one revision or none, and one undo reverses them all. This is how a picture and its sound move or trim together: one operation per clip in the same batch. The engine does not store which clips belong together.
-- **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source, a trim that cuts into a level change: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal.
+- **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal. The one adjustment is a trim's: level changes and fades it cuts into are shortened, and the commit's `notes` list them.
 - **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. `edit_redo` makes the last undone edit again, also as a new revision, with the same operations and the same state hash as the edit had. It works while the undos are the last thing on the branch: after a new edit it fails with `nothing_to_redo`, which is the cue to disable a redo control. Each branch has its own undos and redos. Every entry of `branches` in `project_status` says what the two would do: `can_undo`, `can_redo`, and `undo_label` and `redo_label` with the label of the edit each would act on, when it has one.
 - **Tracks are numbers.** Video and audio tracks are numbered separately from 0; audio goes to 63. A higher video track covers a lower one.
 
@@ -142,6 +142,7 @@ Anything running as the user can write these records, so they can widen what a s
 | Remove it | `remove_clip` |
 | Mute, label or set the level of a track | `set_track` |
 | Set the master level of the mix | `set_master_gain` |
+| Reorder tracks | `move_track` with `stream`, `from` and `to` |
 | Change the canvas size | `set_canvas` with `width` and `height` |
 | Change the frame rate or sample rate | `set_timeline_rates` with `frame_rate`, `audio_rate` or both |
 | Set how long the piece should be | `set_target_duration` with `duration` or `frames` |

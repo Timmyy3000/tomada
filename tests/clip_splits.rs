@@ -218,7 +218,7 @@ fn a_split_changes_nothing_that_is_heard() {
     refused(&mut ws, &[join("a", "after-word")], "must start where the first ends");
     refused(&mut ws, &[join("after-fade-in", "a")], "must start where the first ends");
     refused(&mut ws, &[Op::SetFade { clip: "after-fade-in".into(), fade_in: None, fade_out: Some(t(1, 100)) }, join("a", "after-fade-in"), join("a", &generated)], "a fade at the cut");
-    refused(&mut ws, &[Op::TrimClip { id: "after-swell".into(), edge: tomada::Edge::Start, to: Some(t(13, 4)), delta_frames: None }, Op::MoveClip { id: "after-swell".into(), start: Some(t(16, 5)), delta_frames: None, track: None }, join("after-word", "after-swell")], "does not go on from there");
+    refused(&mut ws, &[Op::TrimClip { id: "after-swell".into(), edge: tomada::Edge::Start, to: Some(t(13, 4)), delta_frames: None, restore: None }, Op::MoveClip { id: "after-swell".into(), start: Some(t(16, 5)), delta_frames: None, track: None }, join("after-word", "after-swell")], "does not go on from there");
     // The two parts of a divided level change join again only while they are still one level.
     refused(&mut ws, &[split(&generated, Time::int(2), "half"), Op::SetGain { clip: "half".into(), id: Some("word".into()), start: None, end: None, offset: Some(Time::ZERO), duration: Some(t(1, 2)), gain_db: -3.0, ramp: Time::ZERO }, join(&generated, "half")], "both have a level change with id \"word\"");
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.24.0";
+pub const CONTRACT_VERSION: &str = "0.25.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -923,6 +923,17 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<bool>,
     },
+    /// Moves a track to another place among the tracks of its kind, as a
+    /// list is reordered: the track at `from` goes to `to`, and the tracks
+    /// between shift by one to make room. Its clips, with everything they
+    /// hold, and an audio track's settings (role, mute, level, duck) go with
+    /// it. For video the higher track is drawn on top, so this changes what
+    /// covers what; for audio it changes only the numbering.
+    MoveTrack {
+        stream: Stream,
+        from: u32,
+        to: u32,
+    },
     /// Changes the canvas size, each side 16 to 4096 pixels. Video clips
     /// are framed afresh on the new canvas, and their transforms, measured
     /// from its centre, stay as they are. Titles, text and vector layers keep
@@ -1035,11 +1046,15 @@ pub enum Op {
     /// a fade at the trimmed edge is the same length at the new edge; no
     /// sample outside the old and the new fade changes.
     ///
+    /// A level change the new edge cuts into is shortened to the clip, and
+    /// removed when nothing of it is left; its ramps are shortened to fit
+    /// if they must. Fades that no longer fit are shortened, the one at the
+    /// trimmed edge first. The commit's `notes` say what changed, and an
+    /// undo puts it all back exactly.
+    ///
     /// Refused, with nothing changed, when the trim would leave no clip,
-    /// reach before the start of the timeline or outside the source, overlap
-    /// another clip on the track, cut into a level change, or leave less
-    /// room than the two fades need. Nothing is dropped or shortened to make
-    /// a trim fit: change the level change or the fade first.
+    /// reach before the start of the timeline or outside the source, or
+    /// overlap another clip on the track.
     ///
     /// To trim a picture with its sound, put one `trim_clip` for each clip in
     /// the same batch: both happen or neither does, and one undo reverses both.
@@ -1052,6 +1067,10 @@ pub enum Op {
         /// Timeline frames to move the edge by; negative is earlier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+        /// Set by the engine in the inverse it stores when the trim shortened
+        /// level changes or fades: the clip as it was. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<Clip>>,
     },
     /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
     /// heard changes: the two clips together play exactly what the one
@@ -1645,6 +1664,10 @@ pub struct Commit {
     pub ops: Vec<Op>,
     /// True when this `batch_id` was already committed and nothing new was written.
     pub retried: bool,
+    /// What the edit changed beyond what was asked, such as a level change
+    /// a trim shortened. Empty for most edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
