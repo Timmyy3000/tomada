@@ -10,8 +10,15 @@ import type { LineTransport } from "./engine/transport";
  * first use with the open project's folder as its workspace, and started again when that folder changes. Each chat has
  * its own session in it, opened again when the chat's model or effort changes; the provider's session id carries the
  * conversation over when the provider stays the same. The agent's Tomada tool calls come back from the host as
- * mcp.call and run on `tools`, the app's engine for them; the answer goes back as mcp.result.
+ * mcp.call and run on `tools`, the app's engine for them; the answer goes back as mcp.result. A call names only the
+ * chat's open project, and stops on the host's mcp.cancel, on Stop and on close.
  */
+
+/** The same project path whatever the separators or a leading "./". */
+const sameProject = (a: string, b: string) => {
+  const norm = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "");
+  return norm(a) === norm(b);
+};
 
 export type { ProviderEvent };
 
@@ -55,12 +62,16 @@ export class AgentLink {
   /** The session each chat has open, as provider|model|effort, and the provider session to resume. */
   private readonly opened = new Map<string, string>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
+  /** Each chat's open project, as the engine names it: the only one its Tomada calls may name. */
+  private readonly projects = new Map<string, string>();
+  /** Tomada calls running or queued, by call id. */
+  private readonly calls = new Map<string, { chatId: string; stop: AbortController }>();
 
   constructor(
     /** Starts the host for a project file; it works in that file's folder for its life. */
     private readonly spawn: (project: string) => Promise<LineTransport>,
-    /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. */
-    private readonly tools: (method: BridgeCall["method"], params: unknown) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
+    /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. `signal` stops it. */
+    private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
   ) {}
 
   /** Which providers are installed, as models the composer can offer. `project` is the open project's file. */
@@ -83,6 +94,7 @@ export class AgentLink {
   /** `project` is the open project's file; `name` is that project as the engine names it. */
   async send(chatId: string, project: string, name: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.stopped.delete(chatId);
+    this.projects.set(chatId, name);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
     let t: LineTransport;
@@ -110,7 +122,7 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
       (o) => {
-        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "mcp.call") return o.type === "error";
+        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error";
         const { chatId: _, ...event } = o;
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
@@ -130,10 +142,12 @@ export class AgentLink {
   /** Stops the chat's turn: the host's if it has it, and a request still on its way is held back. */
   interrupt(chatId: string): void {
     this.stopped.add(chatId);
+    this.stopCalls(chatId);
     void this.transport?.then((t) => this.write(t, { cmd: "interrupt", chatId }));
   }
 
   close(): void {
+    this.stopCalls();
     void this.transport?.then((t) => t.close());
     this.transport = null;
   }
@@ -190,16 +204,34 @@ export class AgentLink {
       return;
     }
     if (o.type === "mcp.call") return void this.runTool(o);
+    if (o.type === "mcp.cancel") return this.calls.get(o.callId)?.stop.abort();
     this.listeners.get(o.chatId)?.(o);
+  }
+
+  /** Stops the chat's Tomada calls, or every one: a queued call is never sent, a running one is cancelled. */
+  private stopCalls(chatId?: string): void {
+    for (const c of this.calls.values()) if (chatId === undefined || c.chatId === chatId) c.stop.abort();
   }
 
   private async runTool(c: BridgeCall): Promise<void> {
     const t = this.transport;
     let answer: HostCommand;
-    try {
-      answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params) };
-    } catch (e) {
-      answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
+    const open = this.projects.get(c.chatId);
+    const named = c.method === "tools/call" ? (c.params as { arguments?: { project?: unknown } } | null)?.arguments?.project : undefined;
+    if (named !== undefined && (open === undefined || typeof named !== "string" || !sameProject(named, open))) {
+      // The agent's engine is rooted at the workspace: without this, it could edit or export any project in it.
+      const text = `Tomada's tools work only on the open project${open ? `, ${JSON.stringify(open)}` : ""}. ${JSON.stringify(named)} isn't it.`;
+      answer = { cmd: "mcp.result", callId: c.callId, result: { content: [{ type: "text", text }], isError: true } };
+    } else {
+      const stop = new AbortController();
+      this.calls.set(c.callId, { chatId: c.chatId, stop });
+      try {
+        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal) };
+      } catch (e) {
+        answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
+      } finally {
+        this.calls.delete(c.callId);
+      }
     }
     // To the host that asked: one started since then never made the call.
     if (t && t === this.transport) void t.then((tr) => this.write(tr, answer));
@@ -208,6 +240,7 @@ export class AgentLink {
   /** The host went away: every waiting open or turn ends, and the next request starts a new one. */
   private exited(which: Promise<LineTransport>): void {
     if (this.transport === which) this.transport = null;
+    this.stopCalls();
     this.opened.clear();
     for (const w of this.statusWaiters.splice(0)) w({ claude: false, codex: false });
     for (const [chatId, listener] of [...this.listeners]) listener({ type: "error", chatId, message: STOPPED });

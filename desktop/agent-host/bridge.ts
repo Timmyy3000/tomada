@@ -4,13 +4,18 @@ import type { AddressInfo } from "node:net";
 import type { McpEndpoint } from "./events";
 
 /*
- * Tomada's MCP as the agent's providers reach it: a local endpoint (Streamable HTTP, JSON replies) on 127.0.0.1 with
- * a random token, whose tool calls go over the host's stdout to the app, which runs them on an engine of its own and
- * answers with an mcp.result command. The host never runs the engine itself.
+ * Tomada's MCP as the agent's providers reach it: a local endpoint (Streamable HTTP, JSON replies) on 127.0.0.1, with
+ * a random token per chat session, whose tool calls go over the host's stdout to the app, which runs them on an
+ * engine of its own and answers with an mcp.result command. The host never runs the engine itself.
+ *
+ * Every call belongs to the chat whose token it came with, so a Stop, a close or a reopen of that chat cancels its
+ * calls (mcp.cancel to the app), as does the provider dropping the request or sending notifications/cancelled.
  */
 
-/** A tool request the app runs on its engine. */
-export type BridgeCall = { type: "mcp.call"; callId: string; method: "tools/list" | "tools/call"; params: unknown };
+/** A tool request the app runs on its engine, for the chat whose session made it. */
+export type BridgeCall = { type: "mcp.call"; callId: string; chatId: string; method: "tools/list" | "tools/call"; params: unknown };
+/** A call the app must stop: not sent if it is still queued, cancelled in the engine if it is running. */
+export type BridgeCancel = { type: "mcp.cancel"; callId: string };
 /** The app's answer: the engine's MCP result as it is, or why it couldn't run. */
 export type BridgeResult = { cmd: "mcp.result"; callId: string; result?: unknown; error?: string };
 
@@ -20,16 +25,51 @@ const PROTOCOL = "2025-06-18";
 const MAX_BODY = 16 * 1024 * 1024;
 
 type Rpc = { jsonrpc?: string; id?: string | number | null; method?: unknown; params?: unknown };
+interface Waiting {
+  chatId: string;
+  /** The provider's JSON-RPC id, which notifications/cancelled names. */
+  rpcId: string;
+  resolve: (r: unknown) => void;
+  reject: (e: Error) => void;
+}
 
 export class McpBridge {
   private next = 1;
-  private readonly waiting = new Map<string, { resolve: (r: unknown) => void; reject: (e: Error) => void }>();
-  private readonly token = randomBytes(24).toString("hex");
+  private readonly waiting = new Map<string, Waiting>();
+  /** Each live token and the chat it belongs to. */
+  private readonly tokens = new Map<string, string>();
   private server: Server | null = null;
+  private url = "";
 
-  constructor(private readonly out: (c: BridgeCall) => void) {}
+  constructor(private readonly out: (c: BridgeCall | BridgeCancel) => void) {}
 
-  /** An answer from the app. Unknown ids are ignored. */
+  /** Starts listening on a free local port. */
+  async listen(): Promise<void> {
+    const server = (this.server = createServer((req, res) => {
+      // A client that drops mid-request makes the read throw: that request ends, the host goes on.
+      this.serve(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(400);
+        res.end();
+      });
+    }));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+  }
+
+  /** The endpoint a chat's session is given: its own token, so its calls can be told apart and stopped. */
+  endpoint(chatId: string): McpEndpoint {
+    const token = randomBytes(24).toString("hex");
+    this.tokens.set(token, chatId);
+    return { url: this.url, headers: { Authorization: `Bearer ${token}` } };
+  }
+
+  /** Stops the chat's calls (Stop). With `revoke`, its tokens stop working too (the session closed or reopened). */
+  cancelChat(chatId: string, revoke = false): void {
+    for (const [callId, w] of [...this.waiting]) if (w.chatId === chatId) this.cancel(callId, "The user stopped the request.");
+    if (revoke) for (const [token, chat] of [...this.tokens]) if (chat === chatId) this.tokens.delete(token);
+  }
+
+  /** An answer from the app. Unknown or cancelled ids are ignored. */
   settle(r: BridgeResult): void {
     const callId = String(r.callId);
     const w = this.waiting.get(callId);
@@ -39,14 +79,20 @@ export class McpBridge {
     else w.resolve(r.result);
   }
 
-  /** One JSON-RPC message from a provider: its reply, or null for a notification. */
-  async answer(m: Rpc): Promise<object | null> {
+  /** One JSON-RPC message from a chat's provider: its reply, or null for a notification. `signal`: the request went away. */
+  async answer(m: Rpc, chatId: string, signal?: AbortSignal): Promise<object | null> {
     if (m === null || typeof m !== "object" || Array.isArray(m)) return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request." } };
-    if (m.id === undefined || m.id === null) return null;
+    const params = (m.params && typeof m.params === "object" ? m.params : {}) as Record<string, unknown>;
+    if (m.id === undefined || m.id === null) {
+      if (m.method === "notifications/cancelled") {
+        for (const [callId, w] of [...this.waiting]) if (w.chatId === chatId && w.rpcId === String(params.requestId)) this.cancel(callId, "The agent cancelled the call.");
+      }
+      return null;
+    }
     const id = m.id;
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id, result });
     const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
-    const params = (m.params && typeof m.params === "object" ? m.params : {}) as Record<string, unknown>;
+    const call = (method: BridgeCall["method"]) => this.call(chatId, String(id), method, params, signal);
     try {
       switch (m.method) {
         case "initialize":
@@ -54,12 +100,12 @@ export class McpBridge {
         case "ping":
           return ok({});
         case "tools/list": {
-          const r = (await this.call("tools/list", params)) as { tools?: { name?: unknown }[] } | null;
+          const r = (await call("tools/list")) as { tools?: { name?: unknown }[] } | null;
           return ok({ ...r, tools: (r?.tools ?? []).filter((t) => !HIDDEN.has(String(t.name))) });
         }
         case "tools/call":
           if (HIDDEN.has(String(params.name))) return fail(-32602, `Unknown tool ${String(params.name)}.`);
-          return ok(await this.call("tools/call", params));
+          return ok(await call("tools/call"));
         default:
           return fail(-32601, `Method not found: ${String(m.method)}.`);
       }
@@ -68,32 +114,38 @@ export class McpBridge {
     }
   }
 
-  /** Starts listening on a free local port: the endpoint every session is given. */
-  async listen(): Promise<McpEndpoint> {
-    const server = (this.server = createServer((req, res) => void this.serve(req, res)));
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    return { url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${this.token}` } };
-  }
-
   close(): void {
     this.server?.close();
-    for (const w of this.waiting.values()) w.reject(new Error("The agent host is closing."));
-    this.waiting.clear();
+    for (const callId of [...this.waiting.keys()]) this.cancel(callId, "The agent host is closing.");
+    this.tokens.clear();
   }
 
-  private call(method: BridgeCall["method"], params: unknown): Promise<unknown> {
+  private call(chatId: string, rpcId: string, method: BridgeCall["method"], params: unknown, signal?: AbortSignal): Promise<unknown> {
     const callId = `m${this.next++}`;
     return new Promise((resolve, reject) => {
-      this.waiting.set(callId, { resolve, reject });
-      this.out({ type: "mcp.call", callId, method, params });
+      if (signal?.aborted) return reject(new Error("The request was dropped."));
+      this.waiting.set(callId, { chatId, rpcId, resolve, reject });
+      signal?.addEventListener("abort", () => this.cancel(callId, "The request was dropped."), { once: true });
+      this.out({ type: "mcp.call", callId, chatId, method, params });
     });
   }
 
-  private authorized(req: IncomingMessage): boolean {
+  private cancel(callId: string, reason: string): void {
+    const w = this.waiting.get(callId);
+    if (!w) return;
+    this.waiting.delete(callId);
+    this.out({ type: "mcp.cancel", callId });
+    w.reject(new Error(reason));
+  }
+
+  /** The chat a request's token belongs to, or null. */
+  private chatOf(req: IncomingMessage): string | null {
     const given = Buffer.from(req.headers.authorization ?? "");
-    const want = Buffer.from(`Bearer ${this.token}`);
-    return given.length === want.length && timingSafeEqual(given, want);
+    for (const [token, chatId] of this.tokens) {
+      const want = Buffer.from(`Bearer ${token}`);
+      if (given.length === want.length && timingSafeEqual(given, want)) return chatId;
+    }
+    return null;
   }
 
   private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -103,7 +155,8 @@ export class McpBridge {
     };
     // A browser page always sends Origin; the providers' MCP clients don't. The token covers the rest.
     if (req.headers.origin) return send(403);
-    if (!this.authorized(req)) return send(401);
+    const chatId = this.chatOf(req);
+    if (chatId === null) return send(401);
     if ((req.url ?? "").split("?")[0] !== "/mcp") return send(404);
     if (req.method !== "POST") {
       res.setHeader("Allow", "POST");
@@ -113,7 +166,11 @@ export class McpBridge {
     const chunks: Buffer[] = [];
     for await (const chunk of req as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > MAX_BODY) return send(413);
+      if (size > MAX_BODY) {
+        send(413);
+        req.destroy();
+        return;
+      }
       chunks.push(chunk);
     }
     let msg: Rpc;
@@ -122,7 +179,13 @@ export class McpBridge {
     } catch {
       return send(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error." } });
     }
-    const reply = await this.answer(msg);
+    // The provider gave up on the request (closed it before the answer): its call stops too.
+    const gone = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) gone.abort();
+    });
+    const reply = await this.answer(msg, chatId, gone.signal);
+    if (gone.signal.aborted) return;
     if (reply === null) return send(202);
     send(200, reply);
   }

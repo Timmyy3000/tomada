@@ -48,7 +48,7 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
-    this.agent = new AgentLink(agentHost, (method, params) => this.agentTools(method, params));
+    this.agent = new AgentLink(agentHost, (method, params, signal) => this.agentTools(method, params, signal));
   }
 
   private readonly agent: AgentLink;

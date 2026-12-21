@@ -82,10 +82,12 @@ function startCodex(): CodexProcess {
 const out = (o: HostOutput) => process.stdout.write(`${JSON.stringify(o)}\n`);
 // Tomada's MCP is the host's own local endpoint; its tool calls go to the app, which runs them on an engine.
 const bridge = new McpBridge(out);
+await bridge.listen();
 const host = new AgentHost(
   { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
   out,
-  { cwd: root, mcp: await bridge.listen() },
+  // Each session gets its own endpoint from the bridge.
+  { cwd: root, mcp: null },
   bridge,
 );
 

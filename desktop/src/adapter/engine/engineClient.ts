@@ -262,11 +262,11 @@ export class EngineClient implements TomadaClient {
    * An agent's Tomada tool call (agent-host/bridge.ts), run on an engine of its own. Never this client's: the watch
    * skips this client's own edits, so the open timeline catches the agent's like any other client's (project_watch).
    */
-  agentTools(method: "tools/list" | "tools/call", params: unknown): Promise<unknown> {
+  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
     const engine = this.sideEngine("agent", "agent's engine");
     if (!engine) return Promise.reject(new EngineError("unsupported", "Tomada's tools need an engine of their own, which this app can't start."));
-    return engine.then((m) => m.forward(method, params));
+    return engine.then((m) => m.forward(method, params, signal));
   }
 
   close(): void {
