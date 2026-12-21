@@ -22,7 +22,7 @@ every number.
                 "waived" with a reason may be over its budget; it still
                 fails when it is slower than its baseline.
     --update    write this run's numbers into the baseline for --machine
-    --only A,B  measure only the groups named: imports, seek, agent, render, live
+    --only A,B  measure only the groups named: imports, seek, agent, render, live, pcm
 
     --timing-log FILE  enable TOMADA_TIMING and append engine stderr for diagnostic runs
     Additional opt-in groups: preview1080
@@ -50,6 +50,10 @@ What it measures:
             timeline_diff one revision apart; and the processor time the
             watching server uses over five quiet seconds, as a percentage
             of one core (not measured where the system gives no way to)
+  pcm       render_pcm_window, half a second of two overlapping clips with
+            a fade, a clip level and a duck: with every source decoded for
+            the call (a miss), and the 95th percentile of twenty windows at
+            scattered places once the decoded sound is kept (hits)
 """
 import argparse, hashlib, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 
@@ -487,13 +491,42 @@ def export10(server, work, media):
     return out
 
 
+def pcm(server, work, media):
+    root = fresh(work, "pcm")
+    link_media(root, media, ["clip.mp4"])
+    P, window = "pcm.toma", 24000  # half a second at 48 kHz
+    out = {}
+    with Engine(server, root) as engine:
+        engine.call("project_create", project=P, width=320, height=180, frame_rate=30)
+        clip = engine.call("media_import", project=P, path="clip.mp4")["hash"]
+        ops = [
+            {"op": "add_clip", "id": "bed", "media": clip, "stream": "audio", "track": 0, "start": "0", "duration": "10"},
+            {"op": "add_clip", "id": "voice", "media": clip, "stream": "audio", "track": 1, "start": "2", "source_in": "1", "duration": "6"},
+            {"op": "set_fade", "clip": "bed", "fade_in": "1/2", "fade_out": "1"},
+            {"op": "set_clip_gain", "clip": "voice", "gain_db": -3},
+            {"op": "set_track", "track": 1, "role": "dialogue"},
+            {"op": "set_duck", "track": 0, "by": ["dialogue"], "depth_db": -9},
+        ]
+        revision = engine.call("edit_apply", project=P, expected_revision=0, ops=ops)["revision"]
+        ask = lambda start, **more: engine.timed("render_pcm_window", project=P, revision=revision, start_sample=start, n_samples=window, **more)
+        out["pcm_window_miss_ms"], first = ask(96000, clean=True)
+        import base64
+        if hashlib.sha256(base64.b64decode(first["pcm"], validate=True)).hexdigest() != first["audio_sha256"] or first["end_sample"] != 96000 + window:
+            sys.exit(f"render_pcm_window: wrong window {first['first_sample']}..{first['end_sample']}")
+        for start in range(0, 480000, window):  # keep every decoded piece
+            ask(start)
+        hits = [ask((k * 37003) % (480000 - window))[0] for k in range(20)]
+        out["pcm_window_hit_p95_ms"] = percentile(hits, 0.95)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", required=True)
     ap.add_argument("--work", required=True, help="directory for media and workspaces; made if missing")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--long", action="store_true")
-    ap.add_argument("--only", default="imports,seek,agent,render,live")
+    ap.add_argument("--only", default="imports,seek,agent,render,live,pcm")
     ap.add_argument("--machine", default=None, help="name in perf/baseline.json, such as vps or windows-reference")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--update", action="store_true")
@@ -514,7 +547,7 @@ def main():
     long_name, long_seconds = ("long-60min-1080p.mp4", 3600) if args.long else ("long-10min-720p.mp4", 600)
     tag = "long60_" if args.long else ""  # the hour-long file is its own set of paths
     selected = args.only.split(",")
-    if set(selected) & {"imports", "render", "preview1080", "export10"}:
+    if set(selected) & {"imports", "render", "preview1080", "export10", "pcm"}:
         video(media / "clip.mp4", "1920x1080", 30, 10)
     if set(selected) & {"agent", "live"}:
         video(media / "small.mp4", "320x180", 30, 2)
@@ -529,6 +562,7 @@ def main():
     groups = {
         "preview1080": lambda: preview1080(server, work, media),
         "export10": lambda: export10(server, work, media),
+        "pcm": lambda: pcm(server, work, media),
         "imports": lambda: imports(server, work, media, long_name, tag),
         "seek": lambda: seek(server, work, media, long_name, long_seconds * 30, tag),
         "agent": lambda: agent(server, work, media),

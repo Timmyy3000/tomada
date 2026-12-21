@@ -371,6 +371,13 @@ pub fn tools() -> Value {
                     "start": time("Start of the range. Default 0"), "end": time("End of the range (exclusive). Default the end of the timeline"),
                     "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
             &["project"]),
+        tool("render_pcm_window", "For a player that schedules sound itself: a window of a pinned revision's mix as raw samples in the reply, with no file. Returns samples first_sample .. end_sample (end_sample is start_sample + n_samples, cut at the end of the timeline) as pcm: interleaved left, right 32-bit little-endian floats, 8 bytes per sample, standard padded base64, with audio_sha256 over the decoded bytes. They are exactly the samples render_audio writes for that range with the same tracks and master_gain_db, so windows joined end to end equal one render of their whole range. revision is required: pin one and request every window of a playback from it. At most one second per call. An agent has no use for this: use render_audio. The text form of the reply leaves out pcm.",
+            json!({ "project": project,
+                    "revision": { "type": "integer", "description": "The revision to mix. Required, so every window of a playback comes from the same state." },
+                    "start_sample": { "type": "integer", "minimum": 0, "description": "The first output sample of the window, counted from 0 at the timeline's audio rate. A sample is one stereo frame." },
+                    "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to one second at the timeline's rate." },
+                    "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
+            &["project", "revision", "start_sample", "n_samples"]),
         tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. Reads only.",
             json!({}), &[]),
         tool("project_watch", "For an app that shows a project: be told when it changes. After this call the server sends a notification each time the tip of the branch moves, whoever committed it, this server included: method notifications/tomada/revision with params {project, branch, revision, state_hash, previous_revision, can_undo, can_redo, undo_label, redo_label, author, own}. own is true for a commit made through this server, and author is the committing client's name when recorded. Commits that land within about 50 ms of each other arrive as one notification; when previous_revision is not the last revision you applied, ask timeline_diff from the one you did apply. A media_import sends notifications/tomada/media {project, added, removed} instead, because an import makes no revision. If the file can no longer be read the watch ends with notifications/tomada/watch_ended {project, reason}. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. An agent that edits and reads results has no use for this.",
@@ -432,11 +439,17 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 Ok(request) => ws.execute(request),
                 Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {e}"))),
             };
-            let (body, is_error) = match outcome {
+            let (mut body, is_error) = match outcome {
                 Ok(v) => (v, false),
                 Err(e) => (json!({ "error": e }), true),
             };
-            reply(&id, json!({ "content": [{ "type": "text", "text": body.to_string() }], "structuredContent": body, "isError": is_error }))
+            // Samples go once, in structuredContent; the text says what they are.
+            let samples = body.as_object_mut().and_then(|o| o.remove("pcm"));
+            let text = body.to_string();
+            if let (Some(samples), Some(o)) = (samples, body.as_object_mut()) {
+                o.insert("pcm".into(), samples);
+            }
+            reply(&id, json!({ "content": [{ "type": "text", "text": text }], "structuredContent": body, "isError": is_error }))
         }
         other => failure(&id, -32601, format!("method {other:?} is not supported")),
     })

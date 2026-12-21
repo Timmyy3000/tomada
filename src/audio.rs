@@ -300,6 +300,29 @@ pub fn levels(pcm: &[f32], rate: u32) -> Levels {
 
 /// A 32-bit float stereo WAV file holding `pcm` exactly: a 58-byte header
 /// (`fmt ` of 18 bytes, `fact`, `data`) and the samples, little-endian.
+/// The samples as interleaved 32-bit little-endian floats: the data of a
+/// `.wav` this engine writes, without its header.
+pub fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
+    pcm.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Standard base64 (RFC 4648 section 4), padded, with no line breaks.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 pub fn wav(pcm: &[f32], rate: u32) -> Vec<u8> {
     let data = (pcm.len() * 4) as u32;
     let mut out = Vec::with_capacity(WAV_HEADER + pcm.len() * 4);
@@ -331,6 +354,16 @@ pub const WAV_HEADER: usize = 58;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_is_the_standard_padded_form() {
+        // RFC 4648 section 10.
+        for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xbf]), "+/+/");
+        assert_eq!(pcm_bytes(&[1.0, -0.5]), [0, 0, 128, 63, 0, 0, 0, 191]);
+    }
 
     fn tone(frequency: f64, amplitude: f64, seconds: f64, rate: u32) -> Vec<f32> {
         (0..(seconds * rate as f64) as usize).flat_map(|n| [(amplitude * (2.0 * std::f64::consts::PI * frequency * n as f64 / rate as f64).sin()) as f32; 2]).collect()

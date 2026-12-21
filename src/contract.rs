@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.18.0";
+pub const CONTRACT_VERSION: &str = "0.19.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1366,6 +1366,23 @@ pub enum Request {
         #[serde(default)]
         clean: bool,
     },
+    /// A window of a pinned revision's mix as raw samples in the reply, for
+    /// a player that schedules sound itself. See [`PcmWindow`].
+    RenderPcmWindow {
+        project: String,
+        /// Required: a player pins one revision and never follows the head per window.
+        revision: i64,
+        /// The first output sample (a stereo frame) of the window.
+        start_sample: i64,
+        /// How many samples, 1 to one second at the timeline's rate. Cut at the end of the timeline.
+        n_samples: i64,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        #[serde(default)]
+        clean: bool,
+    },
     /// Measure the loudness and peaks of a range of a revision's mix.
     AudioMeasure {
         project: String,
@@ -1407,6 +1424,7 @@ pub const TOOLS: &[&str] = &[
     "cache_clear",
     "render_audio",
     "audio_measure",
+    "render_pcm_window",
     "app_session",
     "project_watch",
     "project_unwatch",
@@ -1975,6 +1993,27 @@ pub struct AudioReuse {
     pub reused: i64,
     /// Clips whose source was decoded for this mix.
     pub decoded: i64,
+}
+
+/// Samples `first_sample .. end_sample` of a revision's mix at a fixed level:
+/// exactly the samples `render_audio` writes for that range with the same
+/// `tracks` and `master_gain_db`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PcmWindow {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// SHA-256 of the bytes `pcm` decodes to.
+    pub audio_sha256: String,
+    /// Interleaved left, right 32-bit little-endian floats, 8 bytes a
+    /// sample, as standard padded base64 with no line breaks.
+    pub pcm: String,
+    /// Tracks with a clip in the window that mute left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
+    pub sources: AudioReuse,
 }
 
 /// Loudness and peaks of a stretch of the mix. Each is absent for silence.

@@ -154,9 +154,23 @@ A project with a resampled clip needs contract 0.13.0. An engine at 0.12.0 repor
 
 To preview an edit, render the edited interval with a little on each side.
 
+### Sound for a player: `render_pcm_window`
+
+```json
+{ "project": "cut.toma", "revision": 12, "start_sample": 30000, "n_samples": 24000, "tracks": [0, 1], "master_gain_db": -1.25 }
+```
+
+A player that schedules sound on its own clock asks for the mix a window at a time, with no file.
+
+- The reply holds samples `first_sample .. end_sample` as `pcm`: interleaved left, right 32-bit little-endian floats, 8 bytes a sample, in standard padded base64, with `audio_sha256` over the decoded bytes. `end_sample` is `start_sample + n_samples`, cut at the end of the timeline. The text form of the reply leaves `pcm` out, so the samples travel once.
+- They are exactly the samples `render_audio` writes for that range with the same `tracks` and `master_gain_db`: both mix through one function. Windows joined end to end are the mix of their whole range, bit for bit, wherever the cuts fall.
+- `revision` is required. Pin one for a playback and ask every window of it from that revision; after an edit, start again from the new one.
+- A window holds 1 sample up to one second at the timeline's rate. A start before 0 or at or after the end of the timeline is refused.
+- Solo in a player is `tracks`; nothing is written. Decoded sound is kept as for `render_audio`, so the first window over a source that is not yet in the cache waits for it to be decoded.
+
 ### Decoded sound is kept
 
-`render_audio` and `audio_measure` keep decoded sound in the cache directory, in pieces of 65,536 samples named by the content of the media file, the decoder and this build. Nothing about a project, a clip or a level is in the name, so no edit makes a piece stale. Each piece carries a hash of its samples and is checked on every read; a damaged one is deleted and decoded again. `clean: true` decodes every source and touches no cache. `sources` in each result says how many clips were read from the cache and how many were decoded.
+`render_audio`, `audio_measure` and `render_pcm_window` keep decoded sound in the cache directory, in pieces of 65,536 samples named by the content of the media file, the decoder and this build. Nothing about a project, a clip or a level is in the name, so no edit makes a piece stale. Each piece carries a hash of its samples and is checked on every read; a damaged one is deleted and decoded again. `clean: true` decodes every source and touches no cache. `sources` in each result says how many clips were read from the cache and how many were decoded.
 
 The mix itself is never cached. It is computed on every call.
 

@@ -133,6 +133,7 @@ Anything running as the user can write these records, so they can widen what a s
 | Read exact boundaries | `timeline_inspect` |
 | Show a frame | `render_png` with `frame` |
 | Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
+| Feed a player its sound, window by window | `render_pcm_window` on one pinned revision |
 | List what happened | `history_list` |
 
 `scripts/perf.py` measures the paths a client waits on (imports, a preview frame anywhere in a long file, reads and edits on a 200-clip project, 1080p render) against the budgets in `perf/baseline.json`; run it with `--check --machine <name>` before pushing a change to any of them.

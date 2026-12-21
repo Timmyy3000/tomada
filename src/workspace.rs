@@ -1440,6 +1440,18 @@ impl Workspace {
         Ok((first, last))
     }
 
+    /// A range of a mix at one fixed level, the level applied once after the
+    /// project's own master. `render_audio` at a fixed level,
+    /// `audio_measure` and `render_pcm_window` all mix through here, so each
+    /// gives the same samples for the same range.
+    #[allow(clippy::too_many_arguments)]
+    fn mix_fixed(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, master_gain_db: f64, clean: bool) -> Result<Mixed> {
+        let mut mixed = self.mix(tl, library, first, end, tracks, clean)?;
+        let factor = audio::amplitude(master_gain_db);
+        mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
+        Ok(mixed)
+    }
+
     fn master(options: &MixOptions) -> Result<f64> {
         let db = options.master_gain_db.unwrap_or(0.0);
         if !db.is_finite() || db < GAIN_DB.0 || db > GAIN_DB.1 {
@@ -1488,8 +1500,11 @@ impl Workspace {
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
-        let (mut mixed, master_gain_db, normalization) = match options.loudness_target {
-            None => (self.mix(tl, &library, first, end, tracks, options.clean)?, Self::master(options)?, None),
+        let (mixed, master_gain_db, normalization) = match options.loudness_target {
+            None => {
+                let master_gain_db = Self::master(options)?;
+                (self.mix_fixed(tl, &library, first, end, tracks, master_gain_db, options.clean)?, master_gain_db, None)
+            }
             Some(target) => {
                 let ceiling = options.peak_ceiling.unwrap_or(-1.0);
                 if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
@@ -1528,11 +1543,11 @@ impl Workspace {
                 whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
                 whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
                 whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
+                let factor = audio::amplitude(gain_db);
+                whole.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
                 (whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result }))
             }
         };
-        let factor = audio::amplitude(master_gain_db);
-        mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
         let sample_peak = mixed.pcm.iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
         let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
@@ -1571,10 +1586,47 @@ impl Workspace {
         let tl = timeline::of(&state)?;
         let library = store::media_library(&conn)?;
         let (first, end) = Self::sample_range(tl, options.start, options.end)?;
-        let mut mixed = self.mix(tl, &library, first, end, options.tracks.as_deref(), options.clean)?;
-        let factor = audio::amplitude(master_gain_db);
-        mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
+        let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
         Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
+    }
+
+    /// Samples `start_sample .. start_sample + n_samples` of a pinned
+    /// revision's mix, cut at the end of the timeline, inline in the reply:
+    /// the same samples `render_audio` writes for that range with the same
+    /// `tracks` and `master_gain_db`, with no file. For a player that
+    /// schedules sound on its own clock, one window after another; windows
+    /// joined end to end are the mix of their whole range. A window holds at
+    /// most one second.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_pcm_window(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>, master_gain_db: Option<f64>, clean: bool) -> Result<PcmWindow> {
+        let master_gain_db = Self::master(&MixOptions { master_gain_db, ..MixOptions::default() })?;
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
+        let tl = timeline::of(&state)?;
+        let library = store::media_library(&conn)?;
+        drop(conn);
+        let rate = tl.audio_rate as i64;
+        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        if start_sample < 0 || n_samples < 1 || n_samples > rate {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample must be 0 or more and n_samples between 1 and {rate} (one second at the timeline's rate)")));
+        }
+        if start_sample >= total {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
+        }
+        let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
+        let mixed = self.mix_fixed(tl, &library, start_sample, end, tracks, master_gain_db, clean)?;
+        let bytes = audio::pcm_bytes(&mixed.pcm);
+        Ok(PcmWindow {
+            revision,
+            state_hash,
+            audio_rate: tl.audio_rate,
+            first_sample: start_sample,
+            end_sample: end,
+            audio_sha256: sha256_hex(&bytes),
+            pcm: audio::base64(&bytes),
+            silent_tracks: mixed.silent_tracks,
+            sources: mixed.sources,
+        })
     }
 
     /// Resolve a revision's timeline without rendering: where every clip
@@ -2165,6 +2217,9 @@ impl Workspace {
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
                 out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean })?)
+            }
+            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
+                out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
             }
             Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
                 out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
