@@ -1,6 +1,6 @@
 import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Plus } from "lucide-react";
-import { formatCompact } from "../../domain/time";
+import { formatCompact, framesText } from "../../domain/time";
 import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
 import type { Id, Sequence, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -80,7 +80,7 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
     if (why) return api.getState().notify(why);
     const patch = edge === "before" ? { before: sides.before } : { after: sides.after };
     const n = sides.before + sides.after;
-    void api.getState().edit({ type: "updateTransition", id: t.id, patch }, `Changed the dissolve at ${when} to ${n} frames`, `Change dissolve at ${when}`);
+    void api.getState().edit({ type: "updateTransition", id: t.id, patch }, `Changed the dissolve at ${when} to ${framesText(n)}`, `Change dissolve at ${when}`);
   };
 
   const onDown = (edge: Edge) => (e: PointerEvent<HTMLSpanElement>) => {
@@ -128,7 +128,7 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
       className={styles.edge}
       data-edge={edge}
       aria-label={edge === "before" ? `Start of the dissolve at ${when}` : `End of the dissolve at ${when}`}
-      aria-valuetext={edge === "before" ? `${shown.before} frames before the cut` : `${shown.after} frames after the cut`}
+      aria-valuetext={edge === "before" ? `${framesText(shown.before)} before the cut` : `${framesText(shown.after)} after the cut`}
       aria-valuenow={shown[edge]}
       aria-disabled={locked || !!blocked || undefined}
       onPointerDown={onDown(edge)}
@@ -152,7 +152,7 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
         type="button"
         className={styles.label}
         aria-pressed={selected}
-        aria-label={`Dissolve at ${when}, ${frames} frames`}
+        aria-label={`Dissolve at ${when}, ${framesText(frames)}`}
         onClick={() => api.getState().selectTransition(t.id)}
       >
         {width >= 120 ? `Dissolve · ${frames}f` : `${frames}f`}

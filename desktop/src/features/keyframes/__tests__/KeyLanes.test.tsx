@@ -115,7 +115,7 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(screen.getByRole("slider", { name: "Scale keyframe at 0:16" })).not.toHaveAttribute("data-outside");
   });
 
-  it("moves a key outside the clip by the frame, not to the clip's last frame (review P2)", async () => {
+  it("moves a key outside the clip onto it, at the nearer edge when it would stop short (review P2, L20)", async () => {
     const { store } = await setup();
     await animate(store);
     act(() => store.getState().toggleKeyLanes("t-v2"));
@@ -131,12 +131,31 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     fireEvent.pointerUp(k(), { pointerId: 1, clientX: 500 + nudge });
     expect(blurAt()).toEqual([30, 150]);
     expect(store.getState().frame).toBe(510);
-    // Right would take it further out: nothing. Left steps one frame toward the clip, still outside it.
+    // Right would take it further out: nothing. Left lands it on the clip's edge in one press (the engine takes no
+    // time outside the clip).
     fireEvent.keyDown(k(), { key: "ArrowRight" });
     expect(blurAt()).toEqual([30, 150]);
     fireEvent.keyDown(k(), { key: "ArrowLeft" });
-    await waitFor(() => expect(blurAt()).toEqual([30, 149]));
-    expect(screen.getByRole("slider", { name: /^Blur · Radius keyframe at 0:16/ })).toHaveAttribute("data-outside");
+    await waitFor(() => expect(blurAt()).toEqual([30, 140]));
+  });
+
+  it("drags a key outside part of the way in onto the clip's edge, and saves it (L20)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    // A 6 s clip with the Blur key at 7 s (210 frames in): key the 8 s clip at 210, then trim it to 6 s.
+    await act(() => store.getState().edit({ type: "keyframe", clipId: "c-product", target: radiusTarget("fx1"), at: 210, set: { value: 12 } }, "x"));
+    await act(() => store.getState().edit({ type: "trim", clipId: "c-product", edge: "end", delta: -60 }, "x"));
+    const blurAt = () => keyframesOf(product(store), radiusTarget("fx1")).map((k) => k.at);
+    expect(blurAt()).toContain(210);
+    const k = screen.getByRole("slider", { name: /^Blur · Radius keyframe at 0:19/ });
+    const ppf = parseFloat(k.parentElement!.style.left) / (360 + 210);
+    fireEvent.pointerDown(k, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(k, { pointerId: 1, clientX: 500 - 20 * ppf });
+    fireEvent.pointerUp(k, { pointerId: 1, clientX: 500 - 20 * ppf });
+    await waitFor(() => expect(blurAt()).toContain(180));
+    expect(blurAt()).not.toContain(210);
+    expect(blurAt()).not.toContain(190);
   });
 
   it("removes the focused key on Delete, and leaves the clip (review)", async () => {

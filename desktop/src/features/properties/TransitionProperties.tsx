@@ -1,7 +1,7 @@
 import { ArrowRight, Trash2 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { clipName } from "../../domain/clips";
-import { formatCompact } from "../../domain/time";
+import { formatCompact, framesText } from "../../domain/time";
 import { cutOf } from "../../domain/transitions";
 import type { Clip, Project, Transition } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -46,7 +46,7 @@ export function TransitionProperties({ project, transition: t }: { project: Proj
   const frames = t.before + t.after;
   const locked = [from, to].some((c) => project.sequence.tracks.find((tr) => tr.id === c.trackId)?.locked);
   const blocked = api.getState().unsupported("removeTransition") ?? (locked ? "The cut is on a locked track." : null);
-  const hold = t.before === t.after ? `Holds ${t.before} frames at each edge.` : `${t.before} frames before the cut and ${t.after} after.`;
+  const hold = t.before === t.after ? `Holds ${framesText(t.before)} at each edge.` : `${framesText(t.before)} before the cut and ${t.after} after.`;
   return (
     <>
       <CutHeader project={project} from={from} to={to} at={cut.at} />
@@ -69,7 +69,7 @@ export function TransitionProperties({ project, transition: t }: { project: Proj
           <span className={styles.unitField} data-testid="transition-seconds">
             {formatSeconds(frames, fps)}
           </span>
-          <span data-testid="transition-frames">{frames === 1 ? "1 frame" : `${frames} frames`}</span>
+          <span data-testid="transition-frames">{framesText(frames)}</span>
         </div>
         <p className={styles.hint}>{hold} Clip timing and audio stay unchanged.</p>
         {blocked && <p className={styles.hint}>{blocked}</p>}

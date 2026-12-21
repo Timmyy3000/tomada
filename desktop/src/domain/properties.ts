@@ -262,10 +262,15 @@ export const shiftKeyframes = (c: Clip, from: Frames): Clip["keyframes"] =>
 export const dbToGain = (db: number) => Math.pow(10, db / 20);
 
 /**
- * Where a key at `from` may be retimed to: inside the clip, or, for a key kept outside it after a trim, anywhere
- * between where it is and the clip. It can move toward the clip, never further out.
+ * Where a key at `from` may be retimed to. A key on the clip stays on it. A key kept outside after a trim moves
+ * toward the clip, never further out, and lands on the clip (move_keyframe takes only times from 0 to the clip's
+ * length): short of it, it stops at the nearer edge, 0 or the length.
  */
-export const retimeRange = (c: Clip, from: Frames, to: Frames): Frames => Math.min(Math.max(c.duration - 1, from), Math.max(Math.min(0, from), to));
+export function retimeRange(c: Clip, from: Frames, to: Frames): Frames {
+  if (from < 0) return to <= from ? from : Math.min(Math.max(to, 0), c.duration - 1);
+  if (from >= c.duration) return to >= from ? from : Math.max(Math.min(to, c.duration), 0);
+  return Math.min(Math.max(to, 0), c.duration - 1);
+}
 
 /**
  * Retime a key and keep its value and easing (the contract's move_keyframe). Nothing changes when there is no key

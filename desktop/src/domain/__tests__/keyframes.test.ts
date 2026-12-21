@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit, type EditOp } from "../edits";
-import { DEFAULT_FRAME, keyframesOf, valueAt } from "../properties";
+import { DEFAULT_FRAME, keyframesOf, retimeRange, valueAt } from "../properties";
 import type { Ease, Sequence } from "../types";
 
 // One clip at 360 for 240 frames, scale 30 % at +0, 38 % at +120 and 20 % at +200.
@@ -100,6 +100,17 @@ describe("keys around a trimmed clip (docs/effects-keyframes-transitions.md, Tim
     // And it can be moved back into the clip.
     s = run(s, { type: "moveKeyframe", clipId: "c", target: scale, from: 200, to: 130 });
     expect(keys(s).map((k) => k.at)).toEqual([0, 120, 130]);
+  });
+
+  it("clamps an outside key's move to the nearer clip edge, and never further out (L20)", () => {
+    const c = { duration: 180 } as Parameters<typeof retimeRange>[0];
+    expect(retimeRange(c, 210, 190)).toBe(180);
+    expect(retimeRange(c, 210, 230)).toBe(210);
+    expect(retimeRange(c, 210, 100)).toBe(100);
+    expect(retimeRange(c, -30, -10)).toBe(0);
+    expect(retimeRange(c, -30, -40)).toBe(-30);
+    expect(retimeRange(c, 50, 400)).toBe(179);
+    expect(retimeRange(c, 50, -5)).toBe(0);
   });
 
   it("brings the static value back when the last key goes", () => {

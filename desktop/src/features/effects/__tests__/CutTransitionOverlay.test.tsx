@@ -145,6 +145,10 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 0 });
     fireEvent.pointerUp(start, { pointerId: 1, clientX: 1000 });
     await waitFor(() => expect(sides(store)).toEqual([1, 0]));
+    // One frame is singular, in the label, the slider and the status (L20 nit).
+    expect(screen.getByRole("button", { name: "Dissolve at 0:06, 1 frame" })).toBeInTheDocument();
+    expect(start).toHaveAttribute("aria-valuetext", "1 frame before the cut");
+    expect(store.getState().toast?.text).toBe("Changed the dissolve at 0:06 to 1 frame");
   });
 
   it("is memoised, so playback ticks don't redraw it", () => {

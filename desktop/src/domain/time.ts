@@ -55,3 +55,6 @@ export function tickStepSeconds(pxPerSecond: number, minPx = 56): number {
   const steps = [0.5, 1, 2, 4, 5, 10, 15, 30, 60, 120, 300];
   return steps.find((s) => s * pxPerSecond >= minPx) ?? 600;
 }
+
+/** "1 frame", "12 frames". */
+export const framesText = (n: number): string => `${n} ${n === 1 ? "frame" : "frames"}`;

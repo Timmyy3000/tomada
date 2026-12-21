@@ -8,7 +8,7 @@ import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
 import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
 import { replacedBy, zoomIn, zoomInEdit } from "../../domain/motion";
-import { formatCompact } from "../../domain/time";
+import { formatCompact, framesText } from "../../domain/time";
 import { cutOf, defaultSides, newTransitionId, transitionAt, transitionProblem, transitionsOf } from "../../domain/transitions";
 import type { Clip, Keyframe, MediaAsset, Project, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -255,7 +255,7 @@ function TransitionFooter({ project, cut, picked, onCancel }: { project: Project
       <Button variant="primary" className={styles.apply} disabled={!!blocked} title={blocked ?? undefined} onClick={() => void apply()}>
         Apply to cut
       </Button>
-      <p className={styles.note}>{blocked ?? `Holds ${picked.before} frames at each edge to keep the cut at ${at}.`}</p>
+      <p className={styles.note}>{blocked ?? `Holds ${framesText(picked.before)} at each edge to keep the cut at ${at}.`}</p>
     </>
   );
 }
