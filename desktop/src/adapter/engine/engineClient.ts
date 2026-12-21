@@ -3,12 +3,12 @@ import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
-import { exportOutsideRoot, mergeLocal, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -69,6 +69,8 @@ interface Open {
   canvas: { width: number; height: number };
   /** The display name (0.24 set_project_name), when one is set. */
   name?: string | undefined;
+  /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
+  trackMoves: Map<number, Map<Id, Id>>;
 }
 
 /** How soon a watched project whose catch-up read failed is tried again. */
@@ -400,7 +402,7 @@ export class EngineClient implements TomadaClient {
       return { sequence: structuredClone(p.seq), ...p.history };
     }
     // Never retried here: a stale head is thrown for the UI to reload.
-    await this.mcp.callTool<EngineCommit>("edit_apply", {
+    const commit = await this.mcp.callTool<EngineCommit>("edit_apply", {
       project: p.rel,
       expected_revision: p.head,
       batch_id: this.newId(),
@@ -408,8 +410,11 @@ export class EngineClient implements TomadaClient {
       ...(label ? { label } : {}),
     });
     this.setLocal(projectId, plan.local);
+    const move = ops.find((o): o is Extract<EngineOp, { op: "move_track" }> => o.op === "move_track");
+    const moves = move && movePermutation(move.stream, move.from, move.to);
+    if (moves) p.trackMoves.set(commit.revision, moves);
     const fps = p.seq.fps;
-    await this.refresh(projectId, p);
+    await this.refresh(projectId, p, moves);
     return this.result(p, fps);
   }
 
@@ -427,8 +432,9 @@ export class EngineClient implements TomadaClient {
 
   private async undoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
+    let undo: EngineUndo;
     try {
-      await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
+      undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_undo") {
         // No refresh: that would move the head past a timeline the UI hasn't shown.
@@ -437,8 +443,9 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
+    const moved = p.trackMoves.get(undo.undone_revision);
     const fps = p.seq.fps;
-    await this.refresh(projectId, p);
+    await this.refresh(projectId, p, moved && new Map([...moved].map(([from, to]) => [to, from])));
     return this.result(p, fps);
   }
 
@@ -449,8 +456,9 @@ export class EngineClient implements TomadaClient {
 
   private async redoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
+    let redo: EngineRedo;
     try {
-      await this.mcp.callTool("edit_redo", { project: p.rel, expected_revision: p.head });
+      redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, expected_revision: p.head });
     } catch (e) {
       if (e instanceof EngineError && e.code === "nothing_to_redo") {
         p.history = { ...p.history, canRedo: false };
@@ -459,7 +467,7 @@ export class EngineClient implements TomadaClient {
       throw e;
     }
     const fps = p.seq.fps;
-    await this.refresh(projectId, p);
+    await this.refresh(projectId, p, p.trackMoves.get(redo.redone_revision));
     return this.result(p, fps);
   }
 
@@ -621,12 +629,13 @@ export class EngineClient implements TomadaClient {
     return this.open.get(projectId)!;
   }
 
-  private async refresh(projectId: Id, p: Open) {
+  /** `moves`: the tracks this client knows moved since the last read (its own move, undo or redo). */
+  private async refresh(projectId: Id, p: Open, moves?: Map<Id, Id>) {
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
-    this.apply(projectId, p, status);
+    this.apply(projectId, p, status, moves);
   }
 
-  private apply(projectId: Id, p: Open, status: EngineStatus) {
+  private apply(projectId: Id, p: Open, status: EngineStatus, moves?: Map<Id, Id>) {
     const timeline = status.state.timeline!;
     const moved = p.head !== status.head_revision;
     p.head = status.head_revision;
@@ -634,7 +643,7 @@ export class EngineClient implements TomadaClient {
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.media = new Map(status.media.map((m) => [m.hash, m]));
-    this.followMoves(p, timeline);
+    this.followMoves(p, timeline, moves);
     p.timeline = timeline;
     p.canvas = status.state.canvas;
     p.name = status.state.name;
@@ -643,11 +652,14 @@ export class EngineClient implements TomadaClient {
     this.rebuild(p);
   }
 
-  /** Tracks that traded places (22H move_track, its undo or redo, an agent's): the settings this client holds go with them. */
-  private followMoves(p: Open, next: EngineTimeline) {
+  /**
+   * Tracks that traded places (22H move_track, its undo or redo, an agent's): the settings this client holds go with
+   * them. `known`: the exact moves, when this client made them; otherwise a guess from the clips.
+   */
+  private followMoves(p: Open, next: EngineTimeline, known?: Map<Id, Id>) {
     const local = this.localTracks.get(p.rel);
     if (!p.timeline || !local?.size) return;
-    const moves = trackMoves(p.timeline.clips, next.clips);
+    const moves = known ?? trackMoves(p.timeline.clips, next.clips);
     if (moves.size) this.localTracks.set(p.rel, new Map([...local].map(([id, v]) => [moves.get(id) ?? id, v])));
   }
 
@@ -782,6 +794,8 @@ export class EngineClient implements TomadaClient {
       history: { canUndo: false, canRedo: false },
       timeline,
       canvas: status.state.canvas,
+      // A reload keeps what this client knows of its own track moves, for their undo and redo.
+      trackMoves: this.open.get(rel)?.trackMoves ?? new Map(),
     };
     this.apply(rel, p, status);
     this.open.set(rel, p);

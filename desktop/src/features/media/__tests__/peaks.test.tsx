@@ -14,10 +14,9 @@ afterEach(() => {
 
 /** What the fake WebAudio decode returns. */
 let decoded: { sampleRate: number; numberOfChannels: number; duration: number; getChannelData: (i: number) => Float32Array } | null = null;
-vi.mock("../../../adapter/probe", async (orig) => ({
-  ...(await orig<object>()),
-  offlineContext: () => ({ decodeAudioData: async () => decoded }),
-}));
+/** The decode context, made at the rate it is asked for. */
+const offlineContext = vi.hoisted(() => vi.fn((_rate?: number) => ({ decodeAudioData: async () => decoded })));
+vi.mock("../../../adapter/probe", async (orig) => ({ ...(await orig<object>()), offlineContext }));
 
 const asset = (extra: Partial<MediaAsset> = {}): MediaAsset => ({
   id: "m1",
@@ -56,12 +55,20 @@ describe("peaks", () => {
     expect(levelAt(p, 0.09, 0.1)).toBeCloseTo(0.5, 4);
   });
 
-  it("decodes at 16 kHz up to 10 minutes, 8 kHz above that or when the length is unknown", () => {
+  it("decodes at 16 kHz up to 10 minutes, 8 kHz above that or when the length is unknown", async () => {
     expect(decodeRate(600)).toBe(16000);
     expect(decodeRate(600.1)).toBe(8000);
     expect(decodeRate(undefined)).toBe(8000);
-    // 16 samples a bucket at 16 kHz: still 1000 buckets a second.
-    expect(computePeaks([new Float32Array(16000)], 16000).rate).toBe(PEAK_RATE);
+    // The rate the decode context is actually made at, from the clip's length in frames at 30 fps.
+    decoded = { sampleRate: 8000, numberOfChannels: 1, duration: 1, getChannelData: () => new Float32Array(8000) };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new ArrayBuffer(8)));
+    offlineContext.mockClear();
+    render(<Waveform asset={asset({ url: "blob:short", duration: 30 })} sourceIn={0} x={0} width={100} ppf={1} fps={30} height={36} top={2} />);
+    await waitFor(() => expect(offlineContext.mock.calls).toEqual([[16000]]));
+    render(<Waveform asset={asset({ url: "blob:long", duration: 20000 })} sourceIn={0} x={0} width={100} ppf={1} fps={30} height={36} top={2} />);
+    await waitFor(() => expect(offlineContext.mock.calls).toEqual([[16000], [8000]]));
+    await waitFor(() => expect(peaksCache.peek("blob:long")?.state).toBe("ready"));
+    vi.restoreAllMocks();
   });
 
   it("scales bars as the square root of linear amplitude: nothing at -60 dBFS or below, full at 0 dBFS", () => {

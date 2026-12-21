@@ -91,6 +91,8 @@ import { soundLayout, Waveform } from "./Waveform";
 import { UnplayableMark } from "../media/UnplayableMark";
 
 const ROW_GAP = 6;
+/** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
+const GHOST_ABOVE_RULE = 36;
 /**
  * Toolbar widths (px) below which the zoom slider, then the secondary actions (Mixer among them), leave the row
  * (before the Mixer button and the 0045 tools: 541 and 465 px needed; the Mixer button adds MIXER_BUTTON, the
@@ -1404,12 +1406,14 @@ function TimelineBody({ project }: { project: Project }) {
                         const at = e.clientY - reorder.origin;
                         setReorder({ ...reorder, y: at, ...reorderGap(t, at) });
                       }}
-                      onPointerUp={() => {
+                      onPointerUp={(e) => {
                         if (reorder?.id !== t.id) return;
                         setReorder(null);
-                        if (reorder.gap === null) return;
+                        // Where the pointer is let go, not where it last moved: never a stale gap.
+                        const { gap } = reorderGap(t, e.clientY - reorder.origin);
+                        if (gap === null) return;
                         const from = kindRows(t).findIndex((x) => x.id === t.id);
-                        void moveTrackTo(t, reorder.gap > from ? reorder.gap - 1 : reorder.gap);
+                        void moveTrackTo(t, gap > from ? gap - 1 : gap);
                       }}
                       onPointerCancel={() => setReorder(null)}
                       onLostPointerCapture={() => setReorder((r) => (r?.id === t.id ? null : r))}
@@ -1418,7 +1422,13 @@ function TimelineBody({ project }: { project: Project }) {
                     </button>
                   )}
                   {reorder?.id === t.id && (
-                    <div className={styles.reorderGhost} style={{ top: reorder.y - top - 16 }} data-invalid={!reorder.valid || undefined} aria-hidden>
+                    <div
+                      className={styles.reorderGhost}
+                      // At a valid gap the ghost sits just above the rule, as 22H2 draws it; elsewhere it follows the pointer.
+                      style={{ top: (reorder.gap === null ? reorder.y - 16 : reorderRuleY(t, reorder.gap) - GHOST_ABOVE_RULE) - top }}
+                      data-invalid={!reorder.valid || undefined}
+                      aria-hidden
+                    >
                       <RoleIcon role={t.role} />
                       <span>{ROLE_LABEL[t.role]}</span>
                       {reorder.valid ? <GripVertical size={16} /> : <Ban size={16} className={styles.reorderBan} />}

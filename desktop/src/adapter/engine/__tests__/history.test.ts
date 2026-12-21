@@ -60,3 +60,37 @@ describe("history state never moves the head past the timeline on screen", () =>
     expect(applied[0]).toMatchObject({ expected_revision: 1 });
   });
 });
+
+describe("asset durations follow a frame-rate change", () => {
+  it("recounts every asset in frames of the new rate after the edit, the undo and the redo", async () => {
+    const t = new FakeTransport();
+    let head = 1;
+    let rate = "30";
+    const status = (): EngineStatus => ({
+      contract: "0.25.0",
+      revision: head,
+      head_revision: head,
+      state_hash: String(head),
+      state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: rate, audio_rate: 48000, clips: [clip("c", "0")] } },
+      // Ten seconds: 300 frames at 30 fps, 600 at 60.
+      media: [{ hash: M, name: "a.mp4", path: "media/a.mp4", bytes: 1, video: { width: 320, height: 240, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
+      branches: [{ name: "main", tip: head, can_undo: true, can_redo: true }],
+    });
+    t.responder = (msg) => {
+      if (msg.method === "initialize") return initResult(msg.id!);
+      const name = msg.params?.name as string;
+      if (name === "project_status") return toolResult(msg.id!, status());
+      const to = { edit_apply: "60", edit_undo: "30", edit_redo: "60" }[name];
+      if (to === undefined) return undefined;
+      rate = to;
+      head++;
+      return toolResult(msg.id!, { revision: head, parent: head - 1, state_hash: String(head), retried: false });
+    };
+    const client = new EngineClient(t, "/ws");
+    await client.openProject("p.toma");
+    const edited = await client.applyEdit("p.toma", { type: "settings", patch: { rate: "60" } });
+    expect(edited.media?.[0]?.duration).toBe(600);
+    expect((await client.undo("p.toma"))?.media?.[0]?.duration).toBe(300);
+    expect((await client.redo("p.toma"))?.media?.[0]?.duration).toBe(600);
+  });
+});

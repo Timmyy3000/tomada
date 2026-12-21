@@ -69,7 +69,7 @@ describe("10D waveform edges", () => {
   });
 
   it("impulses outside the trim, in the same partial columns, do not show", () => {
-    peaks = impulses(20, 840);
+    peaks = impulses(20, 835);
     const pts = top(1, 20);
     expect(Math.max(...pts.map(([, h]) => h))).toBe(0);
     peaks = edges;

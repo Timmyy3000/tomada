@@ -561,11 +561,24 @@ function freshId(base: string, taken: Set<string>, picture: boolean): string {
 }
 
 /**
- * Tracks that swapped places between two timelines with the same clips (a move_track, its undo or redo, or one an
- * agent made): old track id -> new, when every clip on each moved track went to one track and the moved tracks
- * only traded places among themselves. Empty otherwise, or when nothing moved.
- * ponytail: a move across an empty track isn't a closed swap, so held settings (hidden, lock, colour) stay put
- * then; follow the undo history's ops if that matters.
+ * What a move_track renumbers, old track id -> new: `from` goes to `to`, and the tracks between shift one place back
+ * toward `from`. Empty tracks included, so held settings (hidden, lock, colour) go with their track exactly.
+ */
+export function movePermutation(stream: "video" | "audio", from: number, to: number): Map<Id, Id> {
+  const moves = new Map<Id, Id>();
+  if (from === to) return moves;
+  const step = from < to ? -1 : 1;
+  moves.set(trackId(stream, from), trackId(stream, to));
+  for (let k = to; k !== from; k += step) moves.set(trackId(stream, k), trackId(stream, k + step));
+  return moves;
+}
+
+/**
+ * A best guess at tracks that swapped places between two timelines with the same clips, for moves this client
+ * didn't make (an agent's): old track id -> new, when every clip on each moved track went to one track and the moved
+ * tracks only traded places among themselves. Empty otherwise, or when nothing moved.
+ * ponytail: an empty track in the move can't be seen in the clips, so then nothing is followed; this client's own
+ * moves, their undo and redo, use movePermutation instead.
  */
 export function trackMoves(before: EngineClip[], after: EngineClip[]): Map<Id, Id> {
   const was = new Map(before.map((c) => [c.id, trackId(c.stream, c.track)]));

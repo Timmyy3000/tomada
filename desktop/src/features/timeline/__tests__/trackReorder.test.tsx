@@ -46,6 +46,9 @@ describe("track reorder (22H)", () => {
     fireEvent.pointerMove(music, { clientY: top("t-a1") + 2 - top("t-a2"), pointerId: 1 });
     expect(rule()).not.toBeNull();
     expect(ghost()).not.toHaveAttribute("data-invalid");
+    // As 22H2 draws it: the ghost sits just above the rule, its 32 px bottom 4 px clear of the line's centre.
+    const ruleCentre = Number.parseFloat((rule() as HTMLElement).style.top) + 1;
+    expect(top("t-a2") + Number.parseFloat(ghost()!.style.top) + 32).toBe(ruleCentre - 4);
     fireEvent.pointerUp(music, { clientY: top("t-a1") + 2 - top("t-a2"), pointerId: 1 });
     await waitFor(() => expect(order(store)).toEqual(["t-v2 V2", "t-v1 V1", "t-a2 A1", "t-a1 A2"]));
     expect(ghost()).toBeNull();
@@ -67,6 +70,22 @@ describe("track reorder (22H)", () => {
     expect(rule()).toBeNull();
     fireEvent.pointerUp(music, { clientY: 0, pointerId: 1 });
     expect(order(store)).toEqual(before);
+  });
+
+  it("a drop over the other kind, after passing a valid gap, changes nothing", async () => {
+    const store = await setup();
+    const before = order(store);
+    const undo = store.getState().undoLabel;
+    const music = grip(/^Move Music track, A2$/);
+    fireEvent.pointerDown(music, { button: 0, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(music, { clientY: top("t-a1") + 2 - top("t-a2"), pointerId: 1 });
+    expect(rule()).not.toBeNull();
+    fireEvent.pointerMove(music, { clientY: top("t-v2") - top("t-a2"), pointerId: 1 });
+    fireEvent.pointerUp(music, { clientY: top("t-v2") - top("t-a2"), pointerId: 1 });
+    await act(async () => {});
+    expect(order(store)).toEqual(before);
+    expect(store.getState().undoLabel).toBe(undo);
+    expect(ghost()).toBeNull();
   });
 
   it("shows no grip on a kind with one track", async () => {

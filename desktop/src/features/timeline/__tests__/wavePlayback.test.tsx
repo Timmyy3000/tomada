@@ -5,9 +5,17 @@ import { conformanceProject, FPS } from "../../../conformance/fixture";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
 
+/** Waveform renders: each one reads its peaks, so a render on a tick (and a path rebuilt with it) counts here. */
+const renders = vi.hoisted(() => ({ n: 0 }));
 vi.mock("../../media/peaks", async (orig) => {
   const { fakePeaks } = await import("../../../test/fakePeaks");
-  return { ...(await orig<object>()), usePeaks: () => fakePeaks };
+  return {
+    ...(await orig<object>()),
+    usePeaks: () => {
+      renders.n++;
+      return fakePeaks;
+    },
+  };
 });
 
 /*
@@ -31,7 +39,7 @@ afterEach(() => {
 });
 
 describe("waveforms during playback", () => {
-  it("a playhead tick re-subscribes nothing", { timeout: 30_000 }, () => {
+  it("a playhead tick re-subscribes nothing and redraws no waveform", { timeout: 30_000 }, () => {
     vi.stubGlobal("ResizeObserver", CountingObserver);
     EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: unknown[]) {
       if (type === "scroll") scrollSubs++;
@@ -52,11 +60,15 @@ describe("waveforms during playback", () => {
     );
     expect(document.querySelectorAll("svg[data-wave]").length).toBe(20);
     const [o0, s0] = [observers, scrollSubs];
+    const paths = [...document.querySelectorAll("svg[data-wave] path")].map((el) => [el, el.getAttribute("d")]);
+    const r0 = renders.n;
     const t0 = performance.now();
     for (let f = 1; f <= 300; f++) act(() => store.setState({ frame: f }));
     const ms = performance.now() - t0;
     console.log(`300 ticks, 20 sound clips: ${ms.toFixed(0)} ms (${(ms / 300).toFixed(2)} ms a tick), ${observers - o0} observers and ${scrollSubs - s0} scroll listeners made`);
     expect(observers - o0).toBe(0);
     expect(scrollSubs - s0).toBe(0);
+    expect(renders.n - r0).toBe(0);
+    expect([...document.querySelectorAll("svg[data-wave] path")].map((el) => [el, el.getAttribute("d")])).toEqual(paths);
   });
 });

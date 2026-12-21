@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, trackMoves, type EditContext } from "../mapping";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -429,6 +429,13 @@ describe("track reorder (22H)", () => {
     expect(() => toEngineOps({ type: "moveTrack", trackId: "A1", to: "V1" }, c)).toThrow("A track moves only among tracks of its kind.");
   });
 
+  it("knows exactly what a move_track renumbers, empty tracks included", () => {
+    expect(movePermutation("audio", 2, 0)).toEqual(new Map([["A3", "A1"], ["A1", "A2"], ["A2", "A3"]]));
+    expect(movePermutation("audio", 0, 2)).toEqual(new Map([["A1", "A3"], ["A3", "A2"], ["A2", "A1"]]));
+    expect(movePermutation("video", 1, 2)).toEqual(new Map([["V2", "V3"], ["V3", "V2"]]));
+    expect(movePermutation("audio", 1, 1)).toEqual(new Map());
+  });
+
   it("finds tracks that traded places, and nothing for an ordinary clip move", () => {
     const before = [clip("a", "audio", 0, "0", "1"), clip("b", "audio", 1, "0", "1"), clip("c", "audio", 2, "0", "1"), clip("d", "audio", 2, "1", "1")];
     const at = (moves: Record<string, number>) => before.map((c) => ({ ...c, track: moves[c.id] ?? c.track }));
@@ -437,7 +444,8 @@ describe("track reorder (22H)", () => {
     expect(trackMoves(before, before)).toEqual(new Map());
     // One clip of A3 dragged to A1: not a track move.
     expect(trackMoves(before, at({ c: 0 }))).toEqual(new Map());
-    // A1's only clip to an empty A4: not a closed swap.
+    // A1's only clip to an empty A4: the clips can't show what the empty track did, so no guess (own moves use
+    // movePermutation).
     expect(trackMoves(before, at({ a: 3 }))).toEqual(new Map());
     // A clip removed: not a reorder.
     expect(trackMoves(before, before.slice(1))).toEqual(new Map());

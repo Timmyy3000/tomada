@@ -123,6 +123,13 @@ export interface EngineUndo {
   state_hash: string;
 }
 
+export interface EngineRedo {
+  revision: number;
+  /** The edit made again. */
+  redone_revision: number;
+  state_hash: string;
+}
+
 /** Engine edit ops this client emits. */
 export type EngineOp =
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
