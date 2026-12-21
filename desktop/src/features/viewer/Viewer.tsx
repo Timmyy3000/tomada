@@ -119,6 +119,10 @@ const HAVE_METADATA = 1;
 const HAVE_CURRENT_DATA = 2;
 /** After a lip-sync seek, the next correction waits this long, so a seek that lands late is never chased (ms). */
 const LIP_COOLDOWN_MS = 500;
+/** The most a heard sound's rate is moved to catch up with its picture (lip sync): 1 ± this. */
+const LIP_NUDGE = 0.1;
+/** Rate change per second of drift, up to LIP_NUDGE: 150 ms behind plays 7.5% fast. */
+const LIP_NUDGE_PER_S = 0.5;
 /** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
 const SEEK_EPSILON = 0.01;
 
@@ -749,23 +753,50 @@ function SoundSlot({
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const lastLipSeek = useRef(-Infinity);
+  /** The element was seen seeking and hasn't been heard since it landed: a lip seek now costs nothing audible. */
+  const landing = useRef(false);
   const url = usePlayableUrl(voice?.asset.url);
   const playing = forward && !voice?.standby;
   useMediaSync(ref, url, voice?.time ?? 0, playing, muted || !!voice?.standby, shownOf(voice));
   usePlayWatch(ref, voice?.asset, url, playing, "sound");
-  // Every playhead frame: follow the picture once it is presenting, never while either is seeking.
+  // Every playhead frame: follow the picture once it is presenting, never while either is seeking. A sound that is
+  // being heard is never seeked to do it (on a sparse-keyframe file that seek took over a second of silence, L15):
+  // its rate is nudged until it is back within tolerance. Only a sound not yet heard (paused, or just landing from
+  // its own seek at a cut) is seeked to its picture.
   useEffect(() => {
     const el = ref.current;
+    if (!el) return;
+    if (!playing) {
+      if (el.playbackRate !== 1) el.playbackRate = 1;
+      return;
+    }
+    if (el.seeking) {
+      landing.current = true;
+      return;
+    }
     const v = lead?.();
-    if (!playing || !el || !v || el.seeking || v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
-    // One correction per LIP_COOLDOWN_MS: an audio seek that lands a little late must not re-seek every frame
-    // and chop the speech.
-    const now = performance.now();
-    if (now - lastLipSeek.current < LIP_COOLDOWN_MS) return;
-    if (Math.abs(el.currentTime - v.currentTime) > LIP_TOLERANCE_FRAMES / fps) {
+    if (!v || v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
+    const drift = v.currentTime - el.currentTime;
+    if (Math.abs(drift) <= LIP_TOLERANCE_FRAMES / fps) {
+      landing.current = false;
+      if (el.playbackRate !== 1) el.playbackRate = 1;
+      return;
+    }
+    if (landing.current || el.paused) {
+      // One correction per LIP_COOLDOWN_MS: an audio seek that lands a little late must not re-seek every frame.
+      const now = performance.now();
+      if (now - lastLipSeek.current < LIP_COOLDOWN_MS) return;
       lastLipSeek.current = now;
+      landing.current = false;
       trace("seek", el, { from: el.currentTime, to: v.currentTime, lip: true });
       el.currentTime = v.currentTime;
+      return;
+    }
+    // ponytail: proportional nudge capped at LIP_NUDGE; a drift of seconds takes tens of seconds to close.
+    const rate = 1 + Math.max(-LIP_NUDGE, Math.min(LIP_NUDGE, drift * LIP_NUDGE_PER_S));
+    if (Math.abs(el.playbackRate - rate) > 0.005) {
+      trace("nudge", el, { drift, rate });
+      el.playbackRate = rate;
     }
   }, [voice?.time, playing, lead, fps]);
   const gain = voice?.gain ?? 0;

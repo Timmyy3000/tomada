@@ -1,12 +1,13 @@
 /**
  * Playback traces for debugging cuts in a real WebView: off unless `globalThis.__tomadaTrace = []` is set (DevTools).
- * Then every seek, seeked, play, playing, first presented frame, deadline miss and standby overflow is pushed there,
+ * Then every seek, lip-sync rate nudge, seeked, play, playing, first presented frame, deadline miss and standby overflow is pushed there,
  * newest last, keeping the last TRACE_MAX. `el` is named by its clip (data-layer for pictures, data-voice for sounds).
  */
 export interface TraceEvent {
   t: number;
   kind:
     | "seek"
+    | "nudge"
     | "seeked"
     | "play"
     | "playing"

@@ -192,27 +192,53 @@ describe("viewer silence", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/media isn't generated/); // the demo's wording for a missing file
   });
 
-  it("keeps a linked sound on its picture's clock, within 1.5 frames", async () => {
+  it("keeps a heard sound on its picture's clock by nudging its rate, never by seeking it (L15)", async () => {
     const { store } = await setup();
     act(() => store.setState({ frame: 7 * FPS }));
     act(() => store.getState().setPlaying(true));
-    const clock = (el: HTMLMediaElement, t: number) => {
-      let now = t;
-      Object.defineProperty(el, "currentTime", { configurable: true, get: () => now, set: (v: number) => void (now = v) });
-      Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
-    };
     const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
     const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
-    let ms = 1000;
-    vi.spyOn(performance, "now").mockImplementation(() => ms);
-    clock(picture, 11.2); // its seek landed 0.2 s behind the playhead
-    clock(sound, 11.0 + 1 / FPS);
-    act(() => store.setState({ frame: 7 * FPS + 1 }));
-    expect(sound.currentTime).toBe(11.2);
-    ms += 1000; // past the cooldown
-    sound.currentTime = 11.2 + 1 / FPS; // a frame apart: left alone, no seek
-    act(() => store.setState({ frame: 7 * FPS + 2 }));
-    expect(sound.currentTime).toBe(11.2 + 1 / FPS);
+    let shown = 11.2; // the picture 170 ms ahead of its sound, as aC2 started late in L15
+    let heard = 11.0 + 1 / FPS;
+    let seeks = 0;
+    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => shown });
+    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
+    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => heard, set: () => void seeks++ });
+    Object.defineProperty(sound, "paused", { configurable: true, get: () => false });
+    for (let f = 1; f <= 30; f++) {
+      shown += 1 / FPS;
+      heard += sound.playbackRate / FPS;
+      act(() => store.setState({ frame: 7 * FPS + f }));
+    }
+    expect(seeks).toBe(0);
+    // Caught up at up to 10% fast; back to normal speed once within 1.5 frames.
+    for (let f = 31; f <= 150 && sound.playbackRate !== 1; f++) {
+      expect(sound.playbackRate).toBeGreaterThan(1);
+      expect(sound.playbackRate).toBeLessThanOrEqual(1.1);
+      shown += 1 / FPS;
+      heard += sound.playbackRate / FPS;
+      act(() => store.setState({ frame: 7 * FPS + f }));
+    }
+    expect(sound.playbackRate).toBe(1);
+    expect(Math.abs(shown - heard)).toBeLessThanOrEqual(1.5 / FPS);
+    expect(seeks).toBe(0);
+  });
+
+  it("starts a standby sound on its first frame, not a frame later (trace)", async () => {
+    const g = globalThis as { __tomadaTrace?: { kind: string; el?: string }[] };
+    g.__tomadaTrace = [];
+    try {
+      const { store } = await setup();
+      act(() => store.setState({ frame: 5 * FPS }));
+      act(() => store.getState().setPlaying(true));
+      for (let f = 5 * FPS + 1; f < 6 * FPS; f++) act(() => store.setState({ frame: f }));
+      const before = g.__tomadaTrace.filter((e) => e.kind === "play" && e.el === "c-interview-a").length;
+      act(() => store.setState({ frame: 6 * FPS }));
+      expect(g.__tomadaTrace.filter((e) => e.kind === "play" && e.el === "c-interview-a").length).toBe(before + 1);
+      expect(g.__tomadaTrace.some((e) => e.kind === "seek" && e.el === "c-interview-a")).toBe(false);
+    } finally {
+      delete g.__tomadaTrace;
+    }
   });
 
   it("aligns a same-file pair on the first frame after both seeks land at a cut (played from 0.5 s before)", async () => {
@@ -245,31 +271,6 @@ describe("viewer silence", () => {
     act(() => store.setState({ frame: 6 * FPS + 16 }));
     expect(lipSeeks).toBe(1);
     expect(Math.abs(shown - heard)).toBeLessThanOrEqual(0.045);
-  });
-
-  it("never chases a lip seek that lands late: one correction per 500 ms, not one per frame", async () => {
-    const { store } = await setup();
-    act(() => store.setState({ frame: 7 * FPS }));
-    act(() => store.getState().setPlaying(true));
-    let ms = 1000;
-    vi.spyOn(performance, "now").mockImplementation(() => ms);
-    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
-    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
-    let shown = 11;
-    let heard = 10.5;
-    let seeks = 0;
-    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => shown });
-    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
-    // Every seek lands 100 ms behind where it was asked to go.
-    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => heard, set: (v: number) => void ((heard = v - 0.1), seeks++) });
-    for (let f = 1; f <= 12; f++) {
-      ms += 1000 / FPS;
-      shown += 1 / FPS;
-      heard += 1 / FPS;
-      act(() => store.setState({ frame: 7 * FPS + f }));
-    }
-    expect(seeks).toBeGreaterThanOrEqual(1);
-    expect(seeks).toBeLessThanOrEqual(2);
   });
 
   it("plays a 1-frame sound a slow frame stepped over (29 -> 31), late but whole, and not after a seek", async () => {
