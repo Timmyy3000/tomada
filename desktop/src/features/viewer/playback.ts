@@ -140,10 +140,15 @@ export function mediaErrorMessage(asset: MediaAsset): string {
  * together from frames they hold.
  */
 export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number, seeking = false): boolean {
-  if (cut || !playing) return true;
+  if (cut) return true;
+  // Paused: only when it isn't there already. A seek in flight reads back as its target, so asking again for the
+  // same time (every render of a paused standby) would only restart it, and it would never land (WebView2, 0:28.6).
+  if (!playing) return Math.abs(current - target) > SAME_TIME;
   return !seeking && Math.abs(current - target) > DRIFT_TOLERANCE;
 }
 const DRIFT_TOLERANCE = 0.75;
+/** Closer than this (seconds) is the same time: far under a frame, over float noise. */
+const SAME_TIME = 0.001;
 
 /** What a media element is showing, for telling a real cut from a split joint. */
 export interface Shown {

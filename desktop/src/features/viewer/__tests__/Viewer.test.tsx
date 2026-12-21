@@ -341,6 +341,9 @@ describe("review fix: playback across cuts", () => {
     expect(shouldSeek(false, true, 5.0, 5.7)).toBe(false);
     expect(shouldSeek(false, true, 5.0, 5.8)).toBe(true);
     expect(shouldSeek(false, false, 10.0, 10.01)).toBe(true);
+    // Paused at the time it asked for, landed or still seeking: asking again would restart the seek.
+    expect(shouldSeek(false, false, 73.1, 73.1)).toBe(false);
+    expect(shouldSeek(false, false, 73.1, 73.1, true)).toBe(false);
     // A seek still decoding is never restarted by drift (sparse keyframes: MCP Test 0:24 stayed black).
     expect(shouldSeek(false, true, 5.0, 8.0, true)).toBe(false);
     expect(shouldSeek(true, true, 5.0, 8.0, true)).toBe(true);

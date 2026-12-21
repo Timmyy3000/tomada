@@ -169,6 +169,9 @@ describe("viewer silence", () => {
     const seeks = vi.fn();
     const proto = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
     Object.defineProperty(standby, "currentTime", { configurable: true, get: () => proto.get!.call(standby), set: seeks });
+    // Every playback tick before the cut asks nothing more of it: a repeated seek restarts, and never lands.
+    for (let f = 5 * FPS + 1; f < 6 * FPS; f++) act(() => store.setState({ frame: f }));
+    expect(seeks).not.toHaveBeenCalled();
     act(() => store.setState({ frame: 6 * FPS + 1 }));
     expect(standby.hasAttribute("data-standby")).toBe(false);
     expect(standby.paused).toBe(false);
