@@ -176,13 +176,23 @@ export class PreviewAudio {
     const ctrl = (this.warm = new AbortController());
     this.keepWarm = keep;
     const t0 = performance.now();
+    const end = a + Math.min(n, 30 * pin.rate, pin.total - a);
+    let [from, reused, decoded] = [a, 0, 0];
     try {
       const mcp = await this.client();
-      const r = await mcp.callTool<{ sources?: { reused?: number; decoded?: number } }>("audio_prewarm", this.args(pin, a, Math.min(n, 30 * pin.rate, pin.total - a)), {
-        signal: ctrl.signal,
-        onProgress: () => {}, // carries a progress token, as the engine's cancellable calls expect
-      });
-      return { reused: r.sources?.reused ?? 0, decoded: r.sources?.decoded ?? 0, ms: performance.now() - t0 };
+      for (;;) {
+        const r = await mcp.callTool<{ sources?: { reused?: number; decoded?: number }; yielded?: boolean; end_sample?: number }>("audio_prewarm", this.args(pin, from, end - from), {
+          signal: ctrl.signal,
+          onProgress: () => {}, // carries a progress token, as the engine's cancellable calls expect
+        });
+        reused += r.sources?.reused ?? 0;
+        decoded += r.sources?.decoded ?? 0;
+        // From contract 0.34 a warm gives way to a window sent meanwhile and stops at end_sample: the rest goes again,
+        // or it would stay cold. Only forward, so a reply that didn't move can't loop.
+        if (!r.yielded || typeof r.end_sample !== "number" || r.end_sample <= from || r.end_sample >= end) break;
+        from = r.end_sample;
+      }
+      return { reused, decoded, ms: performance.now() - t0 };
     } catch (e) {
       if (ctrl.signal.aborted) return null;
       throw e;
