@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { DEFAULT_LAYOUT, LIMITS, type Layout, type PanelId, type ResizeTarget, type Side } from "./types";
+import { defaultLayout, LIMITS, type Layout, type PanelId, type ResizeTarget, type Side } from "./types";
 import * as model from "./model";
 import type { DockDest } from "./model";
 
@@ -14,7 +14,7 @@ export interface LayoutState {
   /** Set a preferred size, clamped to LIMITS. `null` for the timeline returns it to track-count height. */
   resize(target: ResizeTarget, px: number | null): void;
   setCollapsed(side: Side, collapsed: boolean): void;
-  /** View → Reset layout. Restores DEFAULT_LAYOUT and saves it at once. */
+  /** View → Reset layout. Restores the default layout for the window's width now, and saves it at once. */
   reset(): void;
   /** Dock a panel: join a tab group, split above or below a stack, or move into a column. */
   movePanel(panel: PanelId, dest: DockDest): void;
@@ -43,15 +43,19 @@ function defaultStorage(): KeyValue | null {
   }
 }
 
-export function loadLayout(storage: KeyValue | null): Layout {
-  if (!storage) return DEFAULT_LAYOUT;
+export function loadLayout(storage: KeyValue | null, viewportWidth = windowWidth()): Layout {
+  const first = defaultLayout(viewportWidth);
+  if (!storage) return first;
   try {
     const raw = storage.getItem(LAYOUT_STORAGE_KEY);
-    return raw === null ? DEFAULT_LAYOUT : model.validateLayout(raw);
+    return raw === null ? first : model.validateLayout(raw);
   } catch {
-    return DEFAULT_LAYOUT;
+    return first;
   }
 }
+
+/** The window's width for first-run sizes (21F); 1440 where there is no window. */
+const windowWidth = () => (typeof window === "undefined" ? 1440 : window.innerWidth);
 
 const clamp = (target: ResizeTarget, px: number) => Math.round(Math.min(LIMITS[target].max, Math.max(LIMITS[target].min, px)));
 
@@ -101,8 +105,9 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
         pending = null;
         if (timer) clearTimeout(timer);
         timer = null;
-        set((s) => ({ layout: DEFAULT_LAYOUT, resets: s.resets + 1 }));
-        write(DEFAULT_LAYOUT);
+        const fresh = defaultLayout(windowWidth());
+        set((s) => ({ layout: fresh, resets: s.resets + 1 }));
+        write(fresh);
       },
       movePanel: (panel, dest) => apply(model.movePanel(get().layout, panel, dest)),
       setActive: (panel) => apply(model.setActive(get().layout, panel)),

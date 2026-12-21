@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLayoutStore, LAYOUT_STORAGE_KEY, SAVE_DEBOUNCE_MS } from "../store";
-import { DEFAULT_LAYOUT, LIMITS } from "../types";
+import { defaultLayout, LIMITS } from "../types";
 import { isVisible } from "../model";
 import { createEditorStore } from "../../../state/store";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -23,7 +23,7 @@ afterEach(() => vi.useRealTimers());
 
 describe("layout persistence", () => {
   it("starts from the default with empty storage", () => {
-    expect(createLayoutStore(new MemoryStorage()).getState().layout).toEqual(DEFAULT_LAYOUT);
+    expect(createLayoutStore(new MemoryStorage()).getState().layout).toEqual(defaultLayout(window.innerWidth));
   });
 
   it("round-trips a moved and resized layout through storage", () => {
@@ -92,7 +92,7 @@ describe("layout persistence", () => {
       },
     };
     const s = createLayoutStore(storage);
-    expect(s.getState().layout).toEqual(DEFAULT_LAYOUT);
+    expect(s.getState().layout).toEqual(defaultLayout(window.innerWidth));
     s.getState().focusPanel("properties");
     expect(() => vi.advanceTimersByTime(SAVE_DEBOUNCE_MS)).not.toThrow();
     expect(() => s.getState().reset()).not.toThrow();
@@ -110,11 +110,11 @@ describe("layout persistence", () => {
     const s = createLayoutStore(storage);
     s.getState().movePanel("media", { kind: "column", side: "right" });
     s.getState().reset();
-    expect(s.getState().layout).toEqual(DEFAULT_LAYOUT);
-    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(DEFAULT_LAYOUT);
+    expect(s.getState().layout).toEqual(defaultLayout(window.innerWidth));
+    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(defaultLayout(window.innerWidth));
     // The pending pre-reset write must not land afterwards.
     vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
-    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(DEFAULT_LAYOUT);
+    expect(JSON.parse(storage.data.get(LAYOUT_STORAGE_KEY)!)).toEqual(defaultLayout(window.innerWidth));
   });
 
   it("keeps the contract: resize clamps, null timeline, setCollapsed", () => {

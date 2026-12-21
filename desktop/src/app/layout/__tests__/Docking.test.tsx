@@ -7,7 +7,7 @@ import { EditorShell } from "../../EditorShell";
 import { useLayout } from "../store";
 import { useDockDrag } from "../drag";
 import { isVisible } from "../model";
-import { DEFAULT_LAYOUT, type Side } from "../types";
+import { defaultLayout, type Side } from "../types";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -271,7 +271,7 @@ describe("drag to dock", () => {
     await user.keyboard("{Escape}");
     expect(useDockDrag.getState().drag).toBeNull();
     release(150, 800);
-    expect(layout()).toEqual(DEFAULT_LAYOUT);
+    expect(layout()).toEqual(defaultLayout(window.innerWidth));
   });
 
   it("dropping where the panel already is previews nothing and changes nothing", async () => {

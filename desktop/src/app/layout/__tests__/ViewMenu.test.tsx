@@ -6,7 +6,7 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { EditorShell } from "../../EditorShell";
 import { useLayout } from "../store";
 import { installViewCommands } from "../commands";
-import { DEFAULT_LAYOUT } from "../types";
+import { defaultLayout } from "../types";
 import { isVisible } from "../model";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -71,7 +71,7 @@ describe("View menu", () => {
     await user.keyboard("{End}");
     expect(screen.getByRole("menuitem", { name: "Reset layout" })).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(useLayout.getState().layout).toEqual(DEFAULT_LAYOUT);
+    expect(useLayout.getState().layout).toEqual(defaultLayout(window.innerWidth));
     expect(screen.queryByRole("menu", { name: "View" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
   });
@@ -90,7 +90,7 @@ describe("host view commands", () => {
     installViewCommands();
     useLayout.getState().movePanel("media", { kind: "column", side: "right" });
     window.__tomadaView!.resetLayout();
-    expect(useLayout.getState().layout).toEqual(DEFAULT_LAYOUT);
+    expect(useLayout.getState().layout).toEqual(defaultLayout(window.innerWidth));
     window.__tomadaView!.showPanel("properties");
     expect(isVisible(useLayout.getState().layout, "properties")).toBe(true);
     window.__tomadaView!.hidePanel("properties");

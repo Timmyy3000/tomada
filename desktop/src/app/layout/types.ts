@@ -37,7 +37,7 @@ export type ResizeTarget = "left" | "right" | "timeline";
 
 /** Size limits in CSS px. Splitters clamp to these, and the shell shrinks further only when the window forces it. */
 export const LIMITS = {
-  left: { min: 200, max: 480 },
+  left: { min: 200, max: 488 },
   right: { min: 280, max: 560 },
   // Decision 06: the timeline keeps its chosen height, never under 193 px.
   timeline: { min: 193, max: 640 },
@@ -63,3 +63,18 @@ export const DEFAULT_LAYOUT: Layout = {
   right: { stacks: [{ tabs: ["agent", "properties"], active: "agent" }], width: 320, collapsed: false },
   timelineHeight: null,
 };
+
+/**
+ * 21F (341683178:3890): first-run column widths follow the window, clamp(min, vw, max); at 2000 px wide that is
+ * Media 488 and Agent/Properties 466. A width the user sets is kept as it is.
+ */
+export const INITIAL_WIDTH = { left: { min: 300, vw: 0.244, max: 488 }, right: { min: 320, vw: 0.233, max: 466 } } as const;
+
+/** DEFAULT_LAYOUT with 21F's widths for a window `viewportWidth` px wide. */
+export function defaultLayout(viewportWidth: number): Layout {
+  const width = (side: Side) => {
+    const w = INITIAL_WIDTH[side];
+    return Math.round(Math.min(w.max, Math.max(w.min, w.vw * viewportWidth)));
+  };
+  return { ...DEFAULT_LAYOUT, left: { ...DEFAULT_LAYOUT.left, width: width("left") }, right: { ...DEFAULT_LAYOUT.right, width: width("right") } };
+}

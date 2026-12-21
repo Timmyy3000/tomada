@@ -16,7 +16,7 @@ import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
 import { LIMITS, type Column, type Layout, type ResizeTarget, type Side } from "./layout/types";
-import { fitLayout, SHELL } from "./layout/fit";
+import { fitLayout } from "./layout/fit";
 import { DockColumn, DockDragLayer, shownStacks } from "./layout/DockColumn";
 import { PANEL_LABEL, PanelHosts } from "./layout/panels";
 import { COLUMN_ID } from "./layout/ids";
@@ -68,20 +68,8 @@ export function EditorShell() {
   const [live, setLive] = useState<{ target: ResizeTarget; px: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLElement>(null);
-  const [timelineAuto, setTimelineAuto] = useState(0);
   // When a divider collapses its own panel, focus moves to the control that brings it back.
   const [focusRestore, setFocusRestore] = useState<Side | null>(null);
-
-  // The track-count height, so the timeline divider starts from what is on screen.
-  useEffect(() => {
-    const el = timelineRef.current;
-    if (!el) return;
-    const measure = () => setTimelineAuto(el.getBoundingClientRect().height);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [project !== null]);
 
   useEffect(() => {
     if (!focusRestore) return;
@@ -192,7 +180,6 @@ export function EditorShell() {
     return shown.length === 1 ? `Resize ${PANEL_LABEL[layout[side].stacks[shown[0]!]!.active]} panel` : `Resize ${side} panels`;
   };
   const fit = fitLayout({ width: win.width, height: win.height, layout: withPreview(layout, live), leftVisible: leftOpen, rightVisible: dockOpen });
-  const timelineValue = fit.timelineHeight ?? Math.round(Math.min(timelineAuto || SHELL.timelineFallback, fit.timelineMax));
   const preview = (target: ResizeTarget) => (px: number | null) => setLive(px === null ? null : { target, px });
   const collapseAndRefocus = (side: Side) => {
     setCollapsed(side, true);
@@ -203,7 +190,7 @@ export function EditorShell() {
     // Hidden Media drops its gutter too, so the viewer sits one gap from the rail.
     "--media-gutter": leftOpen ? "var(--space-8)" : "0px",
     "--dock-width": `${fit.right}px`,
-    "--timeline-height": fit.timelineHeight === null ? "auto" : `${fit.timelineHeight}px`,
+    "--timeline-height": `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;
   const dark = resolvesDark(theme);
@@ -292,7 +279,7 @@ export function EditorShell() {
           className={styles.splitTimeline}
           orientation="horizontal"
           label="Resize timeline"
-          value={timelineValue}
+          value={fit.timelineHeight}
           min={LIMITS.timeline.min}
           max={fit.timelineMax}
           direction={-1}
@@ -300,7 +287,7 @@ export function EditorShell() {
           onCommit={(px) => resize("timeline", px)}
           onToggle={() => resize("timeline", null)}
         />
-        <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized={fit.timelineHeight !== null || undefined}>
+        <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized>
           <Timeline />
         </section>
 

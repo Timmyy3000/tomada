@@ -1,13 +1,15 @@
 import { LIMITS, type Layout } from "./types";
 
+/** 21F: with no height set, the upper panes take 51% of the window and the timeline the rest, at least 260 px. */
+export const UPPER_SHARE = 0.51;
+export const TIMELINE_KEEP = 260;
+
 /** Fixed shell geometry (11L), mirrored from tokens.css and EditorShell.module.css. */
 export const SHELL = {
   pad: 8,
   gutter: 8,
   rail: 44,
   toolbar: 56,
-  /** Track-count timeline height before it has been measured (tokens.css --timeline-min-height). */
-  timelineFallback: 193,
 } as const;
 
 export interface FitInput {
@@ -26,8 +28,8 @@ export interface Fit {
   /** Largest width each side may take while the other keeps its rendered width, for splitter clamping. */
   leftMax: number;
   rightMax: number;
-  /** Rendered preferred timeline height, or null for track-count height. */
-  timelineHeight: number | null;
+  /** Rendered timeline height: the one the user set, or 21F's share of the window. */
+  timelineHeight: number;
   /** Ceiling on the timeline height so the viewer keeps LIMITS.viewer.minHeight. */
   timelineMax: number;
 }
@@ -60,6 +62,8 @@ export function fitLayout({ width, height, layout, leftVisible, rightVisible }: 
   // pad-less top | toolbar | gutter | viewer | gutter | timeline | pad
   const vroom = height - SHELL.toolbar - 2 * SHELL.gutter - SHELL.pad - LIMITS.viewer.minHeight;
   const timelineMax = Math.max(LIMITS.timeline.min, Math.min(LIMITS.timeline.max, vroom));
-  const timelineHeight = layout.timelineHeight === null ? null : Math.min(layout.timelineHeight, timelineMax);
+  const below = height - SHELL.toolbar - 2 * SHELL.gutter - SHELL.pad - Math.round(UPPER_SHARE * height);
+  const preferred = layout.timelineHeight ?? Math.max(TIMELINE_KEEP, below);
+  const timelineHeight = Math.min(preferred, timelineMax);
   return { left, right, leftMax, rightMax, timelineHeight, timelineMax };
 }

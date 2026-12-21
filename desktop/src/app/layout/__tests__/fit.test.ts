@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitLayout } from "../fit";
-import { DEFAULT_LAYOUT, LIMITS, type Layout } from "../types";
+import { defaultLayout, DEFAULT_LAYOUT, LIMITS, type Layout } from "../types";
 
 const wide = (left: number, right: number, timelineHeight: number | null = null): Layout => ({
   ...DEFAULT_LAYOUT,
@@ -11,9 +11,22 @@ const wide = (left: number, right: number, timelineHeight: number | null = null)
 const viewerWidth = (w: number, f: { left: number; right: number }) => w - 16 - 44 - 24 - f.left - f.right;
 
 describe("fitLayout", () => {
-  it("keeps the 11L defaults at 1440 × 900", () => {
-    const f = fitLayout({ width: 1440, height: 900, layout: DEFAULT_LAYOUT, leftVisible: true, rightVisible: true });
-    expect(f).toMatchObject({ left: 240, right: 320, timelineHeight: null });
+  it("21F at 2000 × 1081: Media 488, viewer 962, right 466, upper panes 551 (51%) and the timeline the rest", () => {
+    const f = fitLayout({ width: 2000, height: 1081, layout: defaultLayout(2000), leftVisible: true, rightVisible: true });
+    expect(f).toMatchObject({ left: 488, right: 466, timelineHeight: 450 });
+    expect(viewerWidth(2000, f)).toBe(962);
+    // toolbar 56 | gap 8 | upper | gap 8 | timeline | pad 8
+    expect(1081 - 56 - 8 - 8 - f.timelineHeight - 8).toBe(551);
+  });
+
+  it("21F widths follow the window between their limits, and the timeline keeps 260 px", () => {
+    expect(defaultLayout(1440)).toMatchObject({ left: { width: 351 }, right: { width: 336 } });
+    expect(defaultLayout(1000)).toMatchObject({ left: { width: 300 }, right: { width: 320 } });
+    expect(defaultLayout(3000)).toMatchObject({ left: { width: 488 }, right: { width: 466 } });
+    expect(fitLayout({ width: 1280, height: 720, layout: DEFAULT_LAYOUT, leftVisible: true, rightVisible: true }).timelineHeight).toBe(273);
+    expect(fitLayout({ width: 1280, height: 620, layout: DEFAULT_LAYOUT, leftVisible: true, rightVisible: true }).timelineHeight).toBe(260);
+    // A height the user set is kept.
+    expect(fitLayout({ width: 2000, height: 1081, layout: { ...DEFAULT_LAYOUT, timelineHeight: 300 }, leftVisible: true, rightVisible: true }).timelineHeight).toBe(300);
   });
 
   it("shrinks both sides in proportion to their slack so the viewer keeps its minimum", () => {

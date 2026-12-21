@@ -13,6 +13,8 @@ beforeEach(() => {
   // The 11L window, so the preferred sizes fit without the small-window shrink (covered in fit.test.ts).
   vi.spyOn(window, "innerWidth", "get").mockReturnValue(1440);
   vi.spyOn(window, "innerHeight", "get").mockReturnValue(900);
+  // 21F's first-run sizes for this window: Media 351, Agent/Properties 336, timeline 361 (upper panes 51%).
+  useLayout.getState().reset();
   return () => vi.restoreAllMocks();
 });
 
@@ -36,6 +38,7 @@ describe("Panel dividers", () => {
   it("clamp to the room a small window leaves the viewer", async () => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(1024);
     vi.spyOn(window, "innerHeight", "get").mockReturnValue(640);
+    useLayout.getState().reset();
     const { user } = await setup();
     sep("Resize Media panel").focus();
     await user.keyboard("{End}");
@@ -46,20 +49,20 @@ describe("Panel dividers", () => {
 
   it("drive the grid from the layout store", async () => {
     const { user } = await setup();
-    expect(shellVar("--media-width")).toBe("240px");
-    expect(shellVar("--dock-width")).toBe("320px");
-    expect(shellVar("--timeline-height")).toBe("auto");
+    expect(shellVar("--media-width")).toBe("351px");
+    expect(shellVar("--dock-width")).toBe("336px");
+    expect(shellVar("--timeline-height")).toBe("361px");
 
     sep("Resize Media panel").focus();
     await user.keyboard("{ArrowRight}");
-    expect(layout().left.width).toBe(256);
-    expect(shellVar("--media-width")).toBe("256px");
+    expect(layout().left.width).toBe(367);
+    expect(shellVar("--media-width")).toBe("367px");
 
     // The dock sits right of its divider: ArrowLeft widens it.
     sep("Resize Agent panel").focus();
     await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
-    expect(layout().right.width).toBe(384);
-    expect(sep("Resize Agent panel")).toHaveAttribute("aria-valuenow", "384");
+    expect(layout().right.width).toBe(400);
+    expect(sep("Resize Agent panel")).toHaveAttribute("aria-valuenow", "400");
   });
 
   it("previews a drag without writing the store until release", async () => {
@@ -67,10 +70,10 @@ describe("Panel dividers", () => {
     const s = sep("Resize Agent panel");
     fireEvent.pointerDown(s, { pointerId: 1, button: 0, clientX: 1000 });
     fireEvent.pointerMove(s, { pointerId: 1, clientX: 960 });
-    expect(shellVar("--dock-width")).toBe("360px");
-    expect(layout().right.width).toBe(320);
+    expect(shellVar("--dock-width")).toBe("376px");
+    expect(layout().right.width).toBe(336);
     fireEvent.pointerUp(s, { pointerId: 1, clientX: 960 });
-    expect(layout().right.width).toBe(360);
+    expect(layout().right.width).toBe(376);
   });
 
   it("Escape cancels a drag and leaves the expanded-viewer Escape alone", async () => {
@@ -79,27 +82,27 @@ describe("Panel dividers", () => {
     const s = sep("Resize Media panel");
     fireEvent.pointerDown(s, { pointerId: 1, button: 0, clientX: 300 });
     fireEvent.pointerMove(s, { pointerId: 1, clientX: 400 });
-    expect(shellVar("--media-width")).toBe("340px");
+    expect(shellVar("--media-width")).toBe("451px");
     fireEvent.keyDown(s, { key: "Escape" });
-    expect(shellVar("--media-width")).toBe("240px");
-    expect(layout().left.width).toBe(240);
+    expect(shellVar("--media-width")).toBe("351px");
+    expect(layout().left.width).toBe(351);
     expect(store.getState().expanded).toBe(true);
   });
 
-  it("timeline goes auto → px on first resize and back to auto on double-click", async () => {
+  it("timeline starts at 21F's share, a resize sets its height, and double-click returns it to the share", async () => {
     const { user } = await setup();
     expect(layout().timelineHeight).toBeNull();
     const s = sep("Resize timeline");
     expect(s).toHaveAttribute("aria-orientation", "horizontal");
-    // jsdom has no layout, so the measured track-count height falls back to 11L's 193.
-    expect(s).toHaveAttribute("aria-valuenow", "193");
+    // 900 − 56 toolbar − 16 gaps − 8 pad − 459 (51% upper panes).
+    expect(s).toHaveAttribute("aria-valuenow", "361");
     s.focus();
     await user.keyboard("{ArrowUp}");
-    expect(layout().timelineHeight).toBe(209);
-    expect(shellVar("--timeline-height")).toBe("209px");
+    expect(layout().timelineHeight).toBe(377);
+    expect(shellVar("--timeline-height")).toBe("377px");
     await user.dblClick(s);
     expect(layout().timelineHeight).toBeNull();
-    expect(shellVar("--timeline-height")).toBe("auto");
+    expect(shellVar("--timeline-height")).toBe("361px");
   });
 
   it("collapses the dock from its divider and restores the last width", async () => {
@@ -113,8 +116,8 @@ describe("Panel dividers", () => {
     const open = screen.getByRole("button", { name: "Open right panel" });
     expect(open).toHaveFocus();
     await user.click(open);
-    expect(layout().right).toMatchObject({ collapsed: false, width: 384 });
-    expect(shellVar("--dock-width")).toBe("384px");
+    expect(layout().right).toMatchObject({ collapsed: false, width: 400 });
+    expect(shellVar("--dock-width")).toBe("400px");
   });
 
   it("collapses Media from its header and the rail's Media button restores the last width", async () => {
@@ -184,7 +187,7 @@ describe("Panel dividers", () => {
     expect(layout().left.collapsed).toBe(true);
     expect(screen.getByRole("button", { name: "Media" })).toHaveFocus();
 
-    expect(layout().right).toMatchObject({ collapsed: false, width: 380 });
+    expect(layout().right).toMatchObject({ collapsed: false, width: 396 });
     expect(screen.getByRole("textbox", { name: "Request" })).toBe(request);
     expect(request).toHaveValue("Tighten the intro");
     expect(screen.getByRole("region", { name: "Viewer" }).firstElementChild).toBe(viewer);
