@@ -1,0 +1,49 @@
+import { render } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { MediaAsset } from "../../../domain/types";
+import type { Peaks } from "../../media/peaks";
+import { Waveform } from "../Waveform";
+
+/*
+ * 10D edges: sound at the cut shows at the cut. One second at 1 kHz, full scale only in the first and last frame
+ * (30 fps) and silent between, drawn at 25 px/s. The envelope's first and last points sit on the clip's edges at the
+ * transient's full height: no inset, no taper to zero.
+ */
+const FPS = 30;
+const RATE = 1000;
+const loud = (i: number) => i < RATE / FPS || i >= RATE - RATE / FPS;
+const edges: Peaks = { rate: RATE, peak: Int16Array.from({ length: RATE }, (_, i) => (loud(i) ? 32767 : 0)) };
+vi.mock("../../media/peaks", async (orig) => ({ ...(await orig<object>()), usePeaks: () => edges }));
+
+const HEIGHT = 36;
+const TOP = 16;
+const MID = (TOP + HEIGHT) / 2;
+const FULL = (HEIGHT - TOP) / 2 - 2; // the band less its 2 px padding
+
+/** The top half of the envelope as [x, height above the middle]. */
+function top(sourceIn: number, width: number): [number, number][] {
+  const { container } = render(<Waveform asset={{} as MediaAsset} sourceIn={sourceIn} width={width} ppf={25 / FPS} fps={FPS} height={HEIGHT} top={TOP} />);
+  const pts = [...container.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), MID - Number(m[2])] as [number, number]);
+  return pts.slice(0, pts.length / 2);
+}
+
+describe("10D waveform edges", () => {
+  it("a transient in the first and last frame reaches both edges at full height, silence between", () => {
+    const pts = top(0, 25);
+    expect(pts[0]).toEqual([0, FULL]);
+    expect(pts.at(-1)).toEqual([25, FULL]);
+    expect(Math.min(...pts.map(([, h]) => h))).toBe(0);
+  });
+
+  it("a short SFX trimmed to its last 3 frames: silent at the left cut, the transient at the right edge", () => {
+    const pts = top(27, 2.5);
+    expect(pts[0]![0]).toBe(0);
+    expect(pts[0]![1]).toBe(0);
+    expect(pts.at(-1)).toEqual([2.5, FULL]);
+  });
+
+  it("a short SFX trimmed to its first 2 frames: the transient at the left edge", () => {
+    const pts = top(0, 16); // shown in a 16 px box, wider than its 1.67 px of time
+    expect(pts[0]).toEqual([0, FULL]);
+  });
+});
