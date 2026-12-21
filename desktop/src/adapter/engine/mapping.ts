@@ -171,6 +171,13 @@ export interface MediaOptions {
   root: string;
 }
 
+/**
+ * Why media outside the workspace folder is a problem here: the app's engines (its own and the export one) are
+ * started with that one root, so neither preview nor export can read it. Agents' engines may have more roots; the
+ * app's aren't widened to match (a founder decision for later).
+ */
+export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Move it into that folder and import it again.`;
+
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
   const url = o.mediaUrl?.(abs);
@@ -181,7 +188,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.`
       : status === "noPreview"
-        ? `Preview can't read files outside the workspace folder, ${stripVerbatim(o.root)}. Export still uses it. To preview it, move it into the workspace folder and import it again.`
+        ? outsideRoot(stripVerbatim(o.root))
         : undefined;
   return {
     id: m.hash,
