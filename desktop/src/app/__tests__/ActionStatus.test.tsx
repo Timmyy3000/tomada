@@ -210,4 +210,92 @@ describe("Action status (decision 0037)", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("an editable copy with the Export dialog closed (20 review)", () => {
+    /** A copy that runs until it's cancelled or `fail`ed. */
+    class CopyClient extends BackgroundClient {
+      copy: ((p: ExportProgress) => void) | undefined;
+      fail!: (e: Error) => void;
+      override exportProject: FixtureClient["exportProject"] = (_id, _folder, options) => {
+        this.copy = options?.onProgress;
+        return new Promise<never>((_, reject) => {
+          this.fail = reject;
+          options?.signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "cancelled")));
+        });
+      };
+    }
+    const start = async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = new CopyClient();
+      const { store } = await setup(client);
+      let run!: Promise<void>;
+      act(() => void (run = store.getState().copyProject("Hand off")));
+      return { client, store, ended: () => act(() => run) };
+    };
+    const lacks = (...originals: { assetId: string; changed: boolean }[]) => Object.assign(new EngineError("not_found", "…"), { originals });
+
+    it("shows it running, on the Export button too, and cancels it from the status bar", async () => {
+      const { client, store, ended } = await start();
+      expect(status()).toHaveTextContent("Copying First walkthrough. Later edits won't be included.");
+      expect(screen.getByRole("button", { name: "Exporting…" })).toHaveAttribute("title", "Making an editable copy. Later edits won't be included.");
+      act(() => client.copy!({ percent: 41, stage: "copying media" }));
+      expect(screen.getByTestId("export-progress")).toHaveTextContent("Copying media · 41%");
+      expect(screen.getByRole("progressbar", { name: "Editable copy" })).toHaveAttribute("aria-valuenow", "41");
+      // An edit's status covers it: Cancel copy stays, and its own status comes back after.
+      await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+      expect(within(status()).getByRole("button", { name: "Cancel copy" })).toBeInTheDocument();
+      act(() => store.getState().dismissToast());
+      expect(status()).toHaveTextContent("Copying First walkthrough.");
+      fireEvent.click(within(status()).getByRole("button", { name: "Cancel" }));
+      await ended();
+      expect(store.getState().projectCopy).toBeNull();
+      expect(status()).toHaveTextContent("Copy cancelled. Nothing was saved.");
+      expect(screen.getByRole("button", { name: "Export" })).toBeInTheDocument();
+    });
+
+    it("can be cancelled from another project, where it still shows", async () => {
+      const { store, ended } = await start();
+      act(() => store.getState().goHome());
+      expect(store.getState().toast?.text).toBe("Copying First walkthrough. Later edits won't be included.");
+      await act(() => store.getState().openProject("p-launch"));
+      expect(store.getState().project!.id).toBe("p-launch");
+      expect(status()).toHaveTextContent("Copying First walkthrough.");
+      fireEvent.click(within(status()).getByRole("button", { name: "Cancel" }));
+      await ended();
+      expect(store.getState().projectCopy).toBeNull();
+      expect(status()).toHaveTextContent("Copy cancelled. Nothing was saved.");
+    });
+
+    it("runs one at a time with a video export, and says why", async () => {
+      const { client, store, ended } = await start();
+      await act(async () => void (await store.getState().exportVideo()));
+      expect(store.getState().exporting).toBe(false);
+      expect(store.getState().toast?.text).toBe("Wait until the editable copy is done, or cancel it.");
+      act(() => client.fail(new Error("Stop.")));
+      await ended();
+    });
+
+    const PRODUCT = { assetId: "m-product", changed: false };
+    const STREET = { assetId: "m-street", changed: true };
+    it.each([
+      ["missing", [PRODUCT, STREET], "Couldn't make the editable copy. Original media is missing. Open Export to find it.", "Couldn't make the editable copy of First walkthrough. Original media is missing: product.mp4."],
+      ["changed", [STREET], "Couldn't make the editable copy. Original media has changed since it was imported. Open Export to see which.", "Couldn't make the editable copy of First walkthrough. Original media has changed since it was imported: street.mov."],
+      ["refused otherwise", null, "Couldn't make the editable copy. There isn't enough free space on the disk.", "Couldn't make the editable copy of First walkthrough. There isn't enough free space on the disk."],
+    ] as const)("says why it failed, for this project and from another: %s", async (_, originals, here, elsewhere) => {
+      const error = () => (originals ? lacks(...originals) : new EngineError("no_space", "full"));
+      const one = await start();
+      act(() => one.client.fail(error()));
+      await one.ended();
+      expect(status()).toHaveTextContent(here);
+      let run!: Promise<void>;
+      act(() => {
+        one.store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => ({ ...m, status: "ready" as const })) } }));
+        void (run = one.store.getState().copyProject("Hand off"));
+      });
+      await act(() => one.store.getState().openProject("p-launch"));
+      act(() => one.client.fail(error()));
+      await act(() => run);
+      expect(status()).toHaveTextContent(elsewhere);
+    });
+  });
 });

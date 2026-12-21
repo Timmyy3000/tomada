@@ -497,6 +497,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /** The running export's status, put back when a status that replaced it is dismissed. */
     let exportToast: Toast | null = null;
     let copyAbort: AbortController | null = null;
+    /** The running copy's status, with its Cancel: it follows the user to Home and to other projects. */
+    let copyToast: Toast | null = null;
+    /** The status of what runs in the background, a video export or a project copy (never both), or null. */
+    const workToast = () => (get().exporting ? exportToast : get().projectCopy?.status === "running" ? copyToast : null);
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
@@ -804,8 +808,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({
         screen: "editor",
         project,
-        // The last project's status (and its Undo) goes with it; a running export's stays.
-        toast: get().exporting ? exportToast : null,
+        // The last project's status (and its Undo) goes with it; a running export's or copy's stays.
+        toast: workToast(),
         captionJob: null,
         selectedCueId: null,
         exportOpen: false,
@@ -945,7 +949,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       loadHome: async () => set({ recents: await client.listRecents() }),
       goHome: (intent) => {
-        set({ screen: "home", playing: false, toast: get().exporting ? exportToast : null, homeIntent: intent ?? null });
+        set({ screen: "home", playing: false, toast: workToast(), homeIntent: intent ?? null });
         void get().loadHome();
       },
       // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.
@@ -1163,8 +1167,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (added && get().playTarget === "source") get().backToTimeline();
         return added;
       },
-      // A running export's status stays until the export ends, and comes back when a status that replaced it goes.
-      dismissToast: () => set((s) => (s.exporting && exportToast ? (s.toast === exportToast ? {} : { toast: exportToast }) : { toast: null })),
+      // A running export's or copy's status stays until it ends, and comes back when a status that replaced it goes.
+      dismissToast: () => set({ toast: workToast() }),
       openExport: () => set((s) => (s.project ? { exportOpen: true } : {})),
       // A finished export shows until the dialog is closed on it; one finishing while closed shows on reopening.
       closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }), ...(s.projectCopy?.status === "running" ? {} : { projectCopy: null }) })),
@@ -1175,6 +1179,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can't export.");
         if (why) {
           s.notify(why);
+          return null;
+        }
+        if (s.projectCopy?.status === "running") {
+          s.notify("Wait until the editable copy is done, or cancel it.");
           return null;
         }
         const mine = session;
@@ -1224,19 +1232,27 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       copyProject: async (folder) => {
         const s = get();
         const p = s.project;
-        if (!p || s.projectCopy?.status === "running") return;
+        if (!p || s.exporting || s.projectCopy?.status === "running") return;
         const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
         if (why) return s.notify(why);
         const abort = new AbortController();
         copyAbort = abort;
         const base = { projectId: p.id, folder };
+        const here = () => get().screen === "editor" && get().project?.id === p.id;
         // The dialog shows how it went; with the dialog closed, or on another project, the status bar does.
         const end = (copy: ProjectCopy | null, text: string) => {
-          const now = get();
-          const seen = now.exportOpen && !now.exporting && now.project?.id === p.id;
-          set({ projectCopy: copy, ...(seen ? {} : { toast: { id: ++toastId, text, undoable: false } }) });
+          const seen = get().exportOpen && here();
+          set((st) => ({ projectCopy: copy, toast: seen ? (st.toast === copyToast ? null : st.toast) : { id: ++toastId, text, undoable: false } }));
+          copyToast = null;
         };
-        set({ projectCopy: { ...base, status: "running", progress: null } });
+        copyToast = {
+          id: ++toastId,
+          text: client.backgroundExport ? `Copying ${p.name}. Later edits won't be included.` : `Copying ${p.name}… Edits wait until it's done.`,
+          undoable: false,
+          startedAt: Date.now(),
+          cancellable: true,
+        };
+        set({ projectCopy: { ...base, status: "running", progress: null }, toast: copyToast });
         try {
           const onProgress = (progress: ExportProgress) => !abort.signal.aborted && set({ projectCopy: { ...base, status: "running", progress } });
           const result = await client.exportProject!(p.id, folder, { signal: abort.signal, onProgress });
@@ -1250,7 +1266,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // A file that has gone since the project was opened shows missing in Media too, where Locate finds it.
           const gone = new Set(originals?.filter((o) => !o.changed).map((o) => o.assetId));
           if (gone.size) set((st) => (st.project?.id === p.id ? { project: { ...st.project, media: st.project.media.map((m) => (gone.has(m.id) ? { ...m, status: "missing" as const } : m)) } } : {}));
-          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn't make the editable copy. ${originals ? "Original media is missing. Open Export to find it." : error}`);
+          // Export shows which originals, but only on this project; anywhere else the status names them itself.
+          let why = error;
+          if (originals?.length) {
+            const lost = originals.filter((o) => !o.changed);
+            const what = lost.length ? "Original media is missing" : "Original media has changed since it was imported";
+            const names = (lost.length ? lost : originals).map((o) => p.media.find((m) => m.id === o.assetId)?.name ?? "a file").join(", ");
+            why = here() ? `${what}. Open Export to ${lost.length ? "find it" : "see which"}.` : `${what}: ${names}.`;
+          }
+          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn't make the editable copy${here() ? "" : ` of ${p.name}`}. ${why}`);
         } finally {
           if (copyAbort === abort) copyAbort = null;
         }

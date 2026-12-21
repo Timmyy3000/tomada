@@ -57,6 +57,7 @@ export function EditorShell() {
   const canUndo = useEditor((s) => s.canUndo);
   const undoLabel = useEditor((s) => s.undoLabel);
   const exporting = useEditor((s) => s.exporting);
+  const copying = useEditor((s) => s.projectCopy?.status === "running");
   // Why Export is unavailable (demo mode), from the client.
   const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
@@ -248,10 +249,10 @@ export function EditorShell() {
             variant="primary"
             compact
             disabled={exportBlocked !== null}
-            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : "Export a video or an editable copy of the project")}
+            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : copying ? "Making an editable copy. Later edits won't be included." : "Export a video or an editable copy of the project")}
             onClick={() => s.openExport()}
           >
-            {exporting ? "Exporting…" : "Export"}
+            {exporting || copying ? "Exporting…" : "Export"}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>

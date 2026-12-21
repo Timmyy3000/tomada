@@ -40,7 +40,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const [returnTo] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   // The copy made of this project, running, done or refused; the dialog opens on it.
   const copy = useEditor((s) => (s.projectCopy?.projectId === project.id ? s.projectCopy : null));
-  const copyElsewhere = useEditor((s) => s.projectCopy?.status === "running" && s.projectCopy.projectId !== project.id);
+  const copying = useEditor((s) => s.projectCopy?.status === "running");
   const [tab, setTab] = useState<"video" | "project">(copy ? "project" : "video");
   const [view, setView] = useState<View>("form");
   const [name, setName] = useState(`${safeName(project.name) || "Export"}.mp4`);
@@ -55,7 +55,8 @@ export function ExportDialog({ project }: { project: Project }) {
   const folders = client.exportFolders?.(project.id) ?? { video: ["exports"], project: [] };
   const settingsBlocked = api.getState().unsupported("exportSettings");
   const projectBlocked = api.getState().unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
-  const exportBlocked = api.getState().unsupported("export");
+  // One at a time: the status bar shows, and cancels, a single export or copy.
+  const exportBlocked = api.getState().unsupported("export") ?? (copying ? "Wait until the editable copy is done, or cancel it." : null);
   // A copy also needs what the engine named: an original another version uses, or one that isn't the same file any more.
   const lacking = tab === "project" && copy?.status === "failed" ? (copy.originals ?? []) : [];
   const missing = missingOriginals(project, lacking);
@@ -393,7 +394,7 @@ export function ExportDialog({ project }: { project: Project }) {
     );
   } else {
     const path = [...folders.project, safeName(folderName) || "…"];
-    const blocked = projectBlocked ?? (copyElsewhere ? "Another project is being copied. Wait until that’s done." : null);
+    const blocked = projectBlocked ?? (copying ? "Another project is being copied. Wait until that’s done, or cancel it." : null);
     body =
       copy?.status === "done" ? (
         <div className={styles.status}>

@@ -135,6 +135,28 @@ describe.skipIf(!BIN)("an Editable project copy (TOMADA_MCP)", { timeout: 60_000
     expect((await client.openProject(project.id)).sequence.clips.length).toBeGreaterThan(project.sequence.clips.length);
   });
 
+  it("killed mid-copy leaves no folder under the copy's name, and the next copy there works and clears what it left", async () => {
+    const { client, project, exports } = await setup({ make: bigClip });
+    let killed = false;
+    const e = await failure(
+      client.exportProject(project.id, "Copy", {
+        onProgress: (p) => {
+          if (p.stage !== "copying media" || killed) return;
+          killed = true;
+          procs.at(-1)!.kill(); // the copy's own engine, the last one started
+        },
+      }),
+    );
+    expect(e.code).toBe("engine_exited");
+    const left = await exports();
+    expect(left).not.toContain("Copy");
+    // It really was cut off while filling its hidden folder.
+    expect(left.some((n) => n.startsWith(".Copy.") && n.endsWith(".copy.tmp"))).toBe(true);
+    await client.exportProject(project.id, "Copy");
+    expect(await exports()).toEqual(["Copy"]);
+    expect((await client.openProject("exports/Copy/Copy.toma")).sequence).toEqual(project.sequence);
+  });
+
   it("names a missing original and one that changed, as the originals the dialog shows", async () => {
     const { root, client, project, exports } = await setup();
     const clip = `${root}/media/clip.mp4`;

@@ -20,9 +20,11 @@ export function ActionStatus() {
   const api = useEditorApi();
   const toast = useEditor((s) => s.toast);
   const projectId = useEditor((s) => s.project?.id);
-  // An export that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
-  const exportCancel = useEditor((s) => s.exporting && !!s.client.backgroundExport);
-  const progress = useEditor((s) => s.exportProgress);
+  // What runs in the background: a video export or an Editable project copy (20), of whichever project it's from.
+  const copying = useEditor((s) => s.projectCopy?.status === "running");
+  // Work that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
+  const workCancel = useEditor((s) => (s.exporting ? !!s.client.backgroundExport : s.projectCopy?.status === "running"));
+  const progress = useEditor((s) => (s.projectCopy?.status === "running" ? s.projectCopy.progress : s.exportProgress));
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -50,7 +52,7 @@ export function ActionStatus() {
   const bar = progress && (
     <span
       role="progressbar"
-      aria-label="Export"
+      aria-label={copying ? "Editable copy" : "Export"}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={progress.percent}
@@ -66,6 +68,8 @@ export function ActionStatus() {
       </>
     );
   const s = api.getState();
+  const cancel = () => (copying ? s.cancelProjectCopy() : s.cancelExport());
+  const cancelTitle = copying ? "Stop the copy. Nothing is saved." : "Stop the export. Nothing is saved.";
   return (
     <>
       <span
@@ -93,7 +97,7 @@ export function ActionStatus() {
           {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" />}
           {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
           {toast.cancellable && (
-            <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
+            <button type="button" className={styles.action} onClick={cancel} title={cancelTitle}>
               Cancel
             </button>
           )}
@@ -121,10 +125,10 @@ export function ActionStatus() {
               </div>
             </Popover>
           )}
-          {exportCancel && !toast.cancellable && progress && <ProgressText progress={progress} />}
-          {exportCancel && !toast.cancellable && (
-            <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
-              Cancel export
+          {workCancel && !toast.cancellable && progress && <ProgressText progress={progress} />}
+          {workCancel && !toast.cancellable && (
+            <button type="button" className={styles.action} onClick={cancel} title={cancelTitle}>
+              {copying ? "Cancel copy" : "Cancel export"}
             </button>
           )}
         </span>
