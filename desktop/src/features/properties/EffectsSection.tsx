@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
-import { BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf, updateEffect } from "../../domain/effects";
+import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf } from "../../domain/effects";
+import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
@@ -13,8 +14,8 @@ import styles from "./PropertiesPanel.module.css";
 export function EffectsSection({ clip, name, locked }: { clip: Clip; name: string; locked: boolean }) {
   const api = useEditorApi();
   const effects = effectsOf(clip);
-  const blocked = api.getState().unsupported("effects") ?? (locked ? `${name} is on a locked track.` : null);
-  const commit = (next: Effect[], label: string, undoLabel: string) => void api.getState().edit({ type: "effects", clipId: clip.id, effects: next }, label, undoLabel);
+  const blocked = api.getState().unsupported("updateEffect") ?? (locked ? `${name} is on a locked track.` : null);
+  const edit = (op: EditOp, label: string, undoLabel: string) => void api.getState().edit(op, label, undoLabel);
 
   return (
     <section className={styles.section} aria-labelledby="props-effects">
@@ -32,9 +33,12 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
           key={e.id}
           effect={e}
           disabled={blocked}
-          onChange={(f, label, undoLabel) => commit(updateEffect(effects, e.id, f), label, undoLabel)}
+          onUpdate={(patch, label, undoLabel) => edit({ type: "updateEffect", clipId: clip.id, id: e.id, patch }, label, undoLabel)}
+          onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
           onDrag={(radius) =>
-            api.getState().setEffectPreview(radius === null ? null : { clipId: clip.id, effects: updateEffect(effects, e.id, (x) => ({ ...x, radius })) })
+            api
+              .getState()
+              .setEffectPreview(radius === null ? null : { clipId: clip.id, effects: applyEffectOp(effects, { type: "updateEffect", clipId: clip.id, id: e.id, patch: { radius } }) })
           }
           name={name}
         />
@@ -47,13 +51,15 @@ function BlurRows({
   effect,
   disabled,
   name,
-  onChange,
+  onUpdate,
+  onRemove,
   onDrag,
 }: {
   effect: Effect;
   disabled: string | null;
   name: string;
-  onChange: (f: (e: Effect) => Effect | null, label: string, undoLabel: string) => void;
+  onUpdate: (patch: { radius?: number; bypass?: boolean }, label: string, undoLabel: string) => void;
+  onRemove: (label: string, undoLabel: string) => void;
   onDrag: (radius: number | null) => void;
 }) {
   // While a drag or a typed value is in progress; saved on release, Enter or leaving the field.
@@ -62,7 +68,7 @@ function BlurRows({
   const radius = draft ?? effect.radius;
   const setRadius = (v: number) => {
     const r = clampRadius(v);
-    if (r !== effect.radius) onChange((e) => ({ ...e, radius: r }), `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
+    if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
   };
   const endDrag = () => {
     if (draft === null) return;
@@ -78,7 +84,7 @@ function BlurRows({
         <IconButton
           label={off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`}
           disabled={!!disabled}
-          onClick={() => onChange((e) => (off ? withoutBypass(e) : { ...e, bypass: true }), off ? `Turned Blur on for ${name}` : `Turned Blur off for ${name}`, off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`)}
+          onClick={() => onUpdate({ bypass: !off }, off ? `Turned Blur on for ${name}` : `Turned Blur off for ${name}`, off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`)}
         >
           {off ? <EyeOff size={16} /> : <Eye size={16} />}
         </IconButton>
@@ -87,11 +93,11 @@ function BlurRows({
           variant="quiet"
           compact
           disabled={!!disabled || effect.radius === DEFAULT_BLUR_RADIUS}
-          onClick={() => onChange((e) => ({ ...e, radius: DEFAULT_BLUR_RADIUS }), `Reset Blur on ${name}`, `Reset Blur on ${name}`)}
+          onClick={() => onUpdate({ radius: DEFAULT_BLUR_RADIUS }, `Reset Blur on ${name}`, `Reset Blur on ${name}`)}
         >
           Reset
         </Button>
-        <IconButton label={`Remove Blur from ${name}`} disabled={!!disabled} onClick={() => onChange(() => null, `Removed Blur from ${name}`, `Remove Blur from ${name}`)}>
+        <IconButton label={`Remove Blur from ${name}`} disabled={!!disabled} onClick={() => onRemove(`Removed Blur from ${name}`, `Remove Blur from ${name}`)}>
           <Trash2 size={16} />
         </IconButton>
       </div>
@@ -141,7 +147,3 @@ function BlurRows({
   );
 }
 
-function withoutBypass(e: Effect): Effect {
-  const { bypass: _b, ...rest } = e;
-  return rest;
-}

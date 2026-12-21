@@ -117,13 +117,14 @@ export interface Clip {
 }
 
 /**
- * A filter on a clip (17A/B). Only Blur is worked out; its id stays the same through edits so
- * Properties, keyframes and the agent can name it. Demo-only until the engine contract has effects.
+ * A filter on a clip (17A/B), as docs/effects-keyframes-transitions.md shapes it. Only Blur is worked
+ * out; its id is stable for its life and unique within the clip, so Properties, keyframes and the agent
+ * can name it. Applied after framing, before the transform.
  */
 export interface Effect {
   id: Id;
-  kind: "blur";
-  /** Blur radius in frame pixels. */
+  effect: "blur";
+  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. */
   radius: number;
   /** Off in preview and export, kept in the stack (the eye in Properties). */
   bypass?: true;

@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { deriveLinks, effectOp, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -214,7 +214,9 @@ describe("UI edits -> engine ops", () => {
       { type: "props", clipIds: ["x"], patch: {} },
       { type: "frame", patch: { width: 10 } },
       { type: "keyframe", clipId: "x", prop: "x", at: 0 },
-      { type: "effects", clipId: "x", effects: [{ id: "fx1", kind: "blur", radius: 12 }] },
+      { type: "addEffect", clipId: "x", effect: { id: "fx1", effect: "blur", radius: 12 } },
+      { type: "updateEffect", clipId: "x", id: "fx1", patch: { radius: 8 } },
+      { type: "removeEffect", clipId: "x", id: "fx1" },
     ];
     for (const op of ops) {
       expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported" }));
@@ -470,5 +472,21 @@ describe("clip volume (10D)", () => {
     ]);
     // The engine's id comes through to the clip's levels, so the line can edit that change.
     expect(c.seq.clips.find((x) => x.id === "s")!.levels!.gains[0]).toMatchObject({ id: "lift", offset: 2, ramp: 0.5 });
+  });
+});
+
+describe("effects (group 17 contract preview)", () => {
+  it("maps each effect op to its engine op, one to one", () => {
+    expect(effectOp({ type: "addEffect", clipId: "product", effect: { id: "fx1", effect: "blur", radius: 12 } })).toEqual({ op: "add_effect", clip: "product", effect: "blur", radius: 12, id: "fx1" });
+    expect(effectOp({ type: "addEffect", clipId: "product", effect: { id: "fx2", effect: "blur", radius: 4 }, index: 0 })).toEqual({ op: "add_effect", clip: "product", effect: "blur", radius: 4, id: "fx2", index: 0 });
+    expect(effectOp({ type: "updateEffect", clipId: "product", id: "fx1", patch: { radius: 8, bypass: true } })).toEqual({ op: "update_effect", clip: "product", id: "fx1", radius: 8, bypass: true });
+    expect(effectOp({ type: "removeEffect", clipId: "product", id: "fx1" })).toEqual({ op: "remove_effect", clip: "product", id: "fx1" });
+  });
+
+  it("reads a clip's effect stack in order, and leaves bypass false and empty stacks out", () => {
+    const fx = { ...clip("p", "video", 0, "0", "1"), effects: [{ id: "fx1", effect: "blur" as const, radius: 12 }, { id: "fx2", effect: "blur" as const, radius: 4, bypass: true }, { id: "fx3", effect: "blur" as const, radius: 2, bypass: false }] };
+    const [a, b] = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [fx, clip("q", "video", 0, "1", "1")] }, { width: 1920, height: 1080 }, fps).clips;
+    expect(a!.effects).toEqual([{ id: "fx1", effect: "blur", radius: 12 }, { id: "fx2", effect: "blur", radius: 4, bypass: true }, { id: "fx3", effect: "blur", radius: 2 }]);
+    expect(b).not.toHaveProperty("effects");
   });
 });

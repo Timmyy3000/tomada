@@ -25,6 +25,16 @@ export interface EngineClip {
   transform?: EngineTransform;
   /** Video only (0.14.0): absent is "stretch". */
   framing?: EngineFraming;
+  /** Video only (group 17 contract preview): the filter stack, first applies first. Absent when empty. */
+  effects?: EngineEffect[];
+}
+
+/** docs/effects-keyframes-transitions.md: radius in framed-canvas pixels, 0–100; bypass left out when false. */
+export interface EngineEffect {
+  id: string;
+  effect: "blur";
+  radius: number;
+  bypass?: boolean;
 }
 
 /** Canvas pixels from the centre (y down), scale 1 = the framing's size, degrees clockwise, opacity 0..1. */
@@ -149,6 +159,9 @@ export type EngineOp =
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
   | { op: "remove_clip"; id: string }
+  | { op: "add_effect"; clip: string; effect: "blur"; radius: number; id?: string; index?: number }
+  | { op: "update_effect"; clip: string; id: string; radius?: number; bypass?: boolean; index?: number }
+  | { op: "remove_effect"; clip: string; id: string }
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
   | { op: "set_master_gain"; gain_db: number }

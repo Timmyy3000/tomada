@@ -1,3 +1,4 @@
+import type { EditOp } from "./edits";
 import type { Clip, Effect, Id } from "./types";
 
 /**
@@ -15,13 +16,13 @@ export const FILTERS = [
 
 /** 17A shows 12 px. */
 export const DEFAULT_BLUR_RADIUS = 12;
-// ponytail: no approved blur range yet (Group17.txt §4); 0–100 px until the engine contract sets one.
+/** The contract's radius range. */
 export const BLUR_RANGE = { min: 0, max: 100 };
 
 export const effectsOf = (c: Clip): Effect[] => c.effects ?? [];
 
 /** The total blur radius the clip shows, in frame pixels: bypassed effects don't count. */
-export const blurOf = (effects: Effect[]): number => effects.reduce((sum, e) => (e.kind === "blur" && !e.bypass ? sum + e.radius : sum), 0);
+export const blurOf = (effects: Effect[]): number => effects.reduce((sum, e) => (e.effect === "blur" && !e.bypass ? sum + e.radius : sum), 0);
 
 /** A new effect id unique within the clip's stack. */
 export function newEffectId(c: Clip): Id {
@@ -33,7 +34,31 @@ export function newEffectId(c: Clip): Id {
 
 export const clampRadius = (v: number) => Math.round(Math.min(BLUR_RANGE.max, Math.max(BLUR_RANGE.min, v)));
 
-/** `effects` with the one whose id matches replaced by `f` of it (dropped when `f` returns null). */
-export function updateEffect(effects: Effect[], id: Id, f: (e: Effect) => Effect | null): Effect[] {
-  return effects.flatMap((e) => (e.id === id ? (f(e) ?? []) : [e]));
+type EffectOp = Extract<EditOp, { type: "addEffect" | "updateEffect" | "removeEffect" }>;
+
+/**
+ * A stack after one effect op, as the engine applies it: add at `index` (default the end), change only
+ * the fields given (bypass false is left out), or remove. An op that names a missing or taken id changes nothing.
+ */
+export function applyEffectOp(effects: Effect[], op: EffectOp): Effect[] {
+  const at = (list: Effect[], e: Effect, index?: number) => {
+    const next = [...list];
+    next.splice(index ?? next.length, 0, e);
+    return next;
+  };
+  switch (op.type) {
+    case "addEffect":
+      return effects.some((e) => e.id === op.effect.id) ? effects : at(effects, op.effect, op.index);
+    case "removeEffect":
+      return effects.filter((e) => e.id !== op.id);
+    case "updateEffect": {
+      const old = effects.find((e) => e.id === op.id);
+      if (!old) return effects;
+      const { bypass: _b, ...rest } = old;
+      const bypass = op.patch.bypass ?? old.bypass === true;
+      const next: Effect = { ...rest, ...(op.patch.radius !== undefined ? { radius: op.patch.radius } : {}), ...(bypass ? { bypass: true } : {}) };
+      const others = effects.filter((e) => e.id !== op.id);
+      return at(others, next, op.patch.index ?? effects.indexOf(old));
+    }
+  }
 }

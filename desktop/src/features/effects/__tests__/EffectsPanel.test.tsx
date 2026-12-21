@@ -36,7 +36,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
     await user.click(tile("Blur"));
-    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", kind: "blur", radius: 12 }], label: "Blur" });
+    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", effect: "blur", radius: 12 }], label: "Blur" });
     expect(tile("Blur")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Blur · 12 px")).toBeInTheDocument();
     expect(product(store).effects).toBeUndefined();
@@ -51,7 +51,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     act(() => store.getState().selectClips(["c-product"]));
     await user.click(tile("Blur"));
     await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
-    await waitFor(() => expect(product(store).effects).toEqual([{ id: "fx1", kind: "blur", radius: 12 }]));
+    await waitFor(() => expect(product(store).effects).toEqual([{ id: "fx1", effect: "blur", radius: 12 }]));
     expect(store.getState().effectPreview).toBeNull();
     expect(store.getState().toast?.text).toBe("Applied Blur to product.mp4");
     expect(screen.getByRole("textbox", { name: "Blur radius in pixels" })).toHaveValue("12");
@@ -99,7 +99,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
   it("keeps Apply unavailable, with the reason, where effects can't be saved", async () => {
     const client = new FixtureClient();
     const real = client.unsupported.bind(client);
-    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "effects" ? "The engine has no clip effects yet." : real(cap)));
+    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "addEffect" ? "The engine has no clip effects yet." : real(cap)));
     const { store, user } = await setup(client);
     act(() => store.getState().selectClips(["c-product"]));
     await user.click(tile("Blur"));
@@ -112,7 +112,7 @@ describe("Properties: a clip's Blur (17B)", () => {
   async function blurred() {
     const s = await setup();
     act(() => s.store.getState().selectClips(["c-product"]));
-    await act(() => s.store.getState().edit({ type: "effects", clipId: "c-product", effects: [{ id: "fx1", kind: "blur", radius: 12 }] }, "Applied Blur to product.mp4"));
+    await act(() => s.store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "Applied Blur to product.mp4"));
     return s;
   }
   const radius = (store: Store) => product(store).effects?.[0]?.radius;
@@ -122,7 +122,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     const slider = screen.getByRole("slider");
     fireEvent.change(slider, { target: { value: "18" } });
     fireEvent.change(slider, { target: { value: "24" } });
-    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", kind: "blur", radius: 24 }] });
+    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", effect: "blur", radius: 24 }] });
     expect(radius(store)).toBe(12);
     fireEvent.pointerUp(slider);
     await waitFor(() => expect(radius(store)).toBe(24));
@@ -148,7 +148,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(product(store).effects?.[0]?.bypass).toBe(true));
     await user.click(screen.getByRole("button", { name: "Turn Blur on for product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]).not.toHaveProperty("bypass"));
-    await act(() => store.getState().edit({ type: "effects", clipId: "c-product", effects: [{ id: "fx1", kind: "blur", radius: 40 }] }, "x"));
+    await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
     await user.click(screen.getByRole("button", { name: "Reset" }));
     await waitFor(() => expect(radius(store)).toBe(12));
     await user.click(screen.getByRole("button", { name: "Remove Blur from product.mp4" }));

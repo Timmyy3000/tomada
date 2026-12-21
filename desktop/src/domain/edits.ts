@@ -1,3 +1,4 @@
+import { applyEffectOp, effectsOf } from "./effects";
 import { cropKeyframes, editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import type { AnimatedProp, Clip, Easing, Effect, FrameSettings, Frames, Id, Sequence, Track } from "./types";
@@ -34,8 +35,10 @@ export type EditOp =
   /** Add or replace (value/easing) or remove a keyframe; `at` is frames from the clip's start. */
   | { type: "keyframe"; clipId: Id; prop: AnimatedProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
   | { type: "reset"; clipIds: Id[]; section: "transform" | "sound" | "text" }
-  /** Replace a clip's filter stack (add, change, bypass, reset or remove one effect), as one step (17A/B). */
-  | { type: "effects"; clipId: Id; effects: Effect[] }
+  /** Effects (17A/B), one-to-one with the contract's add_effect / update_effect / remove_effect. */
+  | { type: "addEffect"; clipId: Id; effect: Effect; index?: number }
+  | { type: "updateEffect"; clipId: Id; id: Id; patch: { radius?: number; bypass?: boolean; index?: number } }
+  | { type: "removeEffect"; clipId: Id; id: Id }
   | { type: "frame"; patch: Partial<FrameSettings> }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
@@ -106,6 +109,12 @@ export function withLinked(seq: Sequence, ids: Id[]): Id[] {
 }
 
 const isLocked = (seq: Sequence, trackId: Id) => seq.tracks.find((t) => t.id === trackId)?.locked ?? false;
+
+/** Set a clip's effect stack; an empty one leaves no `effects` key. */
+function withEffects(c: Clip, effects: Effect[]): Clip {
+  const { effects: _old, ...rest } = c;
+  return effects.length ? { ...rest, effects } : rest;
+}
 
 /** Set (or drop, when undefined) a clip's keyframes. */
 function withKeys(c: Clip, keyframes: Clip["keyframes"]): Clip {
@@ -251,11 +260,10 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       };
     case "props":
       return mapClips(seq, op.clipIds, (c) => patchClip(c, op.patch));
-    case "effects":
-      return mapClips(seq, [op.clipId], (c) => {
-        const { effects: _old, ...rest } = c;
-        return op.effects.length ? { ...rest, effects: op.effects } : rest;
-      });
+    case "addEffect":
+    case "updateEffect":
+    case "removeEffect":
+      return mapClips(seq, [op.clipId], (c) => withEffects(c, applyEffectOp(effectsOf(c), op)));
     case "value":
       return mapClips(seq, op.clipIds, (c) => editValue(c, op.prop, op.value, op.frame));
     case "keyframe":

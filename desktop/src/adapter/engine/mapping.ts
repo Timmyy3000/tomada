@@ -113,6 +113,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
       ...placement(c),
+      ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });
@@ -237,12 +238,29 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
 
 /* ------------------------------------------------------------------ edits */
 
+/** One effect op as the engine's add_effect / update_effect / remove_effect (group 17 contract preview). */
+export function effectOp(op: Extract<EditOp, { type: "addEffect" | "updateEffect" | "removeEffect" }>): EngineOp {
+  switch (op.type) {
+    case "addEffect": {
+      const { id, effect, radius } = op.effect;
+      return { op: "add_effect", clip: op.clipId, effect, radius, id, ...(op.index !== undefined ? { index: op.index } : {}) };
+    }
+    case "updateEffect":
+      return { op: "update_effect", clip: op.clipId, id: op.id, ...op.patch };
+    case "removeEffect":
+      return { op: "remove_effect", clip: op.clipId, id: op.id };
+  }
+}
+
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   value: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   keyframe: "The engine has no clip keyframes yet.",
-  effects: "The engine has no clip effects yet.",
+  // Until the pin reaches the contract with effects (docs/effects-keyframes-transitions.md); the mapping below is ready.
+  addEffect: "The engine has no clip effects yet.",
+  updateEffect: "The engine has no clip effects yet.",
+  removeEffect: "The engine has no clip effects yet.",
   reset: "The engine has no clip properties to reset yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
@@ -559,10 +577,15 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return out;
     }
 
+    case "addEffect":
+    case "updateEffect":
+    case "removeEffect":
+      clipOf(ctx, op.clipId);
+      return [effectOp(op)];
+
     case "props":
     case "value":
     case "keyframe":
-    case "effects":
     case "reset":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");

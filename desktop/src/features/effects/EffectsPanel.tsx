@@ -45,19 +45,20 @@ export function EffectsPanel() {
   const name = clip ? clipName(project.media, clip, "clip") : "";
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;
   const locked = clip ? project.sequence.tracks.find((t) => t.id === clip.trackId)?.locked : false;
-  const blocked = api.getState().unsupported("effects") ?? (locked ? `${name} is on a locked track.` : null);
+  const blocked = api.getState().unsupported("addEffect") ?? (locked ? `${name} is on a locked track.` : null);
   const tiles = TILES[tab].filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
   const radius = picked?.effects.at(-1)?.radius ?? DEFAULT_BLUR_RADIUS;
 
   const pick = (id: string) => {
     if (!clip || id !== "blur") return;
-    api.getState().setEffectPreview({ clipId: clip.id, effects: [...effectsOf(clip), { id: newEffectId(clip), kind: "blur", radius: DEFAULT_BLUR_RADIUS }], label: "Blur" });
+    api.getState().setEffectPreview({ clipId: clip.id, effects: [...effectsOf(clip), { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS }], label: "Blur" });
   };
   const cancel = () => api.getState().setEffectPreview(null);
   const apply = async () => {
-    if (!clip || !picked) return;
+    const effect = picked?.effects.at(-1);
+    if (!clip || !effect) return;
     cancel();
-    await api.getState().edit({ type: "effects", clipId: clip.id, effects: picked.effects }, `Applied Blur to ${name}`, `Apply Blur to ${name}`);
+    await api.getState().edit({ type: "addEffect", clipId: clip.id, effect }, `Applied Blur to ${name}`, `Apply Blur to ${name}`);
   };
 
   return (
