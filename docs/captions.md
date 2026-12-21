@@ -98,12 +98,13 @@ until something makes one.
 These ops are refused with `invalid_op` when any of the following holds:
 - a cue has no text (no character that is not Unicode White_Space), more
   than 1000 characters (Unicode scalar values), a blank line, a line break
-  at its start or end, a control character other than `\n`, or a start
-  before 0;
+  at its start or end, a control character other than `\n`, a start
+  before 0, or a start or end after 1,000,000 s or with a denominator over
+  1,000,000;
 - a cue's text has a character that none of its fonts has. The fonts are the
   cue's `font`, then the track's, then the bundled DM Sans, then the bundled
   Noto Sans, which adds Greek, Cyrillic and Vietnamese. A `\n` needs no
-  glyph. The message names the character, as for `add_text`. A style change
+  glyph. The message names the character and its script. A style change
   that changes a font checks every cue it reaches;
 - a style names a font that is not one imported into the project with
   `asset_import`, whether or not a cue uses it;

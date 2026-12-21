@@ -1,7 +1,7 @@
 //! The caption track: its rules, the bundled font, how a cue is laid out on
 //! the canvas, and sidecar files.
 
-use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT};
+use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
 use crate::state::AssetCheck;
 use crate::text::{Cmd, Shape, Xf};
 
@@ -108,6 +108,11 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool) -> Result<()> {
         if cue.start.is_negative() {
             return Err(invalid(format!("cue {:?} starts at {} s, before the timeline", cue.id, cue.start)));
         }
+        for t in [cue.start, cue.end] {
+            if t.num() > MAX_CUE_TIME.saturating_mul(t.den()) || t.den() > MAX_CUE_TIME {
+                return Err(invalid(format!("cue {:?}: a cue time is at most {MAX_CUE_TIME} s, as a fraction whose denominator is at most {MAX_CUE_TIME}; {t} s is not", cue.id)));
+            }
+        }
         if cue.end <= cue.start {
             return Err(invalid(format!("cue {:?} ends at {} s, not after its start at {} s", cue.id, cue.end, cue.start)));
         }
@@ -161,7 +166,8 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
             missing.retain(|ch| lacking.contains(ch));
         }
         if let Some(ch) = missing.first() {
-            return Err(invalid(format!("no caption font has the character {ch:?} (U+{:04X}); import a font that has it and set it as the caption font", *ch as u32)));
+            let script = unicode_script::UnicodeScript::script(ch).full_name();
+            return Err(invalid(format!("no caption font has the character {ch:?} (U+{:04X}, {script} script); the bundled fonts cover Latin, Greek and Cyrillic, so import a font that has it and set it as the caption font", *ch as u32)));
         }
     }
     Ok(())

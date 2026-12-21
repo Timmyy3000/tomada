@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.35.0";
+pub const CONTRACT_VERSION: &str = "0.35.1";
 
 // ------------------------------------------------------------------ errors
 
@@ -876,6 +876,10 @@ pub struct CaptionSource {
 pub const MAX_CUES: usize = 20_000;
 /// Most characters in one cue's text.
 pub const MAX_CUE_TEXT: usize = 1000;
+/// Latest a cue may start or end, in timeline seconds, and the finest
+/// fraction of a second its times may use: so that the frame and
+/// millisecond arithmetic of every cue stays exact.
+pub const MAX_CUE_TIME: i64 = 1_000_000;
 /// The range of a caption's `size`, in pixels.
 pub const CAPTION_SIZE: (f64, f64) = (8.0, 400.0);
 

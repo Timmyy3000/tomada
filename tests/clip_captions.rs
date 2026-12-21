@@ -189,7 +189,7 @@ fn caption_edits_that_break_the_rules_are_refused() {
     ws.edit_apply(P, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Ωμέγα и ёж, Tiếng Việt".into()) }], None, None).unwrap();
     let head = ws.project_status(P, None).unwrap().revision;
     let msg = refused(&mut ws, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("漢字".into()) }]);
-    assert!(msg.contains("U+6F22"), "{msg}");
+    assert!(msg.contains("U+6F22, Han script"), "{msg}");
     // A font must be one imported into the project, even with no cue to draw.
     let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(font.into()), weight: None, size: None, position: None, background: None, reset: false };
     assert!(refused(&mut ws, head, &[style("0000")]).contains("not a font imported"));
@@ -340,4 +340,43 @@ fn a_cue_draws_with_its_own_font_then_the_tracks_then_the_bundled_ones() {
     assert_eq!(frame(&mut ws, under_serif, 10), inter_frame, "the cue's Inter, not the track's Noto Serif");
     let serif_only = ws.edit_apply(P, under_serif, &[style(Some("a"), None, true)], None, None).unwrap().revision;
     assert_ne!(frame(&mut ws, serif_only, 10), inter_frame, "Noto Serif draws Hello differently");
+}
+
+#[test]
+fn cue_times_are_bounded_and_a_cue_at_the_limit_still_works() {
+    let root = Root::new("bounds");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
+    assert!(refused(&mut ws, head, &[cue("a", Time::ZERO, far, "Far")]).contains("at most 1000000 s"));
+    assert!(refused(&mut ws, head, &[cue("a", Time::ZERO, t(1, 10_000_000), "Fine")]).contains("denominator"));
+    let track = Captions { cues: vec![Cue { id: "a".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None }], ..Default::default() };
+    assert!(refused(&mut ws, head, &[Op::SetCaptions { captions: Some(track) }]).contains("at most 1000000 s"));
+
+    // A cue that ends at the limit, and one near the start: renders, inspection and exports work.
+    let rev = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "Near"), cue("b", Time::int(999_999), Time::int(1_000_000), "At the limit")], None, None).unwrap().revision;
+    assert!(white(&frame(&mut ws, rev, 10), 0, H) > 50);
+    let inspected = ws.timeline_inspect(P, Some(rev), None, None).unwrap();
+    assert!(inspected.warnings.iter().any(|w| w.contains("cue b runs past")), "{:?}", inspected.warnings);
+    let compared = serde_json::to_value(ws.render_compare(P, head, rev, None, None).unwrap()).unwrap();
+    assert_eq!(compared["unexpected_frames"], serde_json::json!([]));
+    let srt = ws.captions_export(P, "far.srt", Some(rev), false).unwrap();
+    assert!(std::fs::read_to_string(&srt.path).unwrap().contains("277:46:39,000 --> 277:46:40,000"));
+}
+
+#[test]
+fn greek_cyrillic_and_vietnamese_are_drawn_with_the_bundled_fallback() {
+    let root = Root::new("scripts");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let bare = frame(&mut ws, head, 10);
+    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(24.0), position: None, background: None, reset: false };
+    // Letters DM Sans lacks, one script per cue, on frames 0, 30 and 60 onward.
+    let ops = [cue("g", Time::ZERO, Time::int(1), "Ωμέγα"), cue("c", Time::int(1), Time::int(2), "Жёлтый"), cue("v", Time::int(2), Time::int(3), "Tiếng Việt"), small];
+    let rev = ws.edit_apply(P, head, &ops, None, None).unwrap().revision;
+    for k in [10, 40, 70] {
+        let shown = frame(&mut ws, rev, k);
+        assert!(white(&shown, H / 2, H) > 30, "frame {k}: {}", white(&shown, H / 2, H));
+        assert_ne!(shown, bare);
+    }
 }
