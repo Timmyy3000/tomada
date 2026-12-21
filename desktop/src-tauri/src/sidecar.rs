@@ -1,6 +1,8 @@
-//! The sidecars (the tomada-mcp engine and the tomada-agent host), which the webview can't start itself. The webview asks for one by what it is for; this side checks the folder,
-//! builds the arguments and the environment, and streams the child's stdout lines back over a channel. A script in
-//! the webview can't pick the program, its arguments, its folder or its environment.
+//! The sidecars (the tomada-mcp engine and the tomada-agent host), which the webview can't start itself. The webview
+//! asks for one by what it is for and names its folder (the engine) or project file (the agent); this side checks
+//! that folder against the granted fs scope and the system's own folders, builds the arguments and the environment,
+//! and streams the child's stdout lines back over a channel. A script in the webview can't pick the program, its
+//! arguments or its environment, and can only point it at a folder the app was already granted.
 
 use serde::Serialize;
 use std::collections::HashMap;
@@ -10,6 +12,7 @@ use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_fs::FsExt;
 use tauri_plugin_shell::ShellExt;
 
 /// What the webview hears from a sidecar.
@@ -23,8 +26,30 @@ pub enum SidecarEvent {
 }
 
 /// Environment the agent host gets, read once when the app starts (never from the webview): enough for the user's
-/// installed Claude and Codex to run and find their sign-in, and nothing that can point them elsewhere.
-const AGENT_ENV: &[&str] = &["PATH", "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "TMPDIR"];
+/// installed Claude and Codex to run, find their sign-in where the user moved it, and reach the network through the
+/// user's proxy and certificates.
+const AGENT_ENV: &[&str] = &[
+    "PATH",
+    "SystemRoot",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "TMPDIR",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+];
 
 const STDERR_TAIL: usize = 8192;
 
@@ -83,10 +108,18 @@ fn home_folder() -> Option<PathBuf> {
     std::env::var_os(k).filter(|v| !v.is_empty()).and_then(|h| PathBuf::from(h).canonicalize().ok()).map(plain)
 }
 
-/// A folder a sidecar may work in: an existing folder that is not a drive root, not the home folder or one above
-/// it, and not inside a system folder. Returns its canonical form.
-pub fn work_folder(dir: &Path, home: Option<&Path>, os: &[PathBuf]) -> Result<PathBuf, String> {
+/// A folder a sidecar may work in: an absolute, existing folder inside the granted fs scope (as named or where it
+/// really is), not a drive root, not the home folder or one above it, and not inside a system folder. Returns its
+/// canonical form.
+pub fn work_folder(dir: &Path, home: Option<&Path>, os: &[PathBuf], in_scope: &dyn Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    if !dir.is_absolute() {
+        return Err(format!("{} isn't an absolute path", dir.display()));
+    }
+    let named = dir;
     let dir = plain(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
+    if !in_scope(named) && !in_scope(&dir) {
+        return Err(format!("{} is outside the workspace Tomada was given", dir.display()));
+    }
     if !dir.is_dir() {
         return Err(format!("{} isn't a folder", dir.display()));
     }
@@ -103,7 +136,7 @@ pub fn work_folder(dir: &Path, home: Option<&Path>, os: &[PathBuf]) -> Result<Pa
 }
 
 /// The agent's workspace: the folder of the open project, a .toma file in a folder sidecars may work in.
-pub fn agent_folder(project: &Path, home: Option<&Path>, os: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn agent_folder(project: &Path, home: Option<&Path>, os: &[PathBuf], in_scope: &dyn Fn(&Path) -> bool) -> Result<PathBuf, String> {
     let is_toma = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toma"));
     if !project.is_absolute() || !is_toma(project) {
         return Err("not a project file".into());
@@ -112,7 +145,8 @@ pub fn agent_folder(project: &Path, home: Option<&Path>, os: &[PathBuf]) -> Resu
     if !file.is_file() || !is_toma(&file) {
         return Err("not a project file".into());
     }
-    work_folder(file.parent().ok_or("not a project file")?, home, os)
+    // The folder as the project names it, so a scope given by name still matches.
+    work_folder(project.parent().ok_or("not a project file")?, home, os, in_scope)
 }
 
 /// Complete lines from the front of `out`, without their line endings; a partial line stays.
@@ -138,14 +172,16 @@ fn take_lines(out: &mut Vec<u8>) -> Vec<String> {
 #[tauri::command]
 pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, path: String, on_event: Channel<SidecarEvent>) -> Result<u32, String> {
     let (home, os) = (home_folder(), os_folders());
+    let scope = app.fs_scope();
+    let in_scope = |p: &Path| scope.is_allowed(p);
     let command = match kind.as_str() {
         "engine" => {
-            work_folder(Path::new(&path), home.as_deref(), &os)?;
+            work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"])
         }
         "agent" => {
-            let folder = agent_folder(Path::new(&path), home.as_deref(), &os)?;
+            let folder = agent_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
             app.shell()
                 .sidecar("tomada-agent")
                 .map_err(|e| e.to_string())?
@@ -217,6 +253,11 @@ pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// A scope that grants everything, for the checks that don't concern it.
+    fn any(_: &Path) -> bool {
+        true
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tomada-sidecar-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -228,32 +269,66 @@ mod tests {
         let work = temp("agent");
         std::fs::write(work.join("cut.toma"), b"{}").unwrap();
         std::fs::write(work.join("notes.txt"), b"x").unwrap();
-        assert_eq!(agent_folder(&work.join("cut.toma"), None, &[]).unwrap(), work);
-        assert!(agent_folder(&work.join("notes.txt"), None, &[]).is_err());
-        assert!(agent_folder(&work.join("missing.toma"), None, &[]).is_err());
-        assert!(agent_folder(Path::new("cut.toma"), None, &[]).is_err());
+        assert_eq!(agent_folder(&work.join("cut.toma"), None, &[], &any).unwrap(), work);
+        assert!(agent_folder(&work.join("notes.txt"), None, &[], &any).is_err());
+        assert!(agent_folder(&work.join("missing.toma"), None, &[], &any).is_err());
+        assert!(agent_folder(Path::new("cut.toma"), None, &[], &any).is_err());
         // The home folder, a folder above it, and a system folder are refused, even with a project in them.
-        assert!(agent_folder(&work.join("cut.toma"), Some(&work), &[]).unwrap_err().contains("home folder"));
-        assert!(agent_folder(&work.join("cut.toma"), Some(&work.join("me")), &[]).is_err());
+        assert!(agent_folder(&work.join("cut.toma"), Some(&work), &[], &any).unwrap_err().contains("home folder"));
+        assert!(agent_folder(&work.join("cut.toma"), Some(&work.join("me")), &[], &any).is_err());
         let system = work.parent().unwrap().to_path_buf();
-        assert!(agent_folder(&work.join("cut.toma"), None, &[system]).unwrap_err().contains("system folder"));
+        assert!(agent_folder(&work.join("cut.toma"), None, &[system], &any).unwrap_err().contains("system folder"));
         std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn only_a_folder_inside_the_granted_scope() {
+        let work = temp("scope");
+        std::fs::create_dir_all(work.join("granted").join("intro")).unwrap();
+        std::fs::create_dir_all(work.join("Downloads")).unwrap();
+        std::fs::write(work.join("granted").join("intro").join("cut.toma"), b"{}").unwrap();
+        std::fs::write(work.join("Downloads").join("x.toma"), b"{}").unwrap();
+        let granted = work.join("granted");
+        let scope = |p: &Path| p.starts_with(&granted);
+        assert!(work_folder(&granted, None, &[], &scope).is_ok());
+        assert!(agent_folder(&granted.join("intro").join("cut.toma"), None, &[], &scope).is_ok());
+        // A project file anywhere else, and a folder outside the scope, are refused.
+        assert!(agent_folder(&work.join("Downloads").join("x.toma"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
+        assert!(work_folder(&work.join("Downloads"), None, &[], &scope).unwrap_err().contains("outside the workspace"));
+        assert!(work_folder(Path::new("granted"), None, &[], &any).unwrap_err().contains("absolute"));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn the_agent_env_carries_proxy_certificates_and_moved_sign_ins() {
+        // set_var in a test: no other test reads these names.
+        std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
+        std::env::set_var("CLAUDE_CONFIG_DIR", "D:/claude");
+        std::env::set_var("TOMADA_NOT_ALLOWED", "x");
+        let env = captured(AGENT_ENV);
+        let has = |k: &str, v: &str| env.iter().any(|(a, b)| a == k && b == v);
+        assert!(has("HTTPS_PROXY", "http://proxy.example:8080"));
+        assert!(has("CLAUDE_CONFIG_DIR", "D:/claude"));
+        assert!(!env.iter().any(|(k, _)| k == "TOMADA_NOT_ALLOWED"));
+        for k in ["HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_HOME", "CLAUDE_CODE_GIT_BASH_PATH"] {
+            assert!(AGENT_ENV.contains(&k), "{k}");
+        }
     }
 
     #[test]
     fn a_drive_is_never_a_work_folder() {
         let root = temp("drive").ancestors().last().unwrap().to_path_buf();
-        assert!(work_folder(&root, None, &[]).unwrap_err().contains("whole drive"));
+        assert!(work_folder(&root, None, &[], &any).unwrap_err().contains("whole drive"));
     }
 
     #[test]
     fn the_real_system_and_home_folders_are_refused() {
         let os = os_folders();
         if let Some(system) = os.first() {
-            assert!(work_folder(system, home_folder().as_deref(), &os).is_err());
+            assert!(work_folder(system, home_folder().as_deref(), &os, &any).is_err());
         }
         if let Some(home) = home_folder() {
-            assert!(work_folder(&home, Some(&home), &os).is_err());
+            assert!(work_folder(&home, Some(&home), &os, &any).is_err());
         }
     }
 

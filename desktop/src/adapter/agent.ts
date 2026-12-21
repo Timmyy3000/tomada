@@ -40,8 +40,8 @@ const STOPPED = "The agent stopped unexpectedly. Send the request again to resta
 
 export class AgentLink {
   private transport: Promise<LineTransport> | null = null;
-  /** The workspace the running host was started on. */
-  private root: string | null = null;
+  /** The folder the running host works in: the open project file's folder. */
+  private folder: string | null = null;
   /** Chats whose Stop came before their turn reached the host: the request isn't sent. Cleared by the next send. */
   private readonly stopped = new Set<string>();
   /** Who hears each chat's output: the open or the turn waiting on it. */
@@ -52,15 +52,15 @@ export class AgentLink {
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
 
   constructor(
-    /** Starts the host with its workspace, fixed for its life. */
-    private readonly spawn: (root: string) => Promise<LineTransport>,
+    /** Starts the host for a project file; it works in that file's folder for its life. */
+    private readonly spawn: (project: string) => Promise<LineTransport>,
   ) {}
 
-  /** Which providers are installed, as models the composer can offer. `root` is the open project's folder. */
-  async connection(root: string): Promise<AgentConnection> {
+  /** Which providers are installed, as models the composer can offer. `project` is the open project's file. */
+  async connection(project: string): Promise<AgentConnection> {
     let installed: Record<ProviderId, boolean>;
     try {
-      const t = await this.start(root);
+      const t = await this.start(project);
       installed = await new Promise((resolve) => {
         this.statusWaiters.push(resolve);
         this.write(t, { cmd: "status" });
@@ -73,13 +73,13 @@ export class AgentLink {
   }
 
   /** One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended. */
-  async send(chatId: string, root: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+  async send(chatId: string, project: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.stopped.delete(chatId);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
     let t: LineTransport;
     try {
-      t = await this.start(root);
+      t = await this.start(project);
     } catch (e) {
       return { delivered: false, reason: `Not sent. The agent couldn't start: ${e instanceof Error ? e.message : String(e)}` };
     }
@@ -130,16 +130,18 @@ export class AgentLink {
     this.transport = null;
   }
 
-  private start(root: string): Promise<LineTransport> {
-    if (this.transport && this.root === root) return this.transport;
-    // Another project's folder: that host and its sessions go, and a new one starts there.
+  private start(project: string): Promise<LineTransport> {
+    const folder = project.replace(/[\\/][^\\/]*$/, "");
+    // Projects in one folder share the host and their chats' sessions.
+    if (this.transport && this.folder === folder) return this.transport;
+    // Another folder: that host and its sessions go, and a new one starts there.
     if (this.transport) {
       this.close();
       this.opened.clear();
       this.sessions.clear();
     }
-    this.root = root;
-    const started = this.spawn(root).then((t) => {
+    this.folder = folder;
+    const started = this.spawn(project).then((t) => {
       t.onLine((line) => this.receive(line));
       t.onExit(() => this.exited(started));
       return t;
