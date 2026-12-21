@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { CircleCheck, Keyboard, Palette as PaletteIcon, Search, X } from "lucide-react";
-import { IconButton } from "../../components/Button";
-import { useEditor, useEditorApi, type SettingsPage, type Theme } from "../../state/store";
+import { CircleCheck, Keyboard, Palette as PaletteIcon, Plug, Search, X } from "lucide-react";
+import { Button, IconButton } from "../../components/Button";
+import { PROVIDER_LABEL, useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES } from "./palettes";
+import { ClaudeMark, CodexMark } from "./providerMarks";
 import styles from "./SettingsDialog.module.css";
 
 /** Ctrl+, (Cmd+, on a Mac) opens Settings, unless another dialog is open. */
@@ -30,9 +31,16 @@ export function SettingsHost() {
   return <SettingsDialog page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
 }
 
-const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
-  { id: "general", label: "General", icon: PaletteIcon },
-  { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+type PageLink = { id: SettingsPage; label: string; icon: typeof Keyboard };
+const GROUPS: { label: string; pages: PageLink[] }[] = [
+  {
+    label: "App",
+    pages: [
+      { id: "general", label: "General", icon: PaletteIcon },
+      { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+    ],
+  },
+  { label: "AI", pages: [{ id: "providers", label: "Providers", icon: Plug }] },
 ];
 
 const FOCUSABLE = 'button:not(:disabled):not([tabindex="-1"]), input:not([type="radio"]), input[type="radio"]:checked, [tabindex="0"]';
@@ -87,19 +95,23 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
           <h2 id={titleId} className={styles.title}>
             Settings
           </h2>
-          <p className={styles.navGroup}>App</p>
-          {PAGES.map((p) => (
-            <button key={p.id} type="button" className={styles.navItem} aria-current={p.id === page ? "page" : undefined} onClick={() => onPage(p.id)}>
-              <p.icon size={16} aria-hidden />
-              {p.label}
-            </button>
+          {GROUPS.map((g) => (
+            <div key={g.label} className={styles.navSection}>
+              <p className={styles.navGroup}>{g.label}</p>
+              {g.pages.map((p) => (
+                <button key={p.id} type="button" className={styles.navItem} aria-current={p.id === page ? "page" : undefined} onClick={() => onPage(p.id)}>
+                  <p.icon size={16} aria-hidden />
+                  {p.label}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <main className={styles.main}>
           <IconButton label="Close" className={styles.close} onClick={close}>
             <X size={16} />
           </IconButton>
-          {page === "general" ? <General /> : <Shortcuts />}
+          {page === "general" ? <General /> : page === "providers" ? <Providers /> : <Shortcuts />}
         </main>
       </div>
     </div>
@@ -173,6 +185,70 @@ function General() {
           })}
         </div>
       </section>
+    </>
+  );
+}
+
+const PROVIDERS: { id: AgentProviderId; mark: typeof CodexMark; install: string }[] = [
+  { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
+  { id: "claude", mark: ClaudeMark, install: "Install Claude from Anthropic" },
+];
+
+/**
+ * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
+ * own (decision 0041). Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ */
+function Providers() {
+  const installed = useEditor((s) => s.connection?.installed);
+  const providers = useEditor((s) => s.agentProviders);
+  const setConnected = useEditor((s) => s.setProviderConnected);
+  const signInAgain = useEditor((s) => s.signInAgain);
+  return (
+    <>
+      <h2 className={styles.pageTitle}>Providers</h2>
+      <p className={styles.lead}>Connect a provider here. Choose its model in the Agent panel.</p>
+      <ul className={styles.providers}>
+        {PROVIDERS.map(({ id, mark: Mark, install }) => {
+          const label = PROVIDER_LABEL[id];
+          const { connected, expired } = providers[id];
+          // Unknown until a project has started the agent host: then only what Tomada itself holds is shown.
+          const missing = installed?.[id] === false;
+          const status = missing ? "Not installed" : !connected ? "Not connected" : expired ? `Sign-in expired. ${label} requests are paused.` : "Connected";
+          return (
+            <li key={id} className={styles.provider}>
+              <span className={styles.mark}>
+                <Mark />
+              </span>
+              <span className={styles.providerText}>
+                <span className={styles.providerName}>{label}</span>
+                <span className={styles.providerStatus}>{status}</span>
+              </span>
+              <span className={styles.providerAction}>
+                {missing ? (
+                  <span className={styles.install}>{install}</span>
+                ) : !connected ? (
+                  <Button className={styles.providerButton} aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
+                    Connect
+                  </Button>
+                ) : expired ? (
+                  <Button variant="primary" className={styles.providerButton} aria-label={`Sign in to ${label} again`} onClick={() => void signInAgain(id)}>
+                    Sign in again
+                  </Button>
+                ) : (
+                  <>
+                    <Button className={styles.providerButton} aria-label={`Disconnect ${label}`} aria-describedby={`${id}-only`} onClick={() => setConnected(id, false)}>
+                      Disconnect
+                    </Button>
+                    <span id={`${id}-only`} className={styles.only}>
+                      Tomada only
+                    </span>
+                  </>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
     </>
   );
 }

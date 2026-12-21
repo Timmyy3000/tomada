@@ -225,4 +225,6 @@ export interface TomadaClient {
   approveAgent?(chatId: Id, approvalId: string, allow: boolean): void;
   /** Stops the chat's turn; it ends with `turn.done` interrupted. */
   stopAgent?(chatId: Id): void;
+  /** Starts the provider's own sign-in (its CLI, in a terminal window). Rejects with what to do instead. */
+  signInProvider?(provider: "claude" | "codex"): Promise<void>;
 }

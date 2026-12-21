@@ -18,7 +18,8 @@ export type ProviderEvent =
   | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string }
   /** A Tomada edit committed a new revision: the timeline shows it. */
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
-  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string };
+  /** `signIn`: the provider rejected its sign-in; the app pauses that provider's requests until the user signs in again. */
+  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; signIn?: true };
 
 export type AgentEvent = ProviderEvent & { chatId: string };
 
@@ -36,6 +37,11 @@ export function signInError(provider: ProviderId, message: string): string {
   return provider === "claude"
     ? "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings."
     : "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.";
+}
+
+/** A failed turn's error for `turn.done`, flagged when it is the provider's sign-in. */
+export function failure(provider: ProviderId, message: string): { error: string; signIn?: true } {
+  return SIGN_IN.test(message) ? { error: signInError(provider, message), signIn: true } : { error: message };
 }
 
 /** Tomada tools that commit a revision. */

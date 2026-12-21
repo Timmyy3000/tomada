@@ -147,6 +147,11 @@ export async function fileExists(absPath: string): Promise<boolean> {
   }
 }
 
+/** The provider's own sign-in, in a terminal window (src-tauri/src/sidecar.rs provider_sign_in). */
+export async function providerSignIn(provider: "claude" | "codex"): Promise<void> {
+  await invoke("provider_sign_in", { provider });
+}
+
 /**
  * Open one media file outside the workspace to the viewer (src-tauri allow_media: that file only, media
  * extensions only). False outside the app or when the host refuses; the asset then shows "Outside workspace".

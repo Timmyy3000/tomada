@@ -32,7 +32,7 @@ import type {
 
 export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
-export type SettingsPage = "general" | "shortcuts";
+export type SettingsPage = "general" | "shortcuts" | "providers";
 
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
@@ -51,6 +51,32 @@ const save = (key: string, value: string) => {
     // Storage refused: the choice still applies for this session.
   }
 };
+/** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
+export type AgentProviderId = "claude" | "codex";
+export const PROVIDER_LABEL: Record<AgentProviderId, string> = { claude: "Claude", codex: "Codex" };
+export const PROVIDERS_KEY = "tomada.providers";
+export type AgentProviders = Record<AgentProviderId, { connected: boolean; expired: boolean }>;
+function savedProviders(): AgentProviders {
+  let on: Partial<Record<AgentProviderId, unknown>> = {};
+  try {
+    on = JSON.parse(saved(PROVIDERS_KEY) ?? "{}") ?? {};
+  } catch {
+    // Unreadable: nothing connected.
+  }
+  return { claude: { connected: on.claude === true, expired: false }, codex: { connected: on.codex === true, expired: false } };
+}
+/** The provider a model id belongs to ("claude:opus", "codex:default"). */
+export const providerOf = (modelId: string | null): AgentProviderId | null => (modelId?.startsWith("claude") ? "claude" : modelId?.startsWith("codex") ? "codex" : null);
+/** The models the composer offers: those of connected providers. A catalog not from the agent host (demo) is shown as it is. */
+export function agentView(all: AgentConnection, providers: AgentProviders): AgentConnection {
+  if (!all.installed) return all;
+  const models = all.models.filter((m) => {
+    const p = providerOf(m.id);
+    return !p || providers[p].connected;
+  });
+  return { ...all, status: models.length ? "connected" : "disconnected", models };
+}
+
 function savedTheme(): Theme {
   const t = saved(THEME_KEY);
   return t === "light" || t === "dark" ? t : "system";
@@ -188,7 +214,10 @@ export interface EditorState {
   keyLanes: Id[];
 
   /* Agent */
+  /** The models of connected providers, and which providers are installed. */
   connection: AgentConnection | null;
+  /** Connected in Settings, and whether its sign-in expired (its requests are paused until the user signs in again). */
+  agentProviders: AgentProviders;
   chats: Chat[];
   activeChatId: Id | null;
   modelId: string | null;
@@ -209,6 +238,10 @@ export interface EditorActions {
   setTheme(theme: Theme): void;
   setPalette(palette: Palette): void;
   openSettings(page?: SettingsPage): void;
+  /** Settings > Providers: use a provider in Tomada, or stop (Tomada only; the CLI stays signed in). */
+  setProviderConnected(provider: AgentProviderId, connected: boolean): void;
+  /** Starts the provider's own sign-in, and resumes its requests. */
+  signInAgain(provider: AgentProviderId): Promise<void>;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -622,6 +655,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       get().selectClips(added);
       return added;
     };
+    /** Every model the agent host offers for the open project, before Settings' connections filter it. */
+    let allAgents: AgentConnection | null = null;
+    /**
+     * Applies the providers' state: saved, and the composer's models follow it. A chosen model that went leaves none
+     * chosen: the user picks the next one, never a silent switch to another provider.
+     */
+    const showAgents = (providers: AgentProviders) => {
+      save(PROVIDERS_KEY, JSON.stringify({ claude: providers.claude.connected, codex: providers.codex.connected }));
+      if (!allAgents) return set({ agentProviders: providers });
+      const connection = agentView(allAgents, providers);
+      const chosen = get().modelId;
+      const keep = connection.models.some((m) => m.id === chosen);
+      const model = chosen ? undefined : connection.models[0];
+      set({ agentProviders: providers, connection, ...(keep ? {} : { modelId: model?.id ?? null, effort: model?.defaultEffort ?? null }) });
+    };
     /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
     let queue: Promise<unknown> = Promise.resolve();
     const serial = <T,>(step: () => Promise<T>): Promise<T> => {
@@ -635,8 +683,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
-      const [connection, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
+      const [all, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
       if (mine !== session) return;
+      allAgents = all;
+      const connection = agentView(all, get().agentProviders);
       const model = connection.models[0];
       const chat = blankChat(1);
       set({
@@ -729,6 +779,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedKey: null,
       keyLanes: [],
       connection: null,
+      agentProviders: savedProviders(),
       chats: [],
       activeChatId: null,
       modelId: null,
@@ -746,6 +797,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         save(PALETTE_KEY, palette);
       },
       openSettings: (page = "general") => set({ settings: page }),
+      setProviderConnected: (provider, connected) => showAgents({ ...get().agentProviders, [provider]: { connected, expired: false } }),
+      signInAgain: async (provider) => {
+        try {
+          await client.signInProvider?.(provider);
+        } catch (e) {
+          get().notify(e instanceof Error ? e.message : String(e));
+          return;
+        }
+        const providers = get().agentProviders;
+        showAgents({ ...providers, [provider]: { ...providers[provider], expired: false } });
+      },
       closeSettings: () => set({ settings: null }),
       openShortcuts: () => set({ shortcuts: true }),
       closeShortcuts: () => set({ shortcuts: false }),
@@ -1209,6 +1271,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         const chat = s.chats.find((c) => c.id === s.activeChatId);
         if (!s.project || !chat || (!chat.draft.trim() && chat.draftReferences.length === 0) || !s.modelId || agentWorking(chat.messages)) return;
+        const provider = providerOf(s.modelId);
+        // Paused until the user signs in again: the draft stays for then. Never another provider in its place.
+        if (provider && s.agentProviders[provider].expired) {
+          get().notify(`${PROVIDER_LABEL[provider]}'s sign-in expired, so its requests are paused. Sign in again in Settings > Providers.`);
+          return;
+        }
         // References are frozen at send time so later selection changes can't retarget the request.
         const message = {
           id: uid("msg"),
@@ -1228,9 +1296,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           draftReferences: [],
         }));
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)) }));
-        const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) =>
-          inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m))),
-        );
+        const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
+          inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+          if (e.type === "turn.done" && e.signIn && provider) {
+            const providers = get().agentProviders;
+            showAgents({ ...providers, [provider]: { ...providers[provider], expired: true } });
+            // The request comes back as the draft, to send after signing in, unless a new one was started.
+            set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)) }));
+          }
+        });
         if (result.delivered) return;
         // Not sent: the reply goes, and the reason takes its place.
         inChat((ms) => [

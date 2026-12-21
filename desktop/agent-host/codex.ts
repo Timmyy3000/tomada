@@ -1,4 +1,4 @@
-import { landedRevision, resultText, signInError, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 
 /*
@@ -143,7 +143,7 @@ class CodexSession implements AgentSession {
   private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string): void {
     if (this.turn !== turn) return;
     this.turn = null;
-    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? { error: signInError("codex", error) } : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error) : {}) });
     turn.done();
   }
 

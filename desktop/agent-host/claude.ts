@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CanUseTool, McpServerConfig, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { landedRevision, resultText, signInError, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -171,7 +171,7 @@ class ClaudeSession implements AgentSession {
     if (this.turn !== turn) return;
     this.turn = null;
     this.tools.clear();
-    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? { error: signInError("claude", error) } : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error) : {}) });
     turn.done();
   }
 

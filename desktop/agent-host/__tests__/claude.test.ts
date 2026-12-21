@@ -148,7 +148,7 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings." });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", signIn: true });
   });
 
   it("says the same for a gateway that refuses an expired token, and passes any other failure through", async () => {
@@ -161,6 +161,8 @@ describe("Claude through the Agent SDK", () => {
     await session.send("one", (e) => events.push(e));
     await session.send("two", (e) => events.push(e));
     const errors = events.filter((e) => e.type === "turn.done").map((e) => (e as { error?: string }).error);
+    // Only the sign-in failure pauses Claude in the app.
+    expect(events.filter((e) => e.type === "turn.done").map((e) => (e as { signIn?: true }).signIn)).toEqual([true, undefined]);
     expect(errors).toEqual(["Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", "Prompt is too long"]);
   });
 

@@ -39,7 +39,7 @@ const message = (text: string, references: ChatMessage["references"] = []): Chat
 describe("the app's link to the agent host", () => {
   it("offers only the installed providers' models", async () => {
     expect((await setup([], { claude: true, codex: false }).link.connection("C:/work/cut.toma")).models.map((m) => m.id)).toEqual(["claude:opus", "claude:sonnet"]);
-    expect(await setup([], { claude: false, codex: false }).link.connection("C:/work/cut.toma")).toEqual({ status: "disconnected", models: [] });
+    expect(await setup([], { claude: false, codex: false }).link.connection("C:/work/cut.toma")).toEqual({ status: "disconnected", models: [], installed: { claude: false, codex: false } });
   });
 
   it("opens the chat's session once, streams each turn, and reopens with the conversation on a new effort", async () => {
@@ -232,5 +232,35 @@ describe("the app's link to the agent host", () => {
     );
     await link.send("c1", "C:/work/cut.toma", "cut.toma", message("Render"), { id: "claude:opus" }, () => {});
     expect(sent.find((c) => c.cmd === "mcp.result")).toMatchObject({ callId: "m1", error: "cancelled" });
+  });
+
+  it("opens every chat on a provider again after its sign-in was rejected, resuming only a conversation that had begun", async () => {
+    const opens: { chatId: string; resume?: string }[] = [];
+    let emit: (o: object) => void = () => {};
+    let reject = false;
+    const transport: LineTransport = {
+      send: (line) => {
+        const c = JSON.parse(line) as HostCommand;
+        if (c.cmd === "open") {
+          opens.push({ chatId: c.chatId, ...(c.options.resume ? { resume: c.options.resume } : {}) });
+          emit({ type: "opened", chatId: c.chatId });
+        }
+        if (c.cmd !== "send") return;
+        emit({ type: "session", sessionId: `s-${c.chatId}`, chatId: c.chatId });
+        emit({ type: "turn.done", turnId: "t", chatId: c.chatId, ...(reject ? { status: "failed", error: "Claude rejected its sign-in.", signIn: true } : { status: "completed" }) });
+      },
+      onLine: (cb) => (emit = (o) => cb(JSON.stringify(o))),
+      onExit: () => {},
+      close: () => {},
+    };
+    const link = new AgentLink(async () => transport);
+    const send = (chat: string) => link.send(chat, "C:/work/cut.toma", "cut.toma", message("x"), { id: "claude:opus" }, () => {});
+    await send("c1");
+    reject = true;
+    await send("c2");
+    reject = false;
+    await send("c1");
+    await send("c2");
+    expect(opens).toEqual([{ chatId: "c1" }, { chatId: "c2" }, { chatId: "c1", resume: "s-c1" }, { chatId: "c2" }]);
   });
 });

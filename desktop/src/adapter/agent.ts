@@ -87,7 +87,7 @@ export class AgentLink {
       return { status: "disconnected", models: [] };
     }
     const models = [...(installed.claude ? CATALOG.claude : []), ...(installed.codex ? CATALOG.codex : [])];
-    return { status: models.length ? "connected" : "disconnected", models };
+    return { status: models.length ? "connected" : "disconnected", models, installed };
   }
 
   /** One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended. */
@@ -118,6 +118,7 @@ export class AgentLink {
       return { delivered: true };
     }
     let started = false;
+    const before = this.sessions.get(chatId);
     const end = await this.next(
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
@@ -126,6 +127,13 @@ export class AgentLink {
         const { chatId: _, ...event } = o;
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
+        if (event.type === "turn.done" && event.signIn) {
+          // A session keeps the sign-in it opened with: every chat on this provider opens again for its next request.
+          for (const [id, k] of this.opened) if (k.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
+          // A conversation that never got past the sign-in has nothing to resume.
+          if (before) this.sessions.set(chatId, before);
+          else this.sessions.delete(chatId);
+        }
         onEvent(event);
         return event.type === "turn.done";
       },

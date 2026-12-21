@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { createEditorStore, PALETTE_KEY, StoreContext, THEME_KEY } from "../../../state/store";
+import { createEditorStore, PALETTE_KEY, PROVIDERS_KEY, StoreContext, THEME_KEY } from "../../../state/store";
 import { ThemeSync } from "../../../app/App";
 import { SettingsHost, matchesShortcut } from "../SettingsDialog";
 import { REFERENCE_TABS, referenceRows, SHORTCUT_GROUPS, spacedKey } from "../../shortcuts/shortcuts";
@@ -212,3 +212,51 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
     expect(spacedKey("Alt+Shift+← / →")).toBe("Alt + Shift + ← / →");
   });
 });
+
+describe("Settings > Providers (24B, C, M)", () => {
+  const openProviders = (installed: { claude: boolean; codex: boolean }) => {
+    const user = mount();
+    act(() => {
+      store.setState({ connection: { status: "disconnected", models: [], installed } });
+      store.getState().openSettings();
+    });
+    return user;
+  };
+  const row = (name: string) => screen.getByText(name, { selector: "span" }).closest("li")!;
+
+  it("is under AI, says Claude (never Claude Code), and offers no Connect for a provider that isn't installed (24M)", async () => {
+    const user = openProviders({ claude: true, codex: false });
+    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
+    expect(within(dialog()).getByRole("heading", { name: "Providers" })).toBeInTheDocument();
+    expect(screen.getByText("Connect a provider here. Choose its model in the Agent panel.")).toBeInTheDocument();
+    expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
+    expect(within(row("Codex")).getByText("Install Codex from OpenAI")).toBeInTheDocument();
+    expect(within(row("Codex")).queryByRole("button")).toBeNull();
+    expect(within(row("Claude")).getByText("Not connected")).toBeInTheDocument();
+    expect(within(row("Claude")).getByRole("button", { name: "Connect Claude" })).toHaveTextContent("Connect");
+    expect(dialog().textContent).not.toMatch(/Claude Code|API key/i);
+  });
+
+  it("connects and disconnects for Tomada only, and keeps the choice (24B)", async () => {
+    const user = openProviders({ claude: true, codex: true });
+    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
+    await user.click(screen.getByRole("button", { name: "Connect Codex" }));
+    expect(within(row("Codex")).getByText("Connected")).toBeInTheDocument();
+    const disconnect = screen.getByRole("button", { name: "Disconnect Codex" });
+    expect(disconnect).toHaveAccessibleDescription("Tomada only");
+    expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: true });
+    await user.click(disconnect);
+    expect(within(row("Codex")).getByText("Not connected")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: false });
+  });
+
+  it("asks for Sign in again when the sign-in expired, and stops pausing it once the sign-in was started (24C)", async () => {
+    const user = openProviders({ claude: true, codex: true });
+    act(() => store.setState({ agentProviders: { claude: { connected: false, expired: false }, codex: { connected: true, expired: true } } }));
+    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
+    expect(within(row("Codex")).getByText("Sign-in expired. Codex requests are paused.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign in to Codex again" }));
+    expect(within(row("Codex")).getByText("Connected")).toBeInTheDocument();
+  });
+});
+

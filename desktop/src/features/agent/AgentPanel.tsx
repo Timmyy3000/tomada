@@ -3,7 +3,7 @@ import { Check, CircleAlert, Ellipsis, History, Info, Plus, Search } from "lucid
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import type { ChatMessage } from "../../domain/types";
-import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { PROVIDER_LABEL, providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { AgentTurn } from "./AgentTurn";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
@@ -139,6 +139,7 @@ export function AgentPanel() {
     <div className={styles.panel}>
       <ChatTitle key={`title-${chat.id}`} chatId={chat.id} title={chat.title} />
       <Thread messages={chat.messages} draftRef={draftRef} lead={<ConnectionBanner status={connection?.status} />} />
+      <SignInBanner />
       <Composer key={chat.id} draftRef={draftRef} />
     </div>
   );
@@ -161,6 +162,25 @@ function ConnectionBanner({ status }: { status: string | undefined }) {
         </p>
       )}
     </>
+  );
+}
+
+/** The chosen model's provider rejected its sign-in: its requests are paused, and the draft waits (24C). */
+function SignInBanner() {
+  const provider = useEditor((s) => providerOf(s.modelId));
+  const expired = useEditor((s) => (provider ? s.agentProviders[provider].expired : false));
+  const signInAgain = useEditor((s) => s.signInAgain);
+  if (!provider || !expired) return null;
+  return (
+    <p className={`${styles.banner} ${styles.paused}`} role="status">
+      <CircleAlert size={14} aria-hidden />
+      <span>
+        {PROVIDER_LABEL[provider]}'s sign-in expired. {PROVIDER_LABEL[provider]} requests are paused.{" "}
+        <button type="button" className={styles.bannerAction} onClick={() => void signInAgain(provider)}>
+          Sign in again
+        </button>
+      </span>
+    </p>
   );
 }
 

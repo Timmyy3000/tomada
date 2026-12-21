@@ -136,7 +136,7 @@ describe("Codex through codex app-server", () => {
     await flush();
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message: "Missing environment variable: `FLEET_PROXY_KEY`." } } });
     await done;
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings." });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.", signIn: true });
   });
 
   it("keeps a Stop that comes before Codex has given the turn an id, and sends it once it has", async () => {

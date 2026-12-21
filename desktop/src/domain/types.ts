@@ -375,4 +375,6 @@ export interface AgentConnection {
   status: "connected" | "disconnected" | "demo";
   providerLabel?: string;
   models: AgentModel[];
+  /** Which providers are installed on this PC, when the agent host said so. */
+  installed?: { claude: boolean; codex: boolean };
 }
