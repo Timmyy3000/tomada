@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Search } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Maximize2, Minimize2, Search, type LucideIcon } from "lucide-react";
 import { Button } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
@@ -36,6 +36,9 @@ export function isPictureClip(project: Project, c: Clip): boolean {
   const track = project.sequence.tracks.find((t) => t.id === c.trackId);
   return !c.text && !!track && !isAudioTrack(track);
 }
+
+/** The direction each motion tile draws over its picture (60218). */
+const MOTION_ICONS: Record<string, LucideIcon> = { zoomIn: Maximize2, "Zoom out": Minimize2, Rise: ArrowUp, "Slide right": ArrowRight, Drop: ArrowDown, "Slide left": ArrowLeft };
 
 /** The picture clip filters apply to: the top selected clip with media (text and sound clips have no picture to filter). */
 export function filterTarget(project: Project, selected: string[]): Clip | undefined {
@@ -151,7 +154,7 @@ export function EffectsPanel() {
             title={t.ready ? (target ? `Preview ${t.name}` : tab === "Transitions" ? "Press + on a cut in the timeline first" : "Select a clip on the timeline first") : `${t.name}: coming soon`}
             onClick={() => t.ready && pick(t.id)}
           >
-            <Thumb asset={asset} blur={t.id === "blur"} soon={!t.ready} />
+            <Thumb asset={asset} blur={t.id === "blur"} soon={!t.ready} icon={MOTION_ICONS[t.id]} />
             <span className={styles.tileName}>{t.name}</span>
           </button>
         ))}
@@ -239,11 +242,12 @@ function TransitionFooter({ project, cut, picked, onCancel }: { project: Project
   );
 }
 
-function Thumb({ asset, blur, soon }: { asset: MediaAsset | undefined; blur: boolean; soon: boolean }) {
+function Thumb({ asset, blur, soon, icon: Icon }: { asset: MediaAsset | undefined; blur: boolean; soon: boolean; icon: LucideIcon | undefined }) {
   const poster = usePoster(asset);
   return (
     <span className={styles.thumb} data-blur={blur || undefined}>
       {poster.state === "ready" && <img src={poster.url} alt="" />}
+      {Icon && <Icon className={styles.motionIcon} size={28} strokeWidth={1.75} aria-hidden />}
       {soon && (
         <span className={styles.soon} aria-hidden>
           Coming soon
