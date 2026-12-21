@@ -167,3 +167,16 @@ fn a_project_without_settings_edits_keeps_its_hashes() {
     let json = serde_json::to_string(&created.state).unwrap();
     assert!(!json.contains("name") && !json.contains("target_duration"), "{json}");
 }
+
+#[test]
+fn project_status_takes_detail_full_and_returns_the_same() {
+    let root = Root::new("detail");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let run = |ws: &mut Workspace, args: serde_json::Value| ws.execute(serde_json::from_value(serde_json::json!({ "tool": "project_status", "args": args })).unwrap()).unwrap();
+    let plain = run(&mut ws, serde_json::json!({ "project": P }));
+    let full = run(&mut ws, serde_json::json!({ "project": P, "detail": "full" }));
+    assert_eq!(plain, full);
+    assert!(serde_json::from_value::<tomada::Request>(serde_json::json!({ "tool": "project_status", "args": { "project": P, "detail": "short" } })).is_err());
+}
+

@@ -316,7 +316,8 @@ pub fn tools() -> Value {
                     "audio_rate": { "type": "integer", "description": "Output samples per second. Default 48000. Only with frame_rate." } }),
             &["project", "width", "height"]),
         tool("project_status", "Read a project: the state at a revision (background, layers in paint order with their text, named ranges and path edits, timeline clips), its hash, every branch with its tip, embedded assets and linked media. A layer with kind text or vector is one; a layer with no kind is a plain title. head_revision is the tip of main.",
-            json!({ "project": project, "revision": revision }), &["project"]),
+            json!({ "project": project, "revision": revision,
+                    "detail": { "enum": ["full"], "description": "full: the whole state, every branch, asset and media. The default today; a shorter default is planned, so pass full when you need everything." } }), &["project"]),
         tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
@@ -677,6 +678,7 @@ mod tests {
                 let kind = schema["type"].as_array().map(|a| a[0].clone()).unwrap_or(schema["type"].clone());
                 let value = match (kind.as_str(), key.as_str()) {
                     (_, "kind") => json!("image"),
+                    (_, "detail") => json!("full"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),

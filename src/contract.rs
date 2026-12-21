@@ -1278,6 +1278,11 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// How much to return. Only `full` for now, which is also the
+        /// default; a compact default is planned, so a client that needs the
+        /// whole state asks for `full` from contract 0.24.0 on.
+        #[serde(default)]
+        detail: Option<StatusDetail>,
     },
     AssetImport { project: String, path: String, kind: AssetKind },
     MediaImport { project: String, path: String },
@@ -2127,6 +2132,14 @@ pub struct PcmWindow {
     /// the encoder substituted noise, by noise of the same level. Windows of
     /// one play run still join with no seam.
     pub exact: bool,
+}
+
+/// How much [`Request::ProjectStatus`] returns.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusDetail {
+    /// The whole state, every branch, asset and media.
+    Full,
 }
 
 /// What [`Request::MediaVerify`] found, one entry per media checked.

@@ -2951,7 +2951,7 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: _ } => out(self.project_status(&project, revision)?),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
