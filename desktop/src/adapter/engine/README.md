@@ -1,8 +1,9 @@
 # Engine client
 
 `EngineClient` implements `TomadaClient` against the local Tomada engine. The
-engine runs as `tomada-mcp --root <workspace>`, a child process that speaks MCP
-over stdio. The engine owns the project, its history and every check. This
+engine runs as `tomada-mcp --root <workspace> --no-app`, a child process that
+speaks MCP over stdio. `--no-app` keeps it on its workspace: it never follows the
+session records (open projects) that agents' servers read. The engine owns the project, its history and every check. This
 client translates between the engine and the UI. It never edits anything
 itself, never retries an edit, and never reports success for something the
 engine didn't do.
@@ -21,7 +22,7 @@ engine didn't do.
 
 ```ts
 const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
-await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.14.0)
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.16.0)
 ```
 
 `serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version
@@ -45,6 +46,15 @@ and in `console.warn`. Messages this client writes itself are already plain and
 pass through unchanged.
 
 ## Mapping rules
+
+**Media paths.** `MediaInfo.path` is relative to the workspace for media inside
+it. Since 0.15.0 media another server imported from outside its first root is
+stored by its whole resolved path, on Windows in the `\\?\` form; the client
+uses that path as it is, without the prefix (`mediaPath`).
+
+**Clip level.** Since 0.16.0 an audio clip may carry `gain_db` (set with
+`set_clip_gain`, absent at 0). The client reads it into `Clip.levels.gainDb` and
+the preview mixer plays it; the app has no control to set it yet.
 
 **Projects.** A project's id is its `.toma` path relative to the workspace
 root. New projects are 1920×1080 at 30 fps (`NEW_PROJECT`). A project must sit

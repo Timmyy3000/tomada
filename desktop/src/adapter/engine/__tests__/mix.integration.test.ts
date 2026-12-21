@@ -7,7 +7,7 @@ import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTranspor
 /*
  * Preview matches export: the levels the viewer plays each clip at (domain/mix)
  * against what the engine's render_audio writes, stem by stem, over 50 ms
- * windows: fades, a ramped level change and a duck with attack and recovery.
+ * windows: fades, a ramped level change, a clip level and a duck with attack and recovery.
  * Runs with TOMADA_MCP set and ffmpeg on PATH, like engine.integration.test.ts.
  */
 const BIN = env("TOMADA_MCP");
@@ -99,6 +99,8 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
         { op: "set_gain", clip: "bed", id: "bed", offset: "0", duration: "8", gain_db: -10 },
         { op: "set_fade", clip: "bed", fade_in: "1", fade_out: "1" },
         { op: "set_fade", clip: "whoosh", fade_in: "1/2" },
+        // 0.16.0: the whole clip's level, on top of its fade.
+        { op: "set_clip_gain", clip: "whoosh", gain_db: -9 },
         { op: "set_duck", track: 1, by: ["dialogue"], depth_db: -12, attack: "1/5", recovery: "1/2" },
       ],
     });
@@ -106,6 +108,7 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
     // What the viewer plays: the project as the app maps it.
     const project: Project = await client.openProject(created.id);
     const seq = project.sequence;
+    expect(seq.clips.find((c) => c.id === "whoosh")!.levels?.gainDb).toBe(-9);
     const source = wavLeft(await fs.readFile(`${root}/media/voice.wav`));
     const tone = rms(source, 0, source.length);
 

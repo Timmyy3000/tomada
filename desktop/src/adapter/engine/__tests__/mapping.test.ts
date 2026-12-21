@@ -2,8 +2,8 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toSequence, type EditContext } from "../mapping";
-import { normalize, relativeTo, stripVerbatim } from "../paths";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, type EditContext } from "../mapping";
+import { mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
 
@@ -331,5 +331,23 @@ describe("clip placement from the engine (0.14.0), read only", () => {
     expect(a!.transform).not.toHaveProperty("rotation");
     expect(b).not.toHaveProperty("transform");
     expect(b).not.toHaveProperty("framing");
+  });
+});
+
+describe("media outside the first root (contract 0.15: MediaInfo.path is absolute there)", () => {
+  const root = "C:\\Users\\me\\Tomada Test";
+  it("uses an absolute path as it is, without the \\\\?\\ prefix; a relative one joins the root", () => {
+    expect(mediaPath(root, "media/a.mp4")).toBe("C:\\Users\\me\\Tomada Test\\media\\a.mp4");
+    expect(mediaPath(root, "\\\\?\\D:\\Footage\\b.mp4")).toBe("D:\\Footage\\b.mp4");
+    expect(mediaPath(root, "\\\\?\\UNC\\nas\\share\\c.mp4")).toBe("\\\\nas\\share\\c.mp4");
+    expect(mediaPath("/home/me/Tomada", "/srv/footage/d.mp4")).toBe("/srv/footage/d.mp4");
+  });
+
+  it("plays and names a missing file from its real place", () => {
+    const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
+    const urls: string[] = [];
+    const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: false, mediaUrl: (abs) => (urls.push(abs), `asset://${abs}`) });
+    expect(urls).toEqual(["D:\\Footage\\b.mp4"]);
+    expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back or import it again from its new place.");
   });
 });

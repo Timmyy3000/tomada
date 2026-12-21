@@ -7,6 +7,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
+import { levelAt } from "../../../domain/mix";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
@@ -339,6 +340,40 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(halves).toHaveLength(2);
     for (const h of halves) expect(h).toMatchObject(placed);
     // Undo walks back the app's edits and then the other client's, newest first.
+    for (let i = 0; i < 3; i++) await a.undo(project.id);
+    p = await a.openProject(project.id);
+    expect(p.sequence.clips).toEqual(project.sequence.clips);
+  });
+
+  it("opens a clip level another client set (0.16.0 set_clip_gain), plays at it, and keeps it through the app's edits", async () => {
+    const sound = project.sequence.clips.find((c) => c.trackId.startsWith("A"))!;
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, batch_id: "integration-gain", ops: [{ op: "set_clip_gain", clip: sound.id, gain_db: -9 }] });
+    // Out of range, or on a picture: refused, and nothing changes.
+    for (const op of [
+      { op: "set_clip_gain", clip: sound.id, gain_db: 30 },
+      { op: "set_clip_gain", clip: project.sequence.clips.find((c) => c.trackId.startsWith("V"))!.id, gain_db: -3 },
+    ])
+      await expect(mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision + 1, batch_id: `refused-${op.clip}-${op.gain_db}`, ops: [op] })).rejects.toBeInstanceOf(EngineError);
+    mcp.close();
+    let p = await a.openProject(project.id);
+    const at = (seq: typeof p.sequence, id: string) => seq.clips.find((c) => c.id === id)!;
+    expect(at(p.sequence, sound.id).levels?.gainDb).toBe(-9);
+    // Heard at -9 dB in the middle of the clip, as the engine renders it (with its track heard: an earlier test mutes A1).
+    const mid = (sound.start + sound.duration / 2) / p.sequence.fps;
+    const heard = { ...p.sequence, tracks: p.sequence.tracks.map((tr) => ({ ...tr, muted: false, soloed: false })) };
+    expect(20 * Math.log10(levelAt(heard, at(heard, sound.id), mid))).toBeCloseTo(-9, 6);
+    const moved = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(p.sequence, [sound.id]), delta: 6 });
+    expect(at(moved.sequence, sound.id).levels?.gainDb).toBe(-9);
+    const split = await a.applyEdit(project.id, { type: "split", clipIds: [sound.id], at: sound.start + 6 + Math.floor(sound.duration / 2) });
+    const halves = split.sequence.clips.filter((c) => c.trackId === sound.trackId);
+    expect(halves).toHaveLength(2);
+    for (const h of halves) expect(h.levels?.gainDb).toBe(-9);
+    // Undo walks back the split, the move and the other client's level, newest first.
     for (let i = 0; i < 3; i++) await a.undo(project.id);
     p = await a.openProject(project.id);
     expect(p.sequence.clips).toEqual(project.sequence.clips);
