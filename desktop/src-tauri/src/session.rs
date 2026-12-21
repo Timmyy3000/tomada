@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,7 +44,11 @@ pub struct Session {
     pid: u32,
     app_version: String,
     started: String,
+    /// Held from reading the list until the file is renamed into place, so the heartbeat, a focus and a
+    /// webview report never interleave: an older list can't land over a newer one.
     projects: Mutex<Vec<Project>>,
+    /// Serialises roots.json writes the same way.
+    roots_lock: Mutex<()>,
 }
 
 /// The per-user Tomada folder: `TOMADA_HOME`, else the platform's config folder.
@@ -78,11 +83,13 @@ pub fn utc(t: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Write `bytes` to `path` through a temporary file in the same folder.
+/// Write `bytes` to `path` through a temporary file in the same folder, its name unique to this call.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("record"), std::process::id()));
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.{}.{call}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("record"), std::process::id()));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -96,7 +103,7 @@ fn plain(p: &str) -> String {
 
 impl Session {
     pub fn new(home: PathBuf, app_version: &str) -> Self {
-        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()) }
+        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()), roots_lock: Mutex::new(()) }
     }
 
     fn record_path(&self) -> PathBuf {
@@ -105,20 +112,27 @@ impl Session {
 
     /// Rewrite this process's record, even when nothing changed: the engine goes by the file's modified time.
     pub fn write(&self) -> std::io::Result<()> {
-        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects: &projects };
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_locked(&projects)
+    }
+
+    /// Write the record from `projects`, the list the caller holds locked until the rename.
+    fn write_locked(&self, projects: &[Project]) -> std::io::Result<()> {
+        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects };
         write_atomic(&self.record_path(), &serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?)
     }
 
     /// What the app shows now; written at once.
     pub fn set_projects(&self, projects: Vec<Project>) -> std::io::Result<()> {
         let projects = projects.into_iter().filter(|p| Path::new(&plain(&p.path)).is_absolute()).map(|p| Project { path: plain(&p.path), ..p }).collect();
-        *self.projects.lock().unwrap_or_else(|e| e.into_inner()) = projects;
-        self.write()
+        let mut held = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        *held = projects;
+        self.write_locked(&held)
     }
 
     pub fn set_roots(&self, roots: &[String]) -> std::io::Result<()> {
         let roots: Vec<String> = roots.iter().map(|r| plain(r)).filter(|r| Path::new(r).is_absolute()).collect();
+        let _held = self.roots_lock.lock().unwrap_or_else(|e| e.into_inner());
         write_atomic(&self.home.join("roots.json"), &serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "roots": roots })).map_err(std::io::Error::other)?)
     }
 
@@ -182,6 +196,40 @@ mod tests {
         assert_eq!(names, vec![format!("{}.json", std::process::id())]);
         s.remove();
         assert!(!home.join("sessions").join(format!("{}.json", std::process::id())).exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn concurrent_writers_never_leave_an_older_list_or_a_partial_file() {
+        let home = temp_home("race");
+        let s = std::sync::Arc::new(Session::new(home.clone(), "0.1.0"));
+        let path = s.record_path();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let s = std::sync::Arc::clone(&s);
+                std::thread::spawn(move || {
+                    for i in 0..50u64 {
+                        if t % 2 == 0 {
+                            s.set_projects(vec![Project { path: if cfg!(windows) { r"C:\a.toma".into() } else { "/a.toma".into() }, branch: "main".into(), revision: t * 1000 + i }]).unwrap();
+                        } else {
+                            s.write().unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        // Every read while they run is a whole record.
+        for _ in 0..200 {
+            if let Ok(bytes) = std::fs::read(&path) {
+                serde_json::from_slice::<serde_json::Value>(&bytes).expect("a whole record");
+            }
+        }
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        // The file holds the list set last, and no temporary file is left.
+        let rec: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let last = s.projects.lock().unwrap()[0].revision;
+        assert_eq!(rec["projects"][0]["revision"], last);
+        assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(home);
     }
 
