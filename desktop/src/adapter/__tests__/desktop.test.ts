@@ -258,14 +258,19 @@ describe("DesktopEngineClient.exportVideo", () => {
     return t;
   }
 
-  /** An export engine that answers initialize, never answers render_range, and exits when closed. */
-  function exportEngineThat(onRender: (t: FakeTransport) => void) {
-    const t = engine();
+  /** An export engine that answers initialize, never answers render_range, and exits when closed (unless `hangs`). */
+  function exportEngineThat(onRender: (t: FakeTransport) => void, hangs = false) {
+    const t = Object.assign(engine(), { exited: false });
     const responder = t.responder!;
     t.responder = (m) => ((m.params as { name?: string } | undefined)?.name === "render_range" ? void queueMicrotask(() => onRender(t)) : responder(m));
+    const exit = t.exit.bind(t);
+    t.exit = (code, tail) => {
+      t.exited = true;
+      exit(code, tail);
+    };
     t.close = () => {
       t.closed = true;
-      queueMicrotask(() => t.exit(null));
+      if (!hangs) queueMicrotask(() => t.exit(null));
     };
     return t;
   }
@@ -276,10 +281,32 @@ describe("DesktopEngineClient.exportVideo", () => {
   ] as const)("deletes the stopped export engine's scratch files when it %s", async (_, onRender, error) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const os = fakeHost();
-      const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exportEngineThat(onRender));
+      const exporter = exportEngineThat(onRender);
+      // Windows keeps a running engine's files open: scraps are deleted only once it has exited.
+      const exitedWhenRemoved: boolean[] = [];
+      const os = fakeHost({ removeExportScraps: vi.fn(async () => void exitedWhenRemoved.push(exporter.exited)) });
+      const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exporter);
       await client.openProject("Cut.toma");
       await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject(error);
+      expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
+      expect(exitedWhenRemoved).toEqual([true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("deletes the scratch files after 10 s even when the stopped export engine never exits", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const os = fakeHost();
+      const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exportEngineThat(() => vi.advanceTimersByTime(4 * 3600_000), true));
+      await client.openProject("Cut.toma");
+      const exporting = client.exportVideo("Cut.toma");
+      const failed = expect(exporting).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(os.removeExportScraps).not.toHaveBeenCalled(); // still waiting for it to exit
+      await vi.advanceTimersByTimeAsync(1);
+      await failed;
       expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
     } finally {
       vi.useRealTimers();
