@@ -53,7 +53,7 @@ export class DesktopEngineClient extends EngineClient {
 
   private readonly agent: AgentLink;
 
-  /** Not before a project is open: the agent works in the open project's folder. */
+  /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
   override agentConnection(projectId?: string): Promise<AgentConnection> {
     return projectId ? this.agent.connection(this.projectFile(projectId)) : Promise.resolve({ status: "disconnected", models: [] });
   }

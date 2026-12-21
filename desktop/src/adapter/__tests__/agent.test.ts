@@ -17,7 +17,7 @@ function setup(turns: FakeStep[][], installed = { claude: true, codex: true }) {
     spawned++;
     roots.push(root);
     let onLine: (l: string) => void = () => {};
-    const host = new AgentHost({ claude, codex }, (o) => onLine(JSON.stringify(o)), { cwd: root, mcp: null });
+    const host = new AgentHost({ claude, codex }, (o) => onLine(JSON.stringify(o)), { cwd: root.replace(/\/[^/]*$/, ""), mcp: null });
     return {
       send: (line) => {
         const c = JSON.parse(line) as HostCommand;
@@ -36,17 +36,17 @@ const message = (text: string, references: ChatMessage["references"] = []): Chat
 
 describe("the app's link to the agent host", () => {
   it("offers only the installed providers' models", async () => {
-    expect((await setup([], { claude: true, codex: false }).link.connection("C:/work")).models.map((m) => m.id)).toEqual(["claude:opus", "claude:sonnet"]);
-    expect(await setup([], { claude: false, codex: false }).link.connection("C:/work")).toEqual({ status: "disconnected", models: [] });
+    expect((await setup([], { claude: true, codex: false }).link.connection("C:/work/cut.toma")).models.map((m) => m.id)).toEqual(["claude:opus", "claude:sonnet"]);
+    expect(await setup([], { claude: false, codex: false }).link.connection("C:/work/cut.toma")).toEqual({ status: "disconnected", models: [] });
   });
 
   it("opens the chat's session once, streams each turn, and reopens with the conversation on a new effort", async () => {
     const { link, claude, sent, spawned } = setup([[{ text: "one" }], [{ text: "two" }], [{ text: "three" }]]);
     const events: ProviderEvent[] = [];
-    expect(await link.send("c1", "C:/work", message("a"), { id: "claude:opus", effort: "High" }, (e) => events.push(e))).toEqual({ delivered: true });
+    expect(await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus", effort: "High" }, (e) => events.push(e))).toEqual({ delivered: true });
     expect(events.map((e) => e.type)).toEqual(["session", "turn.started", "text.delta", "turn.done"]);
-    await link.send("c1", "C:/work", message("b"), { id: "claude:opus", effort: "High" }, () => {});
-    await link.send("c1", "C:/work", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "claude:opus", effort: "High" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
     expect(sent.filter((c) => c.cmd === "open")).toHaveLength(2);
     expect(claude.opened).toEqual([
       { cwd: "C:/work", mcp: null, model: "opus", effort: "high" },
@@ -57,8 +57,8 @@ describe("the app's link to the agent host", () => {
 
   it("starts a new conversation on another provider, and runs Codex's own default model", async () => {
     const { link, codex } = setup([[{ text: "one" }], [{ text: "two" }]]);
-    await link.send("c1", "C:/work", message("a"), { id: "claude:sonnet" }, () => {});
-    await link.send("c1", "C:/work", message("b"), { id: "codex:default" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:sonnet" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "codex:default" }, () => {});
     expect(codex.opened).toEqual([{ cwd: "C:/work", mcp: null }]);
   });
 
@@ -67,10 +67,10 @@ describe("the app's link to the agent host", () => {
     claude.open = async () => {
       throw new Error("Claude isn't installed (not found on PATH).");
     };
-    expect(await link.send("c1", "C:/work", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn't installed (not found on PATH)." });
+    expect(await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn't installed (not found on PATH)." });
 
     const events: ProviderEvent[] = [];
-    const turn = link.send("c2", "C:/work", message("a"), { id: "codex:default" }, (e) => {
+    const turn = link.send("c2", "C:/work/cut.toma", message("a"), { id: "codex:default" }, (e) => {
       events.push(e);
       if (e.type === "approval.needed") exit();
     });
@@ -81,24 +81,39 @@ describe("the app's link to the agent host", () => {
   it("holds back a request stopped while its session opens, and the next one goes out", async () => {
     const { link, sent } = setup([[{ text: "one" }]]);
     const events: ProviderEvent[] = [];
-    const turn = link.send("c1", "C:/work", message("a"), { id: "claude:opus" }, (e) => events.push(e));
+    const turn = link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus" }, (e) => events.push(e));
     link.interrupt("c1");
     expect(await turn).toEqual({ delivered: true });
     expect(events).toEqual([{ type: "turn.done", turnId: "", status: "interrupted" }]);
     expect(sent.some((c) => c.cmd === "send")).toBe(false);
-    await link.send("c1", "C:/work", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "claude:opus" }, () => {});
     expect(sent.filter((c) => c.cmd === "send")).toHaveLength(1);
   });
 
-  it("starts the host on the open project's folder, and again in another project's", async () => {
+  it("starts the host for the open project, and again in another folder's", async () => {
     const { link, roots, claude } = setup([[{ text: "one" }], [{ text: "two" }]]);
-    await link.send("c1", "C:/work/intro", message("a"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/intro", message("b"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/teaser", message("c"), { id: "claude:opus" }, () => {});
-    expect(roots).toEqual(["C:/work/intro", "C:/work/teaser"]);
+    await link.send("c1", "C:/work/intro/cut.toma", message("a"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/intro/cut.toma", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/teaser/cut.toma", message("c"), { id: "claude:opus" }, () => {});
+    expect(roots).toEqual(["C:/work/intro/cut.toma", "C:/work/teaser/cut.toma"]);
     expect(claude.opened.map((o) => [o.cwd, o.resume])).toEqual([
       ["C:/work/intro", undefined],
       ["C:/work/teaser", undefined],
+    ]);
+  });
+
+  it("keeps one host and every chat's session for two projects in one folder", async () => {
+    const { link, roots, claude, spawned } = setup([[{ text: "one" }], [{ text: "two" }], [{ text: "three" }]]);
+    await link.send("c1", "C:/work/intro/a.toma", message("a"), { id: "claude:opus" }, () => {});
+    await link.send("c2", "C:/work/intro/b.toma", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/intro/a.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
+    expect(spawned()).toBe(1);
+    expect(roots).toEqual(["C:/work/intro/a.toma"]);
+    // c1 reopens on a new effort with its conversation: its session survived the other project's turn.
+    expect(claude.opened.map((o) => [o.cwd, o.resume])).toEqual([
+      ["C:/work/intro", undefined],
+      ["C:/work/intro", undefined],
+      ["C:/work/intro", "fake-session"],
     ]);
   });
 
