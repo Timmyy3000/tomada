@@ -24,7 +24,7 @@ impl Root {
             .status()
             .expect("run ffmpeg");
         assert!(status.success());
-        for font in ["Inter-Bold.otf", "NotoSansArabic-Bold.ttf"] {
+        for font in ["Inter-Bold.otf", "NotoSansArabic-Bold.ttf", "NotoSerif-Bold.ttf"] {
             std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/fonts").join(font), dir.join(font)).unwrap();
         }
         Root(dir.canonicalize().unwrap())
@@ -327,4 +327,17 @@ fn a_cue_draws_with_its_own_font_then_the_tracks_then_the_bundled_ones() {
     let compared = serde_json::to_value(ws.render_compare(P, latin, plain, None, None).unwrap()).unwrap();
     assert_eq!((&compared["affected_frames"], &compared["unexpected_frames"]), (&serde_json::json!([[0, 30]]), &serde_json::json!([])), "{compared}");
     assert_ne!(compared["differing_frames"], serde_json::json!([]), "Inter and DM Sans draw Hello differently: {compared}");
+
+    // A cue's own font that has the glyphs draws them, before the bundled
+    // fonts and before the track's.
+    let (inter_frame, bundled_frame) = (frame(&mut ws, latin, 10), frame(&mut ws, plain, 10));
+    let own_inter = ws.edit_apply(P, plain, &[style(Some("a"), Some(&inter), false)], None, None).unwrap().revision;
+    assert_eq!(frame(&mut ws, own_inter, 10), inter_frame);
+    assert_ne!(inter_frame, bundled_frame);
+    let serif = ws.asset_import(P, "NotoSerif-Bold.ttf", AssetKind::Font).unwrap().hash;
+    let at = ws.project_status(P, None).unwrap().revision;
+    let under_serif = ws.edit_apply(P, at, &[style(None, Some(&serif), false)], None, None).unwrap().revision;
+    assert_eq!(frame(&mut ws, under_serif, 10), inter_frame, "the cue's Inter, not the track's Noto Serif");
+    let serif_only = ws.edit_apply(P, under_serif, &[style(Some("a"), None, true)], None, None).unwrap().revision;
+    assert_ne!(frame(&mut ws, serif_only, 10), inter_frame, "Noto Serif draws Hello differently");
 }
