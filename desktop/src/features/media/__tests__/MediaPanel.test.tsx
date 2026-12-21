@@ -512,6 +512,16 @@ describe("MediaPanel: add at the playhead", () => {
     fireEvent.keyDown(copy, { key: "Escape" });
     expect(tip()).toBeNull();
     expect(document.activeElement).toBe(copy);
+    // Dismissed stays dismissed while focus moves within the item, and the next visit shows it again.
+    act(() => row("harbor.mp4").focus());
+    expect(tip()).toBeNull();
+    act(() => copy.focus());
+    act(() => screen.getByRole("searchbox").focus());
+    expect(tip()).toBeNull();
+    act(() => copy.focus());
+    expect(tip()).toHaveTextContent(why);
+    act(() => screen.getByRole("searchbox").focus());
+    expect(tip()).toBeNull();
     act(() => copy.blur());
     document.documentElement.dataset.input = "pointer";
     act(() => row("harbor.mp4").focus()); // a click's focus: no tooltip
@@ -527,6 +537,21 @@ describe("MediaPanel: add at the playhead", () => {
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBeGreaterThan(before);
+  });
+
+  it("Escape in the search box still clears the query while a hover tooltip shows", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "missing" as const, statusDetail: "gone" } : m)) } });
+    });
+    const search = screen.getByRole("searchbox", { name: "Search media" });
+    await user.type(search, "harbor");
+    fireEvent.pointerEnter(row("harbor.mp4"));
+    expect(document.querySelector("[data-media-detail]")).not.toBeNull();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+    expect(document.querySelector("[data-media-detail]")).toBeNull();
   });
 
   it("below 220 px: an icon-only Import, one-line names that keep the extension, and no used check (said in the name)", () => {

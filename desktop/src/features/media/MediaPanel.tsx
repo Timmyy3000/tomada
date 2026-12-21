@@ -711,12 +711,14 @@ function DetailTip({ anchor, name, text, onClose }: { anchor: HTMLElement; name:
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      e.stopPropagation();
+      // Escape is the tooltip's only while focus is on its item; anywhere else (the search box, a view) it also
+      // does what it does there.
+      if (anchor.contains(document.activeElement)) e.stopPropagation();
       onClose();
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [anchor, onClose]);
   return createPortal(
     <div ref={ref} className={styles.detailTip} data-media-detail aria-hidden>
       <span className={styles.detailTipName}>{name}</span>
