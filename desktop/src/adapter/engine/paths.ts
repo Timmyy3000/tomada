@@ -45,6 +45,14 @@ export function relativeTo(root: string, abs: string): string | null {
   return rel.split("/").includes("..") ? null : rel;
 }
 
+/**
+ * Where a media file is, from MediaInfo.path: relative to the first root, or (0.15) the whole resolved path
+ * for media outside it, on Windows in the \\?\ form, which is used as it is without the prefix.
+ */
+export function mediaPath(root: string, p: string): string {
+  return isAbsolute(p) ? stripVerbatim(p) : joinRoot(root, p);
+}
+
 /** A path relative to the root, made absolute for display, in the root's own style. */
 export function joinRoot(root: string, rel: string): string {
   const r = stripVerbatim(root).replace(/[\\/]+$/, "");

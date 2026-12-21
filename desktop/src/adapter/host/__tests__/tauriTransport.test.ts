@@ -63,7 +63,7 @@ describe("spawnEngine", () => {
     await spawnEngine("\\\\?\\C:\\Users\\me\\Tomada Test");
     expect(shell.last).toMatchObject({
       program: ENGINE_SIDECAR,
-      args: ["--root", "C:\\Users\\me\\Tomada Test"],
+      args: ["--root", "C:\\Users\\me\\Tomada Test", "--no-app"],
       options: { encoding: "raw", processGroup: true },
     });
     expect(shell.last!.options).not.toHaveProperty("env");

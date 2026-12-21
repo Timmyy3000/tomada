@@ -12,7 +12,7 @@ function engine() {
   let clips = [clip("mine", "0")];
   let reads = 0;
   const status = (): EngineStatus => ({
-    contract: "0.14.0",
+    contract: "0.16.0",
     revision: head,
     head_revision: head,
     state_hash: String(head),

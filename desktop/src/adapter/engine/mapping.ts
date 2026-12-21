@@ -2,6 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { EngineError } from "./mcp";
+import { mediaPath, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
 
@@ -169,7 +170,7 @@ export interface MediaOptions {
 }
 
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
-  const abs = `${o.root.replace(/[\\/]+$/, "")}/${m.path}`;
+  const abs = mediaPath(o.root, m.path);
   const url = o.mediaUrl?.(abs);
   return {
     id: m.hash,
@@ -183,7 +184,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
       : {}),
     ...(url ? { url } : {}),
     status: o.present === false ? "missing" : "ready",
-    ...(o.present === false ? { statusDetail: `Not found at ${m.path}. Put it back or import it again from its new place.` } : {}),
+    ...(o.present === false ? { statusDetail: `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.` } : {}),
     addedAt: o.addedAt,
   };
 }

@@ -34,13 +34,14 @@ function toBytes(chunk: RawChunk): Uint8Array | string {
 }
 
 /**
- * Start `tomada-mcp --root <root>` as the bundled sidecar. The child inherits
+ * Start `tomada-mcp --root <root> --no-app` as the bundled sidecar. `--no-app`: the app's own engine
+ * stays on its workspace and never follows session records (its own or another app's). The child inherits
  * the app's environment, so `PATH`, `TOMADA_FFMPEG`, `TOMADA_FFPROBE` and
  * `TOMADA_ADAPTER` reach the engine unchanged.
  */
 export async function spawnEngine(root: string): Promise<LineTransport> {
   const cleanRoot = stripVerbatimPrefix(root);
-  const command = Command.sidecar(ENGINE_SIDECAR, ["--root", cleanRoot], {
+  const command = Command.sidecar(ENGINE_SIDECAR, ["--root", cleanRoot, "--no-app"], {
     // Raw bytes: we do our own line splitting so a chunk boundary can't break a message.
     encoding: "raw",
     // Job object on Windows, process group elsewhere: kill also stops the engine's ffmpeg children.

@@ -4,7 +4,7 @@ import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence 
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
 import { newPlan, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
-import { basename, dirname, isAbsolute, joinRoot, normalize, relativeTo, stripVerbatim } from "./paths";
+import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
 import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineUndo } from "./wire";
@@ -439,7 +439,7 @@ export class EngineClient implements TomadaClient {
   private async asset(m: EngineMedia, fps: Rational): Promise<MediaAsset> {
     let addedAt = this.addedAt.get(m.hash);
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
-    const abs = joinRoot(this.root, m.path);
+    const abs = mediaPath(this.root, m.path);
     const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
     return toMediaAsset(m, fps, {
       root: this.root,
