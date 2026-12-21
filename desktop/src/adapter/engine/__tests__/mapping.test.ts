@@ -44,6 +44,11 @@ describe("engine state -> UI", () => {
     expect(seq.frame).toEqual({ width: 1920, height: 1080, backdrop: "#000000" });
   });
 
+  it("opens every track un-soloed, whatever solo an older engine stored (solo is the app's, never the engine's)", () => {
+    const seq = ctx([clip("a", "audio", 0, "0", "1")], { audio_tracks: [{ track: 0, role: "audio", muted: false, solo: true }] }).seq;
+    expect(seq.tracks.find((t) => t.id === "A1")!.soloed).toBe(false);
+  });
+
   it("always shows V1 and A1", () => {
     expect(ctx([]).seq.tracks.map((t) => t.id)).toEqual(["V1", "A1"]);
   });

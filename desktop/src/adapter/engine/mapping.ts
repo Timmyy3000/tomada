@@ -92,7 +92,9 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
   for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
   for (let k = 0; k <= maxAudio; k++) {
     const s = settings.get(k);
-    const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
+    // A solo an older engine stored is ignored: solo is the app's, for listening only, and every track opens
+    // un-soloed. Engine 0.17 ignores stored solos in mixes and exports too; nothing writes to clear them.
+    const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, false);
     if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
     tracks.push(t);
   }
