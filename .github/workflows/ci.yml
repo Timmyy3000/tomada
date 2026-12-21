@@ -90,4 +90,5 @@ jobs:
       - run: bunx vite build
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build
-        run: "! grep -rl __tomadaClient dist"
+        # Source maps keep the original source text, so check only the code that runs.
+        run: "! grep -rl --include=*.js __tomadaClient dist"
