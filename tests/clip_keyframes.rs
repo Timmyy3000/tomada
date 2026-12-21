@@ -285,10 +285,22 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
         (lane(vec![k(Time::ZERO), k(Time::int(1_000_001))]), "just past the limit"),
         (lane(vec![k(Time::ZERO), k(t(1, 1_000_001))]), "too fine a fraction"),
         (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: t(1, 1_000_001) }, "moved to too fine a fraction"),
+        (key("w", Animated::Opacity, t(1, 1_000_001), Some(0.5), None), "a new key at too fine a fraction"),
     ] {
         let refused = ws.edit_apply(P, made.revision, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
     }
+    // restore_clip from a caller is held to the same bound; the clip it would bring back is not there.
+    let mut clip = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips.into_iter().find(|c| c.id == "w").unwrap();
+    clip.id = "w2".into();
+    clip.start = Time::int(2);
+    clip.keyframes[0].keys = vec![k(Time::ZERO), k(far)];
+    let refused = ws.edit_apply(P, made.revision, &[Op::RestoreClip { clip: clip.clone() }], None, None).unwrap_err();
+    assert_eq!(refused.code, Code::InvalidOp, "{refused:?}");
+    assert!(refused.message.contains("key time"), "{refused:?}");
+    clip.keyframes[0].keys = vec![k(Time::ZERO), k(Time::int(1))];
+    let restored = ws.edit_apply(P, made.revision, &[Op::RestoreClip { clip }], None, None).unwrap();
+    let made = ws.edit_undo(P, restored.revision).unwrap();
     assert_eq!(lanes(&mut ws, "w"), before, "a refusal changes no key");
     // At the limit is fine, and every frame between the keys is drawn.
     let edge = ws.edit_apply(P, made.revision, &[lane(vec![k(Time::ZERO.minus(Time::int(1_000_000)).unwrap()), k(t(1_000_000, 1)), k(t(999_999, 1_000_000))])], None, None).unwrap();

@@ -1833,6 +1833,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             valid_effects(&clip)?;
             valid_keyframes(&clip)?;
             if let Some(check) = check {
+                clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
                 check_media(tl, &mut clip, check)?;
             }
             let id = clip.id.clone();

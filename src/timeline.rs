@@ -172,6 +172,8 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
         (Ok(into), Ok(span)) => into.as_f64() / span.as_f64(),
         _ => (at.as_f64() - a.at.as_f64()) / (b.at.as_f64() - a.at.as_f64()),
     };
+    // Keys too close together for floating point to tell apart hold the earlier one.
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     let w = b.ease.weight(p);
     let mix = |from: f64, to: f64| from + (to - from) * w;
     Ok(match (a.value, b.value) {
@@ -466,6 +468,35 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn values_between_far_or_close_keys_are_finite() {
+        use crate::contract::{KeyEase, KeyValue, Keyframe};
+        let key = |at: Time, v: f64| Keyframe { at, value: KeyValue::Number(v), ease: KeyEase::Linear };
+        let number = |v: KeyValue| match v {
+            KeyValue::Number(n) => n,
+            _ => panic!("a number"),
+        };
+        // Keys 9e18 s either side: exact arithmetic overflows; halfway is still halfway.
+        let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
+        let keys = [key(Time::ZERO.minus(far).unwrap(), 0.0), key(far, 1.0)];
+        let v = number(value_at(&keys, Time::ZERO).unwrap());
+        assert!(v.is_finite() && (v - 0.5).abs() < 1e-9, "{v}");
+        let v = number(value_at(&keys, Time::new(1, 30).unwrap()).unwrap());
+        assert!(v.is_finite() && (v - 0.5).abs() < 1e-9, "{v}");
+        // Two keys near 1/2 s, one part in about 9.2e18 apart: a frame time against
+        // them overflows, and floating point cannot tell them apart.
+        let d = i64::MAX;
+        let n = d / 2;
+        let keys = [key(Time::new(n, d).unwrap(), 0.25), key(Time::new(n + 1, d).unwrap(), 0.75)];
+        // 1/2 s lies strictly between them, and 1/2 - n/d = 1/(2d) does not fit.
+        let half = Time::new(1, 2).unwrap();
+        assert!(keys[0].at < half && half < keys[1].at && half.minus(keys[0].at).is_err(), "the case is the fallback");
+        for at in [Time::ZERO, Time::new(1, 30).unwrap(), half, Time::new(2, 3).unwrap()] {
+            let v = number(value_at(&keys, at).unwrap());
+            assert!(v.is_finite() && (0.25..=0.75).contains(&v), "{v}");
+        }
+    }
+
     const CANVAS: Canvas = Canvas { width: 1920, height: 1080 };
     use super::*;
 
