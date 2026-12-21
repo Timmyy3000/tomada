@@ -250,6 +250,18 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     assert!(again.retried);
     assert_eq!((again.revision, &again.notes), (cutting.revision, &cutting.notes));
     assert!(!again.notes.is_empty());
+    // An inverse this engine cannot read, in a file a newer engine wrote: undo says newer, not damaged.
+    {
+        let conn = rusqlite::Connection::open(root.0.join(P)).unwrap();
+        let inverse: String = conn.query_row("SELECT inverse FROM revisions WHERE id = ?1", [cutting.revision], |r| r.get(0)).unwrap();
+        let (meta_by,): (String,) = conn.query_row("SELECT value FROM meta WHERE key = 'written_by'", [], |r| Ok((r.get(0)?,))).unwrap();
+        conn.execute("UPDATE revisions SET inverse = ?1 WHERE id = ?2", rusqlite::params![inverse.replacen("\"restore\"", "\"from_the_future\":1,\"restore\"", 1), cutting.revision]).unwrap();
+        conn.execute("UPDATE meta SET value = '99.0.0' WHERE key = 'written_by'", []).unwrap();
+        let e = ws.edit_undo(P, cutting.revision).unwrap_err();
+        assert_eq!(e.code, Code::NewerFormat, "{}", e.message);
+        conn.execute("UPDATE revisions SET inverse = ?1 WHERE id = ?2", rusqlite::params![inverse, cutting.revision]).unwrap();
+        conn.execute("UPDATE meta SET value = ?1 WHERE key = 'written_by'", [meta_by]).unwrap();
+    }
     head = ws.edit_undo(P, cutting.revision).unwrap().revision;
 
     // Undo walks back through every trim to the same states, and a new process replays them all.

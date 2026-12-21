@@ -1074,7 +1074,9 @@ pub enum Op {
         /// Set by the engine on the stored trim when it shortened level
         /// changes or fades, so an engine older than contract 0.25.0, which
         /// refused such a trim, reports the project as newer rather than
-        /// damaged. Leave out.
+        /// damaged when it reads or replays it. (Asked to undo that trim,
+        /// such an engine still calls it damaged; from 0.25.0 on, an
+        /// unreadable stored inverse is reported as newer.) Leave out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shortens: bool,
     },

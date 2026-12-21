@@ -676,7 +676,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
             if hash.as_deref() != Some(request_hash.as_str()) {
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
-            let ops: Vec<Op> = json(&ops, "operations")?;
+            let ops: Vec<Op> = serde_json::from_str(&ops).map_err(|e| newer(&tx, format!("the operations of revision {revision} are unreadable: {e}")))?;
             let notes = retried_notes(&tx, parent, revision, &ops)?;
             return Ok(Commit { revision, parent, state_hash, ops, retried: true, notes });
         }
@@ -753,7 +753,8 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&
     let Some((target, original, inverse_json)) = target else {
         return Err(Error::new(Code::NothingToUndo, "there is no edit left to undo"));
     };
-    let inverse: Vec<Op> = json(&inverse_json, "inverse operations")?;
+    // Unreadable here means a newer engine wrote it, when one has; only otherwise is it damage.
+    let inverse: Vec<Op> = serde_json::from_str(&inverse_json).map_err(|e| newer(&tx, format!("the inverse operations of revision {target} are unreadable: {e}")))?;
     let base = rebuild(&tx, Some(head), true)?;
     let mut state = base.state.clone();
     let revision = next_revision(&tx)?;
