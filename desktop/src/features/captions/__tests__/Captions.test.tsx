@@ -56,7 +56,8 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     await user.click(screen.getByRole("button", { name: /Auto captions/ }));
     expect(screen.getByRole("button", { name: /^Audio source/ })).toHaveTextContent("Choose audio");
     expect(screen.getByRole("button", { name: "Generate captions" })).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: /^Spoken language/ }));
+    // The language list waits for the device check, which can be slow on CI.
+    await user.click(await screen.findByRole("button", { name: /^Spoken language/ }));
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Detect automatically", "English", "Spanish", "French", "German", "Portuguese"]);
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
