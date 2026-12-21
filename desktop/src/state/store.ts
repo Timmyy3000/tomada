@@ -166,6 +166,8 @@ export interface EditorState {
   transitionPreview: Transition | null;
   /** The keyframe Properties and the timeline lanes show as selected (17F–H); `at` is frames from the clip's start. */
   selectedKey: { clipId: Id; prop: KeyProp; at: Frames } | null;
+  /** Tracks whose keyframe lanes are open (17G). */
+  keyLanes: Id[];
 
   /* Agent */
   connection: AgentConnection | null;
@@ -299,6 +301,7 @@ export interface EditorActions {
   selectTransition(id: Id | null): void;
   setTransitionPreview(preview: Transition | null): void;
   selectKey(key: EditorState["selectedKey"]): void;
+  toggleKeyLanes(trackId: Id): void;
   setMixerOpen(open: boolean): void;
   /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
@@ -679,6 +682,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedTransitionId: null,
       transitionPreview: null,
       selectedKey: null,
+      keyLanes: [],
       connection: null,
       chats: [],
       activeChatId: null,
@@ -1057,6 +1061,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null, motionPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
+      toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),
       setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 

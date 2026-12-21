@@ -98,6 +98,7 @@ import { GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 import { ClipFxBadge } from "../effects/ClipFxBadge";
 import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
+import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -295,6 +296,8 @@ function TimelineBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const playTarget = useEditor((s) => s.playTarget);
   const picking = useEditor((s) => s.picking);
+  // 17G: tracks whose keyframe lanes are open take their room in the row layout.
+  const keyLanes = useEditor((s) => s.keyLanes);
   /** 22H: a track being dragged by its grip. `y` is the pointer in row coordinates; `gap` the insertion gap among its kind. */
   const [reorder, setReorder] = useState<{ id: Id; y: number; gap: number | null; valid: boolean; origin: number } | null>(null);
   /** The last track move, said to screen readers. */
@@ -1011,7 +1014,7 @@ function TimelineBody({ project }: { project: Project }) {
   const rowTop = new Map<Id, number>();
   for (const t of tracks) {
     rowTop.set(t.id, y);
-    y += rowHeight(t) + ROW_GAP;
+    y += rowHeight(t) + keyLanesHeight(seq, t, keyLanes) + ROW_GAP;
   }
   const lastRowBottom = y - ROW_GAP;
 
@@ -1454,6 +1457,7 @@ function TimelineBody({ project }: { project: Project }) {
                 data-reject={rejectTrack === t.id || undefined}
               >
                 <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }} data-moving={reorder?.id === t.id || undefined}>
+                  <KeyLanesToggle seq={seq} track={t} />
                   {!picking && kindRows(t).length > 1 && (
                     <button
                       type="button"
@@ -1647,6 +1651,7 @@ function TimelineBody({ project }: { project: Project }) {
                   ))}
                   <CutTransitionOverlay seq={seq} trackId={t.id} ppf={ppf} />
                 </div>
+                <KeyLanes seq={seq} track={t} top={h} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />
               </div>
             );
           })}

@@ -1,0 +1,104 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { keyframesOf } from "../../../domain/properties";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Timeline } from "../../timeline/Timeline";
+import { KeyLanes } from "../KeyLanes";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+// product.mp4 on V2 from 0:12 (360): Zoom in's Scale keys at 0:12.2 / 0:16.2, Blur radius keys at 0:13 / 0:17.
+async function setup() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <Timeline />
+    </StoreContext.Provider>,
+  );
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+type Store = Awaited<ReturnType<typeof setup>>["store"];
+const product = (store: Store) => store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!;
+const animate = async (store: Store) => {
+  const key = (prop: "scale" | "fx:fx1", at: number, value: number) => store.getState().edit({ type: "keyframe", clipId: "c-product", prop, at, set: { value, easing: "linear" } }, "x");
+  await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
+  await act(() => key("scale", 6, 30));
+  await act(() => key("scale", 120, 38));
+  await act(() => key("fx:fx1", 30, 0));
+  await act(() => key("fx:fx1", 150, 20));
+};
+const top = (id: string) => parseFloat(document.querySelector<HTMLElement>(`[data-track-id="${id}"]`)!.style.top);
+
+describe("keyframe lanes in the timeline (17G/H)", () => {
+  it("offers the disclosure only on an animated track, and opens a lane per animated property", async () => {
+    const { store, user } = await setup();
+    expect(screen.queryByRole("button", { name: "Show keyframes on V2" })).toBeNull();
+    await animate(store);
+    const v1 = top("t-v1");
+    await user.click(screen.getByRole("button", { name: "Show keyframes on V2" }));
+    const lanes = screen.getByRole("group", { name: "Keyframes on V2" });
+    expect(within(lanes).getByText("Scale")).toBeInTheDocument();
+    expect(within(lanes).getByText("Blur · Radius")).toBeInTheDocument();
+    // Only animated properties: no Position, Rotation or Opacity lane.
+    expect(within(lanes).queryByText("Position")).toBeNull();
+    expect(within(lanes).getAllByRole("slider")).toHaveLength(4);
+    // The rows below make room for the two lanes.
+    expect(top("t-v1")).toBe(v1 + 72);
+    expect(screen.getByRole("button", { name: "Hide keyframes on V2" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("selects a key for Properties and moves the playhead to it on a click", async () => {
+    const { store, user } = await setup();
+    await animate(store);
+    await user.click(screen.getByRole("button", { name: "Show keyframes on V2" }));
+    const k = screen.getByRole("slider", { name: "Scale keyframe at 0:16" });
+    fireEvent.pointerDown(k, { button: 0, pointerId: 1, clientX: 200 });
+    fireEvent.pointerUp(k, { pointerId: 1, clientX: 200 });
+    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", prop: "scale", at: 120 });
+    expect(store.getState().selectedClipIds).toEqual(["c-product"]);
+    expect(store.getState().frame).toBe(480);
+    expect(screen.getByText("0:16 · 38%")).toBeInTheDocument();
+  });
+
+  it("retimes a key by dragging, keeping its value, as one edit: 0:16 → 0:15, Blur keys unchanged (60722)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    const k = screen.getByRole("slider", { name: "Scale keyframe at 0:16" });
+    const ppf = parseFloat(k.parentElement!.style.left) / 480;
+    const blur = keyframesOf(product(store), "fx:fx1");
+    fireEvent.pointerDown(k, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(k, { pointerId: 1, clientX: 500 - 30 * ppf });
+    expect(k).toHaveAttribute("aria-valuetext", "0:15, 38%");
+    expect(keyframesOf(product(store), "scale")[1]?.at).toBe(120);
+    fireEvent.pointerUp(k, { pointerId: 1, clientX: 500 - 30 * ppf });
+    await waitFor(() => expect(keyframesOf(product(store), "scale")).toEqual([
+      { at: 6, value: 30, easing: "linear" },
+      { at: 90, value: 38, easing: "linear" },
+    ]));
+    expect(keyframesOf(product(store), "fx:fx1")).toEqual(blur);
+    expect(store.getState().toast?.text).toBe("Moved the Scale keyframe to 0:15");
+    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", prop: "scale", at: 90 });
+    await act(() => store.getState().undo());
+    expect(keyframesOf(product(store), "scale")[1]?.at).toBe(120);
+  });
+
+  it("steps a key a frame with the arrow keys, and won't drop it on another", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    const k = screen.getByRole("slider", { name: "Scale keyframe at 0:12" });
+    fireEvent.keyDown(k, { key: "ArrowRight" });
+    await waitFor(() => expect(keyframesOf(product(store), "scale")[0]?.at).toBe(7));
+    await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", prop: "scale", from: 120, to: 8 }, "x"));
+    fireEvent.keyDown(screen.getAllByRole("slider", { name: "Scale keyframe at 0:12" })[0]!, { key: "ArrowRight" });
+    expect(store.getState().toast?.text).toBe("There's already a Scale keyframe at 0:12.");
+  });
+
+  it("is memoised, so playback ticks don't redraw the lanes", () => {
+    expect((KeyLanes as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  });
+});
