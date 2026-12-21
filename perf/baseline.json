@@ -36,7 +36,11 @@
     "pcm_window_hit_p95_ms": 50,
     "pcm_window_miss_ms": 100,
     "live_diff_p95_ms": 20,
-    "live_idle_cpu_percent": 0.1
+    "live_idle_cpu_percent": 0.1,
+    "audio_prewarm_3s_ms": 1000,
+    "pcm_window_prewarmed_ms": 50,
+    "pcm_deep_next_ms": 100,
+    "edit_during_pcm_ms": 50
   },
   "machines": {
     "vps": {
@@ -86,7 +90,8 @@
         "status_tokens": "project_status returns everything for every clip; a compact form is queued",
         "seek_jump_ms": "a jump starts a new FFmpeg process and decodes from the keyframe before; judged on windows-reference",
         "live_idle_cpu_percent": "on this shared virtual machine a thread that only sleeps and wakes 20 times a second already measures about 0.17% of a core (85 microseconds a wake-up, by perf stat), so the 0.1% budget cannot be met here at a 50 ms interval; the budget is judged on windows-reference",
-        "pcm_window_miss_ms": "a window over sources not yet decoded waits for FFmpeg to decode them (two here); keeping upcoming sound decoded before play is the prewarming work of decision 0046, and the budget is judged on windows-reference"
+        "pcm_window_miss_ms": "a window over sources not yet in the cache waits for FFmpeg to start and decode them, about 170 ms a process on this shared machine (they run side by side); a player avoids it with audio_prewarm; the budget is judged on windows-reference",
+        "edit_during_pcm_ms": "on this shared machine an edit of this project takes 45 to 80 ms with nothing else running; the budget is judged on windows-reference"
       },
       "contract": "0.19.0",
       "updated": "2026-12-21",

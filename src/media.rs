@@ -234,19 +234,164 @@ pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<
     }
     let want = (end - first).max(0) as usize;
     let bytes = output(audio_command(file, Some(format!("atrim=start_sample={first}:end_sample={end}"))), "decoding audio")?;
-    let mut flat = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let mut out = Vec::with_capacity(want * 2);
-    for _ in 0..want {
-        let (l, r) = match channels {
-            1 => {
-                let v = flat.next().unwrap_or(0.0);
-                (v, v)
-            }
-            _ => (flat.next().unwrap_or(0.0), flat.next().unwrap_or(0.0)),
-        };
-        out.extend([l, r]);
-    }
+    let mut out = to_stereo(&bytes, channels);
+    // Past the end of the stream is silence.
+    out.resize(want * 2, 0.0);
     Ok(out)
+}
+
+/// How much just-read sound a [`SoundReader`] keeps, in samples per channel,
+/// so a request that starts a little before where the last one ended (a
+/// resampler's halo, a window that overlaps the last) still reads on.
+const SOUND_TAIL: usize = 16384;
+
+/// An FFmpeg process decoding a file's sound from the start, as
+/// [`decode_audio`] does, left waiting part-way through: a request for
+/// samples further on reads on from it instead of decoding everything
+/// before them again. The samples are the same either way, since both count
+/// every sample the decoder gives from the start of the stream.
+///
+/// A compressed stream cannot be entered part-way with the same samples:
+/// AAC's noise substitution, for one, draws on a generator whose state
+/// depends on everything decoded before. So a read deep into a file costs a
+/// decode from the start once, and reading on from there costs only what is new.
+pub struct SoundReader {
+    child: Child,
+    stdout: ChildStdout,
+    file: PathBuf,
+    channels: u32,
+    /// The next sample the decoder gives.
+    at: i64,
+    /// Interleaved stereo of the samples just before `at`, at most [`SOUND_TAIL`].
+    tail: Vec<f32>,
+}
+
+impl SoundReader {
+    /// A decoder whose first sample is `first`, at least 0.
+    pub fn open(file: &Path, channels: u32, first: i64) -> Result<SoundReader> {
+        let mut c = audio_command(file, Some(format!("atrim=start_sample={}", first.max(0))));
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c)?;
+        let stdout = child.stdout.take().unwrap();
+        Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first.max(0), tail: Vec::new() })
+    }
+
+    /// The file it decodes.
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The next sample it gives.
+    pub fn at(&self) -> i64 {
+        self.at
+    }
+
+    /// True when samples from `first` on can be read from here: they lie
+    /// ahead, or in the tail just read.
+    pub fn serves(&self, first: i64) -> bool {
+        first >= self.at - (self.tail.len() / 2) as i64
+    }
+
+    /// Samples `first .. end` as interleaved stereo, exactly as
+    /// [`decode_audio`] gives them. `first` must be [served](SoundReader::serves).
+    /// Returns whether the decoder has more to give, so is worth keeping.
+    pub fn read(&mut self, first: i64, end: i64) -> Result<(Vec<f32>, bool)> {
+        let want = (end - first).max(0) as usize;
+        let mut out = Vec::with_capacity(want * 2);
+        let held = (self.tail.len() / 2) as i64;
+        if first < self.at {
+            let from = (first - (self.at - held)) as usize;
+            let upto = ((end.min(self.at) - (self.at - held)) as usize).max(from);
+            out.extend_from_slice(&self.tail[from * 2..upto * 2]);
+        }
+        let mut skip = (first - self.at).max(0) as usize;
+        let mut more = true;
+        let per = self.channels.max(1) as usize * 4;
+        let mut buf = vec![0u8; per * 8192];
+        let mut fresh: Vec<f32> = Vec::new();
+        while out.len() < want * 2 || skip > 0 {
+            let need = if skip > 0 { skip.min(8192) } else { (want - out.len() / 2).min(8192) };
+            let bytes = &mut buf[..need * per];
+            match read_full(&mut self.stdout, bytes) {
+                Ok(n) if n == bytes.len() => {}
+                Ok(n) => {
+                    // The end of the stream, or a failure: FFmpeg's exit says which.
+                    let status = self.child.wait().map_err(|e| err(format!("decoding audio: {e}")))?;
+                    if !status.success() {
+                        // Run it the plain way, for FFmpeg's own account of what went wrong.
+                        decode_audio(&self.file, self.channels, first, end)?;
+                        return Err(err("decoding audio failed"));
+                    }
+                    more = false;
+                    let got = n / per;
+                    let stereo = to_stereo(&bytes[..got * per], self.channels);
+                    if skip > 0 {
+                        self.remember(&stereo);
+                    } else {
+                        fresh.extend_from_slice(&stereo);
+                        out.extend_from_slice(&stereo);
+                    }
+                    self.at += got as i64;
+                    // Past the end of the stream is silence.
+                    out.resize(want * 2, 0.0);
+                    break;
+                }
+                Err(e) => return Err(err(format!("decoding audio: {e}"))),
+            }
+            let stereo = to_stereo(bytes, self.channels);
+            self.at += need as i64;
+            if skip > 0 {
+                skip -= need;
+                self.remember(&stereo);
+            } else {
+                fresh.extend_from_slice(&stereo);
+                out.extend_from_slice(&stereo);
+            }
+        }
+        self.remember(&fresh);
+        Ok((out, more))
+    }
+
+    fn remember(&mut self, stereo: &[f32]) {
+        self.tail.extend_from_slice(stereo);
+        let extra = self.tail.len().saturating_sub(SOUND_TAIL * 2);
+        self.tail.drain(..extra);
+    }
+}
+
+impl Drop for SoundReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Read until `buf` is full or the stream ends; how much was read.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// Little-endian float samples, one or two channels, to interleaved stereo:
+/// mono goes to both sides. A file of more channels cannot be placed.
+fn to_stereo(bytes: &[u8], channels: u32) -> Vec<f32> {
+    let flat = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    match channels {
+        1 => flat.flat_map(|v| [v, v]).collect(),
+        _ => {
+            let mut out: Vec<f32> = flat.collect();
+            out.truncate(out.len() / 2 * 2);
+            out
+        }
+    }
 }
 
 /// Where FFmpeg may start decoding to reach a run of frames, and the

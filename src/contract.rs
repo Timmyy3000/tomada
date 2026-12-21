@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.20.0";
+pub const CONTRACT_VERSION: &str = "0.21.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1392,6 +1392,17 @@ pub enum Request {
         #[serde(default)]
         clean: bool,
     },
+    /// Decode ahead of a player: the sound of a range of a pinned revision,
+    /// into the cache, so windows of it are read and not decoded.
+    AudioPrewarm {
+        project: String,
+        revision: i64,
+        start_sample: i64,
+        /// How many samples, 1 to 30 seconds at the timeline's rate. Cut at the end of the timeline.
+        n_samples: i64,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+    },
     /// Measure the loudness and peaks of a range of a revision's mix.
     AudioMeasure {
         project: String,
@@ -1434,6 +1445,7 @@ pub const TOOLS: &[&str] = &[
     "render_audio",
     "audio_measure",
     "render_pcm_window",
+    "audio_prewarm",
     "app_session",
     "project_watch",
     "project_unwatch",
@@ -2022,6 +2034,21 @@ pub struct PcmWindow {
     /// Tracks with a clip in the window that mute left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
+    pub sources: AudioReuse,
+}
+
+/// What [`Request::AudioPrewarm`] did: the range it covered and how many
+/// clips' sound it found already decoded or decoded now.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Prewarm {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// False when the workspace has no cache: then nothing is kept, and
+    /// the call only leaves decoders waiting where the range ended.
+    pub cached: bool,
     pub sources: AudioReuse,
 }
 

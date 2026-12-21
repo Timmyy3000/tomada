@@ -53,7 +53,12 @@ What it measures:
   pcm       render_pcm_window, half a second of two overlapping clips with
             a fade, a clip level and a duck: with every source decoded for
             the call (a miss), and the 95th percentile of twenty windows at
-            scattered places once the decoded sound is kept (hits)
+            scattered places once the decoded sound is kept (hits); in a new
+            server, audio_prewarm of three seconds and the first window
+            after it; in a ten-minute AAC source, a window nine minutes in
+            (decoded from the start, as AAC must be), the next piece read
+            on from the decoder left there, and an edit_apply on a second
+            server while the first decodes a deep window
 """
 import argparse, hashlib, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 
@@ -517,6 +522,54 @@ def pcm(server, work, media):
             ask(start)
         hits = [ask((k * 37003) % (480000 - window))[0] for k in range(20)]
         out["pcm_window_hit_p95_ms"] = percentile(hits, 0.95)
+
+    # A settled seek: decode three seconds ahead in a new server, then play from there.
+    root = fresh(work, "pcm_prewarm")
+    link_media(root, media, ["clip.mp4"])
+    with Engine(server, root) as engine:
+        engine.call("project_create", project=P, width=320, height=180, frame_rate=30)
+        clip = engine.call("media_import", project=P, path="clip.mp4")["hash"]
+        revision = engine.call("edit_apply", project=P, expected_revision=0, ops=ops)["revision"]
+        out["audio_prewarm_3s_ms"], warmed = engine.timed("audio_prewarm", project=P, revision=revision, start_sample=240000, n_samples=144000)
+        if warmed["sources"]["decoded"] != 2:
+            sys.exit(f"audio_prewarm decoded {warmed['sources']} of two sources")
+        out["pcm_window_prewarmed_ms"], played = engine.timed("render_pcm_window", project=P, revision=revision, start_sample=240000, n_samples=window)
+        if played["sources"]["decoded"] != 0:
+            sys.exit(f"a window after audio_prewarm decoded {played['sources']}")
+    return out
+
+
+def pcm_deep(server, work, media):
+    """A window nine minutes into a ten-minute AAC source, the next piece read on,
+    and an edit made by another server while the deep window decodes."""
+    root = fresh(work, "pcm_deep")
+    link_media(root, media, ["long-sound.m4a"])
+    P, window, deep = "deep.toma", 24000, 9 * 60 * 48000 + 4321
+    out = {}
+    with Engine(server, root) as preview, Engine(server, root) as editor:
+        preview.call("project_create", project=P, width=320, height=180, frame_rate=30)
+        sound = preview.call("media_import", project=P, path="long-sound.m4a")["hash"]
+        ops = [{"op": "add_clip", "id": "talk", "media": sound, "stream": "audio", "track": 0, "start": "0", "duration": "600"}]
+        revision = preview.call("edit_apply", project=P, expected_revision=0, ops=ops)["revision"]
+        editor.call("project_status", project=P)
+        ask = lambda start: preview.timed("render_pcm_window", project=P, revision=revision, start_sample=start, n_samples=window)
+        out["pcm_deep_seek_ms"], _ = ask(deep)
+        # The first sample of the next piece of decoded sound: read on from the decoder left there.
+        piece = 1 << 16
+        out["pcm_deep_next_ms"], after = ask((deep // piece + 2) * piece)
+        if after["sources"]["decoded"] != 1:
+            sys.exit(f"the window after a deep one did not decode: {after['sources']}")
+
+        # The player's server decodes; the editing server is not held up by it.
+        preview.id += 1
+        preview.send({"jsonrpc": "2.0", "id": preview.id, "method": "tools/call", "params": {"name": "render_pcm_window", "arguments": {"project": P, "revision": revision, "start_sample": deep - 5 * 48000, "n_samples": window}}})
+        time.sleep(0.025)
+        out["edit_during_pcm_ms"], made = editor.timed("edit_apply", project=P, expected_revision=revision, ops=[{"op": "set_clip_gain", "clip": "talk", "gain_db": -3}])
+        reply = json.loads(preview.read().decode("utf-8"))
+        if reply.get("result", {}).get("isError", True) or reply["result"]["structuredContent"]["revision"] != revision:
+            sys.exit(f"the window decoded during an edit is wrong: {reply}")
+        if made["revision"] != revision + 1:
+            sys.exit(f"edit_apply during a window made {made}")
     return out
 
 
@@ -549,6 +602,10 @@ def main():
     selected = args.only.split(",")
     if set(selected) & {"imports", "render", "preview1080", "export10", "pcm"}:
         video(media / "clip.mp4", "1920x1080", 30, 10)
+    if "pcm" in selected and not (media / "long-sound.m4a").is_file():
+        print("making long-sound.m4a (10 min)", flush=True)
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=600", "-af", "volume=0.3", "-c:a", "aac", "-ac", "2", str(media / "long-sound.part.m4a"))
+        (media / "long-sound.part.m4a").replace(media / "long-sound.m4a")
     if set(selected) & {"agent", "live"}:
         video(media / "small.mp4", "320x180", 30, 2)
     if "seek" in selected:
@@ -562,7 +619,7 @@ def main():
     groups = {
         "preview1080": lambda: preview1080(server, work, media),
         "export10": lambda: export10(server, work, media),
-        "pcm": lambda: pcm(server, work, media),
+        "pcm": lambda: {**pcm(server, work, media), **pcm_deep(server, work, media)},
         "imports": lambda: imports(server, work, media, long_name, tag),
         "seek": lambda: seek(server, work, media, long_name, long_seconds * 30, tag),
         "agent": lambda: agent(server, work, media),

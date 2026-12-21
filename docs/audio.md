@@ -166,11 +166,27 @@ A player that schedules sound on its own clock asks for the mix a window at a ti
 - They are exactly the samples `render_audio` writes for that range with the same `tracks` and `master_gain_db`: both mix through one function. Windows joined end to end are the mix of their whole range, bit for bit, wherever the cuts fall.
 - `revision` is required. Pin one for a playback and ask every window of it from that revision; after an edit, start again from the new one.
 - A window holds 1 sample up to one second at the timeline's rate. A start before 0 or at or after the end of the timeline is refused.
-- Solo in a player is `tracks`; nothing is written. Decoded sound is kept as for `render_audio`, so the first window over a source that is not yet in the cache waits for it to be decoded.
+- Solo in a player is `tracks`; nothing is written. Decoded sound is kept as for `render_audio`, so the first window over a source that is not yet in the cache waits for it to be decoded. When a window needs several sources decoded, they are decoded side by side.
+
+### Decoding ahead: `audio_prewarm`
+
+```json
+{ "project": "cut.toma", "revision": 12, "start_sample": 192000, "n_samples": 144000 }
+```
+
+Decodes the sound of a range of a pinned revision into the cache, so the windows of it that follow are read rather than decoded. Nothing is mixed or returned. Call it when a project opens, when a seek settles, and for the seconds ahead of the playhead while playing. A player that keeps its windows coming from warmed sound never waits on a decoder.
+
+- Every heard track, or those in `tracks`. Up to 30 seconds per call; cut at the end of the timeline. The same refusals as a window.
+- `sources` says how many clips' sound was already decoded (`reused`) and how many were decoded now (`decoded`). `cached` is false when the workspace has no cache: then nothing is kept.
+- It can be cancelled with `notifications/cancelled` and stops at the next clip, so a player can warm in the background and cancel when it needs a window sooner. Give the player its own engine process, so warming and windows never wait behind edits.
+
+**Decoding reads on.** The engine leaves a decoder waiting where the last range of a source ended, for about a second, and a request for sound further on in that source reads on from it rather than starting again. The samples are the same either way: both count every sample the decoder gives from the start of the stream. So playing forward, or warming the range after the last, decodes only what is new.
+
+**A deep start costs a decode from the start of the file, once.** A compressed stream cannot be entered part-way and give the same samples: AAC's noise substitution, for one, draws on a generator whose state depends on everything decoded before. So the first sound from nine minutes into a long AAC file decodes the nine minutes before it, which takes seconds; reading on from there is fast again, and what was decoded stays in the cache. Warm a deep position as soon as the seek settles.
 
 ### Decoded sound is kept
 
-`render_audio`, `audio_measure` and `render_pcm_window` keep decoded sound in the cache directory, in pieces of 65,536 samples named by the content of the media file, the decoder and this build. Nothing about a project, a clip or a level is in the name, so no edit makes a piece stale. Each piece carries a hash of its samples and is checked on every read; a damaged one is deleted and decoded again. `clean: true` decodes every source and touches no cache. `sources` in each result says how many clips were read from the cache and how many were decoded.
+`render_audio`, `audio_measure`, `render_pcm_window` and `audio_prewarm` keep decoded sound in the cache directory, in pieces of 65,536 samples named by the content of the media file, the decoder and this build. Nothing about a project, a clip or a level is in the name, so no edit makes a piece stale. Each piece carries a hash of its samples and is checked on every read; a damaged one is deleted and decoded again. `clean: true` decodes every source and touches no cache. `sources` in each result says how many clips were read from the cache and how many were decoded.
 
 The mix itself is never cached. It is computed on every call.
 
