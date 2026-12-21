@@ -35,6 +35,20 @@ Sound: every audio clip is a whole-sample copy of its source and all heard track
 render_audio writes a range of the mix as a .wav at a fixed master_gain_db (a level for that render, on top of the project's own master level), for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
 Loudness is a separate step for the finished programme: audio_measure reports integrated loudness and true peak, and render_audio with loudness_target sets one level for the whole programme and reports what it measured before and after.";
 
+/// Every operation in one line: its name and fields, `?` after an optional
+/// one. Clients that drop large schemas still learn the operations from the
+/// tool's description (Codex compacts any input schema over 5,000 bytes).
+fn op_summary(ops: &Value) -> String {
+    let variants = ops["items"]["oneOf"].as_array().cloned().unwrap_or_default();
+    let line = |v: &Value| {
+        let name = v["properties"]["op"]["const"].as_str().unwrap_or("?").to_string();
+        let required: Vec<&str> = v["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let fields: Vec<String> = v["properties"].as_object().map(|p| p.keys().filter(|k| *k != "op").map(|k| if required.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()).unwrap_or_default();
+        format!("{name}({})", fields.join(","))
+    };
+    variants.iter().map(line).collect::<Vec<_>>().join("; ")
+}
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
@@ -47,7 +61,7 @@ pub fn tools() -> Value {
     let project = json!({ "type": "string", "description": "Project file path relative to the workspace root, ending in .toma" });
     let revision = json!({ "type": "integer", "description": "Revision to read. Defaults to the head." });
     let expected = json!({ "type": "integer", "description": "The head revision this edit was planned against. The edit is refused if the head has moved." });
-    let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Exact seconds: an integer or a fraction string such as \"3/2\" or \"1001/30000\".") });
+    let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Exact seconds, such as 2 or \"3/2\".") });
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
@@ -99,27 +113,23 @@ pub fn tools() -> Value {
         json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
     };
     let layer_id = |what: &str| json!({ "type": "string", "description": what });
+    // A channel is described once, in the motion's description; each copy carries only its shape.
+    let exact = json!({ "type": ["string", "integer"] });
     let channel = |what: &str| json!({
         "type": "object", "description": what,
         "properties": {
-            "base": { "type": "number", "description": "The value before any track has started." },
-            "tracks": { "type": "array", "maxItems": 16, "description": "Timed changes, added in order.",
+            "base": { "type": "number" },
+            "tracks": { "type": "array", "maxItems": 16,
                 "items": { "type": "object", "properties": {
-                    "amount": { "type": "number", "description": "What the track has added once it is over." },
-                    "start": time("When the change begins, on the motion's clock (0 is the motion's start)"),
-                    "duration": time("How long it takes. 0 is a step"),
-                    "stagger": time("Extra delay for each next cluster (from the left) or stroked path. May be negative. Default 0. Ignored by tracking and camera scale"),
-                    "ease": { "description": "\"linear\"; {\"in\": n} starts slowly (progress to the power n); {\"out\": n} ends slowly; {\"in_out\": n} both, n from 1 to 8; {\"wobble\": {\"cycles\": c}} swings by the amount and settles back where it was.",
-                        "oneOf": [ { "const": "linear" },
-                            { "type": "object", "properties": { "in": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["in"], "additionalProperties": false },
-                            { "type": "object", "properties": { "out": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["out"], "additionalProperties": false },
-                            { "type": "object", "properties": { "in_out": { "type": "integer", "minimum": 1, "maximum": 8 } }, "required": ["in_out"], "additionalProperties": false },
-                            { "type": "object", "properties": { "wobble": { "type": "object", "properties": { "cycles": { "type": "number" } }, "required": ["cycles"], "additionalProperties": false } }, "required": ["wobble"], "additionalProperties": false } ] } },
+                    "amount": { "type": "number" }, "start": exact, "duration": exact, "stagger": exact,
+                    "ease": { "type": ["string", "object"] } },
                   "required": ["amount", "start", "duration", "ease"], "additionalProperties": false } } },
         "required": ["base"], "additionalProperties": false });
     let motion = json!({
         "type": ["object", "null"],
-        "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim; both take blur. A channel left out keeps its resting value. null removes the motion.",
+        "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim; both take blur. A channel left out keeps its resting value. null removes the motion. \
+Every channel is {base, tracks}: base is the value before any track starts, and each track adds amount * ease(progress) over start..start+duration, on the motion's clock (0 is the motion's start), in order, up to 16. stagger (default 0, may be negative) delays a track for each next cluster from the left or each stroked path; tracking and camera scale ignore it. \
+ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out\": n} (ends slowly), {\"in_out\": n} (both), n from 1 to 8, or {\"wobble\": {\"cycles\": c}} (swings by amount and settles back). Times are exact seconds: an integer or a fraction string such as \"3/2\".",
         "properties": {
             "start": time("Timeline time at which the layer appears and the motion's clock reads 0. Default 0"),
             "duration": time("How long the layer stays (end exclusive). Left out: to the end of the timeline"),
@@ -145,6 +155,7 @@ pub fn tools() -> Value {
             "blur": channel("Text and vector: a Gaussian blur of the whole layer, as its standard deviation in canvas pixels, 0 to 64. Ink spreads about three times that far. Rest is 0, which draws the layer exactly as without a blur. Stagger does not apply.")
         },
         "additionalProperties": false });
+    let motion_ref = json!({ "type": ["object", "null"], "description": "A motion, exactly as set_motion takes it (see set_motion for every channel). Often clearer to add the layer first and give it set_motion." });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
     let ops = json!({
         "type": "array",
@@ -382,7 +393,7 @@ pub fn tools() -> Value {
             { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
             with_text(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
                               "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
-                              "motion": motion }),
+                              "motion": motion_ref }),
                  "add_text", "Add one line of shaped text: bidirectional order, joining scripts, ligatures, kerning and accents, with font fallback.",
                  &["op", "text", "font", "size_px", "x", "y"]),
             with_text(json!({ "id": layer_id("Text layer to change. Only the fields given are changed.") }),
@@ -408,7 +419,7 @@ pub fn tools() -> Value {
                 "paths": { "type": "array", "description": "Path edits to start with. Normally omitted; update_path is the way to edit.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "d": { "type": "string" }, "fill": { "type": "string" }, "opacity": { "type": "number" } },
                                "required": ["path"], "additionalProperties": false } },
-                "motion": motion },
+                "motion": motion_ref },
               "required": ["op", "svg", "x", "y"], "additionalProperties": false },
             { "type": "object", "description": "Give a text or vector layer a motion, replace the one it has, or remove it with null. The whole motion is replaced: read it from project_status with detail=full, change it and send it back. Needs a project created with frame_rate.",
               "properties": { "op": { "const": "set_motion" }, "layer": layer_id("Text or vector layer"), "motion": motion },
@@ -437,7 +448,7 @@ pub fn tools() -> Value {
         tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", "Commit a batch of operations as one new revision. All of them apply or none do. Returns the new revision and the operations as stored, including assigned layer ids, and notes when an operation changed more than it was asked to (a trim that shortened a level change or fade). Repeating a call with the same batch_id returns the first result instead of editing twice.",
+        tool("edit_apply", &format!("Commit a batch of operations as one new revision. All of them apply or none do. Returns the new revision and the operations as stored, including assigned layer ids, and notes when an operation changed more than it was asked to (a trim that shortened a level change or fade). Repeating a call with the same batch_id returns the first result instead of editing twice. Each op is {{\"op\": name, ...fields}}; ? marks an optional field: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -827,6 +838,35 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
 mod tests {
     use super::*;
     use crate::contract::TOOLS;
+
+    /// tools/list is read into every agent's context, so it stays small.
+    /// Codex compacts any input schema over 5,000 bytes, dropping every field
+    /// description first, so every tool but edit_apply stays under that, and
+    /// edit_apply names every operation in its own description, which Codex
+    /// keeps. The motion schema is spelled out once, in set_motion.
+    #[test]
+    fn the_tool_list_stays_small() {
+        let listed = tools();
+        let size = |v: &Value| serde_json::to_string(v).unwrap().len();
+        let total = size(&json!({ "tools": listed }));
+        assert!(total <= 78_000, "tools/list is {total} bytes");
+        for t in listed.as_array().unwrap() {
+            let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
+            if name == "edit_apply" {
+                assert!(schema <= 42_000, "edit_apply's schema is {schema} bytes");
+                let description = t["description"].as_str().unwrap();
+                assert!(description.chars().count() <= 2_000, "edit_apply's description is {} characters", description.chars().count());
+                for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+                    let name = op["properties"]["op"]["const"].as_str().unwrap();
+                    assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
+                }
+            } else {
+                assert!(schema <= 5_000, "{name}'s schema is {schema} bytes");
+            }
+        }
+        let text = serde_json::to_string(&listed).unwrap();
+        assert_eq!(text.matches("\"camera\"").count(), 1, "the motion schema is given once");
+    }
 
     /// The service lists exactly the contract's operations, and every listed
     /// tool is a `Request` the SDK can execute.
