@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
@@ -13,7 +13,7 @@ import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -440,6 +440,21 @@ function ViewerBody({ project }: { project: Project }) {
     rootRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.error && el.load());
   }, [forward]);
 
+  // Where the standby elements look ahead from: the playhead while playing, and paused, where it last settled. While a
+  // paused playhead moves, the last place stands, so stepping or scrubbing never restarts a load it still needs.
+  const settledAt = useRef<Frames | null>(null);
+  const [, settle] = useReducer((n: number) => n + 1, 0);
+  if (forward && !isSource) settledAt.current = frame;
+  useEffect(() => {
+    if (playing || isSource) return;
+    const t = setTimeout(() => {
+      settledAt.current = frame;
+      settle();
+    }, LOOKAHEAD_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [playing, isSource, frame]);
+  const ahead = isSource || (playing && !forward) ? null : settledAt.current;
+
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
   const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
@@ -457,7 +472,7 @@ function ViewerBody({ project }: { project: Project }) {
   const keyOf = (l: ShownLayer) => (onTimeline(l) ? l.clip.id : "source");
   const keyed = (l: ShownLayer) => ({ key: keyOf(l), layer: l });
   const shownKeys = shownLayers.map(keyOf);
-  const next = forward && !isSource ? nextPictures(seq, project.media, frame, total).filter((l) => !shownKeys.includes(keyOf(l))) : [];
+  const next = ahead === null ? [] : nextPictures(seq, project.media, ahead, total).filter((l) => !shownKeys.includes(keyOf(l)));
   // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
@@ -501,7 +516,13 @@ function ViewerBody({ project }: { project: Project }) {
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];
-  const upcoming: SlotVoice[] = forward && timelineMix && !scheduled ? nextVoices(seq, project.media, frame, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  // Paused, the playhead may have moved into a sound since it settled: that one is heard, not upcoming.
+  const upcoming: SlotVoice[] =
+    ahead !== null && timelineMix && !scheduled
+      ? nextVoices(seq, project.media, ahead, total, timelineMix.voices)
+          .filter((v) => !heard.some((h) => h.key === v.clip.id))
+          .map((v) => ({ ...v, key: v.clip.id, standby: true }))
+      : [];
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);

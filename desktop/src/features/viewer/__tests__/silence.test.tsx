@@ -1,4 +1,4 @@
-import { seekTime } from "../playback";
+import { LOOKAHEAD_SETTLE_MS, seekTime } from "../playback";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -179,6 +179,40 @@ describe("viewer silence", () => {
     expect(standby.muted).toBe(false);
     expect(media.count(standby, "load")).toBe(loads);
     expect(seeks).not.toHaveBeenCalled();
+  });
+
+  it("loads the next cut where a paused playhead settles, so Play just before it starts both on time (cold start, L16-L22)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { store } = await setup();
+      const seeks = vi.fn();
+      const standbys = () => [...document.querySelectorAll<HTMLMediaElement>("[data-standby]")].filter((e) => e.src.includes("interview"));
+      act(() => store.setState({ frame: 5 * FPS }));
+      act(() => void vi.advanceTimersByTime(LOOKAHEAD_SETTLE_MS - 1));
+      expect(standbys()).toHaveLength(0); // still moving, for all it knows
+      act(() => void vi.advanceTimersByTime(1));
+      const warmed = standbys();
+      expect(warmed.map((e) => e.tagName).sort()).toEqual(["AUDIO", "VIDEO"]);
+      const proto = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+      for (const e of warmed) {
+        expect(e.currentTime).toBe(seekTime(10));
+        expect(e.paused && e.muted).toBe(true);
+        Object.defineProperty(e, "currentTime", { configurable: true, get: () => proto.get!.call(e), set: seeks });
+      }
+      // A step while paused keeps them; so does Play. Neither restarts the seek.
+      act(() => store.setState({ frame: 5 * FPS + 1 }));
+      act(() => void vi.advanceTimersByTime(LOOKAHEAD_SETTLE_MS));
+      act(() => store.getState().setPlaying(true));
+      expect(standbys()).toEqual(warmed);
+      act(() => store.setState({ frame: 6 * FPS }));
+      expect(warmed.map((e) => [e.hasAttribute("data-standby"), e.paused])).toEqual([[false, false], [false, false]]);
+      expect(seeks).not.toHaveBeenCalled();
+      // Stepping into a sound that was upcoming hears it once, in one element.
+      act(() => store.getState().setPlaying(false));
+      expect([...document.querySelectorAll("audio")].filter((a) => a.src.includes("interview"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says a standby can't play only once it is heard, not up to 2 s early", async () => {
@@ -397,7 +431,9 @@ describe("viewer silence", () => {
     act(() => store.getState().setPlaying(false));
     g.__tomadaTrace = [];
     try {
+      act(() => store.setState({ frame: FPS })); // the next sound is out of reach here: its standby lets it go
       act(() => store.getState().setPlaying(true));
+      act(() => store.setState({ frame: 5 * FPS }));
       await act(async () => {});
       const seen = g.__tomadaTrace.map((e) => `${e.kind} ${e.el}`);
       expect(seen).toContain("play c-street");
