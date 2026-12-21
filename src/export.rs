@@ -115,6 +115,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in tl.clips.iter().filter(|c| c.framing.is_some()) {
         note(&mut report.dropped, &c.id, "the framing of this clip (fit or fill) is not part of a cuts-only export; the receiving editor sizes the picture its own way".to_string());
     }
+    for c in tl.clips.iter().filter(|c| !c.effects.is_empty()) {
+        let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
+        note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
+    }
     for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
     }

@@ -2932,8 +2932,8 @@ impl Workspace {
         self.job.stage(0.45, 0.9);
         let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
-        // What a frame draws from: the media, source frame and transform of each of its pictures, not the clip ids.
-        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| (tl.clips[*clip].media.clone(), *frame, tl.clips[*clip].transform, tl.clips[*clip].framing)).collect::<Vec<_>>();
+        // What a frame draws from: the media, source frame, transform and effects of each of its pictures, not the clip ids.
+        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| (tl.clips[*clip].media.clone(), *frame, tl.clips[*clip].transform, tl.clips[*clip].framing, tl.clips[*clip].effects.clone())).collect::<Vec<_>>();
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
 

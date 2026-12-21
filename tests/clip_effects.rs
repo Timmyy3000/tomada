@@ -136,6 +136,13 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     let auto = ids[0].clone();
     let stacked = pixels(&mut ws, added.revision);
     assert_ne!(stacked, plain);
+    // A comparison counts the blurred frames as affected, none as unexpected.
+    let compared = serde_json::to_value(ws.render_compare(P, made.revision, added.revision, None, None).unwrap()).unwrap();
+    assert_eq!((&compared["differing_frames"], &compared["affected_frames"], &compared["unexpected_frames"]), (&serde_json::json!([[0, 60]]), &serde_json::json!([[0, 60]]), &serde_json::json!([])), "{compared}");
+    // A cuts-only export says the effects do not travel.
+    let export = serde_json::to_value(ws.timeline_export(P, "cut.otio", Some(added.revision), false, false).unwrap()).unwrap();
+    let dropped: Vec<&str> = export["report"]["dropped"].as_array().unwrap().iter().filter(|n| n["item"] == "v").filter_map(|n| n["note"].as_str()).collect();
+    assert!(dropped.iter().any(|n| n.contains("effects of this clip") && n.contains("blur \"mid\"")), "{dropped:?}");
 
     // Moving one in the stack changes the order, not the picture: blurs add up.
     let moved = ws.edit_apply(P, added.revision, &[update("v", "first", None, None, Some(0))], None, None).unwrap();
