@@ -293,6 +293,7 @@ def agent(server, work, media):
     out, calls = {}, 20
     for name, tool in (("status", "project_status"), ("inspect", "timeline_inspect"), ("history", "history_list")):
         out[f"agent_{name}_p95_ms"] = percentile([engine.timed(tool, project=P)[0] for _ in range(calls)], 0.95)
+    out["agent_status_full_p95_ms"] = percentile([engine.timed("project_status", project=P, detail="full")[0] for _ in range(calls)], 0.95)
     apply_ms, undo_ms, redo_ms = [], [], []
     for n in range(calls):
         move = [{"op": "move_clip", "id": "v099", "start": str(198 + 1 + n % 2)}, {"op": "move_clip", "id": "a099", "start": str(198 + 1 + n % 2)}]
@@ -307,7 +308,9 @@ def agent(server, work, media):
     out["agent_edit_undo_p95_ms"] = percentile(undo_ms, 0.95)
     out["agent_edit_redo_p95_ms"] = percentile(redo_ms, 0.95)
     # The text a model is given, not the whole reply line, which carries the result twice.
-    reply = json.loads(engine.raw("project_status", project=P).decode("utf-8"))
+    wire = engine.raw("project_status", project=P)
+    out["status_wire_bytes"] = len(wire)
+    reply = json.loads(wire.decode("utf-8"))
     if reply.get("id") != engine.id or reply.get("result", {}).get("isError", True):
         sys.exit(f"project_status size request failed: {reply}")
     size = sum(len(part.get("text", "").encode("utf-8")) for part in reply["result"]["content"])
@@ -428,7 +431,7 @@ def render(server, work, media):
     out["render_1080p_ms_per_second"] = ms / 5
     # The same shot placed with a transform: every frame goes through the compositor.
     placed = {"op": "set_transform", "x": 120, "y": -60, "scale": 0.5, "rotation": 12, "opacity": 0.8, "framing": "fit"}
-    status = engine.call("project_status", project=P)
+    status = engine.call("project_status", project=P, detail="full")
     shot = next(c["id"] for c in status["state"]["timeline"]["clips"] if c["stream"] == "video")
     made = engine.call("edit_apply", project=P, expected_revision=1, ops=[dict(placed, clip=shot)])
     ms, _ = engine.timed("render_range", project=P, output="hd.mp4", start=0, end=5, overwrite=True)

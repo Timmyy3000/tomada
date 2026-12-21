@@ -262,12 +262,12 @@ fn a_clip_changes_track_through_the_mcp_server() {
     assert!(listed.contains("The track to move to"), "the schema offers track on move_clip");
 
     let clip_a = |server: &mut Server| -> Value {
-        let (status, failed) = call(server, "project_status", json!({ "project": P }));
+        let (status, failed) = call(server, "project_status", json!({ "project": P, "detail": "full" }));
         assert!(!failed);
         status["state"]["timeline"]["clips"].as_array().unwrap().iter().find(|c| c["id"] == "a").unwrap().clone()
     };
     let before = clip_a(&mut server);
-    let (start_status, _) = call(&mut server, "project_status", json!({ "project": P }));
+    let (start_status, _) = call(&mut server, "project_status", json!({ "project": P, "detail": "full" }));
     let (refused, failed) = call(&mut server, "edit_apply", json!({ "project": P, "expected_revision": made, "ops": [{ "op": "move_clip", "id": "a", "track": 1 }] }));
     assert!(failed && refused["error"]["code"] == "invalid_op" && refused["error"]["message"].as_str().unwrap().contains("overlap"), "{refused}");
     let (moved, failed) = call(&mut server, "edit_apply", json!({ "project": P, "expected_revision": made, "ops": [{ "op": "move_clip", "id": "a", "delta_frames": 15, "track": 3 }] }));

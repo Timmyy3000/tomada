@@ -1122,21 +1122,46 @@ impl Workspace {
         self.project_status(project, None)
     }
 
+    fn status_summary(&mut self, project: &str, revision: Option<i64>) -> Result<serde_json::Value> {
+        let conn = self.open(project)?;
+        let read = store::HistoryRead::new(&conn)?;
+        let (revision, state, state_hash) = read.replay(revision)?;
+        let branches = read.branches()?;
+        let head_revision = store::head(&read.tx)?;
+        let main = branches.iter().find(|b| b.name == store::MAIN).ok_or_else(|| Error::new(Code::Corrupt, "missing main branch"))?;
+        let (assets, embedded_bytes, media) = read.library_counts()?;
+        // Never send a partial state that a caller could mistake for a complete one.
+        Ok(serde_json::json!({
+            "contract": CONTRACT_VERSION, "revision": revision, "state_hash": state_hash,
+            "head_revision": head_revision, "name": state.name, "canvas": state.canvas,
+            "main": { "can_undo": main.can_undo, "can_redo": main.can_redo },
+            "embedded_bytes": embedded_bytes,
+            "counts": { "assets": assets, "media": media, "branches": branches.len(), "layers": state.layers.len() },
+            "timeline": state.timeline.map(|t| serde_json::json!({
+                "frame_rate": t.frame_rate, "audio_rate": t.audio_rate, "master_gain_db": t.master_gain_db,
+                "target_duration": t.target_duration, "clip_count": t.clips.len()
+            })),
+            "hint": "Call project_status with detail=full for state, branches, assets and media."
+        }))
+    }
+
     pub fn project_status(&mut self, project: &str, revision: Option<i64>) -> Result<ProjectStatus> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let assets = store::assets(&conn)?;
+        let read = store::HistoryRead::new(&conn)?;
+        let conn = &read.tx;
+        let (revision, state, state_hash) = read.replay(revision)?;
+        let assets = store::assets(conn)?;
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
-            head_revision: store::head(&conn)?,
+            head_revision: store::head(conn)?,
             state_hash,
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
-            branches: store::branches(&conn)?,
+            branches: read.branches()?,
             media: {
-                let mut media: Vec<MediaInfo> = store::media_library(&conn)?.into_values().map(|m| m.info).collect();
+                let mut media: Vec<MediaInfo> = store::media_library(conn)?.into_values().map(|m| m.info).collect();
                 media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
                 media
             },
@@ -1681,14 +1706,16 @@ impl Workspace {
     /// branches. A `from_revision` the file does not hold gives `reset`.
     pub fn timeline_diff(&mut self, project: &str, from_revision: i64, to_revision: i64) -> Result<TimelineDiff> {
         let conn = self.open(project)?;
-        let (to, after, state_hash) = store::replay(&conn, Some(to_revision))?;
-        let before = match store::replay(&conn, Some(from_revision)) {
+        let read = store::HistoryRead::new(&conn)?;
+        let (to, after, state_hash) = read.replay(Some(to_revision))?;
+        let before = match read.replay(Some(from_revision)) {
             Ok((_, state, _)) => state,
             Err(e) if e.code == Code::NotFound => {
                 return Ok(TimelineDiff { from: from_revision, to, state_hash, reset: true, clips: ClipChanges::default(), audio_tracks: AudioTrackChanges::default(), tracks: TrackTops::default(), sections: Vec::new() });
             }
             Err(e) => return Err(e),
         };
+        drop(read);
         Ok(diff(from_revision, to, state_hash, &before, &after))
     }
 
@@ -3288,7 +3315,8 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision, detail: _ } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Full) } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),

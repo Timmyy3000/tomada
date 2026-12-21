@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.27.0";
+pub const CONTRACT_VERSION: &str = "0.28.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1305,9 +1305,7 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
-        /// How much to return. Only `full` for now, which is also the
-        /// default; a compact default is planned, so a client that needs the
-        /// whole state asks for `full` from contract 0.24.0 on.
+        /// Omit for a summary. Ask for `full` for the whole state and library.
         #[serde(default)]
         detail: Option<StatusDetail>,
     },

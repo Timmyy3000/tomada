@@ -328,7 +328,7 @@ def short_checks(c, server, root, record):
         made = s.edit(s.set_duck(M, ["voiceover", "dialogue"], -12))  # attack and recovery left out: 1/5 s and 1/2 s
         kept["duck"], kept["duck_hash"] = made["revision"], made["state_hash"]
         stored = made["ops"][0]
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         entry = next((t for t in status["state"]["timeline"].get("audio_tracks", []) if t["track"] == M), {})
         c.add("set_duck without attack and recovery stores 1/5 s and 1/2 s, on the track in audio_tracks", (stored.get("attack"), stored.get("recovery")) == ("1/5", "1/2") and entry.get("duck") == {"by": ["dialogue", "voiceover"], "depth_db": -12, "attack": "1/5", "recovery": "1/2"},
               stored=stored, state=entry)
@@ -409,7 +409,7 @@ def short_checks(c, server, root, record):
         c.add("the same duck again, spelt out and with the roles in the other order: the same state hash and PCM", made["state_hash"] == kept["duck_hash"] and r["audio_sha256"] == kept["duck_sha"])
         gone = s.edit(s.remove_duck(M))
         r, full = s.render()
-        text = json.dumps(s.call("project_status")["state"])
+        text = json.dumps(s.call("project_status", detail="full")["state"])
         c.add("remove_duck: the state hash and the PCM of before the duck, and no duck in the state", gone["state_hash"] == kept["base_hash"] and r["audio_sha256"] == kept["bare_sha"] and "duck" not in text)
         back = s.undo()
         s.m.setting(M)["duck"] = {"by": ["dialogue", "voiceover"], "depth_db": -12, "attack": F(1, 5), "recovery": F(1, 2)}

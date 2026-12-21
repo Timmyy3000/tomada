@@ -581,7 +581,7 @@ def engine_checks(c, server, root, sources, mix, word, record):
         ops += [{"op": "add_clip", "id": i, "media": media[s], "stream": "audio", "track": t, "start": tm(a), "source_in": tm(b), "duration": tm(d)} for t, i, s, a, b, d in reversed(CLIPS)]
         made = call("edit_apply", project=P, expected_revision=0, label="eight tracks", ops=ops)
         rev["base"], rev["base_hash"] = made["revision"], made["state_hash"]
-        status = call("project_status", project=P)
+        status = call("project_status", project=P, detail="full")
         order = [k["id"] for k in status["state"]["timeline"]["clips"] if k["stream"] == "audio"]
         c.add("the timeline lists audio clips by track, then start, then id", order == [k[1] for k in sorted(CLIPS, key=lambda k: (k[0], k[3], k[1]))], engine_order=order)
         seen = call("timeline_inspect", project=P)
@@ -777,7 +777,7 @@ def engine_checks(c, server, root, sources, mix, word, record):
             c.add(f"refused: {name}", error is not None and error.get("code") == "invalid_op", error=error, note=(error or {}).get("message", "ACCEPTED"))
             if error is None:
                 head = call("project_status", project=P)["head_revision"]
-        status = call("project_status", project=P)
+        status = call("project_status", project=P, detail="full")
         c.add("the refused edits left the project where it was", status["head_revision"] == rev["head"] and status["state_hash"] == rev["base_hash"], head_revision=status["head_revision"])
         # Level changes that meet end to start do not overlap: the end of one is not its own.
         ok = state["mcp"].refuses("edit_apply", project=P, expected_revision=status["head_revision"], ops=[gain(id="one", start=tm(t0), end=tm(t1)), gain(id="two", start=tm(t1), end=tm(t1 + 1), gain_db=24), gain(id="low", start=tm(t0 - 1), end=tm(t0), gain_db=-120)])

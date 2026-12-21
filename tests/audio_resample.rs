@@ -316,7 +316,7 @@ fn resampling_through_the_mcp_server() {
     assert_eq!(media["audio"]["sample_rate"], 44_100);
     let (commit, failed) = call("edit_apply", json!({ "project": P, "expected_revision": 0, "ops": [{ "op": "add_clip", "id": "cd", "media": media["hash"], "stream": "audio", "start": "0", "duration": "3" }] }));
     assert!(!failed, "{commit}");
-    let (status, _) = call("project_status", json!({ "project": P }));
+    let (status, _) = call("project_status", json!({ "project": P, "detail": "full" }));
     assert_eq!(status["state"]["timeline"]["clips"][0]["resampler"], json!(resample::ID));
     let (made, failed) = call("render_audio", json!({ "project": P, "output": "mcp.wav" }));
     assert!(!failed, "{made}");

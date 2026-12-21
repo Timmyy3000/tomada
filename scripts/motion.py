@@ -148,7 +148,7 @@ def main():
     second = mcp.call("edit_apply", project=p, expected_revision=first["revision"], batch_id="longer-headline", label="MOTION becomes MOTIONLAB",
                       ops=[{"op": "edit_text", "id": "title", "start": 6, "end": 6, "text": "LAB"}])
     revisions = dict(zip(HEADLINES, (first["revision"], second["revision"])))
-    status = mcp.call("project_status", project=p)
+    status = mcp.call("project_status", project=p, detail="full")
     title = next(l for l in status["state"]["layers"] if l["id"] == "title")
     assert title["text"] == HEADLINES[1] and title["ranges"] == [{"id": "o", "start": 1, "end": 2}] and title["motion"]["camera"]["target"] == {"range": "o"}
 

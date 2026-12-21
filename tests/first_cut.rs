@@ -175,7 +175,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!((&founder["audio"]["sample_rate"], &founder["audio"]["channels"]), (&json!(48000), &json!(2)));
     assert_eq!(founder["hash"], sha(&std::fs::read(root.file("founder.mp4")).unwrap()));
     assert_eq!(screen["video"]["frame_rate"], "60");
-    assert_eq!(mcp.call("project_status", json!({ "project": p }))["embedded_bytes"], 0, "media is linked, not embedded");
+    assert_eq!(mcp.call("project_status", json!({ "project": p, "detail": "full" }))["embedded_bytes"], 0, "media is linked, not embedded");
 
     let rough = json!({ "project": p, "expected_revision": 0, "batch_id": "rough-cut", "label": "dialogue under a muted screen insert", "ops": [
         { "op": "add_clip", "id": "talk", "media": founder["hash"], "stream": "video", "start": 0, "duration": 4 },
@@ -221,7 +221,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!(stale["head_revision"], 2);
     mcp.refused("edit_apply", json!({ "project": p, "branch": "nope", "expected_revision": 1, "ops": [{ "op": "remove_clip", "id": "insert" }] }), "not_found");
     mcp.refused("branch_create", json!({ "project": p, "name": "earlier", "revision": 0 }), "invalid_request");
-    let status = mcp.call("project_status", json!({ "project": p }));
+    let status = mcp.call("project_status", json!({ "project": p, "detail": "full" }));
     assert_eq!((status["head_revision"].as_i64(), status["revision"].as_i64()), (Some(1), Some(1)), "main did not move");
     assert_eq!(status["state_hash"], v1["state_hash"]);
     let tips: Vec<(&str, i64)> = status["branches"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["tip"].as_i64().unwrap())).collect();
@@ -330,7 +330,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert!(!String::from_utf8(std::fs::read(root.file("v2.otio")).unwrap()).unwrap().contains(root.path().to_str().unwrap()), "no absolute path leaves the workspace by default");
     let linked = mcp.call("timeline_export", json!({ "project": p, "revision": 2, "output": "v2-abs.otio", "absolute_media_paths": true }));
     assert!(std::fs::read_to_string(linked["path"].as_str().unwrap()).unwrap().contains(&format!("file://{}/screen.mp4", root.path().display())));
-    assert_eq!(mcp.call("project_status", json!({ "project": p, "revision": 2 }))["state_hash"], v2["state_hash"], "export leaves the project alone");
+    assert_eq!(mcp.call("project_status", json!({ "project": p, "detail": "full", "revision": 2 }))["state_hash"], v2["state_hash"], "export leaves the project alone");
 
     // ---- Missing or changed media is named exactly and never replaced.
     std::fs::rename(root.file("screen.mp4"), root.file("gone.mp4")).unwrap();
@@ -348,13 +348,13 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!((&relinked["hash"], &relinked["path"]), (&screen["hash"], &json!("moved/screen-recording.mp4")));
     assert_eq!(mcp.call("render_range", json!({ "project": p, "revision": 2, "output": "relinked.mkv" }))["frames_sha256"], r2["frames_sha256"]);
 
-    let status_before = mcp.call("project_status", json!({ "project": p }));
+    let status_before = mcp.call("project_status", json!({ "project": p, "detail": "full" }));
     eprintln!("first cut: {} tool calls before restart", mcp.calls);
     mcp.stop();
 
     // ---- Restart: a new server process finds both versions and renders the same bytes.
     let mut mcp = Mcp::start(root.path());
-    assert_eq!(mcp.call("project_status", json!({ "project": p })), status_before);
+    assert_eq!(mcp.call("project_status", json!({ "project": p, "detail": "full" })), status_before);
     let replayed = mcp.call("project_replay", json!({ "project": p }));
     assert_eq!((replayed["revisions_verified"].as_i64(), replayed["head_revision"].as_i64()), (Some(3), Some(1)));
     assert_eq!(replayed["branches"], status_before["branches"]);

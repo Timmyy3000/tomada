@@ -177,7 +177,7 @@ fn fades_over_the_contract() {
     let added = call(&mut ws, "edit_apply", serde_json::json!({ "project": P, "expected_revision": 0, "ops": [{ "op": "add_clip", "id": "a", "media": hash, "stream": "audio", "start": 0, "duration": 2 }] })).unwrap();
     // A clip without fades is stored exactly as before fades existed.
     assert_eq!(added["ops"][0], serde_json::json!({ "op": "add_clip", "id": "a", "media": hash, "stream": "audio", "track": 0, "start": "0", "source_in": "0", "duration": "2" }));
-    let status = call(&mut ws, "project_status", serde_json::json!({ "project": P })).unwrap();
+    let status = call(&mut ws, "project_status", serde_json::json!({ "project": P, "detail": "full" })).unwrap();
     assert!(status["state"]["timeline"]["clips"][0].get("fade_in").is_none());
     let faded = call(&mut ws, "edit_apply", serde_json::json!({ "project": P, "expected_revision": 1, "ops": [{ "op": "set_fade", "clip": "a", "fade_out": "1/4" }] })).unwrap();
     assert_eq!(faded["ops"][0], serde_json::json!({ "op": "set_fade", "clip": "a", "fade_in": "0", "fade_out": "1/4" }));

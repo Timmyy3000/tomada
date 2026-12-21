@@ -222,7 +222,7 @@ def fade_checks(c, server, root, sources, record):
     def build():
         made = s.build(sources)
         kept["base"], kept["base_hash"] = made["revision"], made["state_hash"]
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         text = json.dumps(status["state"])
         c.add("a project with no fades serialises with no fade fields", "fade" not in text, state_mentions_fade="fade" in text)
         r, full = s.render()
@@ -266,11 +266,11 @@ def fade_checks(c, server, root, sources, record):
         made = s.edit(set_fade("a", fade_in=F(1, 3)))
         clips["a"].fade_in = F(1, 3)
         stored = made["ops"][0]
-        status = {k["id"]: k for k in s.call("project_status")["state"]["timeline"]["clips"]}
+        status = {k["id"]: k for k in s.call("project_status", detail="full")["state"]["timeline"]["clips"]}
         c.add("set_fade with only fade_in leaves fade_out as it was", frac(status["a"].get("fade_in", 0)) == F(1, 3) and frac(status["a"].get("fade_out", 0)) == F(1, 2), state=status["a"], stored=stored)
         made = s.edit(set_fade("a", fade_in=0))
         clips["a"].fade_in = F(0)
-        status = {k["id"]: k for k in s.call("project_status")["state"]["timeline"]["clips"]}
+        status = {k["id"]: k for k in s.call("project_status", detail="full")["state"]["timeline"]["clips"]}
         _, alone = s.render(tracks=[0])
         ok = exact(c, "fade_in 0 removes the fade-in and keeps the fade-out", alone, mix(clips, sources, tracks=[0]))
         c.add("a removed fade leaves no field in the state", "fade_in" not in status["a"] and "fade_out" in status["a"], state=status["a"])
@@ -355,7 +355,7 @@ def fade_checks(c, server, root, sources, record):
         c.add("edit_undo of the second batch of fades returns the crossfade, bit for bit", u["state_hash"] == kept["cross_hash"] and r["audio_sha256"] == kept["cross_sha"] and same_bits(full, kept["cross_mix"]))
         made = s.edit(set_fade("a", fade_in=0, fade_out=0), set_fade("c", fade_in=0))
         r, full = s.render()
-        text = json.dumps(s.call("project_status")["state"])
+        text = json.dumps(s.call("project_status", detail="full")["state"])
         c.add("removing every fade returns the first state: same hash, same PCM, no fade field", made["state_hash"] == kept["base_hash"] and r["audio_sha256"] == kept["bare_sha"] and "fade" not in text and not r.get("fades"))
         for k in clips.values():
             k.fade_in = k.fade_out = F(0)
@@ -444,7 +444,7 @@ def track_checks(c, server, root, sources, record):
     def build():
         made = s.build(sources)
         kept["base"], kept["base_hash"] = made["revision"], made["state_hash"]
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         c.add("a project with no track settings has no audio_tracks field", "audio_tracks" not in status["state"]["timeline"], timeline_keys=sorted(status["state"]["timeline"]))
         r, full = s.render()
         kept["mix"], kept["sha"] = full, r["audio_sha256"]
@@ -457,14 +457,14 @@ def track_checks(c, server, root, sources, record):
     def roles():
         made = s.edit(put(0, role="dialogue"), put(1, role="voiceover"), put(2, role="music"), put(3, role="effects"))
         r, full = s.render()
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         c.add("roles on all 4 tracks change the state and not one sample", made["state_hash"] != kept["base_hash"] and r["audio_sha256"] == kept["sha"] and same_bits(full, kept["mix"]) and "silent_tracks" not in r, **differ(full, kept["mix"]))
         c.add("roles are stored in state.timeline.audio_tracks, sorted by track", stored_ok(status), engine=state_of(status), expected=want_state())
         ok, want = listed_ok(s.call("timeline_inspect"))
         c.add("timeline_inspect.tracks shows the roles", ok, expected=want)
         kept["roles_hash"] = made["state_hash"]
         made = s.edit(put(3, role="audio"), put(9, role="music"))
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         r, full = s.render()
         c.add("a role back at its default leaves the list; a role on a track with no clips is kept; still not one sample changed", stored_ok(status) and same_bits(full, kept["mix"]), engine=state_of(status), expected=want_state())
         ok, want = listed_ok(s.call("timeline_inspect"))
@@ -472,9 +472,9 @@ def track_checks(c, server, root, sources, record):
         u = s.undo()
         settings[3] = ("effects", False, False)
         del settings[9]
-        c.add("undo of a role change restores the roles", u["state_hash"] == kept["roles_hash"] and stored_ok(s.call("project_status")))
+        c.add("undo of a role change restores the roles", u["state_hash"] == kept["roles_hash"] and stored_ok(s.call("project_status", detail="full")))
         made = s.edit(put(0, role="audio"), put(1, role="audio"), put(2, role="audio"), put(3, role="audio"))
-        status = s.call("project_status")
+        status = s.call("project_status", detail="full")
         c.add("every role back at its default: the field is gone and the state hash is the first one", made["state_hash"] == kept["base_hash"] and "audio_tracks" not in status["state"]["timeline"], engine=state_of(status))
 
     def combinations():
@@ -501,7 +501,7 @@ def track_checks(c, server, root, sources, record):
                 wrong["silent"].append({name: r.get("silent_tracks")})
             if not listed_ok(s.call("timeline_inspect"))[0]:
                 wrong["listed"].append(name)
-            if i % 2 == 0 and not stored_ok(s.call("project_status")):
+            if i % 2 == 0 and not stored_ok(s.call("project_status", detail="full")):
                 wrong["stored"].append(name)
             # `tracks` narrows and never un-mutes: two tracks, one of them rotating through all four.
             only = [i % 4, (i // 4 + 1 + i % 4) % 4]

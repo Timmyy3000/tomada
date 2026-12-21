@@ -311,7 +311,7 @@ fn a_transform_through_the_mcp_server() {
         (reply["result"]["structuredContent"].clone(), reply["result"]["isError"].as_bool().unwrap())
     }
     let top = |server: &mut Server| -> Value {
-        let clips = call(server, "project_status", json!({ "project": P })).0["state"]["timeline"]["clips"].clone();
+        let clips = call(server, "project_status", json!({ "project": P, "detail": "full" })).0["state"]["timeline"]["clips"].clone();
         clips.as_array().unwrap().iter().find(|c| c["id"] == "top").unwrap().clone()
     };
 

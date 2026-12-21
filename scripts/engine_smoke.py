@@ -210,7 +210,7 @@ def main():
           warmed["sources"]["decoded"] >= 1 and played["sources"]["decoded"] == 0 and base64.b64decode(played["pcm"]) == pathlib.Path(clean["path"]).read_bytes()[-24000 * 8:],
           (warmed["sources"], played["sources"]))
     # Faders: a track level and the master level, one edit; the peak falls by both; one undo restores it all.
-    track = clips(engine.call("project_status", project=P))["shot-sound"]["track"]
+    track = clips(engine.call("project_status", project=P, detail="full"))["shot-sound"]["track"]
     faded = engine.call("edit_apply", project=P, expected_revision=1, ops=[{"op": "set_track", "track": track, "gain_db": -6}, {"op": "set_master_gain", "gain_db": -4}], label="Faders down")
     quieter = engine.call("render_audio", project=P, output="faders.wav", start=0, end="1/2")
     drop = quieter["sample_peak_dbfs"] - sound["sample_peak_dbfs"]
@@ -221,11 +221,11 @@ def main():
     # 5. Move both, then trim both ends of both. Each is one batch: all of it happens or none.
     both = lambda op: [dict(op, id="shot"), dict(op, id="shot-sound")]
     moved = engine.call("edit_apply", project=P, expected_revision=faders_undo["revision"], ops=both({"op": "move_clip", "delta_frames": 15}), label="Move the shot half a second later")
-    now = clips(engine.call("project_status", project=P))
+    now = clips(engine.call("project_status", project=P, detail="full"))
     check("both clips start at 1/2 s", [now[c]["start"] for c in ("shot", "shot-sound")] == ["1/2", "1/2"], now)
     trims = both({"op": "trim_clip", "edge": "start", "delta_frames": 6}) + both({"op": "trim_clip", "edge": "end", "delta_frames": -6})
     trimmed = engine.call("edit_apply", project=P, expected_revision=moved["revision"], ops=trims, label="Trim six frames off each end")
-    now = clips(engine.call("project_status", project=P))
+    now = clips(engine.call("project_status", project=P, detail="full"))
     check("both clips are 7/10 s .. 23/10 s, from 7/10 s of the source",
           all((now[c]["start"], now[c]["source_in"], now[c]["duration"]) == ("7/10", "7/10", "8/5") for c in ("shot", "shot-sound")), now)
     check("the stored trims carry the resolved time", trimmed["ops"][0] == {"op": "trim_clip", "id": "shot", "edge": "start", "to": "7/10"}, trimmed["ops"][0])
@@ -244,7 +244,7 @@ def main():
         return frames, sha256(sound["path"])
     seam_before = seam("before")
     cut = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=[{"op": "split_clip", "id": "shot", "frame": 30, "new_id": "shot-b"}, {"op": "split_clip", "id": "shot-sound", "frame": 30, "new_id": "shot-sound-b"}], label="Cut the shot at one second")
-    halves = clips(engine.call("project_status", project=P))
+    halves = clips(engine.call("project_status", project=P, detail="full"))
     check("the cut makes four clips, the second pair from 3/2 s of the source", len(halves) == 4 and [halves[c]["source_in"] for c in ("shot-b", "shot-sound-b")] == ["3/2", "3/2"], halves)
     seam_after = seam("after")
     check("the frames either side of the cut are the frames they were", seam_after[0] == seam_before[0] and seam_before[0][0] != seam_before[0][1], (seam_before[0], seam_after[0]))
@@ -260,12 +260,12 @@ def main():
     check("undo takes the redo back", undo_move["state_hash"] == added["state_hash"] and undo_move["undone_revision"] == redo["revision"], undo_move)
     # A transform makes the shot an inset; undoing it gives the full frame back.
     inset = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=[{"op": "set_transform", "clip": "shot", "scale": 0.5, "x": 40, "y": -20}], label="Make the shot an inset")
-    shot = clips(engine.call("project_status", project=P))["shot"]
+    shot = clips(engine.call("project_status", project=P, detail="full"))["shot"]
     check("the clip holds its transform", shot.get("transform") == {"x": 40.0, "y": -20.0, "scale": 0.5, "rotation": 0.0, "opacity": 1.0}, shot)
     small = engine.call("render_png", project=P, output="frame-inset.png", frame=15)
     check("the inset draws a different frame", sha256(small["path"]) != first_frame_hash)
     undo_move = engine.call("edit_undo", project=P, expected_revision=inset["revision"])
-    check("undoing the transform restores the state", undo_move["state_hash"] == added["state_hash"] and "transform" not in clips(engine.call("project_status", project=P))["shot"], undo_move)
+    check("undoing the transform restores the state", undo_move["state_hash"] == added["state_hash"] and "transform" not in clips(engine.call("project_status", project=P, detail="full"))["shot"], undo_move)
 
     # Two sounds at other rates. The engine resamples them where it decodes them.
     tone_wav(root / "cd.wav", 44100, 441)
@@ -275,7 +275,7 @@ def main():
     placed = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], label="Two sounds at other rates", ops=[
         {"op": "add_clip", "id": "cd", "media": rated[0]["hash"], "stream": "audio", "track": 1, "start": "1/3", "duration": "1"},
         {"op": "add_clip", "id": "high", "media": rated[1]["hash"], "stream": "audio", "track": 2, "start": "1/2", "source_in": "1/7", "duration": "3/4"}])
-    resamplers = {c: v.get("resampler") for c, v in clips(engine.call("project_status", project=P)).items()}
+    resamplers = {c: v.get("resampler") for c, v in clips(engine.call("project_status", project=P, detail="full")).items()}
     check("both clips name the resampler and the 48 kHz clip names none",
           resamplers["cd"] == resamplers["high"] == placed["ops"][0].get("resampler") != None and resamplers["shot-sound"] is None, resamplers)
     mixed = [engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True, clean=clean) for clean in (False, True)]
@@ -283,7 +283,7 @@ def main():
     check("and the bits every platform gives", mixed[0]["audio_sha256"] == RESAMPLED_SHA256, mixed[0]["audio_sha256"])
     quiet = engine.call("edit_apply", project=P, expected_revision=placed["revision"], ops=[{"op": "set_clip_gain", "clip": "cd", "gain_db": -6}], label="Turn one clip down")
     turned = engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True)
-    check("a clip level changes the mix and shows on the clip", turned["audio_sha256"] != RESAMPLED_SHA256 and clips(engine.call("project_status", project=P))["cd"].get("gain_db") == -6, turned["audio_sha256"])
+    check("a clip level changes the mix and shows on the clip", turned["audio_sha256"] != RESAMPLED_SHA256 and clips(engine.call("project_status", project=P, detail="full"))["cd"].get("gain_db") == -6, turned["audio_sha256"])
     loud = engine.call("edit_undo", project=P, expected_revision=quiet["revision"])
     check("undo puts the level back", engine.call("render_audio", project=P, output="rates.wav", tracks=[1, 2], overwrite=True)["audio_sha256"] == RESAMPLED_SHA256)
     undo_move = engine.call("edit_undo", project=P, expected_revision=loud["revision"])
@@ -291,13 +291,13 @@ def main():
 
     # 7. One more edit, then stop the server by closing its input.
     final = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], ops=both({"op": "trim_clip", "edge": "end", "to": "3/2"}), label="Shorten the shot")
-    before = engine.call("project_status", project=P)
+    before = engine.call("project_status", project=P, detail="full")
     last_frame = engine.call("render_png", project=P, output="frame-last.png", frame=30)
     check("the server exits cleanly when its input closes", engine.close() == 0)
 
     # 8. A new process reads the same project.
     engine = Engine(server, root)
-    after = engine.call("project_status", project=P)
+    after = engine.call("project_status", project=P, detail="full")
     check("the project reopens at the same revision and state", (after["revision"], after["state_hash"]) == (final["revision"], final["state_hash"]) == (before["revision"], before["state_hash"]), (after["revision"], after["state_hash"]))
     check("its clips are as they were left", clips(after) == clips(before))
     replay = engine.call("project_replay", project=P)

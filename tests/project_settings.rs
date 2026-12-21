@@ -169,14 +169,50 @@ fn a_project_without_settings_edits_keeps_its_hashes() {
 }
 
 #[test]
-fn project_status_takes_detail_full_and_returns_the_same() {
+fn compact_status_matches_the_full_sdk_read_at_a_pinned_revision() {
     let root = Root::new("detail");
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
     let run = |ws: &mut Workspace, args: serde_json::Value| ws.execute(serde_json::from_value(serde_json::json!({ "tool": "project_status", "args": args })).unwrap()).unwrap();
     let plain = run(&mut ws, serde_json::json!({ "project": P }));
     let full = run(&mut ws, serde_json::json!({ "project": P, "detail": "full" }));
-    assert_eq!(plain, full);
+    assert_eq!(full, serde_json::to_value(ws.project_status(P, None).unwrap()).unwrap());
+    assert!(plain.get("state").is_none());
+    assert_eq!(plain["timeline"]["clip_count"], 0);
+    assert_eq!(plain["counts"]["branches"], 1);
+    assert_eq!(plain["state_hash"], full["state_hash"]);
+    let name = "🎞".repeat(200);
+    ws.edit_apply(P, 0, &[Op::SetProjectName { name: Some(name.clone()) }], None, None).unwrap();
+    let now = run(&mut ws, serde_json::json!({ "project": P }));
+    assert_eq!(now["name"], name);
+    assert!(now.to_string().len() <= 4000);
+    let pinned = run(&mut ws, serde_json::json!({ "project": P, "revision": 0 }));
+    assert_eq!(pinned["head_revision"], 1);
+    assert_eq!(pinned["main"]["can_undo"], true);
+    assert_eq!(pinned["state_hash"], plain["state_hash"]);
+    assert!(pinned["name"].is_null());
     assert!(serde_json::from_value::<tomada::Request>(serde_json::json!({ "tool": "project_status", "args": { "project": P, "detail": "short" } })).is_err());
 }
 
+
+#[test]
+fn summary_is_bounded_and_checks_history_on_a_large_timeline() {
+    let root = Root::new("compact");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let media = ws.media_import(P, "pic.mp4").unwrap();
+    for batch in 0..10 {
+        let ops: Vec<_> = (batch * 20..batch * 20 + 20).map(|i| clip(&format!("v{i}"), &media.hash, Stream::Video, Time::int(i), Time::int(1))).collect();
+        ws.edit_apply(P, batch, &ops, None, None).unwrap();
+    }
+    let status = || tomada::Request::ProjectStatus { project: P.into(), revision: None, detail: None };
+    let summary = ws.execute(status()).unwrap();
+    assert_eq!(summary["timeline"]["clip_count"], 200);
+    assert_eq!(summary["counts"]["media"], 1);
+    assert!(summary.to_string().len() <= 4000);
+    assert_eq!(summary["state_hash"], ws.project_status(P, None).unwrap().state_hash);
+    let db = rusqlite::Connection::open(root.0.join(P)).unwrap();
+    db.execute("UPDATE revisions SET undoes = 10 WHERE id = 10", []).unwrap();
+    assert_eq!(ws.execute(status()).unwrap_err().code, Code::Corrupt);
+    assert_eq!(ws.project_status(P, None).unwrap_err().code, Code::Corrupt);
+}

@@ -228,7 +228,7 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
     assert!(failed["message"].as_str().unwrap().contains("ops[1]"), "{failed}");
     mcp.refused("edit_apply", json!({ "project": p, "expected_revision": 2, "ops": [{ "op": "update_title", "id": layer, "sise_px": 3 }] }), "invalid_request");
     mcp.refused("render_png", json!({ "project": p, "output": "typo.png", "overwite": true }), "invalid_request");
-    let status = mcp.call("project_status", json!({ "project": p }));
+    let status = mcp.call("project_status", json!({ "project": p, "detail": "full" }));
     assert_eq!(status["head_revision"], 2);
     assert_eq!(status["state_hash"], edited["state_hash"]);
     assert_eq!(status["state"]["layers"][0]["x"], 640.0);
@@ -287,13 +287,13 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
     let kinds: Vec<&str> = history["revisions"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["create", "edit", "edit", "undo"]);
     assert_eq!(history["revisions"][2]["label"], "shorter, warmer title");
-    let status_before = mcp.call("project_status", json!({ "project": p }));
+    let status_before = mcp.call("project_status", json!({ "project": p, "detail": "full" }));
     eprintln!("story: {} tool calls before restart", mcp.calls);
     mcp.stop();
 
     // Restart: a new server process sees the same project and renders the same bytes.
     let mut mcp = Mcp::start(root.path());
-    assert_eq!(mcp.call("project_status", json!({ "project": p })), status_before);
+    assert_eq!(mcp.call("project_status", json!({ "project": p, "detail": "full" })), status_before);
     let after = mcp.call("render_png", json!({ "project": p, "output": "frame-restart.png" }));
     assert_eq!(after["adapter"], frame_3["adapter"]);
     assert_eq!(after["file_sha256"], frame_3["file_sha256"]);

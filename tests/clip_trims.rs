@@ -382,7 +382,7 @@ fn a_linked_trim_through_the_mcp_server() {
         let reply = request(server, "tools/call", json!({ "name": tool, "arguments": args }));
         (reply["result"]["structuredContent"].clone(), reply["result"]["isError"].as_bool().unwrap())
     }
-    let clips = |server: &mut Server| -> Value { call(server, "project_status", json!({ "project": P })).0["state"]["timeline"]["clips"].clone() };
+    let clips = |server: &mut Server| -> Value { call(server, "project_status", json!({ "project": P, "detail": "full" })).0["state"]["timeline"]["clips"].clone() };
 
     let mut server = start();
     assert!(serde_json::to_string(&request(&mut server, "tools/list", json!({}))).unwrap().contains("trim_clip"));

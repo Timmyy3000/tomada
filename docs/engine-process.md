@@ -47,6 +47,10 @@ Every operation is a `tools/call`:
 
 In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
 
+From contract 0.28.0, `project_status` defaults to a summary. It returns `contract`, `revision`, `state_hash`, `name`, `canvas` and `timeline` (rates, master gain, target duration and clip count, or null). The current project supplies `head_revision`, `main.can_undo`, `main.can_redo`, `embedded_bytes` and counts of branches, media and assets. The layer count is for the requested revision.
+
+For a complete read, including the `state` object, pass `"detail":"full"` in the arguments. Engines from 0.24.0 accept this option. The Rust SDK method `Workspace::project_status` always returns the complete project status.
+
 ## Progress and cancel
 
 A long render can be followed and stopped. Both are standard MCP.
@@ -79,11 +83,11 @@ While a project is watched, the server sends one line per event:
 - **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
 - Watching one project again moves its watch to the branch named. A watch follows one branch of one project.
 
-To apply a change, call `timeline_diff {project, from_revision, to_revision}`. It returns whole clips in `clips.added` and `clips.changed` as they are at `to_revision`, ids in `clips.removed`, track settings in `audio_tracks`, the highest track with a clip per stream in `tracks`, and in `sections` the names of other parts that differ and are read again with `project_status`. The two revisions may be any distance apart, in either order, on any branches. `state_hash` is that of `to_revision`. A `from_revision` the file does not hold gives `{"reset": true}`: read `project_status`.
+To apply a change, call `timeline_diff {project, from_revision, to_revision}`. It returns whole clips in `clips.added` and `clips.changed` as they are at `to_revision`, ids in `clips.removed`, track settings in `audio_tracks`, the highest track with a clip per stream in `tracks`, and in `sections` the names of other parts that differ and are read again with `project_status` using `detail: "full"`. The two revisions may be any distance apart, in either order, on any branches. `state_hash` is that of `to_revision`. A `from_revision` the file does not hold gives `{"reset": true}`: read `project_status` with `detail: "full"`.
 
 How it works, and what it costs:
 
-- The server looks at each watched file every 50 ms. A look is one `stat`. Only when the file's size or modified time has moved, or once a second regardless, does it ask SQLite whether anything was committed, and only then does it read the tip. Nothing is ever written. On a file system whose modified time is coarse or late, a commit is seen within a second instead of within one look.
+- Filesystem events prompt an immediate check of SQLite’s data version. A 50 ms file size and timestamp check and a once-per-second SQLite check cover missed events and unavailable watchers. Only a changed data version triggers a read of the tip and media.
 - With nothing watched the server does not look at all. `project_watch` starts the looking at once, so the first commit after it is seen as fast as any later one.
 - A watch keeps the project file open. On Windows an open file cannot be renamed, moved or deleted, so stop watching before doing any of those to a project.
 - `scripts/perf.py --only live` measures it with two servers on one project: the time from a commit in one to the notification in the other, a diff one revision apart on 200 clips, and the processor time of the watching server over five quiet seconds. The budgets are 100 ms, 20 ms and 0.1% of one core.
@@ -125,14 +129,14 @@ Anything running as the user can write these records, so they can widen what a s
 - **Every edit names the revision it was made against.** `edit_apply` and `edit_undo` take `expected_revision`, the tip the client last saw. If the project has moved on, the call is refused with `stale_revision` and the current tip. A `batch_id` makes a retry after a lost reply safe: the same id with the same content returns the first result.
 - **A batch is all or nothing.** The `ops` of one `edit_apply` become one revision or none, and one undo reverses them all. This is how a picture and its sound move or trim together: one operation per clip in the same batch. The engine does not store which clips belong together.
 - **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal. The one adjustment is a trim's: level changes and fades it cuts into are shortened, and the commit's `notes` list them.
-- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. `edit_redo` makes the last undone edit again, also as a new revision, with the same operations and the same state hash as the edit had. It works while the undos are the last thing on the branch: after a new edit it fails with `nothing_to_redo`, which is the cue to disable a redo control. Each branch has its own undos and redos. Every entry of `branches` in `project_status` says what the two would do: `can_undo`, `can_redo`, and `undo_label` and `redo_label` with the label of the edit each would act on, when it has one.
+- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. `edit_redo` makes the last undone edit again, also as a new revision, with the same operations and the same state hash as the edit had. It works while the undos are the last thing on the branch: after a new edit it fails with `nothing_to_redo`, which is the cue to disable a redo control. Each branch has its own undos and redos. Every entry of `branches` in full `project_status` says what the two would do: `can_undo`, `can_redo`, and `undo_label` and `redo_label` with the label of the edit each would act on, when it has one.
 - **Tracks are numbers.** Video and audio tracks are numbered separately from 0; audio goes to 63. A higher video track covers a lower one.
 
 ## The operations a timeline needs first
 
 | To do this | Call |
 | --- | --- |
-| Make or open a project | `project_create`, then `project_status` for the state at any time |
+| Make or open a project | `project_create`, then `project_status` with `detail: "full"` for the state at any time |
 | Bring in a file | `media_import` with a path inside the root; clips refer to the returned `hash` |
 | Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips). Sound at another rate than the timeline's is resampled by the engine; sound with more than two channels is refused |
 | Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |

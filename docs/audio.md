@@ -43,7 +43,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - This is the plain volume of a clip. Every sample of the clip is multiplied by 10^(gain_db / 20); `gain_db` runs from -120 to 24, and 0 puts the clip back to its source level and is not stored.
 - It belongs to the clip, not to a stretch of time. `trim_clip` and `move_clip` leave it alone, `split_clip` gives it to both parts, and `join_clips` needs the two parts to have the same level. A level change made with `set_gain` over the whole clip is not the same thing: a trim that cuts into it shortens it.
 - It multiplies with the clip's fades, its level changes and its track's duck; a clip at -6 with a level change of -6 over one word plays that word at -12.
-- A clip with a level shows `gain_db` in `timeline_inspect` and `project_status`. It is an edit like any other and undoes exactly.
+- A clip with a level shows `gain_db` in `timeline_inspect` and full `project_status`. It is an edit like any other and undoes exactly.
 - A project with a clip level needs contract 0.16.0. An older engine reports `newer_format`.
 
 ## Fades

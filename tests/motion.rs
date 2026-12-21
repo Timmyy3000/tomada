@@ -297,7 +297,7 @@ fn an_agent_renders_both_headlines_and_every_seek_is_the_frame_that_played() {
     // A third revision without the headline, to tell what the headline adds to a frame.
     mcp.call("edit_apply", json!({ "project": P, "expected_revision": 2, "ops": [{ "op": "remove_layer", "id": "title" }] }));
 
-    let status = mcp.call("project_status", json!({ "project": P, "revision": 2 }));
+    let status = mcp.call("project_status", json!({ "project": P, "detail": "full", "revision": 2 }));
     let title = status["state"]["layers"].as_array().unwrap().iter().find(|l| l["id"] == "title").unwrap();
     assert_eq!(title["text"], "MOTIONLAB");
     assert_eq!(title["ranges"], json!([{ "id": "o", "start": 1, "end": 2 }]), "the camera's range survives the edit");

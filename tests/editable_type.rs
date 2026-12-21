@@ -280,7 +280,7 @@ fn an_agent_replaces_a_headline_and_edits_one_path() {
     assert_eq!((swapped["revision"].as_i64(), swapped["retried"].as_bool()), (Some(2), Some(false)));
     let again = mcp.call("edit_apply", swap);
     assert_eq!((again["revision"].as_i64(), again["retried"].as_bool()), (Some(2), Some(true)), "a retried edit applies once");
-    let status = mcp.call("project_status", json!({ "project": p }));
+    let status = mcp.call("project_status", json!({ "project": p, "detail": "full" }));
     assert_eq!(status["state"]["layers"][1]["text"], "Open the second cut");
     assert_eq!(
         status["state"]["layers"][1]["ranges"],
@@ -311,7 +311,7 @@ fn an_agent_replaces_a_headline_and_edits_one_path() {
     // An edit that would cut through a named range is refused, and says which.
     let cut = mcp.refused("edit_apply", json!({ "project": p, "expected_revision": 2, "ops": [{ "op": "update_text", "id": "headline", "text": "Ship the second cut" }] }), "invalid_op");
     assert!(cut["message"].as_str().unwrap().contains("\"o\" (0..1)"), "{cut}");
-    assert_eq!(mcp.call("project_status", json!({ "project": p }))["head_revision"], 2);
+    assert_eq!(mcp.call("project_status", json!({ "project": p, "detail": "full" }))["head_revision"], 2);
 
     // Revision 3: the agent finds the path by id and edits that path only.
     let play_1 = part(&mark_1, "paths", "play");

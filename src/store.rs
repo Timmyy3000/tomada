@@ -194,14 +194,17 @@ fn to_redo(all: &[Step], tip: i64) -> Option<(i64, i64)> {
 /// Every branch, `main` first, with the hash of the state at its tip and
 /// what undo and redo would do there.
 pub fn branches(conn: &Connection) -> Result<Vec<Branch>> {
-    let all = steps_of(conn)?;
+    branches_from(conn, &steps_of(conn)?)
+}
+
+fn branches_from(conn: &Connection, all: &[Step]) -> Result<Vec<Branch>> {
     let mut out = Vec::new();
     for (name, tip, origin) in branch_tips(conn)? {
         if !(0..all.len() as i64).contains(&tip) {
             return Err(corrupt(format!("branch {name:?} does not point into the history")));
         }
         let state_hash: String = conn.query_row("SELECT state_hash FROM revisions WHERE id = ?1", [tip], |r| r.get(0)).map_err(db)?;
-        let (undo, redo) = (to_undo(&all, tip), to_redo(&all, tip));
+        let (undo, redo) = (to_undo(all, tip), to_redo(all, tip));
         let label = |id: Option<i64>| id.and_then(|id| all[id as usize].label.clone());
         out.push(Branch { name, tip, origin, state_hash, can_undo: undo.is_some(), can_redo: redo.is_some(), undo_label: label(undo), redo_label: label(redo.map(|(_, edit)| edit)) });
     }
@@ -490,6 +493,48 @@ pub fn forget() {
 fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<Rebuilt> {
     let (all, marks) = stored(conn)?;
     well_formed(&all)?;
+    rebuild_from(conn, revision, shortcuts, &all, &marks)
+}
+
+/// One consistent view for multi-part reads. Never reused across requests.
+pub(crate) struct HistoryRead<'a> {
+    pub tx: rusqlite::Transaction<'a>,
+    all: Vec<Revision>,
+    marks: Vec<[u8; 32]>,
+}
+
+impl<'a> HistoryRead<'a> {
+    pub fn new(conn: &'a Connection) -> Result<Self> {
+        let tx = conn.unchecked_transaction().map_err(db)?;
+        let (all, marks) = stored(&tx)?;
+        well_formed(&all)?;
+        Ok(Self { tx, all, marks })
+    }
+
+    pub fn replay(&self, revision: Option<i64>) -> Result<(i64, State, String)> {
+        let r = rebuild_from(&self.tx, revision, true, &self.all, &self.marks)?;
+        Ok((r.revision, r.state, r.hash))
+    }
+
+    pub fn branches(&self) -> Result<Vec<Branch>> {
+        let mut steps = Vec::with_capacity(self.all.len());
+        for r in &self.all {
+            let answers = r.undoes.or(r.redoes);
+            if answers.is_some_and(|a| !(0..r.revision).contains(&a)) {
+                return Err(corrupt(format!("history is broken at revision {}", r.revision)));
+            }
+            steps.push(Step { parent: r.parent, kind: r.kind, answers, label: r.label.clone() });
+        }
+        branches_from(&self.tx, &steps)
+    }
+
+    pub fn library_counts(&self) -> Result<(i64, i64, i64)> {
+        self.tx.query_row("SELECT count(*), coalesce(sum(length(bytes)), 0), (SELECT count(*) FROM media) FROM assets", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db)
+    }
+}
+
+fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: &[Revision], marks: &[[u8; 32]]) -> Result<Rebuilt> {
     let target = match revision {
         Some(r) => r,
         None => head(conn)?,
@@ -497,7 +542,7 @@ fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<
     if target < 0 || target >= all.len() as i64 {
         return Err(Error::new(Code::NotFound, format!("no revision {target}; the newest revision is {}", all.len() as i64 - 1)));
     }
-    let chain = ancestry(&all, target);
+    let chain = ancestry(all, target);
     let mut state = initial(conn)?;
     // One hash per revision of the chain, each covering all before it and the starting state.
     let mut sum: [u8; 32] = Sha256::digest(state_hash(&state)).into();

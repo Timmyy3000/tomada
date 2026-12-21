@@ -149,7 +149,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | Tool | What it does |
 | --- | --- |
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
-| `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. Pass `detail: "full"` when you need all of it: a shorter default is planned. |
+| `project_status` | A summary at a revision with its hash and counts. Pass `detail: "full"` for state, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
 | `media_verify` | Read each media file whole and check it is the content imported: ok, missing or changed. |
