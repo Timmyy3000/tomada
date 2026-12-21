@@ -73,6 +73,37 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Tauri sets only the small window icon (WM_SETICON ICON_SMALL). Alt+Tab and the taskbar ask for the big one and found
+/// none, so they fell back to a generic or scaled icon. Set Icon B there too, from the exe's own icon resource (the
+/// multi-size icons/icon.ico tauri-build embeds), at 256 px: Windows scales it down to what each place shows.
+#[cfg(windows)]
+fn set_big_icon(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn LoadImageW(instance: *mut c_void, name: *const u16, kind: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+    const IMAGE_ICON: u32 = 1;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_BIG: usize = 1;
+    let Ok(hwnd) = window.hwnd() else { return };
+    // SAFETY: plain Win32 calls on this process's module and its own window; the resource id goes in the pointer's
+    // low word (MAKEINTRESOURCEW). A failed load returns null and nothing is set.
+    unsafe {
+        let exe = GetModuleHandleW(std::ptr::null());
+        let id = tauri::utils::platform::WINDOWS_APP_ICON_RESOURCE_ID as usize as *const u16;
+        let icon = LoadImageW(exe, id, IMAGE_ICON, 256, 256, 0);
+        if !icon.is_null() {
+            SendMessageW(hwnd.0, WM_SETICON, ICON_BIG, icon as isize);
+        }
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -94,6 +125,10 @@ pub fn run() {
                 });
             }
             app.manage(session);
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                set_big_icon(&window);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
