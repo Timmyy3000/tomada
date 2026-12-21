@@ -192,10 +192,10 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
   it("is unavailable with the reason where the client can't transcribe", async () => {
     const client = new FixtureClient();
     const real = client.unsupported.bind(client);
-    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "transcribe" ? "Auto captions need the engine's speech model, which isn't built yet." : real(cap)));
+    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "transcribe" ? "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions." : real(cap)));
     await setup(client);
     expect(screen.getByRole("button", { name: /Auto captions/ })).toBeDisabled();
-    expect(screen.getByText("Auto captions need the engine's speech model, which isn't built yet.")).toBeInTheDocument();
+    expect(screen.getByText("Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.")).toBeInTheDocument();
   });
 });
 

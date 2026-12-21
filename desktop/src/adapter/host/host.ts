@@ -74,6 +74,12 @@ export async function pickMedia(): Promise<string[]> {
  */
 export const pickProject = (): Promise<string | null> => invoke("pick_project");
 
+/** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */
+export const revealPath = (path: string): Promise<void> => invoke("reveal_path", { path });
+
+/** Play an MP4 of the workspace in the default player; anything else is refused. */
+export const playVideo = (path: string): Promise<void> => invoke("play_video", { path });
+
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 
@@ -258,6 +264,8 @@ export interface Host {
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
   showWorkspace(): Promise<void>;
+  revealPath(path: string): Promise<void>;
+  playVideo(path: string): Promise<void>;
   listProjects(root: string): Promise<string[]>;
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
@@ -280,6 +288,8 @@ export const host: Host = {
   pickMedia,
   pickProject,
   showWorkspace,
+  revealPath,
+  playVideo,
   listProjects,
   ensureInWorkspace,
   prepareExport,

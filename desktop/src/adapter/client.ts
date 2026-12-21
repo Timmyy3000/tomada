@@ -221,7 +221,7 @@ export interface TomadaClient {
    * no chats or credentials. `signal` cancels it, leaving nothing. With backgroundExport, edits go on meanwhile.
    */
   exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ProjectCopyResult>;
-  /** Open a written file in its app, or show it in its folder. Absent: this client can't. */
+  /** Play a written video in its app, or show a written file or folder in its folder. Absent: this client can't. */
   openPath?(path: string): Promise<void>;
   revealPath?(path: string): Promise<void>;
 

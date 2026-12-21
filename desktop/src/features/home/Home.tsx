@@ -20,6 +20,8 @@ const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
 
 const DEMO_OPEN = "Opening .toma files needs the Tomada engine. Demo mode can only open projects listed under Recent.";
 
+const NO_REVEAL = "Reveal in folder needs the Tomada desktop app. Not available in demo mode.";
+
 export function Home() {
   const api = useEditorApi();
   const recents = useEditor((s) => s.recents);
@@ -29,6 +31,7 @@ export function Home() {
   const work = useEditor((s) => (s.toast?.startedAt !== undefined || s.toast?.outcome ? s.toast : null));
   const mode = useEditor((s) => s.client.mode);
   const defaultFolder = useEditor((s) => s.client.defaultFolder);
+  const canReveal = useEditor((s) => !!s.client.revealPath);
 
   const [query, setQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -392,7 +395,7 @@ export function Home() {
                   <h2 id="recent-heading" className={styles.heading}>
                     Recent
                   </h2>
-                  <span className={styles.muted}>Videos › Tomada projects</span>
+                  <span className={styles.muted}>{mode === "demo" ? "Videos › Tomada projects" : defaultFolder}</span>
                 </div>
                 {recents.length === 0 ? (
                   <div className={styles.empty}>
@@ -415,9 +418,17 @@ export function Home() {
                         key={r.id}
                         recent={r}
                         showFolder={sharedNames.has(r.name.toLowerCase())}
-                        demo={mode === "demo"}
                         onOpen={() => void api.getState().openProject(r.id)}
                         onRemove={() => void remove(r)}
+                        onReveal={
+                          canReveal
+                            ? () => {
+                                api.setState({ homeError: null });
+                                setNotice(null);
+                                void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn't show ${r.name}. It may have been moved or deleted.`));
+                              }
+                            : undefined
+                        }
                         onLocate={() => {
                           if (mode === "demo") setNotice(`Locating ${r.name}.toma needs the Tomada engine. Not available in demo mode.`);
                           else chooseProject();
@@ -548,16 +559,17 @@ function DropState({ verdict }: { verdict: DragVerdict }) {
 function RecentCard({
   recent,
   showFolder,
-  demo,
   onOpen,
   onRemove,
+  onReveal,
   onLocate,
 }: {
   recent: RecentProject;
   showFolder: boolean;
-  demo: boolean;
   onOpen: () => void;
   onRemove: () => void;
+  /** Absent: this client can't show files (demo). */
+  onReveal?: (() => void) | undefined;
   onLocate: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -572,7 +584,6 @@ function RecentCard({
     }
   };
   const close = useCallback(() => setMenuOpen(false), []);
-  const revealReason = demo ? "Reveal in folder needs the Tomada desktop app. Not available in demo mode." : "Reveal in folder isn't connected yet.";
 
   return (
     <li className={styles.card} data-missing={recent.missing || undefined}>
@@ -610,12 +621,24 @@ function RecentCard({
           }
         >
           <div className={styles.menu}>
-            <button type="button" className={styles.menuItem} disabled title={revealReason} aria-describedby={`reveal-${recent.id}`}>
+            <button
+              type="button"
+              className={styles.menuItem}
+              disabled={!onReveal}
+              title={onReveal ? undefined : NO_REVEAL}
+              aria-describedby={onReveal ? undefined : `reveal-${recent.id}`}
+              onClick={() => {
+                setMenuOpen(false);
+                onReveal?.();
+              }}
+            >
               Reveal in folder
             </button>
-            <span id={`reveal-${recent.id}`} className={styles.menuNote}>
-              {revealReason}
-            </span>
+            {!onReveal && (
+              <span id={`reveal-${recent.id}`} className={styles.menuNote}>
+                {NO_REVEAL}
+              </span>
+            )}
             <button
               type="button"
               className={styles.menuItem}
