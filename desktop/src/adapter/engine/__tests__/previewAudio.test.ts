@@ -23,11 +23,21 @@ describe("preview audio warm", () => {
     expect(r).toMatchObject({ reused: 1, decoded: 6 });
   });
 
-  it("stops on a reply that didn't move or that reached the end", async () => {
+  const calls = async (first: unknown) => {
     const t = new FakeTransport();
-    const replies = [{ yielded: true, end_sample: 0 }];
-    t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift() ?? { yielded: true, end_sample: 480_000 }) : undefined);
+    const replies = [first];
+    // Anything after the first reply would keep going, so a missing guard shows as a second call.
+    t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift() ?? { yielded: true, end_sample: 240_000 }) : undefined);
     await new PreviewAudio(async () => t, "0.35.1").prewarm(pin, 0, 480_000);
-    expect(t.sent.filter((m) => m.method === "tools/call")).toHaveLength(1);
+    return t.sent.filter((m) => m.method === "tools/call").length;
+  };
+
+  it("stops on a yielded reply that didn't move", async () => {
+    expect(await calls({ yielded: true, end_sample: 0 })).toBe(1);
+  });
+
+  it("stops on a yielded reply that already reached the end of the range", async () => {
+    expect(await calls({ yielded: true, end_sample: 480_000 })).toBe(1);
+    expect(await calls({ yielded: true, end_sample: 500_000 })).toBe(1);
   });
 });
