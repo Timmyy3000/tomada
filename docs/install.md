@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 The alpha installer is `Tomada_<version>_x64-setup.exe`. GitHub Actions builds it with the **Installer** workflow
-(`.github/workflows/installer.yml`): run it by hand, push a `v*` tag, or change what goes into it. It is the
+(`.github/workflows/installer.yml`): run it by hand, push a `v*` tag, or change what goes into it. A tag must be `v` and the app's version in `desktop/src-tauri/tauri.conf.json` (`v0.0.0` today), or the job stops. It is the
 `tomada-windows-installer` artifact of that run.
 
 ## What the installer does
@@ -31,7 +31,7 @@ The alpha installer isn't signed, so SmartScreen stops it the first time with "W
 2. Check that the app is `Tomada_<version>_x64-setup.exe` and the publisher is "Unknown publisher".
 3. Select **Run anyway**.
 
-Only do this for an installer you downloaded from the project's own GitHub Actions run or release.
+Only do this for an installer you downloaded from the project's own GitHub Actions run.
 
 ## Where things live
 

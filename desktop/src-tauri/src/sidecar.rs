@@ -138,19 +138,22 @@ fn take_lines(out: &mut Vec<u8>) -> Vec<String> {
 }
 
 /// The engine runs ffmpeg and ffprobe (`TOMADA_FFMPEG`, `TOMADA_FFPROBE`, else PATH). The installer ships them beside
-/// the app (tauri.release.conf.json), and a release build always uses those, whatever PATH or the environment says.
-/// A development build keeps the developer's own.
-fn with_bundled_ffmpeg(engine: Command) -> Command {
-    if cfg!(debug_assertions) {
-        return engine;
-    }
-    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return engine };
+/// the app (tauri.release.conf.json). These are the variables that name those copies, in the app's folder `dir`.
+fn bundled_ffmpeg(dir: &Path) -> [(&'static str, PathBuf); 2] {
     let exe = std::env::consts::EXE_SUFFIX;
-    let (ffmpeg, ffprobe) = (dir.join(format!("ffmpeg{exe}")), dir.join(format!("ffprobe{exe}")));
-    if !ffmpeg.is_file() || !ffprobe.is_file() {
-        return engine;
+    [("TOMADA_FFMPEG", dir.join(format!("ffmpeg{exe}"))), ("TOMADA_FFPROBE", dir.join(format!("ffprobe{exe}")))]
+}
+
+/// A release build always names the bundled copies, whatever PATH or the environment says, even when one is missing
+/// (antivirus can quarantine it): the engine then reports that program as not found, not a different ffmpeg.
+/// A development build keeps the developer's own.
+fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
+    if cfg!(debug_assertions) {
+        return Ok(engine);
     }
-    engine.env("TOMADA_FFMPEG", ffmpeg).env("TOMADA_FFPROBE", ffprobe)
+    let exe = std::env::current_exe().map_err(|e| format!("can't find the app's folder for ffmpeg: {e}"))?;
+    let dir = exe.parent().ok_or("can't find the app's folder for ffmpeg")?;
+    Ok(bundled_ffmpeg(dir).into_iter().fold(engine, |c, (k, v)| c.env(k, v)))
 }
 
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
@@ -167,7 +170,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
             work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
-            with_bundled_ffmpeg(engine)
+            with_bundled_ffmpeg(engine)?
         }
         "agent" => {
             let folder = agent_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
@@ -241,6 +244,16 @@ pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_names_the_bundled_ffmpeg_and_ffprobe_beside_the_app() {
+        let dir = Path::new("app-folder");
+        let exe = std::env::consts::EXE_SUFFIX;
+        assert_eq!(
+            bundled_ffmpeg(dir),
+            [("TOMADA_FFMPEG", dir.join(format!("ffmpeg{exe}"))), ("TOMADA_FFPROBE", dir.join(format!("ffprobe{exe}")))]
+        );
+    }
 
     /// A scope that grants everything, for the checks that don't concern it.
     fn any(_: &Path) -> bool {

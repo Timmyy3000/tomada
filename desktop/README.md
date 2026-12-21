@@ -85,7 +85,7 @@ The desktop app starts the local `tomada-mcp` engine as a Tauri sidecar and talk
 | Rust via [rustup](https://rustup.rs) | rustup installs the pinned toolchains | The engine builds with the repo root's `rust-toolchain.toml` (1.91.1). The desktop host builds with `desktop/src-tauri/rust-toolchain.toml` (1.100.1), because Tauri 2.13 and its plugins need 1.94 or newer. |
 | Visual Studio Build Tools | 2022 or newer, "Desktop development with C++" | The MSVC compiler and linker. The engine's bundled SQLite and the Tauri host both need it. |
 | WebView2 runtime | any | Already installed on Windows 11. |
-| FFmpeg | 6.1 tested | `ffmpeg` and `ffprobe` on `PATH`, or `TOMADA_FFMPEG` and `TOMADA_FFPROBE` set to their full paths. Needs libx264, FFV1 and AAC. |
+| FFmpeg | 6.1 and 9.0.2 tested | `ffmpeg` and `ffprobe` on `PATH`, or `TOMADA_FFMPEG` and `TOMADA_FFPROBE` set to their full paths. Needs libx264, FFV1 and AAC. The Windows installer bundles 9.0.2 (gyan.dev "essentials", GPL), and its CI job runs the engine smoke test on that copy (`.github/workflows/installer.yml`). |
 | Bun | **1.5.0 or newer** | Older Bun can't read `bun.lock`. `package.json` names `bun@1.5.0`. |
 | Python 3 (`py`) | 3.10 or newer | Only for the engine smoke test. |
 | GPU | DX12 or Vulkan adapter | A software adapter works but is slow. |
