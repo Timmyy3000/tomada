@@ -8,6 +8,7 @@ import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
+import { trace, tracing } from "./trace";
 import { assignElements, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { MAX_VOICES, mixAt, type Voice } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
@@ -131,7 +132,10 @@ function useMediaSync(
     // the file every frame. Leave it; the metadata handler below covers the not-yet-loaded case.
     if (el.readyState >= HAVE_METADATA && el.seekable.length === 0) return;
     try {
-      if (shouldSeek(cut, playing, el.currentTime, time, el.seeking)) el.currentTime = time;
+      if (shouldSeek(cut, playing, el.currentTime, time, el.seeking)) {
+        trace("seek", el, { from: el.currentTime, to: time, cut });
+        el.currentTime = time;
+      }
     } catch {
       /* not seekable yet */
     }
@@ -143,13 +147,26 @@ function useMediaSync(
     if (!el || !url) return;
     const onMetadata = () => {
       try {
-        if (Math.abs(el.currentTime - target.current) > SEEK_EPSILON) el.currentTime = target.current;
+        if (Math.abs(el.currentTime - target.current) > SEEK_EPSILON) {
+          trace("seek", el, { from: el.currentTime, to: target.current, metadata: true });
+          el.currentTime = target.current;
+        }
       } catch {
         /* not seekable */
       }
     };
+    // Traces (off unless enabled): where each seek landed, and the first frame a picture presents after it.
+    const onSeeked = () => {
+      if (!tracing()) return;
+      trace("seeked", el, { at: el.currentTime });
+      (el as HTMLVideoElement).requestVideoFrameCallback?.((_, meta) => trace("presented", el, { pts: meta.mediaTime }));
+    };
     el.addEventListener("loadedmetadata", onMetadata);
-    return () => el.removeEventListener("loadedmetadata", onMetadata);
+    el.addEventListener("seeked", onSeeked);
+    return () => {
+      el.removeEventListener("loadedmetadata", onMetadata);
+      el.removeEventListener("seeked", onSeeked);
+    };
   }, [ref, url]);
   // Layout effect: mute lands in the same commit as a source switch, before anything can be heard.
   useLayoutEffect(() => {
@@ -168,10 +185,12 @@ function useMediaSync(
       el.pause();
       return;
     }
+    trace("play", el, { at: el.currentTime });
     const started = el.play();
     // A play() that resolves after a pause, a gap or an unmount must not leave the element running.
     started?.then(
       () => {
+        trace("playing", el, { at: el.currentTime });
         if (!wanted.current) el.pause();
       },
       () => {},
@@ -678,7 +697,7 @@ function SoundSlot({
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, gain);
   }, [gain]);
-  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} aria-hidden />;
+  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
 }
 
 /** Set an in or out mark; a mark that would invert the range clears the other one. */

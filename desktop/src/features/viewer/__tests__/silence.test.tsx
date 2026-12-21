@@ -276,6 +276,26 @@ describe("viewer silence", () => {
     expect(standbys()).toBe(1); // two heirs: the second loads ahead
   });
 
+  it("traces seeks and plays only once tracing is on, naming each element by its clip", async () => {
+    const g = globalThis as { __tomadaTrace?: { kind: string; el?: string }[] };
+    const { store } = await setup();
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    expect(g.__tomadaTrace).toBeUndefined(); // off: nothing kept
+    act(() => store.getState().setPlaying(false));
+    g.__tomadaTrace = [];
+    try {
+      act(() => store.getState().setPlaying(true));
+      await act(async () => {});
+      const seen = g.__tomadaTrace.map((e) => `${e.kind} ${e.el}`);
+      expect(seen).toContain("play c-street");
+      expect(seen).toContain("playing c-street");
+      expect(seen).toContain("seek c-interview-a (standby)"); // the next sound, loaded ahead
+    } finally {
+      delete g.__tomadaTrace;
+    }
+  });
+
   it("never loads a missing file ahead", async () => {
     const { store } = await setup();
     act(() => {

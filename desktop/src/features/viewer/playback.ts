@@ -2,6 +2,7 @@ import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
+import { trace } from "./trace";
 import type { Clip, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
 
 export interface Layer {
@@ -59,6 +60,9 @@ export function nextPicture(seq: Sequence, media: MediaAsset[], frame: Frames, t
   return null;
 }
 
+/** The start last traced as overflowing, so a trace names it once rather than every frame. */
+let lastOverflow: Frames = -1;
+
 /** Sounds the standby elements load ahead of their start, soonest first. */
 export const STANDBY_VOICES = 2;
 
@@ -77,12 +81,20 @@ export function nextVoices(seq: Sequence, media: MediaAsset[], frame: Frames, to
   const reserved = new Set<Voice>();
   for (const s of starts) {
     for (const v of mixAt(seq, media, s).voices) {
-      if (out.length === STANDBY_VOICES) return out;
       // A file that can't play here (missing, outside the workspace) is never loaded ahead: it would only fail early.
       if (v.asset.status === "missing" || v.asset.status === "noPreview" || v.clip.start !== s) continue;
       const heir = heard.find((h) => !reserved.has(h) && continues(shownOf(h), shownOf(v)));
-      if (heir) reserved.add(heir);
-      else out.push(v);
+      if (heir) {
+        reserved.add(heir);
+        continue;
+      }
+      // Full: the rest wait for a standby to start. Traced, not silent: a sound starting cold may come in late.
+      if (out.length === STANDBY_VOICES) {
+        if (s !== lastOverflow) trace("standbyOverflow", null, { frame, start: s, clip: v.clip.id });
+        lastOverflow = s;
+        return out;
+      }
+      out.push(v);
     }
   }
   return out;
