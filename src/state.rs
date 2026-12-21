@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -45,6 +45,58 @@ pub fn parse_color(s: &str) -> Option<[u8; 3]> {
     }
     let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
     Some([c(0)?, c(2)?, c(4)?])
+}
+
+/// Longest target duration, in seconds: 24 hours.
+const MAX_TARGET_SECONDS: i64 = 86_400;
+
+/// Whether a clip's half-open interval holds the start of at least one tick
+/// of a clock at `rate` per second: a frame, or a sample.
+fn holds_a_tick(c: &Clip, rate: Time) -> Result<bool> {
+    let first = c.start.times(rate)?.ceil();
+    Ok(Time::int(first).over(rate)? < c.start.plus(c.duration)?)
+}
+
+/// Where every layer is, for the inverse of set_canvas.
+fn places_of(state: &State) -> Vec<LayerPlace> {
+    state
+        .layers
+        .iter()
+        .map(|l| {
+            let (x, y, vanish) = match l {
+                Layer::Title(t) => (t.x, t.y, None),
+                Layer::Text(t) => (t.x, t.y, t.motion.as_ref().and_then(|m| m.projection).map(|p| (p.vanish_x, p.vanish_y))),
+                Layer::Vector(v) => (v.x, v.y, None),
+            };
+            LayerPlace { layer: l.id().to_string(), x, y, vanish_x: vanish.map(|v| v.0), vanish_y: vanish.map(|v| v.1) }
+        })
+        .collect()
+}
+
+fn shift_layer(layer: &mut Layer, dx: f64, dy: f64) {
+    match layer {
+        Layer::Title(t) => (t.x, t.y) = (t.x + dx, t.y + dy),
+        Layer::Text(t) => {
+            (t.x, t.y) = (t.x + dx, t.y + dy);
+            if let Some(p) = t.motion.as_mut().and_then(|m| m.projection.as_mut()) {
+                (p.vanish_x, p.vanish_y) = (p.vanish_x + dx, p.vanish_y + dy);
+            }
+        }
+        Layer::Vector(v) => (v.x, v.y) = (v.x + dx, v.y + dy),
+    }
+}
+
+fn put_layer(layer: &mut Layer, place: &LayerPlace) {
+    match layer {
+        Layer::Title(t) => (t.x, t.y) = (place.x, place.y),
+        Layer::Text(t) => {
+            (t.x, t.y) = (place.x, place.y);
+            if let (Some(p), Some(x), Some(y)) = (t.motion.as_mut().and_then(|m| m.projection.as_mut()), place.vanish_x, place.vanish_y) {
+                (p.vanish_x, p.vanish_y) = (x, y);
+            }
+        }
+        Layer::Vector(v) => (v.x, v.y) = (place.x, place.y),
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -1165,6 +1217,125 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), gain_db: leveled.then_some(t.gain_db), solo: Some(t.solo) };
             Ok((whole(after), whole(before)))
         }
+        Op::SetCanvas { width, height, places } => {
+            if check.is_some() && !places.is_empty() {
+                return Err(invalid("places is set by the engine when it undoes set_canvas; leave it out"));
+            }
+            let ok = |v: u32| (16..=crate::store::MAX_CANVAS).contains(&v);
+            if !ok(*width) || !ok(*height) {
+                return Err(invalid(format!("width and height must be between 16 and {}", crate::store::MAX_CANVAS)));
+            }
+            let before = state.canvas;
+            let after = Canvas { width: *width, height: *height };
+            if after == before {
+                return Err(invalid("set_canvas changes nothing"));
+            }
+            let was = places_of(state);
+            if places.is_empty() {
+                // Keep each layer's offset from the centre: half the change each way.
+                let dx = (after.width as f64 - before.width as f64) / 2.0;
+                let dy = (after.height as f64 - before.height as f64) / 2.0;
+                for layer in &mut state.layers {
+                    shift_layer(layer, dx, dy);
+                }
+            } else {
+                for place in places {
+                    let layer = state.layers.iter_mut().find(|l| l.id() == place.layer).ok_or_else(|| invalid(format!("no layer {:?} to put back", place.layer)))?;
+                    put_layer(layer, place);
+                }
+            }
+            state.canvas = after;
+            Ok((Op::SetCanvas { width: after.width, height: after.height, places: Vec::new() }, Op::SetCanvas { width: before.width, height: before.height, places: was }))
+        }
+        Op::SetTimelineRates { frame_rate, audio_rate, resamplers } => {
+            if check.is_some() && !resamplers.is_empty() {
+                return Err(invalid("resamplers is set by the engine; leave it out"));
+            }
+            let tl = timeline(state)?;
+            let (fps, rate) = (frame_rate.unwrap_or(tl.frame_rate), audio_rate.unwrap_or(tl.audio_rate));
+            if fps < Time::int(1) || fps > Time::int(240) || fps.den() > 1_000_000 || !(8000..=192_000).contains(&rate) {
+                return Err(invalid("frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
+            }
+            if (fps, rate) == (tl.frame_rate, tl.audio_rate) {
+                return Err(invalid("set_timeline_rates changes nothing"));
+            }
+            for c in &tl.clips {
+                let (old, new) = match c.stream {
+                    Stream::Video => (tl.frame_rate, fps),
+                    Stream::Audio => (Time::int(tl.audio_rate as i64), Time::int(rate as i64)),
+                };
+                if holds_a_tick(c, old)? && !holds_a_tick(c, new)? {
+                    let what = if c.stream == Stream::Video { format!("frame at {fps} fps") } else { format!("sample at {rate} Hz") };
+                    return Err(invalid(format!("clip {:?} is {} s long and would hold no {what}; lengthen or remove it first", c.id, c.duration)));
+                }
+            }
+            let was: Vec<ClipResampler> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| ClipResampler { clip: c.id.clone(), resampler: c.resampler.clone() }).collect();
+            let now: Vec<ClipResampler> = match check {
+                Some(check) => {
+                    let mut now = Vec::new();
+                    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+                        let media = check.media(&c.media)?.ok_or_else(|| invalid(format!("clip {:?} uses media {} which is not imported", c.id, c.media)))?;
+                        let source = media.audio.as_ref().map_or(rate, |a| a.sample_rate);
+                        let (low, high) = crate::resample::RATES;
+                        if source != rate && !(low..=high).contains(&source) {
+                            return Err(invalid(format!("clip {:?} has {source} Hz audio; at {rate} Hz it would need resampling, and only sound between {low} and {high} Hz can be resampled", c.id)));
+                        }
+                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate).then(|| crate::resample::ID.to_string()) });
+                    }
+                    now
+                }
+                None if audio_rate.is_some() => resamplers.clone(),
+                None => was.clone(),
+            };
+            for r in &now {
+                let c = tl.clips.iter_mut().find(|c| c.id == r.clip && c.stream == Stream::Audio).ok_or_else(|| invalid(format!("no audio clip {:?}", r.clip)))?;
+                c.resampler = r.resampler.clone();
+            }
+            let (old_fps, old_rate) = (tl.frame_rate, tl.audio_rate);
+            tl.frame_rate = fps;
+            tl.audio_rate = rate;
+            let stored = Op::SetTimelineRates {
+                frame_rate: (fps != old_fps).then_some(fps),
+                audio_rate: (rate != old_rate).then_some(rate),
+                resamplers: if rate != old_rate { now } else { Vec::new() },
+            };
+            let inverse = Op::SetTimelineRates {
+                frame_rate: (fps != old_fps).then_some(old_fps),
+                audio_rate: (rate != old_rate).then_some(old_rate),
+                resamplers: if rate != old_rate { was } else { Vec::new() },
+            };
+            Ok((stored, inverse))
+        }
+        Op::SetTargetDuration { duration, frames } => {
+            let tl = timeline(state)?;
+            let after = match (duration, frames) {
+                (Some(_), Some(_)) => return Err(invalid("give duration or frames, not both")),
+                (Some(d), None) => Some(*d),
+                (None, Some(f)) => Some(Time::int(*f).over(tl.frame_rate)?),
+                (None, None) => None,
+            };
+            if after.is_some_and(|d| !d.is_positive() || d > Time::int(MAX_TARGET_SECONDS)) {
+                return Err(invalid(format!("a target duration is more than 0 and at most {MAX_TARGET_SECONDS} s")));
+            }
+            if after == tl.target_duration {
+                return Err(invalid("set_target_duration changes nothing"));
+            }
+            let before = std::mem::replace(&mut tl.target_duration, after);
+            Ok((Op::SetTargetDuration { duration: after, frames: None }, Op::SetTargetDuration { duration: before, frames: None }))
+        }
+        Op::SetProjectName { name } => {
+            if let Some(n) = name {
+                let count = n.chars().count();
+                if count == 0 || count > 200 || n.chars().any(char::is_control) || n.trim() != n {
+                    return Err(invalid("a project name is 1 to 200 characters, without control characters or space at either end"));
+                }
+            }
+            if *name == state.name {
+                return Err(invalid("set_project_name changes nothing"));
+            }
+            let before = std::mem::replace(&mut state.name, name.clone());
+            Ok((op.clone(), Op::SetProjectName { name: before }))
+        }
         Op::SetMasterGain { gain_db } => {
             let tl = timeline(state)?;
             let after = valid_level(*gain_db)?;
@@ -1358,7 +1529,7 @@ mod tests {
 
     #[test]
     fn every_op_is_undone_by_its_inverse() {
-        let mut s = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
         let ops = [
             add("A"),
             add("B"),
@@ -1398,7 +1569,7 @@ mod tests {
 
     #[test]
     fn invalid_ops_are_refused() {
-        let mut s = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
         assert!(apply(&mut s, &add(""), 1, 0, None).is_err());
         assert!(apply(&mut s, &add("two\nlines"), 1, 0, None).is_err());
         assert!(apply(&mut s, &Op::RemoveLayer { id: "nope".into() }, 1, 0, None).is_err());
@@ -1431,7 +1602,7 @@ mod tests {
     #[test]
     fn text_and_vector_ops_are_undone_by_their_inverses() {
         let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
-        let mut s = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
         let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText {
             id: "t".into(),
             text: text.map(str::to_string),
@@ -1521,10 +1692,11 @@ mod tests {
     fn a_move_keeps_the_source_and_is_undone_exactly() {
         let t = |n, d| Time::new(n, d).unwrap();
         let mut s = State {
+            name: None,
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0 }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
@@ -1544,7 +1716,7 @@ mod tests {
         assert!(apply(&mut copy, &Op::MoveClip { id: "next".into(), start: Some(t(12, 5)), delta_frames: None, track: None }, 5, 0, None).is_err());
         assert!(apply(&mut s, &Op::MoveClip { id: "insert".into(), start: Some(t(-1, 2)), delta_frames: None, track: None }, 5, 0, None).is_err());
         assert!(apply(&mut s.clone(), &Op::MoveClip { id: "next".into(), start: None, delta_frames: None, track: None }, 5, 0, None).is_err());
-        let mut still = State { canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
+        let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None };
         assert!(apply(&mut still, &clip("x", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(1)), 1, 0, None).is_err(), "no timeline, no clips");
     }
 }

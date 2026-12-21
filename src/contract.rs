@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.23.0";
+pub const CONTRACT_VERSION: &str = "0.24.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -389,6 +389,10 @@ impl<'de> Deserialize<'de> for Layer {
 /// into `state_hash`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct State {
+    /// The project's display name, set with [`Op::SetProjectName`]. The file
+    /// keeps its own name. Absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub canvas: Canvas,
     /// SHA-256 of an embedded image asset, stretched to the canvas.
     pub background: Option<String>,
@@ -527,6 +531,29 @@ pub struct Transform {
     pub opacity: f64,
 }
 
+/// Where a layer was, for the inverse of [`Op::SetCanvas`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPlace {
+    pub layer: String,
+    pub x: f64,
+    pub y: f64,
+    /// A text motion's vanishing point, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish_y: Option<f64>,
+}
+
+/// An audio clip's resampler, for [`Op::SetTimelineRates`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ClipResampler {
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resampler: Option<String>,
+}
+
 /// Largest and smallest `scale` of a [`Transform`].
 pub const MAX_SCALE: f64 = 100.0;
 pub const MIN_SCALE: f64 = 0.01;
@@ -588,6 +615,11 @@ pub struct Timeline {
     /// [`Op::SetMasterGain`].
     #[serde(default, skip_serializing_if = "is_zero_db")]
     pub master_gain_db: f64,
+    /// How long the finished piece should be, in seconds: a goal for agents
+    /// and the app to read, set with [`Op::SetTargetDuration`]. It changes
+    /// nothing that is drawn or heard. Absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_duration: Option<Time>,
 }
 
 /// What an audio track is for. A label: it never changes a sample.
@@ -890,6 +922,50 @@ pub enum Op {
         /// `audio_measure`. A new `true` is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<bool>,
+    },
+    /// Changes the canvas size, each side 16 to 4096 pixels. Video clips
+    /// are framed afresh on the new canvas, and their transforms, measured
+    /// from its centre, stay as they are. Titles, text and vector layers keep
+    /// their size in pixels and their offset from the centre: every position,
+    /// and a text motion's vanishing point, moves by half the change in width
+    /// and height. See decision 0048.
+    SetCanvas {
+        width: u32,
+        height: u32,
+        /// Set by the engine in the inverse it stores, so an undo puts every
+        /// layer back exactly where it was. Leave out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        places: Vec<LayerPlace>,
+    },
+    /// Changes the timeline's frame rate, audio rate or both. No time is
+    /// moved: clip, gain, fade and motion times are exact seconds, and each
+    /// frame and sample belongs to the clip whose half-open interval holds
+    /// its start, at whatever rate. Refused if a clip that holds at least
+    /// one frame (video) or sample (audio) would hold none. See decision 0048.
+    SetTimelineRates {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_rate: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_rate: Option<u32>,
+        /// Set by the engine: each audio clip's resampler at the new rate,
+        /// as `add_clip` sets it. Leave out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resamplers: Vec<ClipResampler>,
+    },
+    /// Sets or clears how long the finished piece should be: `duration` in
+    /// seconds or `frames` at the timeline's frame rate, or neither to clear.
+    /// See [`Timeline::target_duration`].
+    SetTargetDuration {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frames: Option<i64>,
+    },
+    /// Sets the project's display name, 1 to 200 characters with no control
+    /// characters, or clears it when left out. The file is not renamed.
+    SetProjectName {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Sets the level of the whole mix, between [`GAIN_DB`]: the master
     /// fader, stored in the project. 0 puts it back. See [`Timeline::master_gain_db`].
@@ -2435,8 +2511,8 @@ pub struct TimelineDiff {
     pub audio_tracks: AudioTrackChanges,
     pub tracks: TrackTops,
     /// Other parts of the state that differ, each to be read again whole:
-    /// `canvas`, `background`, `layers`, `timeline` (it was added, or its
-    /// frame rate, sample rate or master level differs).
+    /// `name`, `canvas`, `background`, `layers`, `timeline` (it was added,
+    /// or its frame rate, sample rate, master level or target duration differs).
     pub sections: Vec<String>,
 }
 

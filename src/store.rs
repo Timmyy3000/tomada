@@ -76,7 +76,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
              ops TEXT NOT NULL, inverse TEXT NOT NULL, state_hash TEXT NOT NULL);"
     ))
     .map_err(db)?;
-    let initial = State { canvas, background: None, layers: Vec::new(), timeline };
+    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline };
     tx.execute("INSERT INTO meta VALUES ('contract', ?1), ('canvas', ?2)", params![CONTRACT_VERSION, serde_json::to_string(&canvas).unwrap()])
         .map_err(db)?;
     if let Some(tl) = &initial.timeline {
@@ -273,7 +273,7 @@ fn initial(conn: &Connection) -> Result<State> {
         Some(s) => Some(json(&s, "timeline")?),
         None => None,
     };
-    Ok(State { canvas, background: None, layers: Vec::new(), timeline })
+    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline })
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {

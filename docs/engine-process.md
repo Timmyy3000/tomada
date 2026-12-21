@@ -142,6 +142,10 @@ Anything running as the user can write these records, so they can widen what a s
 | Remove it | `remove_clip` |
 | Mute, label or set the level of a track | `set_track` |
 | Set the master level of the mix | `set_master_gain` |
+| Change the canvas size | `set_canvas` with `width` and `height` |
+| Change the frame rate or sample rate | `set_timeline_rates` with `frame_rate`, `audio_rate` or both |
+| Set how long the piece should be | `set_target_duration` with `duration` or `frames` |
+| Name the project | `set_project_name` |
 | Step back | `edit_undo` |
 | Step forward again | `edit_redo` |
 | Read exact boundaries | `timeline_inspect` |
