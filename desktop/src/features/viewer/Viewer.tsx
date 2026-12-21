@@ -256,7 +256,7 @@ function ViewerBody({ project }: { project: Project }) {
 
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
-  usePlayWatch(pictureRef, pictureVideo, pictureUrl, forward, "picture");
+  usePlayWatch(pictureRef, pictureVideo, pictureUrl, forward, "picture", !!mix.carried);
   const pictureProblem = useUnplayable(pictureVideo);
   const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
