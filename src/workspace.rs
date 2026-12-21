@@ -456,7 +456,7 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     if before.layers != after.layers {
         sections.push("layers".to_string());
     }
-    let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate));
+    let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db));
     if settings(&before.timeline) != settings(&after.timeline) {
         sections.push("timeline".to_string());
     }

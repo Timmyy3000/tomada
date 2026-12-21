@@ -2314,7 +2314,7 @@ pub struct TimelineDiff {
     pub tracks: TrackTops,
     /// Other parts of the state that differ, each to be read again whole:
     /// `canvas`, `background`, `layers`, `timeline` (it was added, or its
-    /// frame rate or sample rate differs).
+    /// frame rate, sample rate or master level differs).
     pub sections: Vec<String>,
 }
 
@@ -2333,7 +2333,7 @@ pub struct AudioTrackChanges {
     /// Track settings, as they are in `to`, that are new or differ.
     pub changed: Vec<AudioTrack>,
     /// Tracks that had settings in `from` and have none in `to`: back to
-    /// the defaults (role audio, heard, no duck).
+    /// the defaults (role audio, heard, level 0, no duck).
     pub removed: Vec<u32>,
 }
 

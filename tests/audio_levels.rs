@@ -100,6 +100,11 @@ fn track_and_master_levels_scale_the_mix_as_documented() {
     assert!(same(&mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..MixOptions::default() }).1, &scale(&raw[0], audio::amplitude(-4.5))));
     let status = ws.project_status(P, None).unwrap();
     assert_eq!(status.state.timeline.as_ref().unwrap().master_gain_db, -4.5);
+    // A live view is told to read the timeline again; a track level comes as the track's settings.
+    let diff = ws.timeline_diff(P, leveled.revision, master.revision).unwrap();
+    assert_eq!((diff.sections.clone(), diff.state_hash.clone()), (vec!["timeline".to_string()], master.state_hash.clone()));
+    let diff = ws.timeline_diff(P, placed.revision, leveled.revision).unwrap();
+    assert!(diff.sections.is_empty() && diff.audio_tracks.changed.iter().any(|t| t.track == 1 && t.gain_db == -6.0), "{diff:?}");
     assert!(serde_json::to_string(&status.state).unwrap().contains("\"master_gain_db\":-4.5"));
 
     // Export and measurement hear the same mix.
