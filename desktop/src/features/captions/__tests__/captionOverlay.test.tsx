@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { captionTrack } from "../../../domain/captions";
 import type { Sequence } from "../../../domain/types";
 import { CaptionOverlay } from "../CaptionOverlay";
@@ -30,5 +30,24 @@ describe("Viewer caption (18C, 18F)", () => {
     expect(screen.queryByTestId("viewer-caption")).toBeNull();
     rerender(<CaptionOverlay seq={seq({ ...track, hidden: true })} frame={12} />);
     expect(screen.queryByTestId("viewer-caption")).toBeNull();
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("narrows a wrapped caption to its widest line, as the engine sizes its box (review)", () => {
+    // Layout as a browser gives it: two lines, 300 and 512.4 px wide, inside a 90% wrap width.
+    const lines = (rects: { top: number; width: number }[]) =>
+      vi.spyOn(document, "createRange").mockReturnValue({ selectNodeContents() {}, getClientRects: () => rects } as unknown as Range);
+    lines([
+      { top: 10, width: 300 },
+      { top: 100, width: 512.4 },
+    ]);
+    const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
+    const text = screen.getByTestId("viewer-caption").firstElementChild as HTMLElement;
+    expect(text.style.width).toBe("513px");
+    // One line is already as wide as it is: no width set.
+    lines([{ top: 10, width: 400 }]);
+    rerender(<CaptionOverlay seq={seq(track)} frame={12} />);
+    expect((screen.getByTestId("viewer-caption").firstElementChild as HTMLElement).style.width).toBe("");
   });
 });

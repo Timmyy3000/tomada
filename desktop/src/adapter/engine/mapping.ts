@@ -190,6 +190,8 @@ function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptio
   return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
 }
 
+export const CAPTION_FONT_BACK = "Going back to DM Sans from an imported font needs a newer engine. Use Reset to clear the style instead.";
+
 export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn't built yet.";
 
 function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
@@ -801,7 +803,15 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "captionStyle": {
       const cue = op.cueId ? { cue: op.cueId } : {};
-      return [op.patch ? { op: "set_caption_style", ...cue, ...styleToEngine(op.patch, ctx) } : { op: "set_caption_style", ...cue, reset: true }];
+      if (!op.patch) return [{ op: "set_caption_style", ...cue, reset: true }];
+      // In a patch, no font means "unchanged": back to DM Sans from an imported font can't be said until the
+      // engine takes font: null. ponytail: send null here once core ships it (asked for 0.35.1/0.35.2).
+      const track = ctx.seq.captions;
+      const shown = track && (op.cueId ? { ...track.style, ...track.cues.find((c) => c.id === op.cueId)?.style } : track.style).font;
+      if (op.patch.font === BUNDLED_FONT && shown !== undefined && shown !== BUNDLED_FONT) throw unsupported(CAPTION_FONT_BACK);
+      const fields = styleToEngine(op.patch, ctx);
+      // The engine refuses an op that changes nothing; DM Sans over DM Sans is that.
+      return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }
 
     case "captionTrack":
