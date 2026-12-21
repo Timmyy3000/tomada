@@ -28,8 +28,8 @@ const windows = process.platform === "win32";
 
 /**
  * A developer override from the environment. The sidecar build defines TOMADA_RELEASE, so a release ignores these.
- * The rest of a release's environment is what the app gives it: it starts the host natively with an allow-listed
- * environment read at the app's own start (src-tauri/src/sidecar.rs), so the webview can't set any of it.
+ * The rest of a release's environment is what the app gives it: it starts the host natively with the whole
+ * environment the app started with (src-tauri/src/sidecar.rs), so the webview can't set any of it.
  */
 const devEnv = (name: string): string | undefined => (process.env.TOMADA_RELEASE === "1" ? undefined : process.env[name] || undefined);
 

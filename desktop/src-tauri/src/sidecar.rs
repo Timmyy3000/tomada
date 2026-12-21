@@ -25,44 +25,20 @@ pub enum SidecarEvent {
     Exit { code: Option<i32>, stderr: String },
 }
 
-/// Environment the agent host gets, read once when the app starts (never from the webview): enough for the user's
-/// installed Claude and Codex to run, find their sign-in where the user moved it, and reach the network through the
-/// user's proxy and certificates.
-const AGENT_ENV: &[&str] = &[
-    "PATH",
-    "SystemRoot",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "TEMP",
-    "TMP",
-    "HOME",
-    "TMPDIR",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-    "NODE_EXTRA_CA_CERTS",
-    "SSL_CERT_FILE",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "CLAUDE_CODE_GIT_BASH_PATH",
-];
-
 const STDERR_TAIL: usize = 8192;
 
 pub struct Sidecars {
     next: Mutex<u32>,
     children: Mutex<HashMap<u32, CommandChild>>,
+    /// The app's whole environment as it started, which the agent host gets (as the engine does): the user's
+    /// Claude and Codex find their sign-in, proxy and certificates in it. Never anything from the webview.
     agent_env: Vec<(OsString, OsString)>,
 }
 
 impl Sidecars {
     /// Call at startup: the environment is captured here, once.
     pub fn new() -> Self {
-        Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: captured(AGENT_ENV) }
+        Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: std::env::vars_os().collect() }
     }
 }
 
@@ -73,10 +49,6 @@ impl Sidecars {
             let _ = child.kill();
         }
     }
-}
-
-fn captured(keys: &[&str]) -> Vec<(OsString, OsString)> {
-    keys.iter().filter_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(|v| (OsString::from(k), v))).collect()
 }
 
 /// `\\?\C:\x` → `C:\x`, `\\?\UNC\s\x` → `\\s\x`: canonical Windows paths, in the form the sidecars take.
@@ -300,19 +272,15 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_env_carries_proxy_certificates_and_moved_sign_ins() {
+    fn the_agent_host_gets_the_environment_the_app_started_with() {
         // set_var in a test: no other test reads these names.
-        std::env::set_var("HTTPS_PROXY", "http://proxy.example:8080");
-        std::env::set_var("CLAUDE_CONFIG_DIR", "D:/claude");
-        std::env::set_var("TOMADA_NOT_ALLOWED", "x");
-        let env = captured(AGENT_ENV);
-        let has = |k: &str, v: &str| env.iter().any(|(a, b)| a == k && b == v);
-        assert!(has("HTTPS_PROXY", "http://proxy.example:8080"));
-        assert!(has("CLAUDE_CONFIG_DIR", "D:/claude"));
-        assert!(!env.iter().any(|(k, _)| k == "TOMADA_NOT_ALLOWED"));
-        for k in ["HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_HOME", "CLAUDE_CODE_GIT_BASH_PATH"] {
-            assert!(AGENT_ENV.contains(&k), "{k}");
-        }
+        std::env::set_var("TOMADA_TEST_AT_START", "gateway");
+        let sidecars = Sidecars::new();
+        std::env::set_var("TOMADA_TEST_LATER", "x");
+        let has = |k: &str| sidecars.agent_env.iter().any(|(a, _)| a == k);
+        assert!(sidecars.agent_env.iter().any(|(a, b)| a == "TOMADA_TEST_AT_START" && b == "gateway"));
+        assert!(has("PATH"));
+        assert!(!has("TOMADA_TEST_LATER"));
     }
 
     #[test]

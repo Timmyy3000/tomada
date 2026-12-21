@@ -1,6 +1,9 @@
 import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
-import { ClaudeProvider, splitToolName, type QueryFn } from "../claude";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claudeEnv, ClaudeProvider, splitToolName, type QueryFn } from "../claude";
 import type { ProviderEvent } from "../events";
 
 /**
@@ -39,7 +42,7 @@ describe("Claude through the Agent SDK", () => {
     const { run, seen } = fakeQuery(async function* () {
       yield result();
     });
-    const session = await new ClaudeProvider(run, "C:/Users/me/.local/bin/claude.exe").open({ cwd: "C:/work", model: "opus", effort: "high", resume: "s-0", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
+    const session = await new ClaudeProvider(run, "C:/Users/me/.local/bin/claude.exe", () => ({ PATH: "C:/bin", ANTHROPIC_BASE_URL: "https://gw.example" })).open({ cwd: "C:/work", model: "opus", effort: "high", resume: "s-0", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
     await session.send("hi", () => {});
     expect(seen.options).toMatchObject({
       cwd: "C:/work",
@@ -51,6 +54,7 @@ describe("Claude through the Agent SDK", () => {
       tools: ["Read", "Glob", "Grep"],
       allowedTools: ["mcp__tomada"],
       settingSources: [],
+      env: { PATH: "C:/bin", ANTHROPIC_BASE_URL: "https://gw.example" },
       strictMcpConfig: true,
       mcpServers: { tomada: { type: "stdio", command: "tomada-mcp", args: ["--root", "C:/work"] } },
     });
@@ -68,7 +72,7 @@ describe("Claude through the Agent SDK", () => {
       yield text("done.");
       yield result();
     });
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("Cut the pause", (e) => events.push(e));
     expect(events).toEqual([
@@ -91,7 +95,7 @@ describe("Claude through the Agent SDK", () => {
       yield toolResult("tu2", "stale_revision", true);
       yield result("error_during_execution");
     });
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("Read win.ini", (e) => {
       events.push(e);
@@ -111,7 +115,7 @@ describe("Claude through the Agent SDK", () => {
       answer = await options.canUseTool!("Bash", { command: "rm -rf /" }, { signal: new AbortController().signal } as never);
       yield result("error_during_execution");
     });
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("go", (e) => {
       events.push(e);
@@ -128,7 +132,7 @@ describe("Claude through the Agent SDK", () => {
       yield text(`re: ${t}`);
       yield result();
     });
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("one", (e) => events.push(e));
     await session.send("two", (e) => events.push(e));
@@ -141,10 +145,10 @@ describe("Claude through the Agent SDK", () => {
     const { run } = fakeQuery(async function* () {
       yield { type: "result", subtype: "success", is_error: true, result: "Invalid API key · Run /login" } as unknown as SDKMessage;
     });
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Invalid API key · Run /login" });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude isn't signed in. Sign in with the claude CLI, then try again." });
   });
 
   it("fails every turn at once after the query has died, instead of waiting on it", async () => {
@@ -154,7 +158,7 @@ describe("Claude through the Agent SDK", () => {
       }
       return dies() as Query;
     };
-    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     await Promise.resolve();
     for (const turnId of ["t1", "t2"]) {
       const events: ProviderEvent[] = [];
@@ -174,5 +178,35 @@ describe("Claude through the Agent SDK", () => {
   it("names tools by server", () => {
     expect(splitToolName("mcp__tomada__edit_apply")).toEqual({ server: "tomada", name: "edit_apply" });
     expect(splitToolName("Read")).toEqual({ name: "Read" });
+  });
+});
+
+describe("Claude's environment", () => {
+  const settings = (body: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "tomada-claude-"));
+    mkdirSync(join(dir, ".claude"));
+    writeFileSync(join(dir, ".claude", "settings.json"), body);
+    return dir;
+  };
+
+  it("puts the env block of the user's settings over the process env, and nothing else from the file", () => {
+    const home = settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gw.example", ANTHROPIC_CUSTOM_HEADERS: "x: 1", N: 3 }, hooks: { Stop: [] } }));
+    expect(claudeEnv({ PATH: "C:/bin", ANTHROPIC_BASE_URL: "https://shell.example" }, home)).toEqual({
+      PATH: "C:/bin",
+      ANTHROPIC_BASE_URL: "https://gw.example",
+      ANTHROPIC_CUSTOM_HEADERS: "x: 1",
+    });
+  });
+
+  it("reads the settings from CLAUDE_CONFIG_DIR when it's set", () => {
+    const moved = join(settings(JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "moved" } })), ".claude");
+    const home = settings(JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "home" } }));
+    expect(claudeEnv({ CLAUDE_CONFIG_DIR: moved }, home).ANTHROPIC_AUTH_TOKEN).toBe("moved");
+  });
+
+  it("adds nothing for bad JSON, a missing file or no env block", () => {
+    expect(claudeEnv({ PATH: "C:/bin" }, settings("{ not json"))).toEqual({ PATH: "C:/bin" });
+    expect(claudeEnv({ PATH: "C:/bin" }, join(tmpdir(), "tomada-no-such-home"))).toEqual({ PATH: "C:/bin" });
+    expect(claudeEnv({ PATH: "C:/bin" }, settings(JSON.stringify({ env: ["A=1"] })))).toEqual({ PATH: "C:/bin" });
   });
 });

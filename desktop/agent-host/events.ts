@@ -25,6 +25,17 @@ export type AgentEvent = ProviderEvent & { chatId: string };
 /** Tomada's MCP server, as sessions name it. */
 export const TOMADA_SERVER = "tomada";
 
+const SIGN_IN = /not logged in|\/login|missing environment variable|invalid api key|unauthori[sz]ed|\b401\b|authenticat/i;
+
+/**
+ * A failure that is the provider's sign-in, said as the provider and its CLI only: the provider's own text can name
+ * the user's config (a gateway, a key variable), which the panel never shows. Anything else passes through.
+ */
+export function signInError(provider: ProviderId, message: string): string {
+  if (!SIGN_IN.test(message)) return message;
+  return provider === "claude" ? "Claude isn't signed in. Sign in with the claude CLI, then try again." : "Codex isn't signed in. Sign in with the codex CLI, then try again.";
+}
+
 /** Tomada tools that commit a revision. */
 const EDIT_TOOLS = new Set(["edit_apply", "edit_undo"]);
 
