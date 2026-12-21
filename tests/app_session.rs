@@ -275,8 +275,8 @@ fn an_agent_edits_the_project_the_user_has_open() {
     assert!(mcp.instructions.contains("call app_session first"));
     let listed = mcp.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    let last = tools.last().unwrap();
-    assert_eq!((last["name"].as_str(), last["inputSchema"]["required"].as_array().map(Vec::len)), (Some("app_session"), Some(0)));
+    let listed = tools.iter().find(|t| t["name"] == "app_session").unwrap();
+    assert_eq!(listed["inputSchema"]["required"].as_array().map(Vec::len), Some(0));
 
     let session = mcp.call("app_session", json!({}));
     assert_eq!(session["roots"], json!([projects.path(), other.path()]), "the app's folder is the default root, not the directory the server started in");

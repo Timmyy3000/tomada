@@ -33,7 +33,7 @@ What it does, in order:
 It prints one line per check and exits 1 if any failed. `--keep` leaves the
 workspace in place; without it the workspace is removed after a clean run.
 """
-import argparse, hashlib, json, os, pathlib, shutil, struct, subprocess, sys, wave
+import argparse, hashlib, json, os, pathlib, shutil, struct, subprocess, sys, time, wave
 
 
 class Engine:
@@ -43,6 +43,7 @@ class Engine:
         # Bytes, not text: the framing is one UTF-8 JSON object per line, ended by "\n".
         self.proc = subprocess.Popen([str(server), "--root", str(root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.id = 0
+        self.notes = []  # notifications of watched projects, in the order they came
         init = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "engine_smoke", "version": "0"}})
         self.info = init["serverInfo"]
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -54,10 +55,14 @@ class Engine:
     def request(self, method, params):
         self.id += 1
         self.send({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})
-        line = self.proc.stdout.readline()
-        if not line:
-            sys.exit(f"the server closed its output during {method} (exit code {self.proc.poll()})")
-        reply = json.loads(line.decode("utf-8"))
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                sys.exit(f"the server closed its output during {method} (exit code {self.proc.poll()})")
+            reply = json.loads(line.decode("utf-8"))
+            if "id" in reply:
+                break
+            self.notes.append(reply)  # a notification: it has a method and no id
         if reply.get("id") != self.id or "error" in reply:
             sys.exit(f"{method}: {reply}")
         return reply["result"]
@@ -151,6 +156,7 @@ def main():
     created = engine.call("project_create", project=P, width=320, height=180, frame_rate=30, audio_rate=48000)
     check("a new project is at revision 0", created["revision"] == 0, created)
     check("the project file is in the workspace", (root / P).is_file())
+    engine.call("project_watch", project=P)
     session = engine.call("app_session")
     check("the server says where it may read and write", bool(session["roots"]) and pathlib.Path(session["roots"][0]).samefile(root), session)
     if os.name == "nt":
@@ -165,6 +171,16 @@ def main():
     pair = lambda stream, cid: {"op": "add_clip", "id": cid, "media": media["hash"], "stream": stream, "track": 0, "start": 0, "source_in": "1/2", "duration": 2}
     added = engine.call("edit_apply", project=P, expected_revision=0, ops=[pair("video", "shot"), pair("audio", "shot-sound")], label="Place the shot with its sound")
     check("the pair is one revision", added["revision"] == 1, added)
+    # The watch started above reports this commit, as this server's own, on a line of its own.
+    deadline = time.time() + 5
+    while not any(n.get("method") == "notifications/tomada/revision" for n in engine.notes) and time.time() < deadline:
+        time.sleep(0.05)
+        engine.request("ping", {})
+    told = [n["params"] for n in engine.notes if n.get("method") == "notifications/tomada/revision"]
+    check("a watched project reports the commit", bool(told) and (told[-1]["revision"], told[-1]["own"], told[-1].get("author")) == (1, True, "engine_smoke"), engine.notes)
+    change = engine.call("timeline_diff", project=P, from_revision=0, to_revision=1)
+    check("the diff from before it is the two clips", sorted(c["id"] for c in change["clips"]["added"]) == ["shot", "shot-sound"] and change["state_hash"] == added["state_hash"], change)
+    engine.call("project_unwatch", project=P)
     seen = engine.call("timeline_inspect", project=P)
     check("the timeline is 2 s: 60 frames, 96000 samples", (seen["duration"], seen["frames"], seen["samples"]) == ("2", 60, 96000), (seen["duration"], seen["frames"], seen["samples"]))
 

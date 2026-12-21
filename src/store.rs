@@ -276,7 +276,46 @@ fn initial(conn: &Connection) -> Result<State> {
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
-    Ok(stored(conn)?.0)
+    let mut out = stored(conn)?.0;
+    for (revision, author) in authors(conn) {
+        if let Some(r) = out.get_mut(revision as usize) {
+            r.author = Some(author);
+        }
+    }
+    Ok(out)
+}
+
+/// Who made each revision that records it, from the optional `authors`
+/// table. A file without the table, as every file made before contract
+/// 0.17.0 is, records no authors; an engine older than that ignores it.
+fn authors(conn: &Connection) -> Vec<(i64, String)> {
+    let read = || -> rusqlite::Result<Vec<(i64, String)>> {
+        let mut q = conn.prepare("SELECT revision, author FROM authors ORDER BY revision")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    };
+    read().unwrap_or_default()
+}
+
+/// Who made one revision, when the file records it.
+pub fn author(conn: &Connection, revision: i64) -> Option<String> {
+    conn.query_row("SELECT author FROM authors WHERE revision = ?1", [revision], |r| r.get(0)).ok()
+}
+
+/// The longest author name kept; a longer one is cut at a character boundary.
+pub const MAX_AUTHOR: usize = 200;
+
+fn record_author(tx: &Connection, revision: i64, author: Option<&str>) -> Result<()> {
+    let Some(author) = author.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(());
+    };
+    let mut end = author.len().min(MAX_AUTHOR);
+    while !author.is_char_boundary(end) {
+        end -= 1;
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS authors (revision INTEGER PRIMARY KEY, author TEXT NOT NULL)").map_err(db)?;
+    tx.execute("INSERT OR REPLACE INTO authors VALUES (?1, ?2)", params![revision, &author[..end]]).map_err(db)?;
+    Ok(())
 }
 
 /// A hash of what decides a revision's state as it is stored.
@@ -312,7 +351,7 @@ fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
         // One column names the revision an undo or a redo answers.
         let (undoes, redoes): (Option<i64>, Option<i64>) = if kind == RevisionKind::Redo { (None, undoes) } else { (undoes, None) };
         let ops = serde_json::from_str(&ops).map_err(|e| newer(conn, format!("the operations of revision {revision} are unreadable: {e}")))?;
-        out.push(Revision { revision, parent, kind, undoes, redoes, batch_id, label, ops, state_hash });
+        out.push(Revision { revision, parent, kind, undoes, redoes, batch_id, label, ops, state_hash, author: None });
     }
     Ok((out, marks))
 }
@@ -607,7 +646,9 @@ fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
 }
 
 /// Commit a batch as one revision at the tip of `branch`, or nothing at all.
-pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
+/// `author` names who made it, such as the MCP client's name; it is kept
+/// beside the history, not in it, and changes no state or hash.
+pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<Commit> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
@@ -664,6 +705,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
+    record_author(&tx, revision, author)?;
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false })
@@ -672,7 +714,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
 /// Undo the newest edit on `branch` that has not been undone, as a new
 /// revision. Edits on other branches are not considered. An edit made again
 /// by a redo counts as an edit: undo takes the redo back.
-pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> {
+pub fn undo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&str>) -> Result<Undo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let head = tip(&tx, branch)?;
     if expected != head {
@@ -700,6 +742,7 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> 
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
+    record_author(&tx, revision, author)?;
     keep(&tx, &base, revision, &inverse_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Undo { revision, undone_revision: target, state_hash: hash })
@@ -710,7 +753,7 @@ pub fn undo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Undo> 
 /// from the tip, the first undo that no redo has answered is the one, and an
 /// edit met before it means there is nothing to redo. Several undos in a row
 /// are redone one at a time, the last undone first.
-pub fn redo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Redo> {
+pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&str>) -> Result<Redo> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let head = tip(&tx, branch)?;
     if expected != head {
@@ -741,6 +784,7 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64) -> Result<Redo> 
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
+    record_author(&tx, revision, author)?;
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Redo { revision, redone_revision: target, state_hash: hash })

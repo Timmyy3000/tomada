@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.16.0";
+pub const CONTRACT_VERSION: &str = "0.17.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1276,6 +1276,20 @@ pub enum Request {
     },
     CacheStatus {},
     AppSession {},
+    ProjectWatch {
+        project: String,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    ProjectUnwatch {
+        project: String,
+    },
+    TimelineDiff {
+        project: String,
+        from_revision: i64,
+        to_revision: i64,
+    },
     CacheClear {},
     RenderCompare {
         project: String,
@@ -1372,6 +1386,9 @@ pub const TOOLS: &[&str] = &[
     "render_audio",
     "audio_measure",
     "app_session",
+    "project_watch",
+    "project_unwatch",
+    "timeline_diff",
 ];
 
 // ------------------------------------------------------------------ results
@@ -1520,6 +1537,11 @@ pub struct Revision {
     pub label: Option<String>,
     pub ops: Vec<Op>,
     pub state_hash: String,
+    /// Who made it: the name the MCP client gave, or what an SDK caller set
+    /// with `Workspace::set_author`. Absent for revisions made before
+    /// contract 0.17.0 and by callers that gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2169,6 +2191,132 @@ pub struct CacheStatus {
     /// Why the cache is off, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+// ------------------------------------------------------------------ live refresh
+
+/// A project this workspace now watches. See [`Op`] for what moves a
+/// revision; [`RevisionNotice`] and [`MediaNotice`] are what watching sends.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Watching {
+    /// The value the watch was started with, as later notices name it.
+    pub project: String,
+    /// Absolute path of the file.
+    pub path: String,
+    pub branch: String,
+    /// The tip of the branch when watching began: the revision the first
+    /// notice's `previous_revision` will name.
+    pub revision: i64,
+    pub state_hash: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Unwatched {
+    pub project: String,
+    /// False when the project was not being watched.
+    pub was_watching: bool,
+}
+
+/// The tip of a watched branch moved: an edit, undo or redo was committed
+/// by this server or by any other process. Commits that land between two
+/// looks at the file arrive as one notice; when `previous_revision` is not
+/// the last revision the client applied, it asks for the diff from that one.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RevisionNotice {
+    pub project: String,
+    pub branch: String,
+    pub revision: i64,
+    pub state_hash: String,
+    /// The tip this watch last reported.
+    pub previous_revision: i64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
+    /// Who made `revision`, when the file records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// True when `revision` was committed through this workspace.
+    pub own: bool,
+}
+
+/// Media was linked to a watched project, or relinked from a new place.
+/// An import does not make a revision, so it has a notice of its own.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaNotice {
+    pub project: String,
+    /// New records, and records whose details changed, such as a relink.
+    pub added: Vec<MediaInfo>,
+    /// Hashes no longer linked.
+    pub removed: Vec<String>,
+}
+
+/// A watch stopped by itself, because the file could no longer be read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WatchEnded {
+    pub project: String,
+    pub reason: String,
+}
+
+/// Anything a watch reports.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum WatchEvent {
+    Revision(RevisionNotice),
+    Media(MediaNotice),
+    Ended(WatchEnded),
+}
+
+/// What changed between two revisions of a project, in the shape
+/// `project_status` uses, so a client can apply it to what it shows.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TimelineDiff {
+    pub from: i64,
+    pub to: i64,
+    /// The state hash of `to`. A client that has applied the diff can check
+    /// itself against it.
+    pub state_hash: String,
+    /// True when `from` is not a revision of this file: nothing else is
+    /// filled in, and the client reloads everything with `project_status`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    pub clips: ClipChanges,
+    pub audio_tracks: AudioTrackChanges,
+    pub tracks: TrackTops,
+    /// Other parts of the state that differ, each to be read again whole:
+    /// `canvas`, `background`, `layers`, `timeline` (it was added, or its
+    /// frame rate or sample rate differs).
+    pub sections: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ClipChanges {
+    /// Whole clips that are in `to` and not in `from`, in timeline order.
+    pub added: Vec<Clip>,
+    /// Whole clips, as they are in `to`, that are in both and differ.
+    pub changed: Vec<Clip>,
+    /// Ids of clips in `from` that are not in `to`.
+    pub removed: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AudioTrackChanges {
+    /// Track settings, as they are in `to`, that are new or differ.
+    pub changed: Vec<AudioTrack>,
+    /// Tracks that had settings in `from` and have none in `to`: back to
+    /// the defaults (role audio, heard, no duck).
+    pub removed: Vec<u32>,
+}
+
+/// The highest track that holds a clip, per stream, in `to`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct TrackTops {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_top: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_top: Option<u32>,
 }
 
 /// Where this workspace may read and write, and what the desktop app has

@@ -37,6 +37,7 @@ pub mod text;
 pub mod time;
 pub mod timeline;
 pub mod timing;
+pub mod watch;
 mod workspace;
 
 pub use contract::*;

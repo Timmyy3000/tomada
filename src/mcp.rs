@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
 
-use crate::contract::{Request, CONTRACT_VERSION};
+use crate::contract::{Request, WatchEvent, CONTRACT_VERSION};
 use crate::Workspace;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -367,6 +367,16 @@ pub fn tools() -> Value {
             &["project"]),
         tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. Reads only.",
             json!({}), &[]),
+        tool("project_watch", "For an app that shows a project: be told when it changes. After this call the server sends a notification each time the tip of the branch moves, whoever committed it, this server included: method notifications/tomada/revision with params {project, branch, revision, state_hash, previous_revision, can_undo, can_redo, undo_label, redo_label, author, own}. own is true for a commit made through this server, and author is the committing client's name when recorded. Commits that land within about 50 ms of each other arrive as one notification; when previous_revision is not the last revision you applied, ask timeline_diff from the one you did apply. A media_import sends notifications/tomada/media {project, added, removed} instead, because an import makes no revision. If the file can no longer be read the watch ends with notifications/tomada/watch_ended {project, reason}. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. An agent that edits and reads results has no use for this.",
+            json!({ "project": project, "branch": { "type": "string", "description": "The branch to watch. Default main" } }),
+            &["project"]),
+        tool("project_unwatch", "Stop the notifications project_watch started for a project. was_watching is false when there was no watch.",
+            json!({ "project": project }), &["project"]),
+        tool("timeline_diff", "What differs between two revisions of a project, to apply to a view without reading everything again: clips.added and clips.changed hold whole clips as they are at to_revision, clips.removed holds ids, audio_tracks.changed holds track settings as they are at to_revision and audio_tracks.removed the tracks back at their defaults, tracks has the highest track with a clip per stream, and sections names other parts that differ and should be read again with project_status (canvas, background, layers, timeline). state_hash is that of to_revision. The two revisions may be any distance apart, in either order, on any branches. If from_revision is not in the file the result has reset: true and nothing else: read project_status. Reads only.",
+            json!({ "project": project,
+                    "from_revision": { "type": "integer", "minimum": 0, "description": "The revision the caller has" },
+                    "to_revision": { "type": "integer", "minimum": 0, "description": "The revision the caller wants to show" } }),
+            &["project", "from_revision", "to_revision"]),
     ])
 }
 
@@ -393,6 +403,8 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+            // Revisions this client commits are recorded as made by it.
+            ws.set_author(params.get("clientInfo").and_then(|c| c.get("name")).and_then(Value::as_str));
             reply(&id, json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -424,23 +436,62 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
     })
 }
 
-/// Serve until stdin closes. Only protocol messages go to `output`.
-pub fn serve(ws: &mut Workspace, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(ws, &msg),
-            Err(e) => Some(failure(&Value::Null, -32700, format!("parse error: {e}"))),
-        };
-        if let Some(response) = response {
-            writeln!(output, "{response}")?;
-            output.flush()?;
-        }
-    }
-    Ok(())
+/// What a watch found, as the notification a client receives:
+/// `notifications/tomada/revision`, `notifications/tomada/media` or
+/// `notifications/tomada/watch_ended`, with the notice as `params`.
+pub fn notification(event: &WatchEvent) -> Value {
+    let (method, params) = match event {
+        WatchEvent::Revision(n) => ("notifications/tomada/revision", json!(n)),
+        WatchEvent::Media(n) => ("notifications/tomada/media", json!(n)),
+        WatchEvent::Ended(n) => ("notifications/tomada/watch_ended", json!(n)),
+    };
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
+}
+
+/// Serve until stdin closes. Only protocol messages go to `output`: replies
+/// in the order of the requests, and between them the notifications of
+/// watched projects, which a second thread looks at every
+/// [`crate::watch::INTERVAL`]. Each message is one whole line.
+pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send) -> std::io::Result<()> {
+    let output = std::sync::Mutex::new(output);
+    let send = |message: &Value| -> std::io::Result<()> {
+        let mut out = output.lock().unwrap_or_else(|e| e.into_inner());
+        writeln!(out, "{message}")?;
+        out.flush()
+    };
+    let watches = ws.watches();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                // With nothing watched there is nothing to look at often.
+                std::thread::sleep(if watches.is_empty() { crate::watch::INTERVAL * 5 } else { crate::watch::INTERVAL });
+                for event in watches.poll() {
+                    if send(&notification(&event)).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let served = (|| {
+            for line in input.lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let response = match serde_json::from_str::<Value>(&line) {
+                    Ok(msg) => handle(ws, &msg),
+                    Err(e) => Some(failure(&Value::Null, -32700, format!("parse error: {e}"))),
+                };
+                if let Some(response) = response {
+                    send(&response)?;
+                }
+            }
+            Ok(())
+        })();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        served
+    })
 }
 
 #[cfg(test)]

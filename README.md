@@ -166,6 +166,8 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `cache_clear` | Delete every cached frame and all cached decoded sound. |
 | `render_audio` | Mix a range of the sound, or only some tracks, to a 32-bit float `.wav` cut at exact samples, at a fixed level or at one level that brings the whole programme to a loudness target under a true-peak ceiling. |
 | `audio_measure` | Integrated loudness (BS.1770-4), true peak and sample peak of a range of the mix. Writes nothing. |
+| `project_watch`, `project_unwatch` | For an app: be sent a notification when a project's branch moves or media is linked, whoever did it. |
+| `timeline_diff` | What differs between two revisions, as whole clips to add and change and ids to remove. |
 | `app_session` | The projects open in the Tomada desktop app, with the value to pass as `project` and the revision to edit from, and the folders this server may read and write. |
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |

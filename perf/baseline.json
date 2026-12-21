@@ -30,7 +30,10 @@
     "render_1080p_inset_ms_per_second": 1000,
     "seek_jump_ms": 150,
     "long60_seek_jump_ms": 150,
-    "preview_warm_source_ms": 150
+    "preview_warm_source_ms": 150,
+    "live_notify_p95_ms": 100,
+    "live_diff_p95_ms": 20,
+    "live_idle_cpu_percent": 0.1
   },
   "machines": {
     "vps": {
@@ -59,7 +62,10 @@
         "render_1080p_transformed_ms_per_second": 7503.05,
         "render_1080p_inset_ms_per_second": 12400.34,
         "seek_jump_ms": 466.87,
-        "preview_warm_source_ms": 111.53
+        "preview_warm_source_ms": 111.53,
+        "live_notify_p95_ms": 43.81,
+        "live_diff_p95_ms": 14.9,
+        "live_idle_cpu_percent": 0.4
       },
       "waived": {
         "seek_cold_start_ms": "the first frame from a new server hashes the whole file to check it is the one imported, and starts the GPU; a jump in a running server is seek_jump_ms",
@@ -72,10 +78,11 @@
         "render_1080p_transformed_ms_per_second": "this machine draws with a software GPU; the budget is judged on windows-reference",
         "render_1080p_inset_ms_per_second": "this machine draws with a software GPU; the budget is judged on windows-reference",
         "status_tokens": "project_status returns everything for every clip; a compact form is queued",
-        "seek_jump_ms": "a jump starts a new FFmpeg process and decodes from the keyframe before; judged on windows-reference"
+        "seek_jump_ms": "a jump starts a new FFmpeg process and decodes from the keyframe before; judged on windows-reference",
+        "live_idle_cpu_percent": "on this shared virtual machine a thread that only sleeps and wakes 20 times a second already measures about 0.17% of a core (85 microseconds a wake-up, by perf stat), so the 0.1% budget cannot be met here at a 50 ms interval; the budget is judged on windows-reference"
       },
-      "contract": "0.14.0",
-      "updated": "2026-12-20",
+      "contract": "0.17.0",
+      "updated": "2026-12-21",
       "reasons": [
         "2026-12-20: first baseline, contract 0.14.0",
         "2026-12-20: imports and seek from one run each: every seek decodes the whole file",
@@ -84,7 +91,8 @@
         "2026-12-20: status size is the text a model reads; faster RGB/RGBA copies",
         "2026-12-20: the decoder is told how many frames to output and stops; frames deep in a file still decode from the start",
         "2026-12-20: keyframe seek and kept decoders",
-        "2026-12-20: keyframe seek, kept decoders, previews of source frames cached"
+        "2026-12-20: keyframe seek, kept decoders, previews of source frames cached",
+        "2026-12-21: live refresh added: first numbers for the live group"
       ],
       "note": "Informational only: the gate is windows-reference. A shared machine; the same build has measured 15% to 300% apart with other load, so a failure here means run it again. edit_redo has measured 32 to 47 ms against its 50 ms budget and is the path closest to it."
     },

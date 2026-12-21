@@ -14,6 +14,7 @@ use crate::media::{Encoder, Format, FrameReader};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{Kept, Root};
+use crate::watch::Watches;
 use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -127,6 +128,10 @@ pub struct Workspace {
     /// The identity of the decoder, and whether the decoder itself gave it
     /// to this process or it was read from a note an earlier one left.
     decoder: Option<(String, bool)>,
+    /// Who the revisions this workspace commits are recorded as made by.
+    author: Option<String>,
+    /// The projects this workspace watches for commits by anyone.
+    watches: Watches,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -420,6 +425,41 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 
 /// A `file://` URL for an absolute path. A Windows path loses its `\\?\`
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
+/// The difference between two states, as [`Workspace::timeline_diff`] gives it.
+fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new() };
+    let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
+    let mut clips = ClipChanges::default();
+    for clip in &b.clips {
+        match a.clips.iter().find(|c| c.id == clip.id) {
+            None => clips.added.push(clip.clone()),
+            Some(was) if was != clip => clips.changed.push(clip.clone()),
+            Some(_) => {}
+        }
+    }
+    clips.removed = a.clips.iter().filter(|c| !b.clips.iter().any(|d| d.id == c.id)).map(|c| c.id.clone()).collect();
+    let mut audio_tracks = AudioTrackChanges::default();
+    audio_tracks.changed = b.audio_tracks.iter().filter(|t| !a.audio_tracks.contains(t)).cloned().collect();
+    audio_tracks.removed = a.audio_tracks.iter().filter(|t| !b.audio_tracks.iter().any(|u| u.track == t.track)).map(|t| t.track).collect();
+    let top = |stream: Stream| b.clips.iter().filter(|c| c.stream == stream).map(|c| c.track).max();
+    let tracks = TrackTops { video_top: top(Stream::Video), audio_top: top(Stream::Audio) };
+    let mut sections = Vec::new();
+    if before.canvas != after.canvas {
+        sections.push("canvas".to_string());
+    }
+    if before.background != after.background {
+        sections.push("background".to_string());
+    }
+    if before.layers != after.layers {
+        sections.push("layers".to_string());
+    }
+    let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate));
+    if settings(&before.timeline) != settings(&after.timeline) {
+        sections.push("timeline".to_string());
+    }
+    TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections }
+}
+
 fn file_url(path: &str, windows: bool) -> String {
     let encode = |text: &str, keep: &[u8]| -> String { text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() };
     if !windows {
@@ -472,7 +512,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -766,7 +806,65 @@ impl Workspace {
 
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
-        store::commit(&mut self.open(project)?, branch, expected_revision, ops, batch_id, label)
+        let author = self.author.clone();
+        self.committing(project, |conn| store::commit(conn, branch, expected_revision, ops, batch_id, label, author.as_deref()), |c| c.revision)
+    }
+
+    /// Run a commit with the watch list held, and mark what it made as this
+    /// workspace's own before any watch can see it.
+    fn committing<T>(&mut self, project: &str, commit: impl FnOnce(&mut Connection) -> Result<T>, revision: impl Fn(&T) -> i64) -> Result<T> {
+        let path = self.root.existing(project, "toma")?;
+        let mut conn = store::open(&path)?;
+        let watches = self.watches.clone();
+        let mut list = watches.lock();
+        let done = commit(&mut conn)?;
+        list.own(&path, revision(&done));
+        Ok(done)
+    }
+
+    /// Record the revisions this workspace commits as made by `author`, such
+    /// as the name of the MCP client. `None` records none. It is kept beside
+    /// the history and changes no state or hash.
+    pub fn set_author(&mut self, author: Option<&str>) {
+        self.author = author.map(str::to_string);
+    }
+
+    /// Watch a branch of a project for commits made by anyone, this
+    /// workspace included. The server sends what [`Workspace::poll_watches`]
+    /// finds as notifications; an SDK caller calls it itself.
+    pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        let path = self.root.existing(project, "toma")?;
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN))
+    }
+
+    pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
+        let path = self.root.existing(project, "toma")?;
+        Ok(Unwatched { project: project.into(), was_watching: self.watches.remove(&path) })
+    }
+
+    /// Look at every watched project once. See [`Watches::poll`].
+    pub fn poll_watches(&self) -> Vec<WatchEvent> {
+        self.watches.poll()
+    }
+
+    /// The watch list, shared, for a thread that polls it.
+    pub fn watches(&self) -> Watches {
+        self.watches.clone()
+    }
+
+    /// What changed between two revisions, in either direction and across
+    /// branches. A `from_revision` the file does not hold gives `reset`.
+    pub fn timeline_diff(&mut self, project: &str, from_revision: i64, to_revision: i64) -> Result<TimelineDiff> {
+        let conn = self.open(project)?;
+        let (to, after, state_hash) = store::replay(&conn, Some(to_revision))?;
+        let before = match store::replay(&conn, Some(from_revision)) {
+            Ok((_, state, _)) => state,
+            Err(e) if e.code == Code::NotFound => {
+                return Ok(TimelineDiff { from: from_revision, to, state_hash, reset: true, clips: ClipChanges::default(), audio_tracks: AudioTrackChanges::default(), tracks: TrackTops::default(), sections: Vec::new() });
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(diff(from_revision, to, state_hash, &before, &after))
     }
 
     pub fn edit_undo(&mut self, project: &str, expected_revision: i64) -> Result<Undo> {
@@ -774,7 +872,8 @@ impl Workspace {
     }
 
     pub fn edit_undo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Undo> {
-        store::undo(&mut self.open(project)?, branch, expected_revision)
+        let author = self.author.clone();
+        self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
     }
 
     /// Make again the edit the newest undo took back. See [`store::redo`].
@@ -783,7 +882,8 @@ impl Workspace {
     }
 
     pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
-        store::redo(&mut self.open(project)?, branch, expected_revision)
+        let author = self.author.clone();
+        self.committing(project, |conn| store::redo(conn, branch, expected_revision, author.as_deref()), |r| r.revision)
     }
 
     /// Start a named version at any saved revision. Existing branches are untouched.
@@ -2033,6 +2133,9 @@ impl Workspace {
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
             Request::AppSession {} => out(self.app_session()),
+            Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
+            Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
+            Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),

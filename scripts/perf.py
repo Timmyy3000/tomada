@@ -22,7 +22,7 @@ every number.
                 "waived" with a reason may be over its budget; it still
                 fails when it is slower than its baseline.
     --update    write this run's numbers into the baseline for --machine
-    --only A,B  measure only the groups named: imports, seek, agent, render
+    --only A,B  measure only the groups named: imports, seek, agent, render, live
 
 What it measures:
 
@@ -39,6 +39,11 @@ What it measures:
   render    five seconds of 1080p to an MP4, per second of video: one
             shot full frame, the shot placed with a transform, and the shot
             with a translucent inset of itself above it
+  live      two servers on one 200-clip project: how long after one has
+            committed the other, which watches, has the notification; a
+            timeline_diff one revision apart; and the processor time the
+            watching server uses over five quiet seconds, as a percentage
+            of one core (not measured where the system gives no way to)
 """
 import argparse, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 
@@ -254,6 +259,68 @@ def agent(server, work, media):
     return out
 
 
+def cpu_seconds(pid):
+    """Processor time a process has used so far, or None where it cannot be read."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            times = [wintypes.FILETIME() for _ in range(4)]
+            ok = kernel.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times])
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+            if not ok:
+                return None
+            return sum((t.dwHighDateTime << 32 | t.dwLowDateTime) for t in times[2:]) / 1e7
+        fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+
+
+def live(server, work, media):
+    root = fresh(work, "live")
+    link_media(root, media, ["small.mp4"])
+    app, other = Engine(server, root, cache=False), Engine(server, root, cache=False)
+    P = "shared.toma"
+    other.call("project_create", project=P, width=320, height=180, frame_rate=30)
+    info = other.call("media_import", project=P, path="small.mp4")
+    revision = 0
+    for batch in range(10):
+        ops = []
+        for i in range(batch * 10, batch * 10 + 10):
+            for stream in ("video", "audio"):
+                ops.append({"op": "add_clip", "id": f"{stream[0]}{i:03}", "media": info["hash"], "stream": stream, "start": str(i * 2), "duration": "2"})
+        revision = other.call("edit_apply", project=P, expected_revision=revision, ops=ops)["revision"]
+    app.call("project_watch", project=P)
+    out, notify, diff = {}, [], []
+    for n in range(20):
+        time.sleep(0.013 * (n % 5))  # land at different points of the watcher's interval
+        move = [{"op": "move_clip", "id": "v099", "start": str(198 + 1 + n % 2)}, {"op": "move_clip", "id": "a099", "start": str(198 + 1 + n % 2)}]
+        made = other.call("edit_apply", project=P, expected_revision=revision, ops=move)
+        committed = time.perf_counter()
+        note = json.loads(app.read().decode("utf-8"))
+        notify.append((time.perf_counter() - committed) * 1000)
+        if note.get("method") != "notifications/tomada/revision" or note["params"]["revision"] != made["revision"]:
+            sys.exit(f"expected a notification of revision {made['revision']}: {note}")
+        diff.append(other.timed("timeline_diff", project=P, from_revision=revision, to_revision=made["revision"])[0])
+        revision = made["revision"]
+    out["live_notify_p95_ms"] = percentile(notify, 0.95)
+    out["live_diff_p95_ms"] = percentile(diff, 0.95)
+    before = cpu_seconds(app.proc.pid)
+    time.sleep(5)
+    after = cpu_seconds(app.proc.pid)
+    if before is not None and after is not None:
+        out["live_idle_cpu_percent"] = (after - before) / 5 * 100
+    app.close()
+    other.close()
+    return out
+
+
 def render(server, work, media):
     root = fresh(work, "render")
     link_media(root, media, ["clip.mp4"])
@@ -291,7 +358,7 @@ def main():
     ap.add_argument("--work", required=True, help="directory for media and workspaces; made if missing")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--long", action="store_true")
-    ap.add_argument("--only", default="imports,seek,agent,render")
+    ap.add_argument("--only", default="imports,seek,agent,render,live")
     ap.add_argument("--machine", default=None, help="name in perf/baseline.json, such as vps or windows-reference")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--update", action="store_true")
@@ -321,6 +388,7 @@ def main():
         "seek": lambda: seek(server, work, media, long_name, long_seconds * 30, tag),
         "agent": lambda: agent(server, work, media),
         "render": lambda: render(server, work, media),
+        "live": lambda: live(server, work, media),
     }
     probe = Engine(server, fresh(work, "probe"), cache=False)
     engine_info = probe.info

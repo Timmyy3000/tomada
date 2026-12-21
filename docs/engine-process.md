@@ -27,7 +27,7 @@ tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-di
 
 - Input and output carry one JSON-RPC 2.0 object per line, in UTF-8, ended by a newline. There are no length headers. A carriage return before the newline is accepted.
 - The error stream carries lines for people, each starting with `[tomada]`. Read it so it cannot fill up; do not parse it.
-- One request at a time. Replies come in the order of the requests. A render does not return until its file is written, so a client that wants to stay responsive renders short ranges.
+- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: only after `project_watch`, and never inside another message. A client that never watches never receives one. A render does not return until its file is written, so a client that wants to stay responsive renders short ranges.
 
 The handshake is two lines:
 
@@ -45,6 +45,32 @@ Every operation is a `tools/call`:
 ```
 
 In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
+
+## Watching a project
+
+An app that shows a project wants to know when someone else edits it. `project_watch {project, branch?}` starts that, `project_unwatch {project}` stops it, and closing the server stops everything.
+
+While a project is watched, the server sends one line per event:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/tomada/revision","params":{"project":"film.toma","branch":"main","revision":13,"state_hash":"...","previous_revision":12,"can_undo":true,"can_redo":false,"undo_label":"Tighten the intro","author":"an agent","own":false}}
+{"jsonrpc":"2.0","method":"notifications/tomada/media","params":{"project":"film.toma","added":[{"hash":"...","name":"take2.mp4"}],"removed":[]}}
+{"jsonrpc":"2.0","method":"notifications/tomada/watch_ended","params":{"project":"film.toma","reason":"..."}}
+```
+
+- **`revision`** is sent when the tip of the watched branch moves: an edit, an undo or a redo, by any process. A commit made through this server is reported too, with `own: true`, so a client has one path for "the timeline changed" and skips a revision it has already applied. `author` is the name the committing MCP client gave in `initialize`, when the file records one; `history_list` shows it per revision. It is kept beside the history and is no part of the state or its hash.
+- Commits that land between two looks at the file arrive as one notification. `previous_revision` is the tip this watch last reported. When it is not the revision the client last applied, the client asks for the diff from the one it did apply.
+- **`media`** is sent when a file is linked or relinked. An import makes no revision, so it has its own notification; `added` holds whole media records.
+- **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
+- Watching one project again moves its watch to the branch named. A watch follows one branch of one project.
+
+To apply a change, call `timeline_diff {project, from_revision, to_revision}`. It returns whole clips in `clips.added` and `clips.changed` as they are at `to_revision`, ids in `clips.removed`, track settings in `audio_tracks`, the highest track with a clip per stream in `tracks`, and in `sections` the names of other parts that differ and are read again with `project_status`. The two revisions may be any distance apart, in either order, on any branches. `state_hash` is that of `to_revision`. A `from_revision` the file does not hold gives `{"reset": true}`: read `project_status`.
+
+How it works, and what it costs:
+
+- The server looks at each watched file every 50 ms. A look is one `stat`. Only when the file's size or modified time has moved, or once a second regardless, does it ask SQLite whether anything was committed, and only then does it read the tip. Nothing is ever written. On a file system whose modified time is coarse or late, a commit is seen within a second instead of within one look.
+- A watch keeps the project file open. On Windows an open file cannot be renamed, moved or deleted, so stop watching before doing any of those to a project.
+- `scripts/perf.py --only live` measures it with two servers on one project: the time from a commit in one to the notification in the other, a diff one revision apart on 200 clips, and the processor time of the watching server over five quiet seconds. The budgets are 100 ms, 20 ms and 0.1% of one core.
 
 ## The app beside the server
 
