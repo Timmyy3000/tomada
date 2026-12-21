@@ -1259,26 +1259,27 @@ impl Workspace {
     /// nothing: by the path each media was imported from, its record and
     /// the size and modified time of its stamp. Read once per call, without
     /// any frame index.
-    fn imported_by_path(conn: &Connection) -> Result<HashMap<String, (MediaInfo, u64, i64)>> {
+    fn imported_by_path(conn: &Connection) -> Result<HashMap<String, Vec<(MediaInfo, u64, i64)>>> {
         let stamps = store::media_stamps(conn)?;
-        Ok(store::media_infos(conn)?
-            .into_iter()
-            .filter_map(|info| {
-                let stamp = stamps.get(&info.hash)?;
+        let mut out: HashMap<String, Vec<(MediaInfo, u64, i64)>> = HashMap::new();
+        for info in store::media_infos(conn)? {
+            if let Some(stamp) = stamps.get(&info.hash) {
                 let (size, modified) = (stamp.size, stamp.modified_ns);
-                Some((info.path.clone(), (info, size, modified)))
-            })
-            .collect())
+                out.entry(info.path.clone()).or_default().push((info, size, modified));
+            }
+        }
+        Ok(out)
     }
 
     /// The media this project already holds for the file, when it was
     /// imported from the same path and the file still has the size and
     /// modified time its stamp records (decision 0044): importing it again
-    /// then reads nothing. A file `media_verify` found changed has no stamp,
-    /// so it is read again.
-    fn imported_unchanged(known: &HashMap<String, (MediaInfo, u64, i64)>, target: &ImportTarget) -> Option<MediaInfo> {
+    /// then reads nothing. Several media may have been imported from one
+    /// path as its content changed; the one whose stamp matches is the one.
+    /// A file `media_verify` found changed has no stamp, so it is read again.
+    fn imported_unchanged(known: &HashMap<String, Vec<(MediaInfo, u64, i64)>>, target: &ImportTarget) -> Option<MediaInfo> {
         let (size, modified) = target.stamp;
-        known.get(&target.relative).filter(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
+        known.get(&target.relative)?.iter().find(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -1367,6 +1368,11 @@ impl Workspace {
     /// Store what [`read_import`] found: the hash, the media and its stamp.
     fn finish_import(&mut self, conn: &mut Connection, target: &ImportTarget, read: ImportRead) -> Result<MediaInfo> {
         let file = &target.file;
+        // A file rewritten after it was looked at may pair a hash of one
+        // content with the index of another: refuse it rather than store that.
+        if Self::size_and_time(file).ok() != Some(target.stamp) {
+            return Err(Error::new(Code::Media, format!("{:?} changed while it was being imported; import it again once it is written", target.path)));
+        }
         let hash = match (&target.known, read.hashed) {
             (Some(hash), _) => hash.clone(),
             (None, Some(hashed)) => self.hashed_now(file, target.stamp, hashed)?,
@@ -1376,13 +1382,10 @@ impl Workspace {
         info.hash = hash;
         store::import_media(conn, &info, &index)?;
         // What the file looked like when it was read, so a later process need
-        // not read it all. A file that has changed since is given no stamp:
-        // its next use or import reads it again.
+        // not read it all; it is unchanged since, as checked above.
         let (size, modified) = target.stamp;
-        if Self::size_and_time(file).ok() == Some((size, modified)) {
-            if let Ok(sample) = media::sampled_fingerprint(file, size) {
-                store::set_media_stamp(conn, &info.hash, &store::Stamp { size, modified_ns: nanos(modified), sample })?;
-            }
+        if let Ok(sample) = media::sampled_fingerprint(file, size) {
+            store::set_media_stamp(conn, &info.hash, &store::Stamp { size, modified_ns: nanos(modified), sample })?;
         }
         Ok(info)
     }

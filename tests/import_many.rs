@@ -177,34 +177,70 @@ fn importing_an_unchanged_file_again_reads_nothing() {
     assert_eq!((copy.path.as_str(), again.media_full_hashes()), ("copy.mp4", 2));
 }
 
+/// Rewrite `file` with new content and a new modified time.
+fn rewrite(file: &std::path::Path, extra: &[u8]) {
+    let mut out = std::fs::File::options().append(true).open(file).unwrap();
+    out.write_all(extra).unwrap();
+    out.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+}
+
+/// Import `paths` into `project`, rewriting `changed` once the first file has been read.
+fn import_while_rewriting(ws: &mut Workspace, project: &str, paths: &[&str], changed: std::path::PathBuf) -> tomada::MediaImports {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = done.clone();
+    ws.set_job(Job::new().on_progress(move |f, _| {
+        if f > 0.0 && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            rewrite(&changed, b"written while the batch was being read");
+        }
+    }));
+    let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+    let out = ws.media_import_many(project, &paths).unwrap();
+    ws.set_job(Job::new());
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    out
+}
+
 #[test]
-fn a_file_changed_while_it_is_read_gets_no_stamp() {
+fn a_file_changed_while_it_is_imported_is_refused_and_read_again_next_time() {
     let root = Root::new("changed");
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline("a.toma", 320, 180, Time::int(30), None).unwrap();
-    // Every file is read before any is stored: change clip3 once it has been read.
-    let file = root.0.join("clip3.mp4");
-    let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let once = changed.clone();
-    ws.set_job(Job::new().on_progress(move |f, _| {
-        if f > 0.0 && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            let mut out = std::fs::File::options().append(true).open(&file).unwrap();
-            out.write_all(b"written while the batch was being read").unwrap();
-            out.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
-        }
-    }));
-    let read = ws.media_import_many("a.toma", &["clip3.mp4".to_string(), "clip4.mp4".to_string()]).unwrap();
-    ws.set_job(Job::new());
-    assert!(changed.load(std::sync::atomic::Ordering::SeqCst) && read.imported == 2);
-    let old = read.results[0].media.clone().unwrap();
-
-    // A new process: the changed file has no stamp to trust, so it is read again, as new content.
+    // Every file is read before any is stored: clip3 changes after it has been read.
+    let read = import_while_rewriting(&mut ws, "a.toma", &["clip3.mp4", "clip4.mp4"], root.0.join("clip3.mp4"));
+    assert_eq!((read.imported, read.failed), (1, 1));
+    let e = read.results[0].error.as_ref().unwrap();
+    assert!(e.message.contains("changed while it was being imported"), "{e:?}");
+    assert!(ws.project_status("a.toma", None).unwrap().media.iter().all(|m| m.path != "clip3.mp4"), "nothing stored for it");
+    // Imported again, it is the new content, read whole.
     let mut again = Workspace::without_cache(&root.0).unwrap();
     let now = again.media_import("a.toma", "clip3.mp4").unwrap();
     assert_eq!(again.media_full_hashes(), 1);
-    assert_ne!(now.hash, old.hash);
-    assert_eq!(now.bytes, old.bytes + 38);
-    // The unchanged one still reads nothing.
-    again.media_import("a.toma", "clip4.mp4").unwrap();
-    assert_eq!(again.media_full_hashes(), 1);
+    assert_eq!(now.bytes, std::fs::metadata(root.0.join("clip3.mp4")).unwrap().len());
+
+    // A file this workspace already knows the hash of, rewritten before its turn, is refused too:
+    // the known hash is never paired with the new file's index.
+    ws.media_import("a.toma", "clip5.mp4").unwrap();
+    ws.project_create_timeline("b.toma", 320, 180, Time::int(30), None).unwrap();
+    let known = import_while_rewriting(&mut ws, "b.toma", &["clip4.mp4", "clip5.mp4"], root.0.join("clip5.mp4"));
+    assert!(known.results[1].error.as_ref().is_some_and(|e| e.message.contains("changed while it was being imported")), "{known:?}");
+}
+
+#[test]
+fn of_several_media_from_one_path_the_one_whose_stamp_matches_is_returned() {
+    let root = Root::new("rewritten");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("a.toma", 320, 180, Time::int(30), None).unwrap();
+    let file = root.0.join("clip2.mp4");
+    let first = ws.media_import("a.toma", "clip2.mp4").unwrap();
+    rewrite(&file, b"a second content at the same path");
+    let second = ws.media_import("a.toma", "clip2.mp4").unwrap();
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(ws.project_status("a.toma", None).unwrap().media.iter().filter(|m| m.path == "clip2.mp4").count(), 2);
+    // Unchanged since: every new process reads nothing, whichever order the media are listed in.
+    for _ in 0..4 {
+        let mut again = Workspace::without_cache(&root.0).unwrap();
+        assert_eq!(again.media_import("a.toma", "clip2.mp4").unwrap(), second);
+        assert_eq!(again.media_import_many("a.toma", &["clip2.mp4".to_string()]).unwrap().results[0].media.as_ref(), Some(&second));
+        assert_eq!(again.media_full_hashes(), 0);
+    }
 }

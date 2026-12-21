@@ -158,6 +158,42 @@ pub fn packet_times(file: &Path) -> Result<Option<Vec<i64>>> {
     Ok(Some(pts))
 }
 
+/// An audio stream's sample rate, channels and start time, as ffprobe
+/// lists them, or why they cannot be used.
+fn audio_fields(s: &Value) -> Result<(u32, u32, Time)> {
+    let sample_rate = s["sample_rate"].as_str().and_then(|r| r.parse::<u32>().ok()).filter(|r| *r > 0).ok_or_else(|| err("the audio stream has no sample rate"))?;
+    let channels = s["channels"].as_u64().filter(|c| *c > 0 && *c <= u32::MAX as u64).ok_or_else(|| err("the audio stream has no channels"))? as u32;
+    let start = match (s["start_pts"].as_i64(), rational(&s["time_base"])) {
+        (Some(pts), Some(tb)) => Time::int(pts).times(tb).map_err(|_| err("the audio stream's start time is out of range"))?,
+        _ => Time::ZERO,
+    };
+    Ok((sample_rate, channels, start))
+}
+
+/// The decode counting a probe's sound samples, stopped and waited for
+/// when dropped before [`Counting::finish`] takes its count.
+struct Counting {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<Result<u64>>>,
+}
+
+impl Counting {
+    /// The count, waiting for it. `None` when none was started.
+    fn finish(&mut self) -> Option<Result<u64>> {
+        let handle = self.handle.take()?;
+        Some(handle.join().unwrap_or_else(|_| Err(err("counting audio samples failed"))))
+    }
+}
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Read a file's streams and index its video timestamps. The video's frame
 /// times come from its packets when its codec allows (see
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
@@ -172,13 +208,15 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
     let mut warnings = Vec::new();
     let mut index = Index::default();
 
-    // Count the sound's samples while the video is indexed. If the video
-    // fails, the count is stopped and waited for: no decode outlives the probe.
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut counting = first("audio").and_then(|s| s["channels"].as_u64().filter(|c| *c > 0)).map(|channels| {
-        let (file, stop) = (file.to_path_buf(), stop.clone());
-        std::thread::spawn(move || count_samples_until(&file, channels as u32, &stop))
-    });
+    // The sound's fields are checked before anything is started, and its
+    // samples are counted while the video is indexed. The count is stopped
+    // and waited for on any early return: no decode outlives the probe.
+    let fields = first("audio").map(audio_fields).transpose()?;
+    let mut counting = Counting { stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), handle: None };
+    if let Some((_, channels, _)) = fields {
+        let (file, stop) = (file.to_path_buf(), counting.stop.clone());
+        counting.handle = Some(std::thread::spawn(move || count_samples_until(&file, channels, &stop)));
+    }
     let video = (|| -> Result<Option<VideoInfo>> { Ok(match first("video") {
         None => None,
         Some(s) => {
@@ -231,29 +269,14 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
             Some(info)
         }
     }) })();
-    if video.is_err() {
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Some(counting) = counting.take() {
-            let _ = counting.join();
-        }
-    }
     let video = video?;
 
-    let audio = match first("audio") {
-        None => None,
-        Some(s) => {
-            let sample_rate = s["sample_rate"].as_str().and_then(|r| r.parse::<u32>().ok()).filter(|r| *r > 0).ok_or_else(|| err("the audio stream has no sample rate"))?;
-            let channels = s["channels"].as_u64().filter(|c| *c > 0).ok_or_else(|| err("the audio stream has no channels"))? as u32;
-            let start = match (s["start_pts"].as_i64(), rational(&s["time_base"])) {
-                (Some(pts), Some(tb)) => Time::int(pts).times(tb)?,
-                _ => Time::ZERO,
-            };
-            let samples = match counting {
-                Some(counting) => counting.join().map_err(|_| err("counting audio samples failed"))??,
-                None => count_samples(file, channels)?,
-            };
+    let audio = match (first("audio"), fields) {
+        (Some(s), Some((sample_rate, channels, start))) => {
+            let samples = counting.finish().unwrap_or_else(|| count_samples(file, channels))?;
             Some(AudioInfo { sample_rate, channels, samples, codec: text(s, "codec_name"), start, end: start.plus(Time::new(samples as i64, sample_rate as i64).unwrap())? })
         }
+        _ => None,
     };
     if video.is_none() && audio.is_none() {
         return Err(err("the file has no video or audio stream"));
@@ -771,4 +794,20 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
         hasher.update(&buf);
     }
     Ok(crate::state::hex(&hasher.finalize()))
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn audio_fields_that_cannot_be_used_are_refused_before_anything_starts() {
+        let ok = serde_json::json!({ "sample_rate": "48000", "channels": 2, "start_pts": 1024, "time_base": "1/48000" });
+        assert_eq!(audio_fields(&ok).unwrap(), (48000, 2, Time::new(1024, 48000).unwrap()));
+        let overflow = serde_json::json!({ "sample_rate": "48000", "channels": 2, "start_pts": i64::MAX, "time_base": "1000/1" });
+        assert!(audio_fields(&overflow).unwrap_err().message.contains("start time"));
+        for bad in [serde_json::json!({ "channels": 2 }), serde_json::json!({ "sample_rate": "0", "channels": 2 }), serde_json::json!({ "sample_rate": "48000" })] {
+            assert!(audio_fields(&bad).is_err(), "{bad}");
+        }
+    }
 }
