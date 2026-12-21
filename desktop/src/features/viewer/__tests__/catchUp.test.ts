@@ -69,6 +69,33 @@ describe("picture catch-up on the scheduled route", () => {
     expect(el.playbackRate).toBe(1);
   });
 
+  // Picture elements are reused across clips: a catch-up cut short must not carry its rate into what plays next.
+  it("a stop in the middle of a catch-up puts the rate back at once, and its timer never fires later", () => {
+    const view = setup();
+    play(view, 0, 25, -0.063);
+    expect(el.playbackRate).toBeCloseTo(1.1, 6);
+    vi.advanceTimersByTime(300);
+    view.rerender({ time: 25 / FPS, active: false });
+    expect(el.playbackRate).toBe(1);
+    // Whatever sets the reused element's rate next, the stopped catch-up's timer leaves it alone.
+    el.playbackRate = 0.9;
+    vi.advanceTimersByTime(630);
+    expect(el.playbackRate).toBe(0.9);
+  });
+
+  it("an unmount in the middle of a catch-up puts the rate back, and its timer never fires later", () => {
+    const view = setup();
+    play(view, 0, 25, -0.063);
+    expect(el.playbackRate).toBeCloseTo(1.1, 6);
+    vi.advanceTimersByTime(300);
+    view.unmount();
+    expect(el.playbackRate).toBe(1);
+    // Another clip's player sets its own rate on the reused element: the old timer leaves it alone.
+    el.playbackRate = 0.9;
+    vi.advanceTimersByTime(630);
+    expect(el.playbackRate).toBe(0.9);
+  });
+
   it("does nothing off the scheduled route", () => {
     const view = setup(false);
     play(view, 0, 40, -0.063, false);
