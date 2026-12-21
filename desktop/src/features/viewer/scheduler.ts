@@ -77,7 +77,7 @@ export class Scheduler {
   stats: SchedulerStats = { underruns: 0, windows: [], minLead: Infinity };
 
   constructor(
-    private readonly ctx: AudioClock,
+    readonly ctx: AudioClock,
     private readonly output: AudioNode,
     private readonly source: WindowSource,
     /** Called when a window can't be had: playback should stop and say why. */

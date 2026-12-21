@@ -105,8 +105,8 @@ export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
     try {
       source = c.createMediaElementSource(el);
     } catch {
-      // ponytail: an element already joined to a context closed by a device change can't join the new one; its sound
-      // stays with the old context until the project is opened again. Timeline sound on the scheduled route is unaffected.
+      // An element joined to a context closed by a device change can't join the new one. The viewer remounts its
+      // elements on a change (outputEpoch), so this is only a fallback for one that wasn't.
       el.volume = Math.max(0, Math.min(1, gain));
       return;
     }
@@ -218,6 +218,9 @@ export function readMeters(): MeterReading {
  */
 const outputListeners = new Set<() => void>();
 let outputsKey: string | undefined;
+/** Bumped each time the context is replaced: elements joined to the old one must be made again to be heard. */
+let epoch = 0;
+export const outputEpoch = () => epoch;
 let watching = false;
 
 /** Called after the context was replaced because the output device changed. Returns unsubscribe. */
@@ -263,5 +266,6 @@ function reopen(_why: string) {
   routes = new WeakMap();
   route = null;
   void old.close().catch(() => {});
-  for (const f of outputListeners) f();
+  epoch++;
+  for (const f of [...outputListeners]) f();
 }

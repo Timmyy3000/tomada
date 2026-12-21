@@ -148,5 +148,11 @@ describe("output device change (0046)", () => {
     expect((first.ctx as unknown as FakeContext).closed).toBe(true);
     const next = mixer.scheduledRoute(48000)!;
     expect(next.ctx).not.toBe(first.ctx);
+    // The epoch tells the viewer to make its elements again: a new element joins the new context and is heard.
+    expect(mixer.outputEpoch()).toBe(1);
+    mixer.setLevel(document.createElement("audio"), 0.5, "A1");
+    const sources = made.filter((n) => n.kind === "source");
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.out[0]!.gain.value).toBe(0.5);
   });
 });

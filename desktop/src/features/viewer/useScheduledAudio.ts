@@ -3,7 +3,7 @@ import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { heard } from "../../domain/mix";
 import type { EditorStore } from "../../state/store";
-import { onOutputChange, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
+import { scheduledRoute, setTrackMetersUnavailable } from "./mixer";
 import { sampleOfFrame, Scheduler } from "./scheduler";
 
 /** Debug build for the 0046 gate: a one-shot PCM capture (capture/). Compiled out otherwise. */
@@ -89,7 +89,9 @@ export function useScheduledAudio(
     if (!r || !route) return;
     if (route.ctx.state === "suspended") void route.ctx.resume().catch(() => {});
     setTrackMetersUnavailable(true);
-    const s = (scheduler.current ??= new Scheduler(route.ctx, route.sum, r.engine, () => {}));
+    // A scheduler outlives a pause; after an output change its context is closed, so the next play makes a new one.
+    if (scheduler.current?.ctx !== route.ctx) scheduler.current = new Scheduler(route.ctx, route.sum, r.engine, () => {});
+    const s = scheduler.current;
     // A window that can't be had stops playback where the sound stopped, and says why.
     const stopWith = (e: unknown) => {
       trace("underrun", null, { error: String((e as Error)?.message ?? e) });
@@ -111,16 +113,7 @@ export function useScheduledAudio(
       });
     };
     driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), fresh: true };
-    // The output device changed and the context was replaced: this scheduler's clock is gone. Stop (the playhead keeps
-    // the first sample not heard) and play again from there on the new context.
-    const offDevice = onOutputChange(() => {
-      trace("device", null, {});
-      scheduler.current = null;
-      api.getState().setPlaying(false);
-      setTimeout(() => api.getState().setPlaying(true), 0);
-    });
     return () => {
-      offDevice();
       driver.current = null;
       const ended = s.ended(performance.now());
       const run = s.firstRun;

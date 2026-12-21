@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
@@ -11,7 +11,7 @@ import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
 import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
-import { resumeMix, setLevel, setMasterLevel } from "./mixer";
+import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
@@ -272,6 +272,22 @@ function ViewerBody({ project }: { project: Project }) {
     primedWaiters.current.splice(0).forEach((r) => r());
   }, []);
   const lastPresented = useRef<ShownLayer | null>(null);
+  /*
+   * The output device changed and the audio context was replaced (mixer reopen). Elements joined to the old context
+   * stay silent, so every pooled element is made again (keyed by the epoch), and a play in progress stops (the
+   * playhead keeps where sound stopped) and starts again on the new context.
+   */
+  const epoch = useSyncExternalStore(onOutputChange, outputEpoch);
+  useEffect(
+    () =>
+      onOutputChange(() => {
+        trace("device", null, {});
+        if (!api.getState().playing) return;
+        api.getState().setPlaying(false);
+        setTimeout(() => api.getState().setPlaying(true), 0);
+      }),
+    [api],
+  );
   /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
   const soundItems = useRef<(SlotVoice | undefined)[]>(Array(MAX_VOICES + STANDBY_VOICES).fill(undefined));
   const rootRef = useRef<HTMLDivElement>(null);
@@ -494,7 +510,7 @@ function ViewerBody({ project }: { project: Project }) {
         <div className={styles.frame} data-gap={!picture || undefined} style={{ "--frame-ar": seq.frame.width / seq.frame.height } as CSSProperties}>
           {layerSlots.map((l, i) => (
             <PictureLayer
-              key={i}
+              key={`${epoch}:${i}`}
               layer={l}
               z={l ? shownLayers.indexOf(l) : 0}
               standby={!!l && !shownLayers.includes(l) && l !== held}
@@ -557,7 +573,7 @@ function ViewerBody({ project }: { project: Project }) {
           const lip = v && !v.standby ? shownLayers.find((l) => onTimeline(l) && l.asset.kind === "video" && sameMapping(shownOf(l), shownOf(v))) : undefined;
           return (
           <SoundSlot
-            key={i}
+            key={`${epoch}:${i}`}
             voice={v}
             lead={lip && onTimeline(lip) ? () => rootRef.current?.querySelector<HTMLVideoElement>(`video[data-layer="${lip.clip.id}"]`) ?? null : undefined}
             fps={fps}
