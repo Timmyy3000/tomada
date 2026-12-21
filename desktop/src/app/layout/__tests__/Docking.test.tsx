@@ -6,8 +6,8 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { EditorShell } from "../../EditorShell";
 import { useLayout } from "../store";
 import { useDockDrag } from "../drag";
-import { isVisible } from "../model";
-import { defaultLayout, type Side } from "../types";
+import { isVisible, locate, type DockDest } from "../model";
+import { defaultLayout, type PanelId, type Side } from "../types";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -68,9 +68,18 @@ const shape = () => ({
   right: layout().right.stacks.map((s) => s.tabs.join("+")),
 });
 
-async function menuMove(user: ReturnType<typeof userEvent.setup>, panel: string, item: string) {
-  await user.click(screen.getByRole("button", { name: `${panel} panel options` }));
-  await user.click(screen.getByRole("menuitem", { name: item }));
+const panelId = (label: string) => label.toLowerCase() as PanelId;
+
+/** A move named the way the old panel menu named it ("Split below Properties"), done on the layout store: panels now move by dragging. */
+async function menuMove(_user: unknown, panel: string, item: string) {
+  const [, how, target] = /^(Move to|Group with|Split above|Split below) (.+)$/.exec(item)!;
+  let dest: DockDest;
+  if (how === "Move to") dest = { kind: "column", side: target as Side };
+  else {
+    const at = locate(layout(), panelId(target!.split(" and ")[0]!))!;
+    dest = how === "Group with" ? { kind: "tab", side: at.side, stackIndex: at.stackIndex } : { kind: "split", side: at.side, stackIndex: at.stackIndex, edge: how === "Split above" ? "top" : "bottom" };
+  }
+  act(() => useLayout.getState().movePanel(panelId(panel), dest));
 }
 
 /** Press on a tab, move through points, then release or not. */
@@ -108,41 +117,11 @@ describe("rendering the layout", () => {
 });
 
 describe("panel menu", () => {
-  it("moves Properties to the left while the conversation stays open on the right", async () => {
-    const { user } = await setup();
-    await menuMove(user, "Agent", "Split below Properties"); // sanity: offered from Agent's menu too
-    act(() => useLayout.getState().reset());
-    await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Move to left");
-    expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });
-    expect(within(screen.getByRole("region", { name: "Left panels" })).getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
-    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
-    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
-    expect(screen.getByRole("tab", { name: "Properties" })).toHaveFocus();
-  });
-
-  it("splits Agent and Properties in the right column so both are visible", async () => {
-    const { user } = await setup();
-    await menuMove(user, "Agent", "Split below Properties");
-    expect(shape().right).toEqual(["properties", "agent"]);
-    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeInTheDocument();
-    expect(screen.getByRole("tabpanel", { name: "Properties" })).toBeInTheDocument();
-  });
-
-  it("offers only destinations that change something, and Hide", async () => {
+  it("offers only Hide: panels move by dragging (founder, L8)", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Media panel options" }));
     const items = screen.getAllByRole("menuitem").filter((b) => !b.closest("[role=menubar]")).map((b) => b.textContent);
-    expect(items).toEqual(["Move to right", "Group with Agent and Properties", "Split above Agent and Properties", "Split below Agent and Properties", "Hide Media"]);
-  });
-
-  it("does not offer a move to the column the panel is already in", async () => {
-    const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Agent panel options" }));
-    const items = screen.getAllByRole("menuitem").filter((b) => !b.closest("[role=menubar]")).map((b) => b.textContent);
-    expect(items).toContain("Move to left");
-    expect(items).not.toContain("Move to right");
-    expect(items).toContain("Split below Properties");
+    expect(items).toEqual(["Hide Media"]);
   });
 });
 
@@ -532,8 +511,8 @@ describe("a window too short for the minimums", () => {
     const menu = screen.getByRole("dialog", { name: "Media panel options" });
     expect(column.contains(menu)).toBe(false);
     expect(menu.parentElement).toBe(document.body);
-    await user.click(screen.getByRole("menuitem", { name: "Move to left" }));
-    expect(shape()).toEqual({ left: ["media"], right: ["agent", "properties"] });
+    await user.click(screen.getByRole("menuitem", { name: "Hide Media" }));
+    expect(isVisible(layout(), "media")).toBe(false);
     expect(screen.queryByRole("dialog", { name: "Media panel options" })).not.toBeInTheDocument();
   });
 });
@@ -546,24 +525,6 @@ describe("refusing splits without room", () => {
     act(() => useLayout.getState().movePanel("properties", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" }));
     return ctx;
   };
-
-  it("disables menu splits with the reason, and keeps the rest", async () => {
-    const { user } = await two();
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    const below = screen.getByRole("menuitem", { name: /Split below Properties/ });
-    expect(below).toHaveAttribute("aria-disabled", "true");
-    expect(below).toHaveAccessibleDescription("Not enough room to split here");
-    const before = layout();
-    await user.click(below);
-    expect(layout()).toBe(before);
-    expect(screen.getByRole("menuitem", { name: "Group with Properties" })).not.toHaveAttribute("aria-disabled");
-  });
-
-  it("allows a split while the minimums still fit", async () => {
-    const { user } = await two(808);
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    expect(screen.getByRole("menuitem", { name: /Split below Properties/ })).not.toHaveAttribute("aria-disabled");
-  });
 
   it("shows the reason in the drop preview and refuses the drop", async () => {
     await two();

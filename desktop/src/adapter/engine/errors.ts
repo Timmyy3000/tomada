@@ -146,19 +146,24 @@ export function plainEngineError(code: string, message: string): PlainError {
   const raw = message ?? "";
   const cleaned = cleanEngineMessage(raw);
   let text: string | undefined;
+  let ruled = false;
   for (const rule of RULES) {
     const m = rule.re.exec(cleaned);
     if (!m) continue;
     try {
       const said = rule.say(m.slice(1)).trim();
-      if (said) text = said;
+      if (said) {
+        text = said;
+        ruled = true;
+      }
     } catch {
       /* fall through to the cleaned text */
     }
     break;
   }
   text ??= FIXED[code as EngineErrorCode] ?? (cleaned || "That didn't work.");
-  if (namesOp(text)) text = "Tomada couldn't make that change.";
+  // Only the engine's own text can name an op: rule sentences carry unquoted file names (DJI_0001.MP4).
+  if (!ruled && namesOp(text)) text = "Tomada couldn't make that change.";
   return text === raw.trim() || !raw.trim() ? { text } : { text, detail: raw };
 }
 

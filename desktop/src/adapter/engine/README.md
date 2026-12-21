@@ -177,8 +177,14 @@ The engine answers one call at a time, so the desktop app renders in a second
 engine of its own (`exportEngine`: the same binary, root and `--no-app`) and
 the first keeps answering edits. Cancel stops that engine and deletes its
 `.tmp` files (`removeExportScraps`). A missing original is refused before
-anything starts, by name. Progress and a cancel inside the engine come later
-from core.
+anything starts, by name.
+
+Since contract 0.20 the render reports progress: the call carries
+`_meta.progressToken`, and `notifications/progress` messages (stage and
+percent) reach `exportVideo`'s `onProgress`. Cancel first sends
+`notifications/cancelled`, so the engine stops and removes its own `.tmp`.
+If it hasn't answered within `cancelGraceMs` (2 s), the export engine is
+closed as before.
 
 ## Not supported, and why
 

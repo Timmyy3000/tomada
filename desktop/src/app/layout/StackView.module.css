@@ -84,8 +84,6 @@
   cursor: default;
 }
 .menuRow[aria-disabled="true"]:hover { background: transparent; }
-.menuReason { font-size: 12px; line-height: 16px; white-space: normal; }
-.separator { height: 1px; margin: var(--space-4) 0; background: var(--color-rule); }
 
 @media (prefers-reduced-motion: no-preference) {
   .tab, .menuRow { transition: color var(--motion-quick), background-color var(--motion-quick); }

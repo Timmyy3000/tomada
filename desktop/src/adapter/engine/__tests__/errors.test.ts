@@ -9,7 +9,8 @@ const RAW_6CH = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mon
 const noInternals = (text: string) => {
   expect(text).not.toMatch(/ops\[\d+\]/);
   expect(text).not.toMatch(/branch|revision|Nothing was committed/i);
-  expect(text.replace(/"[^"]*"/g, "")).not.toMatch(/\b[a-z]+_[a-z0-9_]+\b/i);
+  // An op or field name (set_gain, source_in); a file name (DJI_0001.MP4) has an extension and may stay.
+  expect(text).not.toMatch(/\b[a-z]+(?:_[a-z0-9]+)+\b(?!\.\w)/i);
   expect(text.trim()).not.toBe("");
 };
 
@@ -50,6 +51,14 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: there is a fade at the cut; remove it with set_fade first${FOOTER}`, "Couldn't join: there's a fade where they meet."],
       ["invalid_op", `ops[0]: font "Inter" is not an imported font asset; call asset_import first${FOOTER}`, "That file isn't in this project any more. Import it again."],
       ["invalid_op", `ops[0]: set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them${FOOTER}`, "Tomada couldn't make that change."],
+      // Underscored file names stay in the specific sentence.
+      ["invalid_op", `ops[0]: "DJI_0001.MP4" has no audio stream${FOOTER}`, "DJI_0001.MP4 has no sound."],
+      ["invalid_op", `ops[0]: "IMG_0042.MOV" has no video stream${FOOTER}`, "IMG_0042.MOV has no picture."],
+      ["invalid_op", `ops[0]: "Zoom_call.wav" has 6 audio channels${FOOTER}`, "Zoom_call.wav can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
+      ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "GX_010.mp4" ends at 2 s (2.0); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of GX_010.mp4."],
+      ["unsafe_path", `"exports/First_cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First_cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
+      ["not_found", `the file at "media/DJI_0001.MP4" has changed since it was imported (sha256 is now abc)`, "DJI_0001.MP4 has changed since it was imported. Import it again to use the new version."],
+      ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn't where it was imported from. Put it back, or import it again from its new place."],
       ["not_found", `the file at "media/clip.mp4" has changed since it was imported (sha256 is now abc); x is needed and a different file is never used in its place`, "clip.mp4 has changed since it was imported. Import it again to use the new version."],
       ["unsafe_path", `"exports/First cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
       ["unsafe_path", `the directory of "exports/First cut.mp4" does not exist`, "The exports folder doesn't exist in the workspace."],

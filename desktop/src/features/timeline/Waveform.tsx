@@ -23,7 +23,7 @@ export function soundLayout(width: number, nameW: number, chars: number): { name
 }
 
 /**
- * The clip's real sound level in dB as a smooth filled envelope (10D, decision 02):
+ * The clip's real sound level (barHeight: square root of the source's peak amplitude, before any gain) as a smooth filled envelope (10D, decision 02):
  * mirrored about the centre, 4 px in from the top and bottom, one point every 3 px
  * from `start` (after the name, or behind it on a short clip) to the clip's end inset. Peaks are decoded in
  * the background: nothing until they exist, and silence pinches to nothing. Never
