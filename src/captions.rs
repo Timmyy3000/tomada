@@ -224,6 +224,26 @@ fn wrap(fonts: &[&[u8]], text: &str, size: f64, width: f64) -> Result<Vec<String
     Ok(out)
 }
 
+/// A rectangle with each corner a quarter circle of radius `r` (no more
+/// than half its shorter side), drawn as one cubic Bézier per corner with
+/// handles of `r` × 4(√2 − 1)/3.
+fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
+    let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+    let k = r * 4.0 * (std::f64::consts::SQRT_2 - 1.0) / 3.0;
+    vec![
+        Cmd::Move(x0 + r, y0),
+        Cmd::Line(x1 - r, y0),
+        Cmd::Cubic(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r),
+        Cmd::Line(x1, y1 - r),
+        Cmd::Cubic(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1),
+        Cmd::Line(x0 + r, y1),
+        Cmd::Cubic(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r),
+        Cmd::Line(x0, y0 + r),
+        Cmd::Cubic(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0),
+        Cmd::Close,
+    ]
+}
+
 /// Lay a cue out: lines centred, wrapped to 90% of the canvas, the block
 /// 8% of the canvas height from the bottom or top, or centred.
 pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> Result<Laid> {
@@ -244,11 +264,13 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let (shadow, backing) = match style.background {
         CaptionBackground::None => (at(0.0, 0.04 * size)?, None),
         CaptionBackground::Box => {
+            // One rectangle around the widest line and the whole block, padded by
+            // 0.25 × size on every side, with corners rounded to 0.2 × size.
             let widest = lines.iter().map(|l| l.width).fold(0.0, f64::max);
             let pad = 0.25 * size;
-            let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top, top + block);
+            let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top - pad, top + block + pad);
             let mut shape = Shape::new();
-            shape.add_outline(&[Cmd::Move(x0, y0), Cmd::Line(x1, y0), Cmd::Line(x1, y1), Cmd::Line(x0, y1), Cmd::Close], Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
+            shape.add_outline(&rounded_rect(x0, y0, x1, y1, 0.2 * size), Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
             (Vec::new(), Some(shape))
         }
     };

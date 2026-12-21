@@ -56,6 +56,11 @@ until something makes one.
 | `position` | `bottom`, `middle`, `top` | `bottom` |
 | `background` | `none` (text with a shadow) or `box` (a contrast backing) | `none` |
 
+A style field given as `null` clears it. A cue's own field then inherits the
+track's, and a track's goes back to the default in this table. In
+`set_captions` a cue style field that is `null` or left out inherits the
+track's; a cue style with no field left is no style, so leave it out.
+
 **Track**
 - `hidden` keeps the cues and leaves them out of renders. Sidecar files still
   hold them.
@@ -88,6 +93,11 @@ until something makes one.
 { "op": "set_caption_style", "size": 64, "background": "box" }
 { "op": "set_caption_style", "cue": "c2", "position": "top" }
 { "op": "set_caption_style", "cue": "c2", "reset": true }
+// null clears one field's override, so the next level shows: a cue's field
+// inherits the track's, a track's goes back to its default (font: DM Sans).
+// Stored as "clear": ["font"], which engines before 0.36.2 refuse as newer.
+{ "op": "set_caption_style", "cue": "c2", "font": null }
+{ "op": "set_caption_style", "font": null, "size": null }
 
 // The track's eye and lock.
 { "op": "set_caption_track", "hidden": true }
@@ -174,8 +184,23 @@ of the canvas height from that edge; with `middle` it is centred.
 
 The text is white. With `background: none` a shadow of the text, black at
 50% opacity, softened by 6% of `size` and moved down by 4% of it, is drawn
-under it. With `box` a rectangle, black at 60% opacity, is drawn behind the
-lines, padded by 0.25 × `size` on the left and right.
+under it. With `box` one rounded rectangle, black at 60% opacity, is drawn
+behind all the lines. Its exact geometry, in canvas pixels, which a viewer
+that draws captions itself should copy:
+
+- `step` = 1.25 × `size`; the block of `n` lines is `n × step` tall, from
+  `top` (8% of the canvas height from the top for `top`, `top` = height −
+  8% of the height − block for `bottom`, centred for `middle`). Each line's
+  baseline is at `top + i × step + 0.925 × size`.
+- `widest` is the advance width of the widest line as shaped.
+- The rectangle runs from `width/2 − widest/2 − 0.25 × size` to
+  `width/2 + widest/2 + 0.25 × size` across, and from `top − 0.25 × size`
+  to `top + block + 0.25 × size` down: 0.25 × `size` of padding on every
+  side.
+- Each corner is a quarter circle of radius 0.2 × `size` (never more than
+  half the rectangle's shorter side), drawn as one cubic Bézier with handles
+  of radius × 4(√2 − 1)/3 ≈ 0.5523 × radius. Filled with non-zero winding by
+  exact area coverage, like every path.
 
 Frames that show a cue are composited, and the frame cache keys each one by
 its cue's text and resolved style, so editing one cue draws only its

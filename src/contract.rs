@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.36.0";
+pub const CONTRACT_VERSION: &str = "0.36.2";
 
 // ------------------------------------------------------------------ errors
 
@@ -847,6 +847,22 @@ pub struct CueStyle {
     pub background: Option<CaptionBackground>,
 }
 
+/// A caption style field, as `set_caption_style` names one to clear.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionStyleField {
+    Font,
+    Weight,
+    Size,
+    Position,
+    Background,
+}
+
+/// A field that may be absent (unchanged), `null` (cleared) or a value.
+fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptionPosition {
@@ -1357,19 +1373,28 @@ pub enum Op {
     /// Sets style fields for every cue, or with `cue` for that cue's own
     /// style. `reset` puts that scope back first: the track's style to the
     /// defaults, or the cue's own style removed.
+    ///
+    /// A field given as `null` clears that override, so the next level
+    /// shows: a cue's field inherits the track's, a track's field goes back
+    /// to its default (the bundled DM Sans for `font`). The stored operation
+    /// lists cleared fields in `clear` rather than as nulls, so an engine
+    /// that predates clearing refuses it as newer instead of misreading it.
     SetCaptionStyle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cue: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        font: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        weight: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<f64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        position: Option<CaptionPosition>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        background: Option<CaptionBackground>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        font: Option<Option<String>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        weight: Option<Option<u16>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        size: Option<Option<f64>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        position: Option<Option<CaptionPosition>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        background: Option<Option<CaptionBackground>>,
+        /// Fields whose override is cleared, as a `null` does.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clear: Vec<CaptionStyleField>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reset: bool,
     },
