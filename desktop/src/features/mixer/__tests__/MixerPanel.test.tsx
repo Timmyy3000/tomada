@@ -202,7 +202,7 @@ describe("Audio mixer (group 19)", () => {
     flushFrame();
     expect(within(track("t-a1")).getByRole("meter")).toHaveAttribute("aria-valuenow", "-12");
     expect(within(track("t-a2")).getByRole("meter")).toHaveAttribute("aria-valuenow", "-60"); // nothing played there
-    expect(within(mixer()).getByText("-4.0 dBFS")).toBeInTheDocument();
+    expect(within(mixer()).getByText("\u22124.0 dBFS")).toBeInTheDocument();
     expect(within(mixer()).queryByText("Clipping")).toBeNull();
     meters.reading = { tracks: new Map([["t-a1", 1]]), master: [1, 0.5] };
     flushFrame();

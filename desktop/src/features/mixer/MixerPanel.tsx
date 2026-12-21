@@ -251,7 +251,7 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
           <p className={styles.peak}>
             <span className={styles.peakLabel}>Peak</span>
             <span className={styles.peakValue} data-clipping={clipping || undefined}>
-              {peak === null || !Number.isFinite(peak) ? "–" : `${peak > 0 ? "+" : ""}${peak.toFixed(1)} dBFS`}
+              {peak === null || !Number.isFinite(peak) ? "–" : `${peak > 0 ? "+" : ""}${peak.toFixed(1).replace("-", "\u2212")} dBFS`}
             </span>
             {clipping && (
               <span className={styles.clipping} role="status">
