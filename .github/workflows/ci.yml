@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "ci/**"]
+  pull_request:
+    branches: [main, "feat/**"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg and a software Vulkan driver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the engine pin
+        id: pin
+        run: echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+      - name: Install ffmpeg and a software Vulkan driver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1
+
+      # The engine at the pin, built once per pin and then restored from the cache.
+      - name: Restore the pinned engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tomada-engine/tomada-mcp
+          key: tomada-mcp-${{ runner.os }}-${{ steps.pin.outputs.commit }}
+      - name: Check out the engine at the pin
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: engine-pin
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.91.1
+      - name: Build the pinned engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        working-directory: engine-pin
+        run: |
+          cargo build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine
+          cp target/release/tomada-mcp ~/tomada-engine/
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc -p tsconfig.json --noEmit
+      - name: vitest (with the engine integration tests)
+        run: TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" bunx vitest run
+      - run: bunx vite build
