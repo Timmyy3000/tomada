@@ -237,8 +237,8 @@ describe("engine contract", () => {
 });
 
 describe("DesktopEngineClient.exportVideo", () => {
-  /** An engine with one project open: a 1-frame clip of a.mp4. */
-  function withProject() {
+  /** An engine with one project open: a 1-frame clip of a.mp4, at `path` (relative to the root, or absolute). */
+  function withProject(path = "media/a.mp4") {
     const t = engine();
     const responder = t.responder!;
     t.responder = (m) => {
@@ -250,7 +250,7 @@ describe("DesktopEngineClient.exportVideo", () => {
           head_revision: 1,
           state_hash: "1",
           state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [{ id: "v", media: "m".repeat(64), stream: "video", track: 0, start: "0", source_in: "0", duration: "1" }] } },
-          media: [{ hash: "m".repeat(64), name: "a.mp4", path: "media/a.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
+          media: [{ hash: "m".repeat(64), name: "a.mp4", path, bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
           branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
         });
       return responder(m);
@@ -311,6 +311,18 @@ describe("DesktopEngineClient.exportVideo", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("refuses media outside the workspace by name, saying why, before starting an export engine (not \"missing\")", async () => {
+    const os = fakeHost();
+    const exportEngine = vi.fn(async () => engine());
+    const client = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os, exportEngine);
+    await client.openProject("Cut.toma");
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({
+      code: "media",
+      message: `a.mp4 can't be exported. Preview and export in this app can't read files outside ${ROOT}. Move it into that folder and import it again.`,
+    });
+    expect(exportEngine).not.toHaveBeenCalled();
   });
 
   it("refuses a missing original by name before starting an export engine", async () => {

@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
-import { newPlan, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { newPlan, outsideRoot, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
@@ -364,7 +364,10 @@ export class EngineClient implements TomadaClient {
     // A missing original is named before anything starts, as Media names it.
     for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
       const m = p.media.get(hash);
-      if (!m || !this.options.mediaPresent) continue;
+      if (!m) continue;
+      // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
+      if (isAbsolute(m.path)) throw new EngineError("media", `${m.name} can't be exported. ${outsideRoot(stripVerbatim(this.root))}`);
+      if (!this.options.mediaPresent) continue;
       const abs = mediaPath(this.root, m.path);
       if (!(await this.options.mediaPresent(abs))) throw new EngineError("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
     }
