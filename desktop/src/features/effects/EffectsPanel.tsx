@@ -55,8 +55,9 @@ export function EffectsPanel() {
   };
   const cancel = () => api.getState().setEffectPreview(null);
   const apply = async () => {
+    // Only the new blur comes from the preview; the rest is the clip as it is now (an edit may have changed it).
     const effect = picked?.effects.at(-1);
-    if (!clip || !effect) return;
+    if (!clip || !effect || effectsOf(clip).some((e) => e.id === effect.id)) return;
     cancel();
     await api.getState().edit({ type: "addEffect", clipId: clip.id, effect }, `Applied Blur to ${name}`, `Apply Blur to ${name}`);
   };

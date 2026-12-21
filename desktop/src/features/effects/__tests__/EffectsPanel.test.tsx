@@ -142,6 +142,41 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(radius(store)).toBe(100));
   });
 
+  it("leaves the radius as it was when its box is cleared, with no edit", async () => {
+    const { store, user } = await blurred();
+    const edit = vi.spyOn(store.getState(), "edit");
+    const field = screen.getByRole("textbox", { name: "Blur radius in pixels" });
+    await user.clear(field);
+    await user.type(field, "   ");
+    act(() => field.blur());
+    expect(field).toHaveValue("12");
+    expect(radius(store)).toBe(12);
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  it("never brings back an effect removed while another was being previewed", async () => {
+    const { store, user } = await blurred();
+    await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
+    await user.click(tile("Blur"));
+    expect(store.getState().effectPreview?.effects).toHaveLength(2);
+    // The preview was built on fx1: removing it (or Undo, or the agent's edit) drops the preview.
+    await act(() => store.getState().edit({ type: "removeEffect", clipId: "c-product", id: "fx1" }, "Removed Blur"));
+    expect(store.getState().effectPreview).toBeNull();
+    await user.click(tile("Blur"));
+    await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
+    await waitFor(() => expect(product(store).effects).toEqual([{ id: "fx1", effect: "blur", radius: 12 }]));
+    await user.click(tile("Blur"));
+    await act(() => store.getState().undo());
+    expect(store.getState().effectPreview).toBeNull();
+  });
+
+  it("drops a preview when another project opens", async () => {
+    const { store, user } = await blurred();
+    await user.click(tile("Blur"));
+    await act(() => store.getState().openProject("p-walkthrough"));
+    expect(store.getState().effectPreview).toBeNull();
+  });
+
   it("bypasses with the eye, resets and removes, each one edit", async () => {
     const { store, user } = await blurred();
     await user.click(screen.getByRole("button", { name: "Turn Blur off for product.mp4" }));

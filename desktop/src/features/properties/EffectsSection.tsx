@@ -134,7 +134,8 @@ function BlurRows({
               if (e.key === "Escape") setText(null);
             }}
             onBlur={() => {
-              const v = text === null ? NaN : Number(text.replace("\u2212", "-"));
+              // Blank is no number (Number("") is 0): the old radius comes back, with no edit.
+              const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
               setText(null);
               if (Number.isFinite(v)) setRadius(v);
             }}

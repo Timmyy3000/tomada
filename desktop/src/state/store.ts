@@ -387,6 +387,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           canUndo: r.canUndo,
           canRedo: r.canRedo,
           undoLabel: r.undoLabel ?? null,
+          // A preview was built on the clip as it was: any edit (undo, the agent's) makes it stale.
+          effectPreview: null,
           ...extra,
         };
       });
@@ -578,6 +580,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         canRedo: history.canRedo,
         undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
+        effectPreview: null,
         selectedAssetId: null,
         playTarget: "timeline",
         frame: 0,
