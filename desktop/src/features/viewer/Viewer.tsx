@@ -9,8 +9,8 @@ import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { assignElements, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
-import { MAX_VOICES, mixAt, type Voice } from "../../domain/mix";
+import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { levelAt, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
@@ -105,6 +105,8 @@ export function unload(el: HTMLMediaElement) {
  */
 const HAVE_METADATA = 1;
 const HAVE_CURRENT_DATA = 2;
+/** After a lip-sync seek, the next correction waits this long, so a seek that lands late is never chased (ms). */
+const LIP_COOLDOWN_MS = 500;
 /** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
 const SEEK_EPSILON = 0.01;
 
@@ -275,9 +277,12 @@ function ViewerBody({ project }: { project: Project }) {
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
   const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
-  if (topKey && presented === topKey) lastPresented.current = picture;
+  // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
+  if (!topKey) lastPresented.current = null;
+  else if (presented === topKey) lastPresented.current = picture;
   const prior = lastPresented.current;
-  const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) ? prior : null;
+  // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
+  const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   useEffect(() => {
     if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.
@@ -298,7 +303,11 @@ function ViewerBody({ project }: { project: Project }) {
     const fresh = from === null ? [] : jumpedVoices(seq, project.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
     caught.current = [...caught.current, ...fresh.map((voice) => ({ voice, at: frame }))].filter((c) => frame < c.at + c.voice.clip.duration);
   }
-  const late: SlotVoice[] = caught.current.map(({ voice, at }) => ({ ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps }));
+  // At the level the clip has at the point it plays now (fades, ramps, ducking), not at its first sample.
+  const late: SlotVoice[] = caught.current.map(({ voice, at }) => {
+    const f = voice.clip.start + frame - at;
+    return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
+  });
   const heard: SlotVoice[] = timelineMix
     ? [...timelineMix.voices.map((v) => ({ ...v, key: v.clip.id })), ...late]
     : isSource && sourceAsset.kind === "audio"
@@ -730,6 +739,7 @@ function SoundSlot({
   onLoaded: (asset: MediaAsset | undefined) => void;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
+  const lastLipSeek = useRef(-Infinity);
   const url = usePlayableUrl(voice?.asset.url);
   const playing = forward && !voice?.standby;
   useMediaSync(ref, url, voice?.time ?? 0, playing, muted || !!voice?.standby, shownOf(voice));
@@ -739,7 +749,15 @@ function SoundSlot({
     const el = ref.current;
     const v = lead?.();
     if (!playing || !el || !v || el.seeking || v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
-    if (Math.abs(el.currentTime - v.currentTime) > LIP_TOLERANCE_FRAMES / fps) el.currentTime = v.currentTime;
+    // One correction per LIP_COOLDOWN_MS: an audio seek that lands a little late must not re-seek every frame
+    // and chop the speech.
+    const now = performance.now();
+    if (now - lastLipSeek.current < LIP_COOLDOWN_MS) return;
+    if (Math.abs(el.currentTime - v.currentTime) > LIP_TOLERANCE_FRAMES / fps) {
+      lastLipSeek.current = now;
+      trace("seek", el, { from: el.currentTime, to: v.currentTime, lip: true });
+      el.currentTime = v.currentTime;
+    }
   }, [voice?.time, playing, lead, fps]);
   const gain = voice?.gain ?? 0;
   // Through its track's bus, so the Audio mixer meters each track.
