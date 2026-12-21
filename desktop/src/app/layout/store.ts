@@ -86,8 +86,9 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
   };
 
   const store = create<LayoutState>()((set, get) => {
-    const apply = (next: Layout) => {
-      if (next === get().layout) return;
+    const apply = (proposed: Layout) => {
+      if (proposed === get().layout) return;
+      const next = model.unhideShown(proposed);
       set({ layout: next });
       schedule(next);
     };

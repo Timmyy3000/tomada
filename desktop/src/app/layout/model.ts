@@ -235,7 +235,7 @@ export function normalizeShares(stacks: Stack[]): Stack[] {
   return stacks.map((s, i) => ({ ...s, share: raw[i]! / sum }));
 }
 
-/** Drop empty stacks, fix `active`, normalise shares. Assumes panel uniqueness already holds. */
+/** Drop empty stacks, fix `active`, normalise shares, unhide what shows. Assumes panel uniqueness already holds. */
 function normalize(layout: Layout): Layout {
   const fixColumn = (column: Column): Column => {
     const stacks = column.stacks
@@ -243,7 +243,21 @@ function normalize(layout: Layout): Layout {
       .map((s) => (s.tabs.includes(s.active) ? s : { ...s, active: s.tabs[0]! }));
     return { ...column, stacks: normalizeShares(stacks) };
   };
-  return { ...layout, left: fixColumn(layout.left), right: fixColumn(layout.right) };
+  return unhideShown({ ...layout, left: fixColumn(layout.left), right: fixColumn(layout.right) });
+}
+
+/**
+ * A panel on screen isn't hidden: the active tab of a stack in an open column comes off `hidden`, whatever
+ * made it active (a move that empties its neighbour, opening its column). Hidden active tabs stay hidden only
+ * in a collapsed column. Returns the same layout when nothing changes.
+ */
+export function unhideShown(layout: Layout): Layout {
+  if (!layout.hidden) return layout;
+  const shown = (["left", "right"] as const).flatMap((side) => (layout[side].collapsed ? [] : layout[side].stacks.map((s) => s.active)));
+  const hidden = layout.hidden.filter((p) => !shown.includes(p));
+  if (hidden.length === layout.hidden.length) return layout;
+  const { hidden: _old, ...rest } = layout;
+  return hidden.length ? { ...rest, hidden } : rest;
 }
 
 function withStack(layout: Layout, side: Side, index: number, stack: Stack): Layout {
