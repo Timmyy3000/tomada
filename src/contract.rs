@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.36.0";
+pub const CONTRACT_VERSION: &str = "0.37.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -43,6 +43,9 @@ pub enum Code {
     /// The call was cancelled before it finished. Any file it had started
     /// was removed; nothing else changed.
     Cancelled,
+    /// The disk has too little free space for what the call would write.
+    /// The message says how much it needs. Nothing was left behind.
+    NoSpace,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1988,6 +1991,12 @@ pub enum Request {
         #[serde(default)]
         overwrite: bool,
     },
+    /// Copy a project and its original media into a new folder that can be
+    /// moved, handed to someone else and edited there.
+    ProjectExport {
+        project: String,
+        output: String,
+    },
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`,
     /// cut at exact samples.
     RenderAudio {
@@ -2091,6 +2100,7 @@ pub const TOOLS: &[&str] = &[
     "render_compare",
     "timeline_export",
     "captions_export",
+    "project_export",
     "render_verify",
     "cache_status",
     "cache_clear",
@@ -2148,7 +2158,9 @@ pub struct AudioInfo {
 pub struct MediaInfo {
     pub hash: String,
     pub name: String,
-    /// Where the file was last seen, relative to the workspace root.
+    /// Where the file was last seen, relative to the workspace root. In a
+    /// project `project_export` made, the file stores it as `./media/…`,
+    /// from the project's own folder; every reply gives it from the root.
     pub path: String,
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2735,6 +2747,31 @@ pub struct MediaImport {
     pub media: Option<MediaInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
+}
+
+/// What [`Request::ProjectExport`] made.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectExport {
+    /// Absolute path of the new folder.
+    pub path: String,
+    /// Absolute path of the project file in it.
+    pub project: String,
+    /// The tip of `main` in the copy.
+    pub revision: i64,
+    /// How many media files were copied.
+    pub media: usize,
+    /// The size of the whole folder.
+    pub bytes: u64,
+    /// Media no branch uses at its tip whose original is missing or changed:
+    /// listed in the copy, without a file.
+    pub left_out: Vec<LeftOut>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LeftOut {
+    pub hash: String,
+    pub name: String,
+    pub reason: String,
 }
 
 /// What [`Request::MediaVerify`] found, one entry per media checked.

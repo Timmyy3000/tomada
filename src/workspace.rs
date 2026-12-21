@@ -1,8 +1,8 @@
 //! The SDK: typed calls over projects inside one workspace root. The MCP
 //! service calls [`Workspace::execute`], which dispatches to these same methods.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use crate::contract::*;
 use crate::media::{Encoder, Format, FrameReader, SoundReader};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::{Kept, Root};
+use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
 use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
@@ -951,6 +951,20 @@ mod file_url_tests {
     }
 }
 
+/// A name for a media file in an exported folder: its own made portable, and
+/// numbered when another file has it in any case.
+fn package_name(name: &str, taken: &mut HashSet<String>) -> String {
+    let safe = portable_name(name);
+    let (stem, extension) = safe.rsplit_once('.').map_or((safe.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    let mut out = safe.clone();
+    let mut n = 2;
+    while !taken.insert(out.to_lowercase()) {
+        out = format!("{stem} {n}{extension}");
+        n += 1;
+    }
+    out
+}
+
 fn file_sha256(file: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(file)?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
@@ -1273,7 +1287,8 @@ impl Workspace {
             assets,
             branches: read.branches()?,
             media: {
-                let mut media: Vec<MediaInfo> = store::media_library(conn)?.into_values().map(|m| m.info).collect();
+                let mut media = store::media_infos(conn)?;
+                media.iter_mut().for_each(|m| self.place(conn, m));
                 media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
                 media
             },
@@ -1307,7 +1322,7 @@ impl Workspace {
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
         let mut conn = self.open(project)?;
         let target = self.import_target(path)?;
-        if let Some(info) = Self::imported_unchanged(&Self::imported_by_path(&conn)?, &target) {
+        if let Some(info) = Self::imported_unchanged(&self.imported_by_path(&conn)?, &target) {
             return Ok(info);
         }
         let read = read_import(&target);
@@ -1318,10 +1333,11 @@ impl Workspace {
     /// nothing: by the path each media was imported from, its record and
     /// the size and modified time of its stamp. Read once per call, without
     /// any frame index.
-    fn imported_by_path(conn: &Connection) -> Result<HashMap<String, Vec<(MediaInfo, u64, i64)>>> {
+    fn imported_by_path(&self, conn: &Connection) -> Result<HashMap<String, Vec<(MediaInfo, u64, i64)>>> {
         let stamps = store::media_stamps(conn)?;
         let mut out: HashMap<String, Vec<(MediaInfo, u64, i64)>> = HashMap::new();
-        for info in store::media_infos(conn)? {
+        for mut info in store::media_infos(conn)? {
+            self.place(conn, &mut info);
             if let Some(stamp) = stamps.get(&info.hash) {
                 let (size, modified) = (stamp.size, stamp.modified_ns);
                 out.entry(info.path.clone()).or_default().push((info, size, modified));
@@ -1352,7 +1368,7 @@ impl Workspace {
         }
         let mut conn = self.open(project)?;
         let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
-        let known = Self::imported_by_path(&conn)?;
+        let known = self.imported_by_path(&conn)?;
         let unchanged: Vec<Option<MediaInfo>> = targets.iter().map(|t| t.as_ref().ok().and_then(|t| Self::imported_unchanged(&known, t))).collect();
         let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok() && unchanged[*i].is_none()).collect();
         let jobs = import_jobs().min(todo.len()).max(1);
@@ -1580,9 +1596,8 @@ impl Workspace {
         for hash in hashes {
             self.job.check()?;
             let info = &library[hash].info;
-            let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             let mut check = MediaCheck { hash: hash.clone(), name: info.name.clone(), path: info.path.clone(), status: MediaCheckStatus::Missing, found_sha256: None };
-            if let Ok(file) = self.root.existing(&info.path, &extension) {
+            if let Ok(file) = self.media_file(info) {
                 let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
                 let meta = std::fs::metadata(&file).map_err(io)?;
                 self.full_hashes += 1;
@@ -1826,9 +1841,32 @@ impl Workspace {
         Ok(out)
     }
 
+    /// A path stored as `./…` starts at the project's own folder, so that a
+    /// project and its media can move together (see
+    /// [`Workspace::project_export`]). Everything past this point takes a
+    /// path from the root, or in full, as an import gives it.
+    fn place(&self, conn: &Connection, info: &mut MediaInfo) {
+        let folder = conn.path().and_then(|p| Path::new(p).parent());
+        if let Some(file) = folder.and_then(|dir| beside(dir, &info.path)) {
+            info.path = self.root.short(&file);
+        }
+    }
+
+    /// The file at a media record's path, inside the roots once links are
+    /// followed. A path still written `./…` is one [`Workspace::place`]
+    /// would not take.
+    fn media_file(&self, info: &MediaInfo) -> Result<PathBuf> {
+        if info.path.starts_with("./") {
+            return Err(Error::new(Code::UnsafePath, format!("media {:?} (sha256 {}) has the path {:?}, which leads out of the project's folder; import the file from where it is with media_import", info.name, info.hash, info.path)));
+        }
+        let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        self.root.existing(&info.path, &extension)
+    }
+
     /// A project's media, with their stamps ready for [`Workspace::locate`].
     fn library(&mut self, conn: &Connection) -> Result<Library> {
-        let library = store::media_library(conn)?;
+        let mut library = store::media_library(conn)?;
+        library.values_mut().for_each(|m| self.place(conn, &mut m.info));
         self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
         Ok(library)
     }
@@ -1851,12 +1889,10 @@ impl Workspace {
     /// sampled fingerprint decides; without a stamp the whole file is hashed
     /// once and a stamp recorded (decision 0044).
     fn locate(&mut self, media: &MediaInfo) -> Result<PathBuf> {
-        let extension = Path::new(&media.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
         let file = self
-            .root
-            .existing(&media.path, &extension)
-            .map_err(|_| Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)))?;
+            .media_file(media)
+            .map_err(|e| if media.path.starts_with("./") { e } else { Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)) })?;
         let changed = |how: String| Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported ({how}); {wanted} is needed and a different file is never used in its place", media.path));
         let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
         let meta = std::fs::metadata(&file).map_err(io)?;
@@ -2781,8 +2817,7 @@ impl Workspace {
             kept.push(Kept { file, what: "the project file".into() });
         }
         for media in library.values() {
-            let extension = Path::new(&media.info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if let Ok(file) = self.root.existing(&media.info.path, &extension) {
+            if let Ok(file) = self.media_file(&media.info) {
                 kept.push(Kept { file, what: format!("{:?}, a source file this project links", media.info.name) });
             }
         }
@@ -3392,6 +3427,110 @@ impl Workspace {
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format, file_sha256: sha256_hex(text.as_bytes()), report })
     }
 
+    /// Copy a project, with its whole history and every branch, and the
+    /// original of every media it links into a new folder: `<folder>.toma`
+    /// and `media/`. The copy finds its media from its own folder, so the
+    /// folder can be moved, sent and edited anywhere. Every file is checked
+    /// against its content hash as it is copied. An original that a branch
+    /// uses at its tip and that is missing or changed refuses the export; one
+    /// that none does is left out and listed. The folder appears only once
+    /// it is complete, and the project itself is not changed.
+    pub fn project_export(&mut self, project: &str, output: &str) -> Result<ProjectExport> {
+        let out = self.project_export_staged(project, output);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn project_export_staged(&mut self, project: &str, output: &str) -> Result<ProjectExport> {
+        let conn = self.open(project)?;
+        let pending = self.root.begin_folder(output)?;
+        self.job.progress(0.0, "preparing");
+        let folder = pending.target().file_name().unwrap().to_string_lossy().into_owned();
+        let name = format!("{folder}.toma");
+        let file = pending.tmp().join(&name);
+        // The new disk's room, asked again below once the media are known.
+        let size = conn.path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+        room_for(pending.tmp(), size)?;
+        store::copy_to(&conn, &file)?;
+        // From here on the copy says what the project is; the project itself may move on.
+        let mut copy = store::open(&file)?;
+        let mut used = HashSet::new();
+        for branch in store::branches(&copy)? {
+            let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
+            used.extend(state.timeline.into_iter().flat_map(|tl| tl.clips).map(|c| c.media));
+        }
+        self.library(&conn)?;
+        let mut media = store::media_infos(&copy)?;
+        media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
+        let (mut found, mut left_out, mut lacking, mut paths, mut taken) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new(), HashSet::new());
+        let gone = |e: &Error| matches!(e.code, Code::NotFound | Code::UnsafePath);
+        for info in &mut media {
+            self.job.check()?;
+            self.place(&conn, info);
+            let named = package_name(&info.name, &mut taken);
+            paths.insert(info.hash.clone(), format!("./media/{named}"));
+            match self.locate(info) {
+                Ok(from) => found.push((info.clone(), from, named)),
+                Err(e) if gone(&e) && used.contains(&info.hash) => lacking.push(e.message),
+                Err(e) if gone(&e) => left_out.push(LeftOut { hash: info.hash.clone(), name: info.name.clone(), reason: e.message }),
+                Err(e) => return Err(e),
+            }
+        }
+        if !lacking.is_empty() {
+            return Err(Error::new(Code::NotFound, format!("the copy needs every original in use, and {} cannot be copied: {}", lacking.len(), lacking.join("; "))));
+        }
+        let total = found.iter().map(|(_, from, _)| Ok(Self::size_and_time(from)?.0)).sum::<Result<u64>>()?;
+        room_for(pending.tmp(), total)?;
+        store::move_media(&mut copy, &paths)?;
+        let dir = pending.tmp().join("media");
+        std::fs::create_dir(&dir).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        let mut bytes = 0;
+        for (info, from, named) in &found {
+            let to = dir.join(named);
+            let hash = self.copy_file(from, &to, bytes, total.max(1))?;
+            if hash != info.hash {
+                return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {hash}); media {:?} (sha256 {}) is needed and a different file is never used in its place", info.path, info.name, info.hash)));
+            }
+            let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", to.display()));
+            let (size, modified) = Self::size_and_time(&to)?;
+            store::set_media_stamp(&copy, hash.as_str(), &store::Stamp { size, modified_ns: nanos(modified), sample: media::sampled_fingerprint(&to, size).map_err(io)? })?;
+            bytes += size;
+        }
+        self.job.check()?;
+        let revision = store::head(&copy)?;
+        copy.close().map_err(|(_, e)| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        bytes += Self::size_and_time(&file)?.0;
+        let path = pending.commit()?;
+        self.job.progress_done();
+        Ok(ProjectExport { project: path.join(name).to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), revision, media: found.len(), bytes, left_out })
+    }
+
+    /// Copy a file with its modified time and return the SHA-256 of what was
+    /// written. `done` of `total` bytes were copied before it.
+    fn copy_file(&self, from: &Path, to: &Path, mut done: u64, total: u64) -> Result<String> {
+        let reading = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", from.display()));
+        let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {}: {e}", to.display()));
+        let mut source = std::fs::File::open(from).map_err(reading)?;
+        let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(writing)?;
+        let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+        loop {
+            self.job.check()?;
+            let n = source.read(&mut buf).map_err(reading)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            target.write_all(&buf[..n]).map_err(writing)?;
+            done += n as u64;
+            self.job.progress(done as f64 / total as f64, "copying media");
+        }
+        if let Ok(modified) = source.metadata().and_then(|m| m.modified()) {
+            let _ = target.set_modified(modified);
+        }
+        target.sync_all().map_err(writing)?;
+        Ok(hex(&hasher.finalize()))
+    }
+
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
@@ -3735,6 +3874,7 @@ impl Workspace {
             Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
+            Request::ProjectExport { project, output } => out(self.project_export(&project, &output)?),
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),

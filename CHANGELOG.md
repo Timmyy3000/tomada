@@ -21,5 +21,6 @@ Significant changes to the Tomada editing engine are collected here. The [intera
 
 - Save edits as revisions in a local `.toma` project. Branch from a previous cut, undo changes and compare rendered frames and audio.
 - Preview a selected range, reuse unchanged frames across edits and export a cuts-only OpenTimelineIO timeline with a report of omitted effects.
+- [Copy a project with its original media](docs/reference.md#export) into one folder that opens and edits on another machine.
 
 The numbers in the [engine contract](docs/engine-process.md) describe API compatibility. Published releases will be listed separately here.

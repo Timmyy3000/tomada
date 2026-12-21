@@ -898,6 +898,29 @@ pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
     Ok(out)
 }
 
+/// Write a consistent copy of the whole project, as it is now, to a new file.
+pub fn copy_to(conn: &Connection, file: &Path) -> Result<()> {
+    conn.execute("VACUUM INTO ?1", [file.to_string_lossy()]).map_err(db)?;
+    Ok(())
+}
+
+/// Give every media record a new path, and forget every stamp: the files
+/// are elsewhere now.
+pub fn move_media(conn: &mut Connection, paths: &HashMap<String, String>) -> Result<()> {
+    let infos = media_infos(conn)?;
+    let tx = conn.transaction().map_err(db)?;
+    tx.execute_batch(STAMPS).map_err(db)?;
+    tx.execute("DELETE FROM media_stamps", []).map_err(db)?;
+    for mut info in infos {
+        if let Some(path) = paths.get(&info.hash) {
+            info.path = path.clone();
+            tx.execute("UPDATE media SET info = ?2 WHERE hash = ?1", params![info.hash, serde_json::to_string(&info).unwrap()]).map_err(db)?;
+        }
+    }
+    tx.commit().map_err(db)?;
+    Ok(())
+}
+
 /// Every linked media file with its index, by hash.
 pub fn media_library(conn: &Connection) -> Result<Library> {
     let mut q = conn.prepare("SELECT hash, info, video_index FROM media ORDER BY hash").map_err(db)?;
