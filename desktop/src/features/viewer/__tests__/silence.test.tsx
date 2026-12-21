@@ -207,9 +207,24 @@ describe("viewer silence", () => {
       act(() => store.setState({ frame: 6 * FPS }));
       expect(warmed.map((e) => [e.hasAttribute("data-standby"), e.paused])).toEqual([[false, false], [false, false]]);
       expect(seeks).not.toHaveBeenCalled();
-      // Stepping into a sound that was upcoming hears it once, in one element.
-      act(() => store.getState().setPlaying(false));
-      expect([...document.querySelectorAll("audio")].filter((a) => a.src.includes("interview"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hears a sound once, on the element that loaded it, when a paused playhead moves into it before settling again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { store } = await setup();
+      const sounds = () => [...document.querySelectorAll("audio")].filter((a) => a.src.includes("interview"));
+      act(() => store.setState({ frame: 5 * FPS }));
+      act(() => void vi.advanceTimersByTime(LOOKAHEAD_SETTLE_MS));
+      const [warmed] = sounds();
+      expect(warmed!.hasAttribute("data-standby")).toBe(true);
+      // Still looking ahead from 5 s, where this sound is upcoming: it is heard now, so it is no standby.
+      act(() => store.setState({ frame: 6 * FPS }));
+      expect(sounds()).toEqual([warmed]);
+      expect(warmed!.hasAttribute("data-standby")).toBe(false);
     } finally {
       vi.useRealTimers();
     }

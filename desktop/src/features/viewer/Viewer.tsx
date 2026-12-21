@@ -516,13 +516,8 @@ function ViewerBody({ project }: { project: Project }) {
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];
-  // Paused, the playhead may have moved into a sound since it settled: that one is heard, not upcoming.
-  const upcoming: SlotVoice[] =
-    ahead !== null && timelineMix && !scheduled
-      ? nextVoices(seq, project.media, ahead, total, timelineMix.voices)
-          .filter((v) => !heard.some((h) => h.key === v.clip.id))
-          .map((v) => ({ ...v, key: v.clip.id, standby: true }))
-      : [];
+  const upcoming: SlotVoice[] = ahead !== null && timelineMix && !scheduled ? nextVoices(seq, project.media, ahead, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  // Heard first: paused, a sound the playhead moved into since it settled is in both, and plays as the heard one.
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
   const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
