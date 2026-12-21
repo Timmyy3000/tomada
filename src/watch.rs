@@ -183,9 +183,15 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], events: &mut Vec<WatchEvent>) -> 
         }
         return Ok(());
     }
-    // Read everything before taking any of it, so a writer in the way costs
-    // one look and nothing is half seen.
-    let read = (|| Ok::<_, Error>((media_of(&w.conn)?, branch_of(&w.conn, &w.branch)?)))();
+    // Read everything in one read transaction before taking any of it: the
+    // media and the tip agree with each other, a commit cannot land between
+    // two of the reads, and a writer in the way costs one look.
+    let read = (|| {
+        let tx = w.conn.unchecked_transaction().map_err(|e| Error::new(Code::Io, format!("project database: {e}")))?;
+        let read = (media_of(&tx)?, branch_of(&tx, &w.branch)?);
+        drop(tx);
+        Ok::<_, Error>(read)
+    })();
     let (media, branch) = match read {
         Ok(read) => read,
         Err(e) if e.code == Code::Io && (e.message.contains("database is locked") || e.message.contains("database is busy")) => return Ok(()),

@@ -461,6 +461,15 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
     };
     let watches = ws.watches();
     let done = std::sync::atomic::AtomicBool::new(false);
+    // Tells the watcher to stop however the request loop ends, a panic
+    // included, so the panic ends the process as it always has instead of
+    // waiting for a thread that never stops.
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
@@ -473,6 +482,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
                 }
             }
         });
+        let _stop = Stop(&done);
         let served = (|| {
             for line in input.lines() {
                 let line = line?;
@@ -489,7 +499,6 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
             }
             Ok(())
         })();
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
         served
     })
 }

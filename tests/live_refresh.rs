@@ -299,3 +299,35 @@ fn an_app_is_told_when_an_agent_edits() {
     app.stop();
     agent.stop();
 }
+
+/// Commits in a burst from another thread while a watch looks as fast as it
+/// can: the watch never ends, reports in order, and lands on the last tip.
+#[test]
+fn a_burst_of_commits_never_ends_a_watch() {
+    let root = Root::new("burst");
+    let mut app = Workspace::without_cache(&root.0).unwrap();
+    app.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let a = app.media_import(P, "a.wav").unwrap().hash;
+    app.project_watch(P, None).unwrap();
+    const COMMITS: i64 = 60;
+    let dir = root.0.clone();
+    let writer = std::thread::spawn(move || {
+        let mut agent = Workspace::without_cache(&dir).unwrap();
+        for n in 0..COMMITS {
+            agent.edit_apply(P, n, &[clip(&format!("c{n}"), &a, 0, n)], None, None).unwrap();
+        }
+    });
+    let (mut last, mut seen) = (0, 0);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while last < COMMITS && Instant::now() < deadline {
+        for event in app.poll_watches() {
+            let n = revision(&event);
+            assert_eq!(n.previous_revision, last, "in order, none skipped between notices");
+            assert!(n.revision > last);
+            (last, seen) = (n.revision, seen + 1);
+        }
+    }
+    writer.join().unwrap();
+    assert_eq!(last, COMMITS, "after {seen} notices");
+    assert_eq!(app.watches().len(), 1);
+}
