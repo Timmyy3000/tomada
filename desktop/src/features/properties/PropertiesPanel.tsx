@@ -8,6 +8,7 @@ import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { EffectsSection } from "./EffectsSection";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -57,6 +58,8 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const ids = group.map((c) => c.id);
   // Linked clips trim together, so a lock on any of their tracks holds them all.
   const locked = group.some((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.locked);
+  // Filters apply to pictures: not to sound or text clips (17B).
+  const picture = !clip.text && asset?.kind !== "audio";
 
   const trim = (edge: "start" | "end", delta: number) => {
     const where = edge === "start" ? "start" : "end";
@@ -113,6 +116,8 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
           {asset && <AssetRows asset={asset} fps={fps} />}
         </dl>
       </section>
+
+      {picture && <EffectsSection clip={clip} name={name} locked={locked} />}
 
       <div className={styles.actions}>
         <Button

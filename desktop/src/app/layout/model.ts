@@ -369,11 +369,11 @@ export function checkInvariants(layout: Layout): string[] {
 
 /**
  * Stack indices a column shows. A collapsed column shows none. Media alone in a stack also needs
- * the Media rail tool selected, as before docking existed.
+ * the Media rail tool selected, as before docking existed, or Effects, which shows in its place (17A).
  */
 export function shownStacks(column: Column, railTool: string): number[] {
   if (column.collapsed) return [];
-  return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" ? [] : [i]));
+  return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" && railTool !== "effects" ? [] : [i]));
 }
 
 /** A stack's minimum height: the largest minimum of its tabs. */

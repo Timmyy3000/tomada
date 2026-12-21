@@ -9,6 +9,7 @@ import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { useHeaderSlots } from "../../app/layout/headerSlots";
+import { EffectsPanel } from "../effects/EffectsPanel";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
@@ -230,6 +231,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   };
   // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
+  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath.
+  const effects = useEditor((s) => s.railTool === "effects");
   const importButton = (
     <>
       {!forcedList && (
@@ -353,6 +356,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       </div>
     </Popover>
   );
+
+  if (docked && effects) return <EffectsPanel />;
 
   return (
     <div

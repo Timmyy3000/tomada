@@ -76,10 +76,23 @@ describe("collapsing the Media panel", () => {
   it("keeps the panel's state behind another rail tool too", async () => {
     const user = userEvent.setup();
     await user.type(search(), "street");
-    await user.click(screen.getByRole("button", { name: "Effects" }));
+    await user.click(screen.getByRole("button", { name: "Text" }));
     expect(panel()).not.toBeVisible();
     await user.click(railMedia());
     expect(panel()).toBeVisible();
+    expect(search()).toHaveValue("street");
+  });
+
+  it("shows Effects in Media's place from the wand, and Media comes back as it was (17A)", async () => {
+    const user = userEvent.setup();
+    await user.type(search(), "street");
+    await user.click(screen.getByRole("button", { name: "Effects" }));
+    expect(screen.getByRole("tab", { name: "Effects" })).toBeVisible();
+    expect(screen.getByRole("searchbox", { name: "Search filters" })).toBeVisible();
+    expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
+    await user.click(railMedia());
+    expect(screen.getByRole("tab", { name: "Media" })).toBeVisible();
     expect(search()).toHaveValue("street");
   });
 

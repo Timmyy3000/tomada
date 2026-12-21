@@ -5,7 +5,8 @@ import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
 import { placedAt } from "../../domain/properties";
-import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
+import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../../state/store";
+import { blurOf, effectsOf } from "../../domain/effects";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
@@ -252,6 +253,7 @@ function ViewerBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const source = useEditor((s) => s.source);
   const expanded = useEditor((s) => s.expanded);
+  const previewLabel = useEditor((s) => s.effectPreview?.label);
   const [reverse, setReverse] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -501,7 +503,7 @@ function ViewerBody({ project }: { project: Project }) {
       ) : null}
 
       <div className={styles.stage} data-stage="1">
-        {!isSource && <span className={styles.tag + " " + styles.floatTag}>Timeline</span>}
+        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{previewLabel ? `Preview · ${previewLabel}` : "Timeline"}</span>}
         {CaptureControls && scheduled && (
           <Suspense fallback={null}>
             <CaptureControls />
@@ -672,7 +674,7 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean): CSSProperties {
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview): CSSProperties {
   if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
   // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
   // showed, under the late picture that replaces it.
@@ -687,7 +689,19 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
     opacity: standby ? 0 : p.opacity,
     zIndex: standby || held ? -1 : z,
+    filter: blurFilter(layer.clip, seq, preview),
   };
+}
+
+type EffectPreview = EditorState["effectPreview"];
+
+/**
+ * Blur as CSS: the radius is in frame pixels, so it scales with the frame box (a container, 100cqw = its width).
+ * A preview (17A) or a slider being dragged shows instead of the stored stack, for its clip only.
+ */
+export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview): string | undefined {
+  const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip));
+  return radius > 0 ? `blur(calc(${radius / seq.frame.width} * 100cqw))` : undefined;
 }
 
 /**
@@ -752,7 +766,8 @@ function PictureLayer({
   usePlayWatch(ref, video, url, forward, "picture", carriesSound);
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
-  const style = layer ? layerStyle(layer, seq, frame, z, standby, held) : undefined;
+  const preview = useEditor((s) => s.effectPreview);
+  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview) : undefined;
   return (
     <>
       <video

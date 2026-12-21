@@ -141,7 +141,7 @@ describe("Panel dividers", () => {
 
   it("other rail tools still hide Media without collapsing it", async () => {
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Effects" }));
+    await user.click(screen.getByRole("button", { name: "Text" }));
     expect(screen.queryByRole("region", { name: "Left panels" })).toBeNull();
     expect(screen.queryByRole("separator", { name: "Resize Media panel" })).toBeNull();
     expect(shellVar("--media-width")).toBe("0px");

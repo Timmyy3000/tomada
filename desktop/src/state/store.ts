@@ -13,6 +13,7 @@ import type {
   AgentConnection,
   Chat,
   ContextReference,
+  Effect,
   Frames,
   Id,
   Project,
@@ -146,6 +147,11 @@ export interface EditorState {
   railTool: RailTool;
   /** The Audio mixer has taken over the right column (group 19). */
   mixerOpen: boolean;
+  /**
+   * What the viewer shows for one clip's filters instead of its stored ones, never saved (17A): a filter
+   * picked in Effects before Apply (with `label`, "Preview · Blur"), or a radius while its slider is dragged.
+   */
+  effectPreview: { clipId: Id; effects: Effect[]; label?: string } | null;
 
   /* Agent */
   connection: AgentConnection | null;
@@ -273,6 +279,7 @@ export interface EditorActions {
   setTool(tool: EditorState["tool"]): void;
 
   setRailTool(tool: RailTool): void;
+  setEffectPreview(preview: EditorState["effectPreview"]): void;
   setMixerOpen(open: boolean): void;
   /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
@@ -627,6 +634,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       tool: "select",
       railTool: "media",
       mixerOpen: false,
+      effectPreview: null,
       connection: null,
       chats: [],
       activeChatId: null,
@@ -951,6 +959,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectClips: (clipIds, additive = false) =>
         set((s) => ({
           selectedClipIds: additive ? Array.from(new Set([...s.selectedClipIds, ...clipIds])) : clipIds,
+          // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
+          ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
           selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
         })),
       selectAsset: (id) => set({ selectedAssetId: id }),
@@ -988,7 +998,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      setRailTool: (railTool) => set({ railTool }),
+      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null } : {}) }),
+      setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),
       setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 

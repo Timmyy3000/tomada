@@ -214,6 +214,7 @@ describe("UI edits -> engine ops", () => {
       { type: "props", clipIds: ["x"], patch: {} },
       { type: "frame", patch: { width: 10 } },
       { type: "keyframe", clipId: "x", prop: "x", at: 0 },
+      { type: "effects", clipId: "x", effects: [{ id: "fx1", kind: "blur", radius: 12 }] },
     ];
     for (const op of ops) {
       expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported" }));

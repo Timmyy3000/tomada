@@ -8,6 +8,7 @@ import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { stripTabs } from "./model";
 import { useLayout } from "./store";
+import { useEditor } from "../../state/store";
 import { headerSlotRef } from "./headerSlots";
 import { stackId } from "./ids";
 import type { PanelId, Side, Stack } from "./types";
@@ -84,6 +85,9 @@ export function StackView({
   // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
   const hidden = useLayout((l) => l.layout.hidden);
   const strip = stripTabs(hidden, stack);
+  // Effects (17A) shows in Media's place while the wand is selected.
+  const effects = useEditor((s) => s.railTool === "effects");
+  const tabLabel = (panel: PanelId) => (panel === "media" && effects ? "Effects" : PANEL_LABEL[panel]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -120,14 +124,14 @@ export function StackView({
               tabIndex={stack.active === panel ? 0 : -1}
               className={styles.tab}
               data-dragging={dragging === panel || undefined}
-              title={`${PANEL_LABEL[panel]}. Drag to move.`}
+              title={`${tabLabel(panel)}. Drag to move.`}
               onPointerDown={onPointerDown(panel)}
               onClick={() => {
                 if (suppressClick.current) return;
                 useLayout.getState().setActive(panel);
               }}
             >
-              {PANEL_LABEL[panel]}
+              {tabLabel(panel)}
             </button>
           ))}
         </div>

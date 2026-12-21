@@ -112,6 +112,21 @@ export interface Clip {
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   keyframes?: Partial<Record<AnimatedProp, Keyframe[]>>;
+  /** Filters on the picture, in the order they apply (group 17). Absent: none. */
+  effects?: Effect[];
+}
+
+/**
+ * A filter on a clip (17A/B). Only Blur is worked out; its id stays the same through edits so
+ * Properties, keyframes and the agent can name it. Demo-only until the engine contract has effects.
+ */
+export interface Effect {
+  id: Id;
+  kind: "blur";
+  /** Blur radius in frame pixels. */
+  radius: number;
+  /** Off in preview and export, kept in the stack (the eye in Properties). */
+  bypass?: true;
 }
 
 /** Position is the clip centre's offset from the frame centre, in frame pixels. Scale and opacity are percentages. */

@@ -68,6 +68,8 @@
   overflow: hidden;
   /* Layer z-indexes stay inside the frame. */
   isolation: isolate;
+  /* Blur radii are frame pixels, drawn as fractions of this width (cqw). */
+  container-type: inline-size;
   /* Footage keeps square corners; only the well panel is rounded. */
   border-radius: 0;
   background: var(--color-viewer-black);
