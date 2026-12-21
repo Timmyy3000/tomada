@@ -478,7 +478,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // on that cut with it, in the same commit (contract); say so after the edit's own words.
       const removed = (op.type === "batch" ? op.ops : [op]).flatMap((o) => (o.type === "removeTransition" ? [o.id] : []));
       const lost = droppedTransitions(p.sequence, r.sequence, removed);
-      const note = lost.length === 1 ? " Removed the dissolve on its cut: the clips no longer meet." : lost.length ? ` Removed ${lost.length} dissolves: their clips no longer meet.` : "";
+      const dropped = lost.length === 1 ? "Removed the dissolve on its cut: the clips no longer meet." : `Removed ${lost.length} dissolves: their clips no longer meet.`;
+      const note = lost.length ? `${label.endsWith(".") ? "" : "."} ${dropped}` : "";
       applyResult(r, {
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },

@@ -1,0 +1,113 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { PropertiesPanel } from "../../properties/PropertiesPanel";
+import { EffectsPanel } from "../EffectsPanel";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+// The fixture's V1: street.mov 0:00–0:06, then interview-b.mp4 (linked to its sound) from 0:06.
+const CUT = { from: "c-street", to: "c-interview" };
+
+async function setup(client = new FixtureClient()) {
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  act(() => store.getState().setRailTool("effects"));
+  render(
+    <StoreContext.Provider value={store}>
+      <EffectsPanel />
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+type Store = Awaited<ReturnType<typeof setup>>["store"];
+const transitions = (store: Store) => store.getState().project!.sequence.transitions;
+const dissolveTile = () => screen.getByRole("button", { name: /^Dissolve/ });
+
+describe("Effects: a dissolve on a cut (17C/D)", () => {
+  it("asks for a cut first, and Dissolve does nothing until then", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("tab", { name: "Transitions" }));
+    expect(screen.getByText("Point at a cut between two clips on a picture track and press + to pick a transition for it.")).toBeInTheDocument();
+    expect(dissolveTile()).toHaveAttribute("aria-disabled", "true");
+    await user.click(dissolveTile());
+    expect(store.getState().transitionPreview).toBeNull();
+  });
+
+  it("opens Transitions for a picked cut and previews 12 frames, 6 a side; Cancel saves nothing", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    expect(screen.getByRole("tab", { name: "Transitions" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { name: "street.mov → interview-b.mp4" })).toBeInTheDocument();
+    expect(screen.getByText("A hard cut. Pick a transition for it in Effects.")).toBeInTheDocument();
+    await user.click(dissolveTile());
+    expect(store.getState().transitionPreview).toEqual({ id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 });
+    expect(dissolveTile()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
+    expect(screen.getByText("Holds 6 frames at each edge to keep the cut at 0:06.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(store.getState().transitionPreview).toBeNull();
+    expect(transitions(store)).toBeUndefined();
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("applies to the cut as one edit, selects it, and Properties reads it back", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    await user.click(screen.getByRole("button", { name: "Apply to cut" }));
+    await waitFor(() => expect(transitions(store)).toEqual([{ id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 }]));
+    expect(store.getState().selectedTransitionId).toBe("tr1");
+    expect(store.getState().toast?.text).toBe("Added a dissolve at 0:06");
+    expect(screen.getByRole("heading", { name: "Dissolve" })).toBeInTheDocument();
+    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.4 s");
+    expect(screen.getByTestId("transition-frames")).toHaveTextContent("12 frames");
+    expect(screen.getByText("Holds 6 frames at each edge. Clip timing and audio stay unchanged.")).toBeInTheDocument();
+    await act(() => store.getState().undo());
+    expect(transitions(store)).toBeUndefined();
+    expect(store.getState().selectedTransitionId).toBeNull();
+  });
+
+  it("reads uneven sides back (17I: 9 before, 8 after) and deletes from Properties", async () => {
+    const { store, user } = await setup();
+    await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 9, after: 8 } }, "x"));
+    act(() => store.getState().selectTransition("tr1"));
+    expect(screen.getByTestId("transition-frames")).toHaveTextContent("17 frames");
+    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.6 s");
+    expect(screen.getByText("9 frames before the cut and 8 after. Clip timing and audio stay unchanged.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Delete the dissolve at 0:06" }));
+    await waitFor(() => expect(transitions(store)).toBeUndefined());
+    expect(store.getState().toast?.text).toBe("Deleted the dissolve at 0:06");
+  });
+
+  it("says so when an edit separates the clips and takes the dissolve with it", async () => {
+    const { store } = await setup();
+    await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 } }, "x"));
+    await act(() => store.getState().edit({ type: "move", clipIds: ["c-interview", "c-interview-a"], delta: 10 }, "Moved interview-b.mp4"));
+    expect(transitions(store)).toBeUndefined();
+    expect(store.getState().toast?.text).toBe("Moved interview-b.mp4. Removed the dissolve on its cut: the clips no longer meet.");
+  });
+
+  it("keeps one selection at a time: a clip, a cut or a transition", async () => {
+    const { store } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    act(() => store.getState().selectCut(CUT));
+    expect(store.getState().selectedClipIds).toEqual([]);
+    act(() => store.getState().selectClips(["c-product"]));
+    expect(store.getState().selectedCut).toBeNull();
+  });
+
+  it("keeps Apply unavailable, with the reason, where transitions can't be saved", async () => {
+    const client = new FixtureClient();
+    const real = client.unsupported.bind(client);
+    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "addTransition" ? "The engine has no transitions yet." : real(cap)));
+    const { store, user } = await setup(client);
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    expect(screen.getByRole("button", { name: "Apply to cut" })).toBeDisabled();
+    expect(screen.getByText("The engine has no transitions yet.")).toBeInTheDocument();
+  });
+});

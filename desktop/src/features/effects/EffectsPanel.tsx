@@ -4,19 +4,25 @@ import { Button } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
 import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
-import type { Clip, Project } from "../../domain/types";
+import { formatCompact } from "../../domain/time";
+import { cutOf, defaultSides, newTransitionId, transitionProblem } from "../../domain/transitions";
+import type { Clip, MediaAsset, Project, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { usePoster } from "../media/posters";
+import { formatSeconds } from "../timeline/editMath";
 import { isAudioTrack } from "../timeline/trackStyle";
 import styles from "./EffectsPanel.module.css";
 
 const TABS = ["Filters", "Transitions", "Motion"] as const;
 type Tab = (typeof TABS)[number];
 
-/** Tiles from the approved frames. Only Blur works in this slice; the rest are names, disabled. */
+/** Tiles from the approved frames. Blur and Dissolve are worked out; the rest are names, disabled. */
 const TILES: Record<Tab, readonly { id: string; name: string; ready: boolean }[]> = {
   Filters: FILTERS,
-  Transitions: ["Dissolve", "Dip to black", "Wipe", "Slide", "Dip to white", "Split"].map((name) => ({ id: name, name, ready: false })),
+  Transitions: [
+    { id: "dissolve", name: "Dissolve", ready: true },
+    ...["Dip to black", "Wipe", "Slide", "Dip to white", "Split"].map((name) => ({ id: name, name, ready: false })),
+  ],
   Motion: ["Zoom in", "Zoom out", "Rise", "Slide right", "Drop", "Slide left"].map((name) => ({ id: name, name, ready: false })),
 };
 
@@ -38,14 +44,16 @@ export function filterTarget(project: Project, selected: string[]): Clip | undef
 }
 
 /**
- * Effects (17A): pick a filter to preview it in the viewer only, then Apply it to the selected clip as one
- * undoable edit, or Cancel. Nothing is saved until Apply.
+ * Effects (17A, 17C): pick a filter for the selected clip, or a transition for the cut picked with its +
+ * on the timeline. A pick previews in the viewer only; Apply makes it one undoable edit, Cancel saves nothing.
  */
 export function EffectsPanel() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const selected = useEditor((s) => s.selectedClipIds);
   const preview = useEditor((s) => s.effectPreview);
+  const selectedCut = useEditor((s) => s.selectedCut);
+  const tpreview = useEditor((s) => s.transitionPreview);
   const [tab, setTab] = useState<Tab>("Filters");
   const [query, setQuery] = useState("");
   const clip = project ? filterTarget(project, selected) : undefined;
@@ -55,35 +63,40 @@ export function EffectsPanel() {
   useEffect(() => {
     if (stale) api.getState().setEffectPreview(null);
   }, [stale, api]);
+  // A + on a cut opens Transitions (17C).
+  useEffect(() => {
+    if (selectedCut) setTab("Transitions");
+  }, [selectedCut]);
   if (!project) return null;
 
-  const asset = clip && project.media.find((m) => m.id === clip.assetId);
+  const cut = selectedCut && cutOf(project.sequence, selectedCut.from, selectedCut.to);
+  const thumbClip = tab === "Transitions" && cut ? project.sequence.clips.find((c) => c.id === cut.from) : clip;
+  const asset = thumbClip && project.media.find((m) => m.id === thumbClip.assetId);
   const name = clip ? clipName(project.media, clip, "clip") : "";
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;
-  const locked = clip ? project.sequence.tracks.find((t) => t.id === clip.trackId)?.locked : false;
-  const full = clip && effectProblem(effectsOf(clip), { type: "addEffect", clipId: clip.id, effect: { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS } });
-  const blocked = api.getState().unsupported("addEffect") ?? (locked ? `${name} is on a locked track.` : full || null);
+  const pickedCut = tpreview && cut && tpreview.from === cut.from && tpreview.to === cut.to ? tpreview : null;
+  const target = tab === "Transitions" ? cut : clip;
   const tiles = TILES[tab].filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
-  const radius = picked?.effects.at(-1)?.radius ?? DEFAULT_BLUR_RADIUS;
 
   const pick = (id: string) => {
-    if (!clip || id !== "blur") return;
-    api.getState().setEffectPreview({ clipId: clip.id, effects: [...effectsOf(clip), { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS }], label: "Blur" });
+    if (id === "blur" && clip) {
+      api.getState().setEffectPreview({ clipId: clip.id, effects: [...effectsOf(clip), { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS }], label: "Blur" });
+    } else if (id === "dissolve" && cut) {
+      const side = defaultSides(project.sequence.fps);
+      api.getState().setTransitionPreview({ id: newTransitionId(project.sequence), transition: "dissolve", from: cut.from, to: cut.to, before: side, after: side });
+    }
   };
-  const cancel = () => api.getState().setEffectPreview(null);
-  const apply = async () => {
-    // Only the new blur comes from the preview; the rest is the clip as it is now (an edit may have changed it).
-    const effect = picked?.effects.at(-1);
-    if (!clip || !effect || effectsOf(clip).some((e) => e.id === effect.id)) return;
-    cancel();
-    await api.getState().edit({ type: "addEffect", clipId: clip.id, effect }, `Applied Blur to ${name}`, `Apply Blur to ${name}`);
+  const cancel = () => {
+    api.getState().setEffectPreview(null);
+    api.getState().setTransitionPreview(null);
   };
+  const pressed = (id: string) => (id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null : false);
 
   return (
     <div
       className={styles.panel}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && picked) {
+        if (e.key === "Escape" && (picked || pickedCut)) {
           e.stopPropagation();
           cancel();
         }
@@ -106,10 +119,10 @@ export function EffectsPanel() {
             key={t.id}
             type="button"
             className={styles.tile}
-            aria-pressed={t.ready ? picked !== null && t.id === "blur" : undefined}
-            aria-disabled={!t.ready || !clip || undefined}
+            aria-pressed={t.ready ? pressed(t.id) : undefined}
+            aria-disabled={!t.ready || !target || undefined}
             aria-label={t.ready ? undefined : `${t.name}, coming soon`}
-            title={t.ready ? (clip ? `Preview ${t.name} on ${name}` : "Select a clip on the timeline first") : `${t.name}: coming soon`}
+            title={t.ready ? (target ? `Preview ${t.name}` : tab === "Transitions" ? "Press + on a cut in the timeline first" : "Select a clip on the timeline first") : `${t.name}: coming soon`}
             onClick={() => t.ready && pick(t.id)}
           >
             <Thumb asset={asset} blur={t.id === "blur"} soon={!t.ready} />
@@ -119,30 +132,78 @@ export function EffectsPanel() {
         {tiles.length === 0 && <p className={styles.note}>No {tab.toLowerCase()} match “{query.trim()}”.</p>}
       </OverlayScroll>
       <div className={styles.footer}>
-        {!clip ? (
-          <p className={styles.note}>Select a clip on the timeline to try a filter on it.</p>
-        ) : picked ? (
-          <>
-            <div className={styles.summary}>
-              <span>Blur · {radius} px</span>
-              <Button variant="quiet" compact onClick={cancel}>
-                Cancel
-              </Button>
-            </div>
-            <Button variant="primary" className={styles.apply} disabled={!!blocked} title={blocked ?? undefined} onClick={() => void apply()}>
-              Apply to {name}
-            </Button>
-            {blocked && <p className={styles.note}>{blocked}</p>}
-          </>
+        {tab === "Filters" ? (
+          <FilterFooter project={project} clip={clip} name={name} picked={picked} onCancel={cancel} />
+        ) : tab === "Transitions" ? (
+          <TransitionFooter project={project} cut={cut ?? null} picked={pickedCut} onCancel={cancel} />
         ) : (
-          <p className={styles.note}>Pick a filter to preview it on {name}. Only the viewer changes until you apply it.</p>
+          <p className={styles.note}>Motion presets are coming next.</p>
         )}
       </div>
     </div>
   );
 }
 
-function Thumb({ asset, blur, soon }: { asset: Parameters<typeof usePoster>[0]; blur: boolean; soon: boolean }) {
+function FilterFooter({ project, clip, name, picked, onCancel }: { project: Project; clip: Clip | undefined; name: string; picked: { effects: { radius: number }[] } | null; onCancel: () => void }) {
+  const api = useEditorApi();
+  if (!clip) return <p className={styles.note}>Select a clip on the timeline to try a filter on it.</p>;
+  if (!picked) return <p className={styles.note}>Pick a filter to preview it on {name}. Only the viewer changes until you apply it.</p>;
+  const locked = project.sequence.tracks.find((t) => t.id === clip.trackId)?.locked;
+  const full = effectProblem(effectsOf(clip), { type: "addEffect", clipId: clip.id, effect: { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS } });
+  const blocked = api.getState().unsupported("addEffect") ?? (locked ? `${name} is on a locked track.` : full);
+  const effect = api.getState().effectPreview?.effects.at(-1);
+  const radius = picked.effects.at(-1)?.radius ?? DEFAULT_BLUR_RADIUS;
+  const apply = async () => {
+    // Only the new blur comes from the preview; the rest is the clip as it is now (an edit may have changed it).
+    if (!effect || effect.effect !== "blur" || effectsOf(clip).some((e) => e.id === effect.id)) return;
+    onCancel();
+    await api.getState().edit({ type: "addEffect", clipId: clip.id, effect }, `Applied Blur to ${name}`, `Apply Blur to ${name}`);
+  };
+  return (
+    <>
+      <div className={styles.summary}>
+        <span>Blur · {radius} px</span>
+        <Button variant="quiet" compact onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      <Button variant="primary" className={styles.apply} disabled={!!blocked} title={blocked ?? undefined} onClick={() => void apply()}>
+        Apply to {name}
+      </Button>
+      {blocked && <p className={styles.note}>{blocked}</p>}
+    </>
+  );
+}
+
+function TransitionFooter({ project, cut, picked, onCancel }: { project: Project; cut: ReturnType<typeof cutOf> | null; picked: Transition | null; onCancel: () => void }) {
+  const api = useEditorApi();
+  const { fps } = project.sequence;
+  if (!cut) return <p className={styles.note}>Point at a cut between two clips on a picture track and press + to pick a transition for it.</p>;
+  const at = formatCompact(cut.at, fps);
+  if (!picked) return <p className={styles.note}>Pick a transition for the cut at {at}. Only the viewer changes until you apply it.</p>;
+  const locked = project.sequence.clips.some((c) => (c.id === cut.from || c.id === cut.to) && project.sequence.tracks.find((t) => t.id === c.trackId)?.locked);
+  const blocked = api.getState().unsupported("addTransition") ?? transitionProblem(project.sequence, picked) ?? (locked ? "The cut is on a locked track." : null);
+  const apply = async () => {
+    onCancel();
+    if (await api.getState().edit({ type: "addTransition", transition: picked }, `Added a dissolve at ${at}`, `Add dissolve at ${at}`)) api.getState().selectTransition(picked.id);
+  };
+  return (
+    <>
+      <div className={styles.summary}>
+        <span>Dissolve · {formatSeconds(picked.before + picked.after, fps)}</span>
+        <Button variant="quiet" compact onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      <Button variant="primary" className={styles.apply} disabled={!!blocked} title={blocked ?? undefined} onClick={() => void apply()}>
+        Apply to cut
+      </Button>
+      <p className={styles.note}>{blocked ?? `Holds ${picked.before} frames at each edge to keep the cut at ${at}.`}</p>
+    </>
+  );
+}
+
+function Thumb({ asset, blur, soon }: { asset: MediaAsset | undefined; blur: boolean; soon: boolean }) {
   const poster = usePoster(asset);
   return (
     <span className={styles.thumb} data-blur={blur || undefined}>

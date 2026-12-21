@@ -10,18 +10,24 @@ import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
 import { isPictureClip } from "../effects/EffectsPanel";
+import { CutProperties, TransitionProperties } from "./TransitionProperties";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
   const selectedClipIds = useEditor((s) => s.selectedClipIds);
   const selectedAssetId = useEditor((s) => s.selectedAssetId);
+  const selectedCut = useEditor((s) => s.selectedCut);
+  const transitionId = useEditor((s) => s.selectedTransitionId);
   if (!project) return null;
+  const transition = transitionId ? project.sequence.transitions?.find((t) => t.id === transitionId) : undefined;
 
   const clips = selectedClipIds.map((id) => project.sequence.clips.find((c) => c.id === id)).filter((c): c is Clip => c !== undefined);
   // A picture clip and its linked sound selected together read as one clip.
   const links = new Set(clips.map((c) => c.linkId ?? c.id));
   let body: ReactNode;
-  if (clips.length > 0 && links.size === 1) body = <ClipProperties project={project} clip={primaryOf(project, clips)} />;
+  if (transition) body = <TransitionProperties project={project} transition={transition} />;
+  else if (selectedCut) body = <CutProperties project={project} cut={selectedCut} />;
+  else if (clips.length > 0 && links.size === 1) body = <ClipProperties project={project} clip={primaryOf(project, clips)} />;
   else if (clips.length > 1) body = <MultiProperties project={project} clips={clips} count={links.size} />;
   else {
     const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;

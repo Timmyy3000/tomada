@@ -54,3 +54,9 @@
   font-variant-numeric: tabular-nums;
 }
 .unitField input { width: 3ch; border: 0; background: transparent; text-align: right; font: inherit; color: inherit; }
+
+/* Transitions (17C/D): the clip pair either side of the cut. */
+.pair { display: flex; align-items: center; gap: var(--space-8); color: var(--color-text-muted); }
+.pairThumb { display: block; width: 48px; height: 30px; overflow: hidden; border-radius: var(--radius-thumb); background: var(--color-pressed); }
+.pairThumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pair .meta { margin-left: var(--space-4); }

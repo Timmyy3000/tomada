@@ -82,7 +82,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     await user.click(tile("Warm"));
     expect(store.getState().effectPreview).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Transitions" }));
-    for (const name of ["Dissolve", "Dip to black", "Wipe", "Slide", "Dip to white", "Split"]) expect(tile(name)).toHaveAttribute("aria-disabled", "true");
+    for (const name of ["Dip to black", "Wipe", "Slide", "Dip to white", "Split"]) expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
     await user.click(screen.getByRole("tab", { name: "Motion" }));
     for (const name of ["Zoom in", "Zoom out", "Rise", "Slide right", "Drop", "Slide left"]) expect(tile(name)).toHaveAttribute("aria-disabled", "true");
   });
