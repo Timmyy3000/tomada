@@ -235,6 +235,8 @@ const EXPORT_FAILED: Record<string, string> = {
   timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
   cancelled: "Export cancelled. Nothing was saved.",
 };
+/** In an engine of its own, a timeout stops that engine: nothing will finish later. */
+const EXPORT_FAILED_APART: Record<string, string> = { ...EXPORT_FAILED, timeout: "The export took too long and was stopped. Nothing was saved." };
 
 let ids = 0;
 const uid = (p: string) => `${p}-${(ids++).toString(36)}-${Date.now().toString(36)}`;
@@ -731,7 +733,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const plain = plainError(e);
             const code = (e as { code?: unknown } | null)?.code;
             // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
-            const text = typeof code === "string" && code in EXPORT_FAILED ? EXPORT_FAILED[code]! : `Couldn't export. ${plain.text}`;
+            const words = apart ? EXPORT_FAILED_APART : EXPORT_FAILED;
+            const text = typeof code === "string" && code in words ? words[code]! : `Couldn't export. ${plain.text}`;
             set({ toast: { id: ++toastId, text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
           }
           return null;

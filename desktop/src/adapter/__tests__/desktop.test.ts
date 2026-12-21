@@ -19,6 +19,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     ensureInWorkspace: async (_root, abs) => `media/${abs.split("/").pop()}`,
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     removeExportScraps: vi.fn(async () => {}),
+    fileExists: vi.fn(async () => true),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,
@@ -236,6 +237,83 @@ describe("engine contract", () => {
 });
 
 describe("DesktopEngineClient.exportVideo", () => {
+  /** An engine with one project open: a 1-frame clip of a.mp4. */
+  function withProject() {
+    const t = engine();
+    const responder = t.responder!;
+    t.responder = (m) => {
+      const name = (m.params as { name?: string } | undefined)?.name;
+      if (name === "project_status")
+        return toolResult(m.id!, {
+          contract: "0.16.0",
+          revision: 1,
+          head_revision: 1,
+          state_hash: "1",
+          state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [{ id: "v", media: "m".repeat(64), stream: "video", track: 0, start: "0", source_in: "0", duration: "1" }] } },
+          media: [{ hash: "m".repeat(64), name: "a.mp4", path: "media/a.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
+          branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
+        });
+      return responder(m);
+    };
+    return t;
+  }
+
+  /** An export engine that answers initialize, never answers render_range, and exits when closed. */
+  function exportEngineThat(onRender: (t: FakeTransport) => void) {
+    const t = engine();
+    const responder = t.responder!;
+    t.responder = (m) => ((m.params as { name?: string } | undefined)?.name === "render_range" ? void queueMicrotask(() => onRender(t)) : responder(m));
+    t.close = () => {
+      t.closed = true;
+      queueMicrotask(() => t.exit(null));
+    };
+    return t;
+  }
+
+  it.each([
+    ["crashes", (t: FakeTransport) => t.exit(3, "panicked"), { code: "engine_exited" }],
+    ["takes too long", () => vi.advanceTimersByTime(4 * 3600_000), { code: "timeout", message: "The export took too long and was stopped. Nothing was saved." }],
+  ] as const)("deletes the stopped export engine's scratch files when it %s", async (_, onRender, error) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const os = fakeHost();
+      const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exportEngineThat(onRender));
+      await client.openProject("Cut.toma");
+      await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject(error);
+      expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a missing original by name before starting an export engine", async () => {
+    const t = engine();
+    const responder = t.responder!;
+    t.responder = (m) => {
+      const name = (m.params as { name?: string } | undefined)?.name;
+      if (name === "project_status")
+        return toolResult(m.id!, {
+          contract: "0.16.0",
+          revision: 1,
+          head_revision: 1,
+          state_hash: "1",
+          state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [{ id: "v", media: "m".repeat(64), stream: "video", track: 0, start: "0", source_in: "0", duration: "1" }] } },
+          media: [{ hash: "m".repeat(64), name: "a.mp4", path: "media/a.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
+          branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
+        });
+      return responder(m);
+    };
+    // The original was moved after the project was opened.
+    const os = fakeHost({ fileExists: vi.fn(async () => true) });
+    const exportEngine = vi.fn(async () => engine());
+    const client = new DesktopEngineClient(t, ROOT, os, exportEngine);
+    await client.openProject("Cut.toma");
+    vi.mocked(os.fileExists).mockResolvedValue(false);
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
+    expect(os.fileExists).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
+    expect(exportEngine).not.toHaveBeenCalled();
+  });
+
   it("makes exports/ and picks a free name before rendering, so an earlier export is never replaced", async () => {
     const os = fakeHost({ prepareExport: vi.fn(async () => "exports/Cut-1.mp4") });
     const render = vi.spyOn(EngineClient.prototype, "exportVideo").mockResolvedValue({} as ExportResult);

@@ -404,10 +404,14 @@ export class EngineClient implements TomadaClient {
       if (signal?.aborted) throw cancelled();
       return await mcp.callTool<EngineRangeRender>("render_range", args, timeout);
     } catch (e) {
-      if (!signal?.aborted) throw e;
-      // Stopped mid-render: it never renamed its temporary file into place, nor removed it.
+      // Cancelled, timed out or crashed: a stopped engine never renamed its temporary file into place, nor removed
+      // it. Once it has exited (Windows keeps an open file), delete it.
+      mcp.close();
+      await Promise.race([mcp.exitedPromise, new Promise((r) => setTimeout(r, 10_000))]);
       await this.options.removeExportScraps?.(output).catch(() => {});
-      throw cancelled();
+      if (signal?.aborted) throw cancelled();
+      if (e instanceof EngineError && e.code === "timeout") throw new EngineError("timeout", "The export took too long and was stopped. Nothing was saved.");
+      throw e;
     } finally {
       signal?.removeEventListener("abort", stop);
       mcp.close();

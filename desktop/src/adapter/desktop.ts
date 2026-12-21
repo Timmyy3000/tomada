@@ -31,12 +31,14 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
   ) {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
+      // A moved or deleted original shows missing in Media, and Export names it before starting anything.
+      mediaPresent: (abs) => os.fileExists(abs),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;

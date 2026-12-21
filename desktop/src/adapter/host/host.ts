@@ -138,6 +138,15 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
   for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
 }
 
+/** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
+export async function fileExists(absPath: string): Promise<boolean> {
+  try {
+    return await exists(stripVerbatimPrefix(absPath));
+  } catch {
+    return true;
+  }
+}
+
 const CHUNK = 4 * 1024 * 1024;
 
 /**
@@ -227,6 +236,7 @@ export interface Host {
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
+  fileExists(absPath: string): Promise<boolean>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -245,6 +255,7 @@ export const host: Host = {
   ensureInWorkspace,
   prepareExport,
   removeExportScraps,
+  fileExists,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

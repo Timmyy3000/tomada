@@ -72,6 +72,17 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast?.cancellable).toBeUndefined();
   });
 
+  it("in an engine of its own, says a timed-out export was stopped, not that it may still finish", async () => {
+    const client = new BackgroundClient();
+    client.exportVideo = async () => {
+      throw new EngineError("timeout", "The export took too long and was stopped. Nothing was saved.");
+    };
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().toast?.text).toBe("The export took too long and was stopped. Nothing was saved.");
+  });
+
   it("starts one export at a time", async () => {
     const { store, client } = await setup();
     const render = vi.spyOn(client, "render");

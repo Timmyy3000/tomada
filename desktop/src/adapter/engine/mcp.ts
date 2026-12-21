@@ -72,6 +72,9 @@ export class McpClient {
   private info: ServerInfo | null = null;
   private protocol: string | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private ended!: () => void;
+  /** Settles when the engine process has ended (its files are released). */
+  readonly exitedPromise = new Promise<void>((resolve) => (this.ended = resolve));
 
   constructor(
     private readonly transport: LineTransport,
@@ -200,6 +203,7 @@ export class McpClient {
       p.reject(this.exited);
     }
     this.pending.clear();
+    this.ended();
   }
 }
 
