@@ -4,10 +4,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type HTMLAttributes,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import {
   ArrowLeftFromLine,
@@ -220,9 +223,39 @@ export function Timeline() {
   return <TimelineBody project={project} />;
 }
 
+/*
+ * The playhead moves every frame while playing. Only what shows it reads the frame (the playhead, the timecode, the
+ * ruler labels beside it); the rest of the timeline, every clip and waveform, doesn't render on a tick.
+ */
+function Playhead({ ppf, style, children, ...rest }: { ppf: number; style: CSSProperties; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  const x = useEditor((s) => TRACK_AREA_LEFT + timeToX(s.frame, ppf));
+  return (
+    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x - 1}px)` }} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+function PlayheadTimecode({ fps, duration }: { fps: number; duration: Frames }) {
+  const frame = useEditor((s) => s.frame);
+  return <Steady value={formatTimecode(frame, fps)} total={formatTimecode(duration, fps)} />;
+}
+
+/** Whether a ripple at the playhead can run, and why not. */
+type Allowed = { ok: boolean; reason?: string };
+
+/** A ruler label, moved aside when the playhead is on it: it renders only when its own place changes. */
+function TickLabel({ x, ppf, end, children }: { x: number; ppf: number; end: number; children: ReactNode }) {
+  const left = useEditor((s) => tickLabelLeft(x, timeToX(s.frame, ppf), end));
+  return (
+    <span className={styles.tickLabel} style={{ left }}>
+      {children}
+    </span>
+  );
+}
+
 function TimelineBody({ project }: { project: Project }) {
   const api = useEditorApi();
-  const frame = useEditor((s) => s.frame);
   const selected = useEditor((s) => s.selectedClipIds);
   const zoom = useEditor((s) => s.zoom);
   const tool = useEditor((s) => s.tool);
@@ -323,13 +356,20 @@ function TimelineBody({ project }: { project: Project }) {
     prevPpf.current = ppf;
   }, [api, ppf, scale.usable, scale.contentWidth]);
 
-  // Follow the playhead while playing when zoomed in.
+  // Follow the playhead while playing when zoomed in (subscribed, so a tick renders nothing here).
   useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el || !playing || zoom === 1) return;
-    const x = timeToX(frame, ppf);
-    if (x < el.scrollLeft || x > el.scrollLeft + scale.usable) el.scrollLeft = Math.max(0, x - scale.usable * 0.1);
-  }, [frame, playing, zoom, ppf, scale.usable]);
+    if (!playing || zoom === 1) return;
+    const follow = (frame: Frames) => {
+      const el = scrollerRef.current;
+      if (!el) return;
+      const x = timeToX(frame, ppf);
+      if (x < el.scrollLeft || x > el.scrollLeft + scale.usable) el.scrollLeft = Math.max(0, x - scale.usable * 0.1);
+    };
+    follow(api.getState().frame);
+    return api.subscribe((s, prev) => {
+      if (s.frame !== prev.frame) follow(s.frame);
+    });
+  }, [api, playing, zoom, ppf, scale.usable]);
 
   // Ctrl/Cmd + wheel zooms (needs a non-passive listener).
   useEffect(() => {
@@ -1000,10 +1040,19 @@ function TimelineBody({ project }: { project: Project }) {
     (isMajor ? majorTicks : minorTicks).push(sec);
   }
 
-  const splitNow = splitPlan(seq, selected, frame);
-  const trimStart = ripplePlan(seq, "start", frame, selected, project.media);
-  const trimEnd = ripplePlan(seq, "end", frame, selected, project.media);
-  const rippleDelete = ripplePlan(seq, "delete", frame, selected, project.media);
+  // What the playhead allows: worked out on each tick, but the timeline renders only when one of them changes.
+  const atPlayhead = useEditor((s) => {
+    const split = splitPlan(seq, selected, s.frame);
+    const plan = (kind: "start" | "end" | "delete") => {
+      const p = ripplePlan(seq, kind, s.frame, selected, project.media);
+      return p.ok ? { ok: true } : { ok: false, reason: p.reason };
+    };
+    return JSON.stringify([{ n: split.ids.length, reason: split.reason }, plan("start"), plan("end"), plan("delete")]);
+  });
+  const [splitNow, trimStart, trimEnd, rippleDelete] = useMemo(
+    () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed, Allowed, Allowed],
+    [atPlayhead],
+  );
   const menu = (f: () => unknown) => {
     setMenuOpen(false);
     void f();
@@ -1066,7 +1115,7 @@ function TimelineBody({ project }: { project: Project }) {
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
-            <Steady value={formatTimecode(frame, fps)} total={formatTimecode(duration, fps)} />
+            <PlayheadTimecode fps={fps} duration={duration} />
           </span>
           {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
         </div>
@@ -1152,7 +1201,7 @@ function TimelineBody({ project }: { project: Project }) {
               <button
                 type="button"
                 className={styles.menuRow}
-                disabled={splitNow.ids.length === 0 || api.getState().unsupported("split") !== null}
+                disabled={splitNow.n === 0 || api.getState().unsupported("split") !== null}
                 title={api.getState().unsupported("split") ?? splitNow.reason ?? undefined}
                 onClick={() => menu(split)}
               >
@@ -1228,9 +1277,9 @@ function TimelineBody({ project }: { project: Project }) {
                 const x = timeToX(sec * fps, ppf);
                 return (
                   <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-                    <span className={styles.tickLabel} style={{ left: tickLabelLeft(x, timeToX(frame, ppf), scale.contentWidth) }}>
+                    <TickLabel x={x} ppf={ppf} end={scale.contentWidth}>
                       {formatRuler(Math.round(sec * fps), fps)}
-                    </span>
+                    </TickLabel>
                   </span>
                 );
               })}
@@ -1250,9 +1299,9 @@ function TimelineBody({ project }: { project: Project }) {
             </div>
             {/* The playhead's head and the live readouts ride with the ruler. */}
             {!empty && (
-              <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
+              <Playhead ppf={ppf} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
                 <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
-              </div>
+              </Playhead>
             )}
             {pickDrag && (
               <span className={styles.pickReadout} style={{ left: X(Math.min(pickDrag.start, pickDrag.end)) }} role="status">
@@ -1603,7 +1652,7 @@ function TimelineBody({ project }: { project: Project }) {
           ))}
           {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
           {!empty && (
-            <div className={styles.playhead} style={{ left: 0, transform: `translateX(${X(frame) - 1}px)`, top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+            <Playhead ppf={ppf} style={{ top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
           )}
         </div>
       </OverlayScroll>
