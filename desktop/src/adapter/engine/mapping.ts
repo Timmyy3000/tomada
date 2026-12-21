@@ -170,6 +170,8 @@ export interface MediaOptions {
   mediaUrl?: (absolutePath: string) => string | undefined;
   /** False when the host knows the file is gone. Undefined: not checked. */
   present?: boolean;
+  /** The host opened this file outside the workspace to the viewer (allow_media), so it previews. */
+  previewable?: boolean;
   addedAt: number;
   root: string;
 }
@@ -179,6 +181,9 @@ export interface MediaOptions {
  * started with that one root, so neither preview nor export can read it. Agents' engines may have more roots; the
  * app's aren't widened to match (a founder decision for later).
  */
+/** Export only: the export engine still has the one root. Preview reads outside files the host allowed one by one. */
+export const exportOutsideRoot = (root: string) => `Export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
+
 export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
 
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
@@ -186,7 +191,8 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
   const url = o.mediaUrl?.(abs);
   // The engine reads files in any of its roots; preview reads only the workspace folder (the asset scope), so a
   // file outside it would be refused by the viewer while showing ready. Say so instead.
-  const status = o.present === false ? "missing" : outsideWorkspace(o.root, m.path) ? "noPreview" : "ready";
+  const outside = outsideWorkspace(o.root, m.path);
+  const status = o.present === false ? "missing" : outside && !o.previewable ? "noPreview" : "ready";
   const statusDetail =
     status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
@@ -206,6 +212,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     ...(url ? { url } : {}),
     status,
     ...(statusDetail ? { statusDetail } : {}),
+    ...(outside ? { outside: true as const } : {}),
     addedAt: o.addedAt,
   };
 }

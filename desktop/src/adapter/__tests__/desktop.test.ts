@@ -20,6 +20,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     removeExportScraps: vi.fn(async () => {}),
     fileExists: vi.fn(async () => true),
+    allowMedia: vi.fn(async () => true),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,
@@ -320,9 +321,26 @@ describe("DesktopEngineClient.exportVideo", () => {
     await client.openProject("Cut.toma");
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({
       code: "media",
-      message: `a.mp4 can't be exported. Preview and export in this app can't read files outside ${ROOT}. Choose Copy into workspace in Media to use it.`,
+      message: `a.mp4 can't be exported. Export in this app can't read files outside ${ROOT}. Choose Copy into workspace in Media to use it.`,
     });
     expect(exportEngine).not.toHaveBeenCalled();
+  });
+
+  it("opens media outside the workspace to the viewer, that file only, so it previews", async () => {
+    const os = fakeHost();
+    const client = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os);
+    const p = await client.openProject("Cut.toma");
+    expect(os.allowMedia).toHaveBeenCalledWith("D:/Footage/a.mp4");
+    expect(p.media[0]).toMatchObject({ status: "ready", url: "asset://D:/Footage/a.mp4" });
+  });
+
+  it("keeps media outside the workspace unpreviewable when the host refuses it, and never asks for files inside", async () => {
+    const os = fakeHost({ allowMedia: vi.fn(async () => false) });
+    const outside = await new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os).openProject("Cut.toma");
+    expect(outside.media[0]!.status).toBe("noPreview");
+    const inside = fakeHost();
+    await new DesktopEngineClient(withProject(`${ROOT}/media/a.mp4`), ROOT, inside).openProject("Cut.toma");
+    expect(inside.allowMedia).not.toHaveBeenCalled();
   });
 
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
@@ -354,7 +372,8 @@ describe("DesktopEngineClient.exportVideo", () => {
     const ensureInWorkspace = vi.fn(async () => "media/a.mp4");
     const { t, imports } = relinking("D:/Footage/a.mp4");
     const client = new DesktopEngineClient(t, ROOT, fakeHost({ ensureInWorkspace }));
-    expect((await client.openProject("Cut.toma")).media[0]!.status).toBe("noPreview");
+    // It previews (the host allowed that file), but export can't read it: Copy into workspace is still offered.
+    expect((await client.openProject("Cut.toma")).media[0]).toMatchObject({ status: "ready", outside: true });
     const fixed = await client.copyMediaIn("Cut.toma", "m".repeat(64));
     expect(ensureInWorkspace).toHaveBeenCalledWith(ROOT, "D:/Footage/a.mp4");
     expect(imports).toEqual(["media/a.mp4"]);

@@ -4,12 +4,14 @@
 //! plugin and speaks MCP to it over stdio (see `src/adapter/host`). Files,
 //! dialogs and media playback also go through official plugins. The only
 //! custom commands report what the app shows to the session record
-//! (`session.rs`), which agents' engines read. Permissions live in `capabilities/`.
+//! (`session.rs`), which agents' engines read, and `allow_media`, which lets the
+//! viewer play one media file outside the workspace. Permissions live in `capabilities/`.
 
 mod session;
 
 use session::{Project, Session};
 use std::sync::Arc;
+use std::path::Path;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 /// The webview reports the project it shows (empty on Home), at the revision it shows.
@@ -22,6 +24,43 @@ fn session_projects(state: tauri::State<'_, Option<Arc<Session>>>, projects: Vec
 #[tauri::command]
 fn session_roots(state: tauri::State<'_, Option<Arc<Session>>>, roots: Vec<String>) -> Result<(), String> {
     state.as_ref().map_or(Ok(()), |s| s.set_roots(&roots).map_err(|e| e.to_string()))
+}
+
+/// Extensions a project's media can have (video, sound, stills). Nothing else is ever opened to the webview.
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mov", "m4v", "mkv", "webm", "avi", "wav", "m4a", "mp3", "aac", "flac", "ogg", "opus", "png", "jpg", "jpeg", "gif", "webp",
+];
+
+/// Whether `path` is an existing regular media file, by extension. Returns its canonical form.
+fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if !MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("not a media file".into());
+    }
+    let canonical = p.canonicalize().map_err(|e| e.to_string())?;
+    if !canonical.is_file() {
+        return Err("not a file".into());
+    }
+    Ok(canonical)
+}
+
+/// Let the viewer read one media file a project uses outside the workspace: that file only, never its folder.
+/// ponytail: the webview names the file, so any media file on disk can be opened; check it against the open
+/// project's media list here if the webview ever loads content that isn't the app's own.
+#[tauri::command]
+fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let file = media_file(&path)?;
+    let scope = app.asset_protocol_scope();
+    scope.allow_file(&file).map_err(|e| e.to_string())?;
+    // The webview asks with the path as the project names it; allow that spelling too when it differs.
+    if Path::new(&path) != file {
+        scope.allow_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -56,7 +95,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![session_projects, session_roots])
+        .invoke_handler(tauri::generate_handler![session_projects, session_roots, allow_media])
         .build(tauri::generate_context!())
         .expect("error while running Tomada")
         .run(|app, event| {
@@ -66,4 +105,23 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::media_file;
+
+    #[test]
+    fn allows_only_existing_media_files() {
+        let dir = std::env::temp_dir().join(format!("tomada-allow-media-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.mp4")).unwrap();
+        std::fs::write(dir.join("clip.MP4"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        assert!(media_file(dir.join("clip.MP4").to_str().unwrap()).is_ok());
+        assert!(media_file(dir.join("notes.txt").to_str().unwrap()).is_err());
+        assert!(media_file(dir.join("missing.mp4").to_str().unwrap()).is_err());
+        assert!(media_file(dir.join("folder.mp4").to_str().unwrap()).is_err());
+        assert!(media_file("clip.mp4").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

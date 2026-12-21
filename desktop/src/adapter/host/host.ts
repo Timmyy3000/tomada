@@ -147,6 +147,21 @@ export async function fileExists(absPath: string): Promise<boolean> {
   }
 }
 
+/**
+ * Open one media file outside the workspace to the viewer (src-tauri allow_media: that file only, media
+ * extensions only). False outside the app or when the host refuses; the asset then shows "Outside workspace".
+ */
+export async function allowMedia(absPath: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    await invoke("allow_media", { path: stripVerbatimPrefix(absPath) });
+    return true;
+  } catch (e) {
+    console.warn(`Tomada: can't preview ${absPath} (${String(e)}).`);
+    return false;
+  }
+}
+
 const CHUNK = 4 * 1024 * 1024;
 
 /**
@@ -237,6 +252,7 @@ export interface Host {
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
   fileExists(absPath: string): Promise<boolean>;
+  allowMedia(absPath: string): Promise<boolean>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -256,6 +272,7 @@ export const host: Host = {
   prepareExport,
   removeExportScraps,
   fileExists,
+  allowMedia,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

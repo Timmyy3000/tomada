@@ -37,6 +37,8 @@ export interface MediaAsset {
   status: MediaStatus;
   /** Shown when status is failed, missing or noPreview. */
   statusDetail?: string;
+  /** Outside the workspace folder: it may preview (the host allowed the file), but export can't read it yet. */
+  outside?: true;
   addedAt: number;
 }
 

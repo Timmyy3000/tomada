@@ -32,7 +32,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
   ) {
@@ -40,6 +40,8 @@ export class DesktopEngineClient extends EngineClient {
       mediaUrl: (abs) => os.fileUrl(abs),
       // A moved or deleted original shows missing in Media, and Export names it before starting anything.
       mediaPresent: (abs) => os.fileExists(abs),
+      // Outside the workspace: preview gets that one file (export still can't read it, and says so).
+      allowMedia: (abs) => os.allowMedia(abs),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;

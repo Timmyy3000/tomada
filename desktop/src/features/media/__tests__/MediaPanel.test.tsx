@@ -433,6 +433,16 @@ describe("MediaPanel: add at the playhead", () => {
     expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
   });
 
+  it("offers Copy into workspace for outside media that previews, since export still can't read it", () => {
+    Object.assign(client, { copyMediaIn: vi.fn() });
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "ready" as const, outside: true as const } : m)) } });
+    });
+    expect(within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" })).toBeInTheDocument();
+    expect(within(row("beach-01.mov")).queryByRole("button", { name: "Copy into workspace" })).toBeNull();
+  });
+
   it("offers Copy into workspace for media outside it and Locate for a missing file, and shows the relinked media", async () => {
     const user = userEvent.setup();
     const set = (id: string, patch: object) =>
