@@ -48,8 +48,10 @@ What it measures:
   live      two servers on one 200-clip project: how long after one has
             committed the other, which watches, has the notification; a
             timeline_diff one revision apart; and the processor time the
-            watching server uses over five quiet seconds, as a percentage
-            of one core (not measured where the system gives no way to)
+            watching server uses while quiet, as a percentage of one core:
+            over five seconds, or forty on Windows, which counts processor
+            time in 15.625 ms ticks (not measured where the system gives no
+            way to)
   pcm       render_pcm_window, half a second of two overlapping clips with
             a fade, a clip level and a duck: with every source decoded for
             the call (a miss), and the 95th percentile of twenty windows at
@@ -66,6 +68,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 BASELINE = HERE.parent / "perf" / "baseline.json"
 SLOWER = 1.10   # a path may be this much slower than its baseline
 NOISE_MS = 2.0  # and a difference under this is not a regression
+# How long the watching server is left quiet to measure its processor time.
+# Windows counts a process's time in ticks of 15.625 ms: one tick in five
+# seconds is already 0.31%, three times the 0.1% budget, so it waits longer there.
+IDLE_SECONDS = 40 if os.name == "nt" else 5
 
 
 class Engine:
@@ -172,11 +178,22 @@ def percentile(values, q):
 
 
 def fresh(work, name):
-    """An empty workspace root that can reach the media folder by a relative path."""
+    """An empty workspace root that can reach the media folder by a relative path.
+
+    An engine that has just closed, or one of its decoders, can still hold
+    a file in the old root for a moment; on Windows that file cannot be
+    deleted until it lets go, so the removal is tried again for a while."""
     root = work / name
-    shutil.rmtree(root, ignore_errors=True)
-    root.mkdir(parents=True)
-    return root
+    for attempt in range(50):
+        try:
+            if root.exists():
+                shutil.rmtree(root)
+            root.mkdir(parents=True)
+            return root
+        except OSError as e:
+            if attempt == 49:
+                sys.exit(f"cannot empty {root}: {e}")
+            time.sleep(0.1)
 
 
 def link_media(root, media, names):
@@ -346,10 +363,10 @@ def live(server, work, media):
     out["live_notify_p95_ms"] = percentile(notify, 0.95)
     out["live_diff_p95_ms"] = percentile(diff, 0.95)
     before = cpu_seconds(app.proc.pid)
-    time.sleep(5)
+    time.sleep(IDLE_SECONDS)
     after = cpu_seconds(app.proc.pid)
     if before is not None and after is not None:
-        out["live_idle_cpu_percent"] = (after - before) / 5 * 100
+        out["live_idle_cpu_percent"] = (after - before) / IDLE_SECONDS * 100
 
     # The first notice a watch gets, an outside commit made right after the
     # watch began: five times on a server that just started, five times after
