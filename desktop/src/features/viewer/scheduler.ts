@@ -182,6 +182,12 @@ export class Scheduler {
     return frameOfSample(this.lastSample, pin);
   }
 
+  /** Whether this start's first sample is at the speaker by paint time `paintMs`. */
+  heard(paintMs: number): boolean {
+    const first = this.runs[0];
+    return !!first && this.outputTime(paintMs) >= first.t0;
+  }
+
   /** Whether everything up to the end of the timeline has been heard. */
   ended(paintMs: number): boolean {
     const pin = this.pin;

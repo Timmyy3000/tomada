@@ -76,3 +76,14 @@ describe("scheduled preview sound after an output change", () => {
     expect(audio.contexts).toEqual([first, audio.now.ctx]);
   });
 });
+
+describe("pictures wait for the scheduled sound", () => {
+  it("the driver says nothing is heard while the first window hasn't come, so the Viewer holds its pictures", () => {
+    const pin: PreviewPin = { project: "p.toma", revision: 1, fps: { n: 30n, d: 1n }, rate: 48000, total: 480000 };
+    const engine = { window: () => new Promise<never>(() => {}), prewarm: async () => ({}) };
+    const api = createStore(() => ({ playing: true, client: { previewAudio: () => ({ engine, pin }) }, notify: () => {}, setPlaying: () => {} })) as unknown as StoreApi<EditorStore>;
+    const { result } = renderHook(() => useScheduledAudio(api, project([track("A1")]), true, false, () => Promise.resolve(), true, 0));
+    act(() => result.current.current!.seek(0));
+    expect(result.current.current!.heard(performance.now())).toBe(false);
+  });
+});

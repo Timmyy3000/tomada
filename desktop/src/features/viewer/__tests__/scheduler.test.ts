@@ -114,13 +114,17 @@ describe("scheduled preview audio", () => {
     const s = new Scheduler(ctx, output, src);
     s.start(pin, 90);
     expect(s.frameAt(P)).toBe(90);
+    expect(s.heard(P)).toBe(false);
     await src.answer();
     await src.answer();
     const t0 = ctx.started[0]!.at;
     ctx.currentTime = t0 - 0.01;
     expect(s.frameAt(P)).toBe(90);
+    // Pictures wait for this: started before the first sample, they ran ahead of the sound by the start latency.
+    expect(s.heard(P)).toBe(false);
     ctx.currentTime = t0 + 0.51;
     expect(s.frameAt(P)).toBe(105);
+    expect(s.heard(P)).toBe(true);
     expect(s.frameAt(P + 100)).toBe(108); // a later paint shows what sounds then
     ctx.currentTime = t0 + 0.2;
     expect(s.frameAt(P)).toBe(108);
