@@ -17,7 +17,7 @@ interface Child {
   kill(signal?: string): boolean;
 }
 interface ChildProcess {
-  spawn(cmd: string, args: string[], opts: { stdio: string[] }): Child;
+  spawn(cmd: string, args: string[], opts: { stdio: string[]; env?: Record<string, string | undefined> }): Child;
   spawnSync(cmd: string, args: string[], opts: { encoding: string }): { status: number | null; stderr: string };
 }
 
@@ -37,7 +37,11 @@ export interface NodeTransport extends LineTransport {
 
 export async function spawnEngine(bin: string, root: string): Promise<NodeTransport> {
   const cp = await nodeModule<ChildProcess>("node:child_process");
-  const child = cp.spawn(bin, ["--root", root], { stdio: ["pipe", "pipe", "pipe"] });
+  // Never the real app's folder (%APPDATA%\Tomada): a home inside the test's own root, removed with it, and no
+  // app session to follow.
+  const home = `${root}/.tomada-home`;
+  const procEnv = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
+  const child = cp.spawn(bin, ["--root", root, "--no-app"], { stdio: ["pipe", "pipe", "pipe"], env: { ...procEnv, TOMADA_HOME: home } });
   child.stdin.on("error", () => {}); // writes after exit; reported through onExit
   let lineCb: (line: string) => void = () => {};
   let exitCb: (code: number | null, tail: string) => void = () => {};
