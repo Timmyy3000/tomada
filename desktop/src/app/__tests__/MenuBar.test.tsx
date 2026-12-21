@@ -54,6 +54,37 @@ describe("editor menu bar (24H–L)", () => {
     expect(play).toHaveFocus();
   });
 
+  it("Alt held through a pointer press (Alt+drag, Alt+click) doesn't enter the bar", async () => {
+    await editor();
+    const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
+    play.focus();
+    fireEvent.keyDown(window, { key: "Alt", altKey: true });
+    fireEvent.pointerDown(screen.getByRole("heading", { level: 1 }), { altKey: true }); // any press: the guard is window-wide
+    fireEvent.keyUp(window, { key: "Alt" });
+    expect(top("File")).not.toHaveFocus();
+  });
+
+  it("Tab leaves the bar for the next control, and focus given back by Alt doesn't go stale once focus has left", async () => {
+    const user = await editor();
+    // Into the bar with Tab, not Alt: Tab goes on past it.
+    top("File").focus();
+    await user.keyboard("{ArrowDown}");
+    expect(menu("File")).toBeInTheDocument();
+    await user.tab();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(bar().contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    // Into the bar with Alt, out by clicking elsewhere; later Escape from the bar doesn't jump back to that old control.
+    const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
+    play.focus();
+    alt();
+    expect(top("File")).toHaveFocus();
+    await user.click(screen.getByRole("heading", { level: 1 }));
+    top("File").focus();
+    await user.keyboard("{Escape}");
+    expect(play).not.toHaveFocus();
+  });
+
   it("arrows move along the bar and through a menu; Escape closes one level, then gives focus back", async () => {
     const user = await editor();
     const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
@@ -115,6 +146,19 @@ describe("editor menu bar (24H–L)", () => {
     await user.click(top("File"));
     await user.click(within(menu("File")).getByRole("menuitem", { name: "Back to Home" }));
     expect(screen.queryByRole("menubar")).toBeNull();
+  });
+
+  it("New project… from the editor closes once the project is created, and shows it", async () => {
+    const user = await editor();
+    fireEvent.keyDown(document.body, { key: "n", ctrlKey: true });
+    const dialog = screen.getByRole("dialog", { name: /New project/ });
+    const name = within(dialog).getByRole("textbox");
+    await user.clear(name);
+    await user.type(name, "Second cut");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /New project/ })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Second cut");
+    expect(bar()).toBeInTheDocument();
   });
 
   it("File → Open project… goes Home and asks for the project file", async () => {

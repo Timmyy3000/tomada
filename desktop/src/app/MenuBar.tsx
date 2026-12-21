@@ -51,7 +51,7 @@ export function MenuBar() {
   const triggers = useRef<(HTMLButtonElement | null)[]>([]);
   const menuRef = useRef<HTMLDivElement>(null);
   const pending = useRef<"first" | "last" | "panel" | null>(null);
-  /** Where focus was before the bar took it; it goes back there on Escape, Alt, or once an item runs. */
+  /** Where focus was before Alt took it to the bar; it goes back there on Escape, Alt, or once an item runs. Only Alt sets it. */
   const returnTo = useRef<HTMLElement | null>(null);
 
   const shown = (p: PanelId) => isVisible(layout, p) && (p !== "media" || railTool === "media");
@@ -236,9 +236,10 @@ export function MenuBar() {
         } else restore();
         return;
       case "Tab":
-        e.preventDefault();
+        // Tab leaves the bar as it would from its title: on to the next control, nothing given back.
+        triggers.current[current]?.focus();
         close();
-        restore();
+        returnTo.current = null;
         return;
     }
     if (!inMenu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
@@ -260,7 +261,7 @@ export function MenuBar() {
         onBlur={(e) => {
           if (inBar(e.relatedTarget as Element | null)) return;
           close();
-          if (e.relatedTarget) returnTo.current = null;
+          returnTo.current = null;
         }}
       >
         {menus.map((menu, i) => (
@@ -275,9 +276,6 @@ export function MenuBar() {
               aria-expanded={open === i}
               tabIndex={i === 0 ? 0 : -1}
               className={styles.trigger}
-              onPointerDown={() => {
-                if (!inBar(document.activeElement)) returnTo.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-              }}
               onClick={() => (open === i ? close() : openMenu(i, "panel"))}
               onPointerEnter={() => open !== null && open !== i && openMenu(i, "panel")}
             >
@@ -319,7 +317,13 @@ export function MenuBar() {
         <NewProjectDialog
           folder={client.defaultFolder}
           demo={client.mode === "demo"}
-          onCreate={(name) => api.getState().createProject(name, client.defaultFolder)}
+          onCreate={async (name) => {
+            await api.getState().createProject(name, client.defaultFolder);
+            // The new project is open in this same editor, so nothing unmounts the dialog: close it here, and give
+            // no focus back to a control of the project that was shown before.
+            dialogReturn.current = null;
+            setNewProject(false);
+          }}
           onClose={() => {
             setNewProject(false);
             if (dialogReturn.current instanceof HTMLElement && dialogReturn.current.isConnected) dialogReturn.current.focus();
