@@ -160,7 +160,7 @@ from core.
 
 | Capability | Reason |
 | --- | --- |
-| `props`, `value`, `keyframe`, `reset` | Not wired yet. Since 0.14.0 the engine stores a clip's transform (`set_transform`) and framing; the app reads them into the clip but doesn't send `set_transform` until Properties (0032) and UX group 17. The engine has no per-clip sound settings or clip keyframes. |
+| `props`, `value`, `keyframe`, `reset` | Not wired yet. Since 0.14.0 the engine stores a clip's transform (`set_transform`) and framing; the app reads them into the clip but doesn't send `set_transform` until Properties (0032) and UX group 17. Clip level (`gain_db`, 0.16.0) is covered above; the engine has no clip keyframes. |
 | `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
 | `track` mute/solo/role on picture tracks | The engine has these for audio tracks only. |
 | Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |
