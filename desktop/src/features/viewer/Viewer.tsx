@@ -254,7 +254,7 @@ function ViewerBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const source = useEditor((s) => s.source);
   const expanded = useEditor((s) => s.expanded);
-  const previewLabel = useEditor((s) => s.effectPreview?.label);
+  const previewLabel = useEditor((s) => s.effectPreview?.label ?? s.motionPreview?.label);
   const transitionPreview = useEditor((s) => s.transitionPreview);
   /** Where Play preview stops: the end of the dissolve it plays. Any other stop or start forgets it. */
   const previewStop = useRef<Frames | null>(null);
@@ -707,8 +707,10 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview, fade = 1): CSSProperties {
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview, fade = 1, motion: MotionPreview = null): CSSProperties {
   if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
+  // A motion preset being tried (17E) draws with its Scale keys in place of the clip's own.
+  if (motion?.clipId === layer.clip.id) layer = { ...layer, clip: { ...layer.clip, keyframes: { ...layer.clip.keyframes, scale: motion.keys } } };
   // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
   // showed, under the late picture that replaces it.
   // Past its ends (a dissolve) it keeps the placement it has at that end.
@@ -728,6 +730,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
 }
 
 type EffectPreview = EditorState["effectPreview"];
+type MotionPreview = EditorState["motionPreview"];
 
 /**
  * Blur as CSS: the radius is in frame pixels, so it scales with the frame box (a container, 100cqw = its width).
@@ -807,7 +810,8 @@ function PictureLayer({
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
   const preview = useEditor((s) => s.effectPreview);
-  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview, fade) : undefined;
+  const motion = useEditor((s) => s.motionPreview);
+  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview, fade, motion) : undefined;
   return (
     <>
       <video

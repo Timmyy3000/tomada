@@ -84,7 +84,8 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     await user.click(screen.getByRole("tab", { name: "Transitions" }));
     for (const name of ["Dip to black", "Wipe", "Slide", "Dip to white", "Split"]) expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
     await user.click(screen.getByRole("tab", { name: "Motion" }));
-    for (const name of ["Zoom in", "Zoom out", "Rise", "Slide right", "Drop", "Slide left"]) expect(tile(name)).toHaveAttribute("aria-disabled", "true");
+    // Zoom in is worked out (17E, Motion.test); the rest are names only.
+    for (const name of ["Zoom out", "Rise", "Slide right", "Drop", "Slide left"]) expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
   });
 
   it("filters tiles by name", async () => {

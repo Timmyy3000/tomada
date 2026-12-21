@@ -1,0 +1,107 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { keyframesOf } from "../../../domain/properties";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Viewer } from "../../viewer/Viewer";
+import { EffectsPanel } from "../EffectsPanel";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+// product.mp4 on V2: 0:12–0:20 (360–600) at 38%.
+const ZOOM = [
+  { at: 6, value: 30, easing: "linear" },
+  { at: 126, value: 38, easing: "smooth" },
+];
+
+async function setup() {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  act(() => store.getState().setRailTool("effects"));
+  act(() => store.getState().selectClips(["c-product"]));
+  render(
+    <StoreContext.Provider value={store}>
+      <EffectsPanel />
+      <Viewer />
+    </StoreContext.Provider>,
+  );
+  const user = userEvent.setup({ delay: null });
+  await user.click(screen.getByRole("tab", { name: "Motion" }));
+  return { store, user };
+}
+type Store = Awaited<ReturnType<typeof setup>>["store"];
+const product = (store: Store) => store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!;
+const layer = () => document.querySelector<HTMLElement>('[data-layer="c-product"]');
+
+describe("Motion: Zoom in (17E)", () => {
+  it("previews Zoom in in the viewer only: 30% at 0:12 up to 38% at 0:16", async () => {
+    const { store, user } = await setup();
+    expect(screen.getAllByRole("button", { name: /coming soon$/ })).toHaveLength(5);
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(store.getState().motionPreview).toEqual({ clipId: "c-product", label: "Zoom in", keys: ZOOM });
+    expect(store.getState().frame).toBe(366);
+    expect(screen.getByText("Zoom in · 4 s")).toBeInTheDocument();
+    expect(screen.getByText("Preview · Zoom in")).toBeInTheDocument();
+    expect(layer()!.style.transform).toContain("scale(0.3)");
+    act(() => store.getState().seek(486));
+    expect(layer()!.style.transform).toContain("scale(0.38)");
+    expect(product(store).keyframes).toBeUndefined();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(store.getState().motionPreview).toBeNull();
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("applies as one edit of real Scale keys, the second selected", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
+    await waitFor(() => expect(keyframesOf(product(store), "scale")).toEqual(ZOOM));
+    expect(store.getState().toast?.text).toBe("Applied Zoom in to product.mp4");
+    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", prop: "scale", at: 126 });
+    expect(store.getState().motionPreview).toBeNull();
+    await act(() => store.getState().undo());
+    expect(product(store).keyframes).toBeUndefined();
+  });
+
+  it("asks before replacing Scale keys, and leaves other properties' keys alone", async () => {
+    const { store, user } = await setup();
+    const key = (prop: "scale" | "opacity", at: number, value: number) => store.getState().edit({ type: "keyframe", clipId: "c-product", prop, at, set: { value } }, "x");
+    await act(() => key("scale", 0, 50));
+    await act(() => key("scale", 60, 60));
+    await act(() => key("opacity", 30, 40));
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Replace 2 Scale keyframes?" });
+    expect(dialog).toHaveTextContent("Zoom in changes Scale on product.mp4. Other properties stay as they are.");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(keyframesOf(product(store), "scale").map((k) => k.value)).toEqual([50, 60]);
+    await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
+    await user.click(screen.getByRole("button", { name: "Replace keyframes" }));
+    await waitFor(() => expect(keyframesOf(product(store), "scale")).toEqual(ZOOM));
+    expect(keyframesOf(product(store), "opacity")).toEqual([{ at: 30, value: 40, easing: "smooth" }]);
+    // One undo step puts the old Scale keys back.
+    await act(() => store.getState().undo());
+    expect(keyframesOf(product(store), "scale").map((k) => k.value)).toEqual([50, 60]);
+  });
+
+  it("is off while the engine can't keyframe, and says so", async () => {
+    const client = new FixtureClient();
+    const real = client.unsupported.bind(client);
+    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "keyframe" ? "The engine has no clip keyframes yet." : real(cap)));
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    act(() => store.getState().selectClips(["c-product"]));
+    render(
+      <StoreContext.Provider value={store}>
+        <EffectsPanel />
+      </StoreContext.Provider>,
+    );
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(screen.getByRole("button", { name: "Apply to product.mp4" })).toBeDisabled();
+    expect(screen.getByText("The engine has no clip keyframes yet.")).toBeInTheDocument();
+  });
+});
