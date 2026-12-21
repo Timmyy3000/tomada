@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
+import type { Capability } from "../../adapter/client";
+import { EngineError } from "../../adapter/engine/mcp";
 import { createEditorStore, StoreContext } from "../../state/store";
 import { FADE_MS, STATUS_MS } from "../ActionStatus";
 import { EditorShell } from "../EditorShell";
@@ -17,7 +19,18 @@ beforeEach(() => {
 
 const RAW = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mono and stereo can be placed; there is no downmix, so make a stereo copy of the file and import that. Nothing was committed; branch "main" is still at revision 0`;
 
-async function setup(client = new FixtureClient()) {
+/** Exports in an engine of its own, so edits go on and the export can be cancelled. */
+class BackgroundClient extends FixtureClient {
+  readonly backgroundExport = true;
+  override unsupported(cap: Capability) {
+    return cap === "export" ? null : super.unsupported(cap);
+  }
+  exportVideo(_id: string, options?: { signal?: AbortSignal }) {
+    return new Promise<never>((_, reject) => options?.signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "cancelled"))));
+  }
+}
+
+async function setup(client: FixtureClient = new FixtureClient()) {
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   render(
@@ -54,6 +67,42 @@ describe("Action status (decision 0037)", () => {
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
     await user.click(within(status()).getByRole("button", { name: "Undo" }));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(true);
+  });
+
+  it("leaves a project's status and its Undo behind: never shown in, or undoing, the next project", async () => {
+    const { store } = await setup();
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+    expect(within(status()).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    act(() => store.getState().goHome());
+    expect(store.getState().toast).toBeNull();
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov")); // back in A
+    await act(() => store.getState().openProject("p-walkthrough"));
+    expect(store.getState().toast).toBeNull();
+  });
+
+  it("offers a status's Undo only in the project it came from", async () => {
+    const { store } = await setup();
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+    expect(within(status()).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    // A status that outlived a switch (it can't now; this is the guard behind it): no Undo on another project.
+    act(() => store.setState((s) => ({ toast: { ...s.toast!, projectId: "p-launch" } })));
+    expect(within(status()).queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("keeps the export's Cancel at the end while an edit's status covers it (L15)", async () => {
+    const { store } = await setup(new BackgroundClient());
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let run!: Promise<unknown>;
+    act(() => void (run = store.getState().exportVideo()));
+    expect(within(status()).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+    expect(within(status()).getByText("Deleted street.mov")).toBeInTheDocument();
+    const buttons = within(status()).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons).toEqual(["Undo", "Cancel export"]);
+    fireEvent.click(within(status()).getByRole("button", { name: "Cancel export" }));
+    await act(() => run);
+    expect(store.getState().exporting).toBe(false);
+    expect(within(status()).queryByRole("button", { name: "Cancel export" })).toBeNull();
   });
 
   it("says an engine refusal in plain words and keeps the engine's text behind Details", async () => {

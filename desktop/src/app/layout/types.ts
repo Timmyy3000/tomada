@@ -31,6 +31,8 @@ export interface Layout {
   right: Column;
   /** Preferred timeline height in CSS px; null follows the track count (the default). */
   timelineHeight: number | null;
+  /** The user has set a column width: the widths stay as set. Absent, they follow the window (21F). */
+  userSized?: true;
 }
 
 export type ResizeTarget = "left" | "right" | "timeline";
@@ -77,4 +79,13 @@ export function defaultLayout(viewportWidth: number): Layout {
     return Math.round(Math.min(w.max, Math.max(w.min, w.vw * viewportWidth)));
   };
   return { ...DEFAULT_LAYOUT, left: { ...DEFAULT_LAYOUT.left, width: width("left") }, right: { ...DEFAULT_LAYOUT.right, width: width("right") } };
+}
+
+/** Whether both widths are what some window gives on first run (21F), so no one has set them. */
+export function firstRunWidths(left: number, right: number): boolean {
+  for (let vw = 0; vw <= 4000; vw++) {
+    const d = defaultLayout(vw);
+    if (d.left.width === left && d.right.width === right) return true;
+  }
+  return false;
 }

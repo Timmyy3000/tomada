@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
-import { DEFAULT_LAYOUT, LIMITS, type Layout, type PanelId } from "../types";
+import { DEFAULT_LAYOUT, defaultLayout, LIMITS, type Layout, type PanelId } from "../types";
 
 const ok = (l: Layout) => expect(checkInvariants(l)).toEqual([]);
 const shape = (l: Layout) => ({
@@ -217,8 +217,16 @@ describe("normalizeShares", () => {
 
 describe("validateLayout", () => {
   it("round-trips a valid layout", () => {
-    expect(validateLayout(JSON.parse(JSON.stringify(propsLeft)))).toEqual(propsLeft);
-    expect(validateLayout(JSON.stringify(propsLeft))).toEqual(propsLeft);
+    const sized = { ...propsLeft, userSized: true as const };
+    expect(validateLayout(JSON.parse(JSON.stringify(sized)))).toEqual(sized);
+    expect(validateLayout(JSON.stringify(sized))).toEqual(sized);
+  });
+
+  it("reads a layout saved before userSized as set by hand only when its widths are no window's first-run widths", () => {
+    const { userSized: _a, ...firstRun } = validateLayout(defaultLayout(1440));
+    expect(validateLayout(firstRun).userSized).toBeUndefined(); // 351/336, as L15 saved it: follows the window
+    expect(validateLayout({ ...firstRun, left: { ...firstRun.left, width: 420 } }).userSized).toBe(true);
+    expect(validateLayout({ ...firstRun, userSized: false }).userSized).toBeUndefined();
   });
 
   it.each([

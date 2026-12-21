@@ -18,6 +18,9 @@ export const FADE_MS = 180;
 export function ActionStatus() {
   const api = useEditorApi();
   const toast = useEditor((s) => s.toast);
+  const projectId = useEditor((s) => s.project?.id);
+  // An export that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
+  const exportCancel = useEditor((s) => s.exporting && !!s.client.backgroundExport);
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -72,7 +75,7 @@ export function ActionStatus() {
             Cancel
           </button>
         )}
-        {toast.undoable && (
+        {toast.undoable && toast.projectId === projectId && (
           <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
             Undo
           </button>
@@ -95,6 +98,11 @@ export function ActionStatus() {
               <p className={styles.raw}>{toast.detail}</p>
             </div>
           </Popover>
+        )}
+        {exportCancel && !toast.cancellable && (
+          <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
+            Cancel export
+          </button>
         )}
       </span>
     </span>

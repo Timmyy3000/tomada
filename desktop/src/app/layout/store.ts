@@ -14,6 +14,8 @@ export interface LayoutState {
   /** Set a preferred size, clamped to LIMITS. `null` for the timeline returns it to track-count height. */
   resize(target: ResizeTarget, px: number | null): void;
   setCollapsed(side: Side, collapsed: boolean): void;
+  /** The window is now `width` px wide: first-run widths follow it until the user sets one (21F). */
+  followWindow(width: number): void;
   /** View → Reset layout. Restores the default layout for the window's width now, and saves it at once. */
   reset(): void;
   /** Dock a panel: join a tab group, split above or below a stack, or move into a column. */
@@ -95,7 +97,15 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
       resize: (target, px) => {
         const { layout } = get();
         if (target === "timeline") apply({ ...layout, timelineHeight: px === null ? null : clamp("timeline", px) });
-        else if (px !== null) apply({ ...layout, [target]: { ...layout[target], width: clamp(target, px) } });
+        else if (px !== null) apply({ ...layout, [target]: { ...layout[target], width: clamp(target, px) }, userSized: true });
+      },
+      followWindow: (width) => {
+        const { layout } = get();
+        if (layout.userSized) return;
+        const d = defaultLayout(width);
+        if (d.left.width !== layout.left.width || d.right.width !== layout.right.width) {
+          apply({ ...layout, left: { ...layout.left, width: d.left.width }, right: { ...layout.right, width: d.right.width } });
+        }
       },
       setCollapsed: (side, collapsed) => {
         const { layout } = get();
@@ -122,4 +132,8 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
 export const useLayout = createLayoutStore();
 
 // Do not lose the last resize when the window closes before the debounce fires.
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => useLayout.flush());
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => useLayout.flush());
+  // Maximised or resized: untouched first-run widths follow (21F).
+  window.addEventListener("resize", () => useLayout.getState().followWindow(window.innerWidth));
+}

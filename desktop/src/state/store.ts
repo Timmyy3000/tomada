@@ -38,6 +38,8 @@ export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
+  /** The project an undoable status's Undo acts on: it is offered only while that project is open. */
+  projectId?: Id;
   /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
   detail?: string;
   /** What Details shows above `detail`. Default "The engine said:". */
@@ -371,7 +373,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       applyResult(r, {
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
-        toast: { id: ++toastId, text: label, undoable: true },
+        toast: { id: ++toastId, text: label, undoable: true, projectId: p.id },
       });
       return true;
     };
@@ -481,6 +483,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({
         screen: "editor",
         project,
+        // The last project's status (and its Undo) goes with it; a running export's stays.
+        toast: get().exporting ? exportToast : null,
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
@@ -548,7 +552,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       loadHome: async () => set({ recents: await client.listRecents() }),
       goHome: () => {
-        set({ screen: "home", playing: false });
+        set({ screen: "home", playing: false, toast: get().exporting ? exportToast : null });
         void get().loadHome();
       },
       // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.

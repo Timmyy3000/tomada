@@ -25,6 +25,33 @@ afterEach(() => {
 });
 
 describe("layout persistence", () => {
+  it("first-run widths follow the window until the user sets one, and Reset layout lets them follow again (21F)", () => {
+    const storage = new MemoryStorage();
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1440);
+    const s = createLayoutStore(storage);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([351, 336]);
+    s.getState().followWindow(2048); // maximised
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([488, 466]);
+    s.getState().resize("left", 400); // a drag
+    s.getState().followWindow(1440);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([400, 466]);
+    s.flush();
+    // Restarted: still the user's.
+    const again = createLayoutStore(storage);
+    again.getState().followWindow(2048);
+    expect(again.getState().layout.left.width).toBe(400);
+    again.getState().reset();
+    again.getState().followWindow(1440);
+    expect([again.getState().layout.left.width, again.getState().layout.right.width]).toEqual([351, 336]);
+  });
+
+  it("a timeline height the user sets doesn't stop the widths following", () => {
+    const s = createLayoutStore(new MemoryStorage());
+    s.getState().resize("timeline", 300);
+    s.getState().followWindow(2048);
+    expect(s.getState().layout.left.width).toBe(488);
+  });
+
   it("starts from the default with empty storage", () => {
     expect(createLayoutStore(new MemoryStorage()).getState().layout).toEqual(defaultLayout(window.innerWidth));
   });

@@ -10,7 +10,7 @@
  * - shares are normalised: a column either has no shares at all, or every stack has a
  *   finite positive share and they sum to 1. A single stack never carries a share.
  */
-import { DEFAULT_LAYOUT, LIMITS, STACK, type Column, type Layout, type PanelId, type Side, type Stack } from "./types";
+import { DEFAULT_LAYOUT, LIMITS, STACK, type Column, type Layout, type PanelId, type Side, type Stack, firstRunWidths } from "./types";
 
 export const PANELS: readonly PanelId[] = ["media", "agent", "properties"];
 export const SIDES: readonly Side[] = ["left", "right"];
@@ -291,7 +291,9 @@ export function validateLayout(input: unknown, fallback: Layout = DEFAULT_LAYOUT
   }
   const t = value.timelineHeight;
   const timelineHeight = t === null || t === undefined || typeof t !== "number" || !Number.isFinite(t) ? null : readSize(t, LIMITS.timeline, 0);
-  return normalize({ version: 1, left, right, timelineHeight });
+  // A layout saved before the flag existed: set by hand when its widths aren't any window's first-run widths.
+  const userSized = "userSized" in value ? value.userSized === true : !firstRunWidths(left.width, right.width);
+  return normalize({ version: 1, left, right, timelineHeight, ...(userSized ? { userSized: true as const } : {}) });
 }
 
 /** True when the layout satisfies every invariant. For tests and debug assertions. */
