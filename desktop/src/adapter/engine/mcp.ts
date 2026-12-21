@@ -24,7 +24,8 @@ export type EngineErrorCode =
   | "unsupported"
   | "protocol"
   | "timeout"
-  | "engine_exited";
+  | "engine_exited"
+  | "cancelled";
 
 export class EngineError extends Error {
   /** Unknown codes from a newer engine are passed through as-is. */

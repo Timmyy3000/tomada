@@ -3,7 +3,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, type EditContext } from "../mapping";
-import { mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
+import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
@@ -359,5 +359,15 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     expect(a.statusDetail).toBe("Preview can't read files outside the workspace folder, C:\\Users\\me\\Tomada Test. Export still uses it. To preview it, move it into the workspace folder and import it again.");
     expect(mediaErrorMessage(a)).toBe(`Can't play b.mp4. ${a.statusDetail}`);
     expect(toMediaAsset({ ...m, path: "media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
+  });
+});
+
+describe("isRenderScrap", () => {
+  it("matches only the engine's scratch files for that export", () => {
+    expect(isRenderScrap(".First Cut.mp4.4120-0.tmp", "First Cut.mp4")).toBe(true);
+    expect(isRenderScrap(".First Cut.mp4.4120-3.side.tmp", "First Cut.mp4")).toBe(true);
+    expect(isRenderScrap("First Cut.mp4", "First Cut.mp4")).toBe(false);
+    expect(isRenderScrap(".First Cut-1.mp4.4120-0.tmp", "First Cut.mp4")).toBe(false);
+    expect(isRenderScrap(".First Cut.mp4.notes.tmp", "First Cut.mp4")).toBe(false);
   });
 });

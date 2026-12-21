@@ -69,3 +69,8 @@ export function dirname(rel: string): string {
   const i = rel.lastIndexOf("/");
   return i < 0 ? "" : rel.slice(0, i);
 }
+
+/** Whether `entry` is a scratch file the engine renders `name` into before renaming it: .<name>.<pid>-<n>[.side].tmp. */
+export function isRenderScrap(entry: string, name: string): boolean {
+  return entry.startsWith(`.${name}.`) && /^\d+-\d+(\.side)?\.tmp$/.test(entry.slice(name.length + 2));
+}

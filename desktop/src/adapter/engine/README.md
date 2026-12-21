@@ -142,6 +142,20 @@ sent to the engine. **They are lost when the app restarts**, and changing them
 records no undo step. The recent-projects list is also kept in memory, because
 the engine has no project list; a host-side listing will replace it.
 
+## Export
+
+`exportVideo` renders the whole timeline with `render_range` at the revision
+shown when Export was pressed, to a free name in `exports/`. The engine
+renders to `.<name>.<pid>-<n>.tmp` beside it and renames at the end, so the
+published path never holds part of a render.
+
+The engine answers one call at a time, so the desktop app renders in a second
+engine of its own (`exportEngine`: the same binary, root and `--no-app`) and
+the first keeps answering edits. Cancel stops that engine and deletes its
+`.tmp` files (`removeExportScraps`). A missing original is refused before
+anything starts, by name. Progress and a cancel inside the engine come later
+from core.
+
 ## Not supported, and why
 
 | Capability | Reason |
@@ -152,7 +166,6 @@ the engine has no project list; a host-side listing will replace it.
 | Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |
 | Text clips | Engine text layers aren't wired to the timeline UI. |
 | `importFiles`, `createFromFiles` | Browser `File` objects can't reach the engine. Use file paths instead. |
-| `export` | The engine can render, but export isn't wired into the app yet. |
 | Agent | The in-app agent isn't connected. Agents edit over MCP, and the app shows their changes after a reload. |
 
 ## Tests

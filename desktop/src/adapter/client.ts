@@ -107,10 +107,13 @@ export interface TomadaClient {
    */
   changedElsewhere?(projectId: Id): Promise<boolean>;
   /**
-   * Engine mode: render the whole sequence to an MP4 in the workspace's
-   * exports folder. Resolves when the file is written. Can't be cancelled.
+   * Engine mode: render the whole sequence, as it is now, to an MP4 in the
+   * workspace's exports folder. Resolves when the file is written. `signal`
+   * cancels it where the client can (canCancelExport), leaving no file.
    */
-  exportVideo?(projectId: Id): Promise<ExportResult>;
+  exportVideo?(projectId: Id, options?: { signal?: AbortSignal }): Promise<ExportResult>;
+  /** Whether exportVideo can be cancelled, and edits go on while it renders. */
+  readonly backgroundExport?: boolean;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;

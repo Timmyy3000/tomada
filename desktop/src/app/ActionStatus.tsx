@@ -67,6 +67,11 @@ export function ActionStatus() {
           {toast.text}
         </span>
         {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
+        {toast.cancellable && (
+          <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
+            Cancel
+          </button>
+        )}
         {toast.undoable && (
           <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
             Undo

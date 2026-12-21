@@ -39,6 +39,14 @@ export interface EngineClientOptions {
   /** Host mapping from an absolute media path to a URL the webview can play. */
   mediaUrl?: (absolutePath: string) => string | undefined;
   timeoutMs?: number;
+  /**
+   * Start another engine on the same root (same binary, --no-app) for one export. The engine answers one call at a
+   * time, so an export in this client's engine would hold every edit until it ends; in its own, edits go on. Its
+   * close() must stop it at once (a render reads no input). Without it, exports run in this client's engine.
+   */
+  exportEngine?: () => Promise<LineTransport>;
+  /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
+  removeExportScraps?: (output: string) => Promise<void>;
 }
 
 interface Open {
@@ -340,23 +348,34 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * Render the whole timeline at the head revision to an MP4 (H.264 and AAC)
-   * with render_range. `output` is relative to the workspace root; its folder
-   * must exist (the engine creates none) and an existing file is refused, not
-   * replaced. The engine reports no progress and has no cancel, and it answers
-   * one call at a time, so other calls wait until the render is done.
+   * Render the whole timeline to an MP4 (H.264 and AAC) with render_range, at the revision shown when Export was
+   * pressed: edits made while it renders aren't in it. `output` is relative to the workspace root; its folder
+   * must exist (the engine creates none) and an existing file is refused, not replaced. The engine writes a
+   * temporary file and renames it at the end, so `output` never holds part of a render.
+   *
+   * With `exportEngine`, it renders in an engine of its own, so this client's engine keeps answering edits, and
+   * `signal` cancels it: that engine is stopped and its temporary files deleted. Without, it renders here, every
+   * other call waits for it, and it can't be cancelled. The engine reports no progress.
    */
-  async exportVideo(projectId: Id, output = this.exportPath(projectId)): Promise<ExportResult> {
+  async exportVideo(projectId: Id, { output = this.exportPath(projectId), signal }: { output?: string; signal?: AbortSignal } = {}): Promise<ExportResult> {
     const p = await this.require(projectId);
     if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    const revision = p.head;
+    // A missing original is named before anything starts, as Media names it.
+    for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
+      const m = p.media.get(hash);
+      if (!m || !this.options.mediaPresent) continue;
+      const abs = mediaPath(this.root, m.path);
+      if (!(await this.options.mediaPresent(abs))) throw new EngineError("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
+    }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
-    const r = await this.mcp.callTool<EngineRangeRender>(
-      "render_range",
-      { project: p.rel, output, revision: p.head, overwrite: false },
-      // A render can take a while; a timeout here doesn't stop the engine, so be generous.
-      Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000)),
-    );
+    const args = { project: p.rel, output, revision, overwrite: false };
+    // A render can take a while; a timeout here doesn't stop the engine, so be generous.
+    const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
+    const r = this.options.exportEngine
+      ? await this.renderApart(this.options.exportEngine, args, timeout, output, signal)
+      : await this.mcp.callTool<EngineRangeRender>("render_range", args, timeout);
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
     return {
@@ -370,6 +389,29 @@ export class EngineClient implements TomadaClient {
       elapsedMs: this.now() - started,
       warnings: r.warnings ?? [],
     };
+  }
+
+  /** render_range in an engine started for it, closed when it ends; `signal` stops it and deletes its scraps. */
+  private async renderApart(start: () => Promise<LineTransport>, args: { project: string; output: string; revision: number; overwrite: boolean }, timeout: number, output: string, signal?: AbortSignal): Promise<EngineRangeRender> {
+    const cancelled = () => new EngineError("cancelled", "Export cancelled. Nothing was saved.");
+    if (signal?.aborted) throw cancelled();
+    const mcp = new McpClient(await start(), { clientName: "tomada-desktop-export", ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }) });
+    const stop = () => mcp.close();
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      const info = await mcp.initialize();
+      if (info.contract !== ENGINE_CONTRACT) throw new EngineError("unsupported", `The export engine reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
+      if (signal?.aborted) throw cancelled();
+      return await mcp.callTool<EngineRangeRender>("render_range", args, timeout);
+    } catch (e) {
+      if (!signal?.aborted) throw e;
+      // Stopped mid-render: it never renamed its temporary file into place, nor removed it.
+      await this.options.removeExportScraps?.(output).catch(() => {});
+      throw cancelled();
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      mcp.close();
+    }
   }
 
   /* ------------------------------------------------------------- agent */

@@ -1,7 +1,8 @@
 import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { isRenderScrap } from "../engine/paths";
 import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix, toEngineRelative, uniqueName } from "./paths";
 
 /**
@@ -125,6 +126,18 @@ export async function prepareExport(root: string, dir: string, fileName: string)
   return toEngineRelative(`${dir}/${name}`);
 }
 
+/**
+ * Delete what an export engine stopped mid-render left beside `rel` (relative to the root): the engine renders to
+ * ".<name>.<pid>-<n>.tmp" and ".<name>.<pid>-<n>.side.tmp" and renames into place only at the end. Only those names.
+ */
+export async function removeExportScraps(root: string, rel: string): Promise<void> {
+  const path = toEngineRelative(rel);
+  const slash = path.lastIndexOf("/");
+  const folder = joinNative(stripVerbatimPrefix(root), slash < 0 ? "" : path.slice(0, slash));
+  const name = path.slice(slash + 1);
+  for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
+}
+
 const CHUNK = 4 * 1024 * 1024;
 
 /**
@@ -213,6 +226,7 @@ export interface Host {
   listProjects(root: string): Promise<string[]>;
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
+  removeExportScraps(root: string, rel: string): Promise<void>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -230,6 +244,7 @@ export const host: Host = {
   listProjects,
   ensureInWorkspace,
   prepareExport,
+  removeExportScraps,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

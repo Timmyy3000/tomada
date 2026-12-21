@@ -20,8 +20,20 @@ class ExportingClient extends FixtureClient {
   override unsupported(cap: Capability) {
     return cap === "export" ? null : super.unsupported(cap);
   }
-  exportVideo(id: string) {
+  exportVideo(id: string, _options?: { signal?: AbortSignal }) {
     return this.render(id);
+  }
+}
+
+/** Exports in an engine of its own: edits go on, and the signal cancels it. */
+class BackgroundClient extends ExportingClient {
+  readonly backgroundExport = true;
+  signal: AbortSignal | undefined;
+  override exportVideo(_id: string, options?: { signal?: AbortSignal }) {
+    this.signal = options?.signal;
+    return new Promise<never>((_, reject) =>
+      options?.signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "Export cancelled. Nothing was saved."))),
+    );
   }
 }
 
@@ -43,6 +55,21 @@ describe("Export (engine mode)", () => {
     expect(await run).toMatchObject({ fileName: "Walkthrough.mp4" });
     expect(store.getState().exporting).toBe(false);
     expect(store.getState().toast).toMatchObject({ text: "Exported Walkthrough.mp4.", detail: expect.stringMatching(/^C:\\ws\\exports\\Walkthrough\.mp4\n\n1920×1080/) });
+  });
+
+  it("in an engine of its own, says editing goes on and offers Cancel, which saves nothing", async () => {
+    const client = new BackgroundClient();
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const run = store.getState().exportVideo();
+    expect(store.getState().toast).toMatchObject({ text: "Exporting First walkthrough as it is now. Keep editing; later changes aren't in this export.", cancellable: true });
+    expect(client.signal?.aborted).toBe(false);
+    store.getState().cancelExport();
+    expect(client.signal?.aborted).toBe(true);
+    expect(await run).toBeNull();
+    expect(store.getState().exporting).toBe(false);
+    expect(store.getState().toast?.text).toBe("Export cancelled. Nothing was saved.");
+    expect(store.getState().toast?.cancellable).toBeUndefined();
   });
 
   it("starts one export at a time", async () => {

@@ -18,6 +18,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     listProjects: async () => [],
     ensureInWorkspace: async (_root, abs) => `media/${abs.split("/").pop()}`,
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
+    removeExportScraps: vi.fn(async () => {}),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,
@@ -53,6 +54,19 @@ describe("startDesktopEngine", () => {
     expect(os.reportRoots).toHaveBeenCalledWith([ROOT]); // roots.json, for agents' engines
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it("exports in another engine on the same workspace, so edits go on while it renders", async () => {
+    const os = fakeHost();
+    const spawn = vi.fn(async () => engine());
+    const client = await startDesktopEngine(os, spawn, null);
+    expect(client.backgroundExport).toBe(true);
+    const options = (client as unknown as { options: { exportEngine(): Promise<unknown>; removeExportScraps(o: string): Promise<void> } }).options;
+    await options.exportEngine();
+    expect(spawn.mock.calls).toEqual([[ROOT], [ROOT]]);
+    await options.removeExportScraps("exports/Cut.mp4");
+    expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
+    expect(new DesktopEngineClient(engine(), ROOT, os).backgroundExport).toBe(false);
   });
 
   // The host grants file access to the default workspace only, so any other folder would fail at start.
@@ -227,7 +241,7 @@ describe("DesktopEngineClient.exportVideo", () => {
     const render = vi.spyOn(EngineClient.prototype, "exportVideo").mockResolvedValue({} as ExportResult);
     await new DesktopEngineClient(engine(), ROOT, os).exportVideo("cuts/Cut.toma");
     expect(os.prepareExport).toHaveBeenCalledWith(ROOT, "exports", "Cut.mp4");
-    expect(render).toHaveBeenCalledWith("cuts/Cut.toma", "exports/Cut-1.mp4");
+    expect(render).toHaveBeenCalledWith("cuts/Cut.toma", { output: "exports/Cut-1.mp4" });
     render.mockRestore();
   });
 });

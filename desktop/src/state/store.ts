@@ -43,6 +43,8 @@ export interface Toast {
   detailLabel?: string;
   /** Work in progress since this time (ms): the status shows elapsed time and stays until replaced. */
   startedAt?: number;
+  /** The work in progress can be cancelled (cancelExport). */
+  cancellable?: boolean;
 }
 
 /** Where `insertMedia` puts media. Omitted fields: the whole asset from its start, from V1 / A1. */
@@ -185,6 +187,8 @@ export interface EditorActions {
    * Resolves the result, or null when it was refused or failed.
    */
   exportVideo(): Promise<ExportResult | null>;
+  /** Stop the running export, where the client can: nothing is saved. */
+  cancelExport(): void;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
   notify(text: string): void;
 
@@ -229,6 +233,7 @@ export type EditorStore = EditorState & EditorActions;
 const EXPORT_FAILED: Record<string, string> = {
   render: "Couldn't export. Tomada couldn't render part of the video.",
   timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
+  cancelled: "Export cancelled. Nothing was saved.",
 };
 
 let ids = 0;
@@ -254,6 +259,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      * they can't land in whatever is open when they finish.
      */
     let session = 0;
+    /** Stops the export running now, when the client can cancel one. */
+    let exportAbort: AbortController | null = null;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
@@ -694,12 +701,18 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           return null;
         }
         const mine = session;
+        // A client that exports in an engine of its own keeps editing, and can cancel; otherwise edits wait.
+        const apart = !!client.backgroundExport;
+        const abort = apart ? new AbortController() : null;
+        exportAbort = abort;
         set({
           exporting: true,
-          toast: { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() },
+          toast: apart
+            ? { id: ++toastId, text: `Exporting ${p.name} as it is now. Keep editing; later changes aren't in this export.`, undoable: false, startedAt: Date.now(), cancellable: true }
+            : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() },
         });
         try {
-          const r = await client.exportVideo!(p.id);
+          const r = await client.exportVideo!(p.id, abort ? { signal: abort.signal } : undefined);
           if (mine !== session) return r;
           const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
           set({
@@ -723,9 +736,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           }
           return null;
         } finally {
+          if (exportAbort === abort) exportAbort = null;
           set({ exporting: false });
         }
       },
+      cancelExport: () => exportAbort?.abort(),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;

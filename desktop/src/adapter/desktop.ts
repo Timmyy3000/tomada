@@ -31,10 +31,18 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps"> = host,
+    /** Starts another engine on this workspace for an export, so edits go on while it renders. */
+    exportEngine?: () => Promise<LineTransport>,
   ) {
-    super(transport, workspace, { mediaUrl: (abs) => os.fileUrl(abs) });
+    super(transport, workspace, {
+      mediaUrl: (abs) => os.fileUrl(abs),
+      ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
+    });
+    this.backgroundExport = !!exportEngine;
   }
+
+  readonly backgroundExport: boolean;
 
   /** The session record lists the project shown (none on Home), on the main branch, the only one the app shows. */
   protected override reportShown(shown: { path: string; revision: number } | null): void {
@@ -90,8 +98,8 @@ export class DesktopEngineClient extends EngineClient {
    * Export to the workspace's exports folder, made if needed, under a name no
    * other file has: an earlier export is never replaced.
    */
-  override async exportVideo(projectId: string, output?: string): Promise<ExportResult> {
-    return super.exportVideo(projectId, output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))));
+  override async exportVideo(projectId: string, { output, signal }: { output?: string; signal?: AbortSignal } = {}): Promise<ExportResult> {
+    return super.exportVideo(projectId, { output: output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))), ...(signal ? { signal } : {}) });
   }
 
   /** Native Import: null when the dialog was cancelled. */
@@ -157,7 +165,7 @@ export async function startDesktopEngine(
   await os.ensureWorkspace(root);
   os.rememberWorkspace(root);
   void os.reportRoots([root]);
-  const client = new DesktopEngineClient(await spawn(root), root, os);
+  const client = new DesktopEngineClient(await spawn(root), root, os, () => spawn(root));
   try {
     await client.connect();
   } catch (e) {
