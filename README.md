@@ -227,7 +227,7 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. It
 - A blurred layer is drawn alone into a 16-bit float layer, blurred in two passes with a Gaussian reaching three standard deviations, and laid over the picture.
 - A composited frame may come from the frame cache. The cache is keyed by everything that decides the pixels, including the engine build and the adapter, and a cached frame is the frame a clean render draws.
 - Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
-- State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. `TOMADA_ADAPTER=<name substring>` picks one.
+- State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. A preview frame that is a source frame as it is draws nothing and names no adapter; the GPU is not needed for it. `TOMADA_ADAPTER=<name substring>` picks one.
 
 ## Limits
 

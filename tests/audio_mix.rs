@@ -384,7 +384,11 @@ fn one_word_changes_level_and_nothing_else_moves() {
     bytes[middle] ^= 0x40;
     std::fs::write(&entry, bytes).unwrap();
     let (repaired, _) = render(&mut ws, "repaired.wav", every());
-    assert_eq!((&repaired.audio_sha256, repaired.sources.decoded), (&after.audio_sha256, 1));
+    // The entry damaged is whichever the directory lists first, and its name
+    // changes with every build. A piece of voice.wav where voice-1 and
+    // voice-2 read the same seconds is decoded for both.
+    assert_eq!(repaired.audio_sha256, after.audio_sha256);
+    assert!((1..=2).contains(&repaired.sources.decoded), "{:?}", repaired.sources);
     assert_eq!(ws.cache_status().rejected, 1);
 
     eprintln!(

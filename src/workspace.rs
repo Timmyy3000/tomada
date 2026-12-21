@@ -26,8 +26,31 @@ use crate::{audio, export, image, media, peaks, resample, shape, store, svg, tex
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// One output frame, and how it came to be.
+struct OneFrame {
+    rgb: Vec<u8>,
+    reuse: Reuse,
+    /// True when the compositor drew it, now or when it was cached.
+    composited: bool,
+    key: Option<Key>,
+}
+
+/// The last frame written as a PNG, kept so the same frame asked for again
+/// is neither read from the cache nor encoded again.
+struct PngMemo {
+    key: Key,
+    rgb: Vec<u8>,
+    png: Vec<u8>,
+    pixels_sha256: String,
+    file_sha256: String,
+}
+
+/// The most the PNG memo holds: pixels and file together.
+const PNG_MEMO_BYTES: usize = 64 << 20;
+
 /// The file in the cache directory that notes the decoder's identity.
 const DECODER_NOTE: &str = "decoder.id";
+const ADAPTER_NOTE: &str = "adapter.json";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
 /// A player's first sound from deeper than this into a source, in seconds,
@@ -468,6 +491,12 @@ pub struct Workspace {
     /// The project whose library was loaded last, and its media stamps by
     /// hash: how [`Workspace::locate`] knows a file without reading it all.
     stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
+    /// The GPU being started on another thread; see [`Workspace::start_gpu_early`].
+    gpu_starting: Option<std::thread::JoinHandle<Result<Renderer>>>,
+    /// The last frame written as a PNG. See [`PngMemo`].
+    png_memo: Option<PngMemo>,
+    png_memo_hits: u64,
+    decoder_asks: u64,
     /// Media files read whole to hash them, and sampled for a fingerprint
     /// on use. For tests.
     full_hashes: u64,
@@ -493,6 +522,9 @@ pub struct Workspace {
     /// The identity of the decoder, and whether the decoder itself gave it
     /// to this process or it was read from a note an earlier one left.
     decoder: Option<(String, bool)>,
+    /// The adapter that draws, and whether it was asked of the GPU rather
+    /// than read from the note an earlier process left; see [`Workspace::adapter_noted`].
+    adapter: Option<(Adapter, bool)>,
     /// Who the revisions this workspace commits are recorded as made by.
     author: Option<String>,
     /// The projects this workspace watches for commits by anyone.
@@ -893,7 +925,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, adapter: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -955,17 +987,46 @@ impl Workspace {
     /// What every composited frame of a scene depends on besides the frame
     /// itself: this build (its source and locked dependencies), the adapter
     /// that rasterises, the canvas and the frame rate.
-    fn key_base(&mut self, scene: &Scene, rate: Time) -> Result<Sha256> {
-        let adapter = self.renderer()?.adapter().clone();
+    ///
+    /// A source frame that already is the picture is drawn by no adapter, so
+    /// its key names none, and finding it starts no GPU.
+    fn key_base(&mut self, scene: &Scene, rate: Time, drawn: bool) -> Result<Sha256> {
         let mut h = Sha256::new();
         field(&mut h, "tomada frame", &[1]);
         field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
-        for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
-            field(&mut h, name, value.as_bytes());
+        if drawn {
+            let adapter = self.adapter_noted()?;
+            for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
+                field(&mut h, name, value.as_bytes());
+            }
+        } else {
+            field(&mut h, "source frame", b"as decoded");
         }
         field(&mut h, "canvas", &[scene.canvas.width.to_le_bytes(), scene.canvas.height.to_le_bytes()].concat());
         field(&mut h, "frame rate", rate.to_string().as_bytes());
         Ok(h)
+    }
+
+    /// The adapter that draws, without starting the GPU, when an earlier
+    /// process of this build, choosing adapters the same way, left a note of
+    /// it beside the cache. Good for finding frames that are already drawn;
+    /// anything about to draw starts the GPU, which replaces the note.
+    fn adapter_noted(&mut self) -> Result<Adapter> {
+        if let Some((adapter, _)) = &self.adapter {
+            return Ok(adapter.clone());
+        }
+        let noted = || -> Option<Adapter> {
+            let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(ADAPTER_NOTE)).ok()?;
+            let (chooser, adapter) = note.split_once('\n')?;
+            (chooser == adapter_chooser()).then(|| serde_json::from_str(adapter).ok()).flatten()
+        };
+        match noted() {
+            Some(adapter) => {
+                self.adapter = Some((adapter.clone(), false));
+                Ok(adapter)
+            }
+            None => Ok(self.renderer()?.adapter().clone()),
+        }
     }
 
     /// The identity of the decoder, asked of the decoder itself once per process.
@@ -973,6 +1034,7 @@ impl Workspace {
         if let Some((id, true)) = &self.decoder {
             return Ok(id.clone());
         }
+        self.decoder_asks += 1;
         let id = media::identity()?;
         self.decoder = Some((id.clone(), true));
         // Leave a note beside the cache for the next process.
@@ -1176,6 +1238,33 @@ impl Workspace {
     #[doc(hidden)]
     pub fn sound_decoders_started(&self) -> u64 {
         self.sound_starts
+    }
+
+    /// Start the GPU now on another thread, so the first frame that needs it
+    /// does not wait the few hundred milliseconds it takes. A server calls
+    /// this as it starts; whatever needs the GPU first waits for it there.
+    /// `TOMADA_GPU_EARLY=0` turns this off, so the GPU starts only when a
+    /// frame is first drawn.
+    pub fn start_gpu_early(&mut self) {
+        if std::env::var_os("TOMADA_GPU_EARLY").is_some_and(|v| v == "0") {
+            return;
+        }
+        if self.renderer.is_none() && self.gpu_starting.is_none() {
+            self.gpu_starting = std::thread::Builder::new().name("tomada-gpu".into()).spawn(Renderer::new).ok();
+        }
+    }
+
+    /// Whether this workspace has started a GPU. For tests.
+    #[doc(hidden)]
+    pub fn gpu_started(&self) -> bool {
+        self.renderer.is_some() || self.gpu_starting.is_some()
+    }
+
+    /// How many PNGs were written from the memo of the last one, and how many
+    /// times the decoder was asked who it is. For tests.
+    #[doc(hidden)]
+    pub fn output_counters(&self) -> (u64, u64) {
+        (self.png_memo_hits, self.decoder_asks)
     }
 
     /// How many media files this workspace has read whole to hash. For tests.
@@ -1666,7 +1755,18 @@ impl Workspace {
 
     fn renderer(&mut self) -> Result<&mut Renderer> {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::new()?);
+            let started = self.gpu_starting.take().map(|t| t.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "starting the GPU failed"))));
+            self.renderer = Some(match started {
+                Some(Ok(renderer)) => renderer,
+                // Started early and failed: try once more here, for the error of this call.
+                _ => Renderer::new()?,
+            });
+            let adapter = self.renderer.as_ref().unwrap().adapter().clone();
+            // Leave a note beside the cache for the next process.
+            if let Some(cache) = self.cache.as_ref() {
+                let _ = std::fs::write(cache.dir().join(ADAPTER_NOTE), format!("{}\n{}", adapter_chooser(), serde_json::to_string(&adapter).expect("an adapter serialises")));
+            }
+            self.adapter = Some((adapter, true));
         }
         Ok(self.renderer.as_mut().unwrap())
     }
@@ -1733,20 +1833,19 @@ impl Workspace {
     /// One output frame of a timeline as packed RGB8: the video under it and
     /// every layer as its motion has it then. Frames past the last clip show
     /// the still background or black under the layers.
-    fn frame_rgb(&mut self, conn: &Connection, state: &State, frame: i64, clean: bool) -> Result<(Vec<u8>, Reuse)> {
+    fn frame_rgb(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
         let tl = timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
         let frames = timeline::frames(tl)?;
         if !(0..frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
-        let library = self.library(conn)?;
         let mut out = None;
-        let pass = self.frames(conn, state, &library, frame, frame + 1, clean, |_, rgb| {
+        let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
             out = Some(rgb.to_vec());
             Ok(())
         })?;
         let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
-        Ok((rgb, reuse_of(self.mode(clean), frame, &pass.how)))
+        Ok(OneFrame { rgb, reuse: reuse_of(self.mode(clean), frame, &pass.how), composited: pass.composited, key: pass.keys[0] })
     }
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
@@ -1841,9 +1940,14 @@ impl Workspace {
         let preview = end - first == 1;
         let kept: Vec<bool> = stacks.iter().zip(&direct).map(|(stack, direct)| !direct || (preview && !stack.is_empty())).collect();
         let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
+        // The decoder named in the keys: the one an earlier process noted, until something decodes.
+        let mut keyed_decoder = String::new();
         if !clean && self.cache.is_some() && kept.contains(&true) {
-            let base = self.key_base(&scene, tl.frame_rate)?;
-            let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_id()? } else { String::new() };
+            // Only a frame the compositor draws needs the adapter in its key.
+            let drawn = kept.iter().zip(&direct).any(|(kept, direct)| *kept && !*direct);
+            let base = self.key_base(&scene, tl.frame_rate, drawn)?;
+            let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_noted()? } else { String::new() };
+            keyed_decoder = decoder.clone();
             for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
                 let (under, over) = split(stack);
                 let under = match (under, &scene.still) {
@@ -1858,6 +1962,20 @@ impl Workspace {
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().map(|key| key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
+        // is not the one noted, make the keys again with the one that will draw the frames.
+        let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
+        if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
+            return self.frames_held(conn, state, library, first, end, clean, sink);
+        }
+        // The same for keys made from a noted adapter, when something is about to be drawn.
+        let draws = direct.iter().zip(&expected).any(|(direct, expected)| !direct && !expected);
+        if draws && self.adapter.as_ref().is_some_and(|(_, asked)| !asked) {
+            let noted = self.adapter_noted()?;
+            if *self.renderer()?.adapter() != noted {
+                return self.frames_held(conn, state, library, first, end, clean, sink);
+            }
+        }
 
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
@@ -1877,7 +1995,15 @@ impl Workspace {
             if let Some(key) = key {
                 if let Some((_, rgb)) = memo.as_ref().filter(|(held, _)| *held == key) {
                     sink(k, rgb)?;
-                    (composited, _) = (true, how.push(How::Reused));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
+                    continue;
+                }
+                if let Some(m) = self.png_memo.as_ref().filter(|m| m.key == key) {
+                    // The last PNG's frame, still in memory: no need to read it from the cache.
+                    let rgb = m.rgb.clone();
+                    sink(k, &rgb)?;
+                    memo = Some((key, rgb));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
@@ -1886,7 +2012,7 @@ impl Workspace {
                     sink(k, &rgb)?;
                     timing::add("encode: hand the frame on", clock);
                     memo = Some((key, rgb));
-                    (composited, _) = (true, how.push(How::Reused));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
             }
@@ -2705,7 +2831,7 @@ impl Workspace {
             warnings: timeline::warnings(tl, &library, &clips, &video),
             video,
             audio,
-            adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
+            adapter: if composited { Some(self.adapter_noted()?) } else { None },
             reuse: reuse_of(self.mode(clean), first_frame, &how),
         })
     }
@@ -2761,7 +2887,7 @@ impl Workspace {
             incremental_frames_sha256: hex(&all.finalize()),
             clean_frames_sha256: hex(&clean_all.finalize()),
             reuse: reuse_of(self.mode(false), first_frame, &incremental.how),
-            adapter: if incremental.composited { Some(self.renderer()?.adapter().clone()) } else { None },
+            adapter: if incremental.composited { Some(self.adapter_noted()?) } else { None },
         })
     }
 
@@ -2895,7 +3021,8 @@ impl Workspace {
     pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, false)?.0))
+        let library = self.library(&conn)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb))
     }
 
     /// [`Workspace::render_frame_pixels`] drawn from the project alone,
@@ -2903,7 +3030,8 @@ impl Workspace {
     pub fn render_frame_pixels_clean(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, true)?.0))
+        let library = self.library(&conn)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb))
     }
 
     /// Every layer at rest, over the still background.
@@ -2925,20 +3053,40 @@ impl Workspace {
     fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, clean: bool) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let library = self.library(&conn)?;
         // Layers at rest are one still and are always drawn.
-        let (rgb, reuse) = match frame {
-            Some(frame) => self.frame_rgb(&conn, &state, frame, clean).map(|(rgb, reuse)| (rgb, Some(reuse)))?,
-            None => (self.draw(&conn, &state)?, None),
+        let (rgb, reuse, drawn, key) = match frame {
+            Some(frame) => {
+                let one = self.frame_rgb(&conn, &state, &library, frame, clean)?;
+                (one.rgb, Some(one.reuse), one.composited, one.key)
+            }
+            None => (self.draw(&conn, &state)?, None, true, None),
         };
         let Canvas { width, height } = state.canvas;
         let clock = timing::start();
-        let png = image::encode_png(width, height, &rgb, frame.is_some())?;
-        let clock = timing::add("output: encode the PNG", clock);
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &store::media_library(&conn)?))?;
+        // The same frame as the last PNG: its bytes and hashes are already made.
+        let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k) && m.rgb == rgb);
+        let (png, pixels_sha256, file_sha256) = match memo {
+            Some(m) => {
+                self.png_memo_hits += 1;
+                (m.png, m.pixels_sha256, m.file_sha256)
+            }
+            None => {
+                let png = image::encode_png(width, height, &rgb, frame.is_some())?;
+                let clock = timing::add("output: encode the PNG", clock);
+                let hashes = (sha256_hex(&rgb), sha256_hex(&png));
+                timing::add("output: hash pixels and file", clock);
+                (png, hashes.0, hashes.1)
+            }
+        };
+        let clock = timing::start();
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
         let clock = timing::add("output: write the PNG", clock);
-        let (pixels_sha256, file_sha256) = (sha256_hex(&rgb), sha256_hex(&png));
-        let clock = timing::add("output: hash pixels and file", clock);
-        let adapter = self.renderer()?.adapter().clone();
+        if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
+            self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
+        }
+        // Named only when the GPU drew the picture, now or when it was cached.
+        let adapter = if drawn { Some(self.adapter_noted()?) } else { None };
         timing::add("output: name the adapter", clock);
         timing::report("png", 1);
         Ok(Render {
@@ -3217,4 +3365,10 @@ impl Workspace {
             }
         }
     }
+}
+
+/// What decides which adapter draws, besides the machine: this build and
+/// `TOMADA_ADAPTER`. A noted adapter stands only while both are the same.
+fn adapter_chooser() -> String {
+    format!("{} {:?}", env!("TOMADA_BUILD_ID"), std::env::var("TOMADA_ADAPTER").ok())
 }

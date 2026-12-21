@@ -1785,7 +1785,10 @@ pub struct Render {
     /// SHA-256 of the packed RGB8 pixels, row by row.
     pub pixels_sha256: String,
     pub file_sha256: String,
-    pub adapter: Adapter,
+    /// The graphics adapter that drew the picture, now or when it was cached.
+    /// Absent for a source frame shown as it is, which no adapter draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<Adapter>,
     /// The output frame rendered, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,

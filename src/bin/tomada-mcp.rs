@@ -61,6 +61,7 @@ fn main() {
     for root in workspace.app_session().roots {
         eprintln!("[tomada] workspace root: {root}");
     }
+    workspace.start_gpu_early();
     let status = workspace.cache_status();
     match &status.path {
         Some(path) => eprintln!("[tomada] frame cache: {path} (limit {} bytes, {} bytes in {} frames)", status.max_bytes, status.bytes, status.entries),
