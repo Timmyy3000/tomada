@@ -26,6 +26,22 @@ function drag(el: Element, dx: number, dy: number, cancel = false) {
 }
 
 describe("10D clip volume line", () => {
+  it("shows at rest only on a clip with level changes; a whole-clip gain alone waits for select or hover", () => {
+    const { container } = setup();
+    expect(container.querySelector("svg")).toHaveAttribute("data-automated");
+    const bed = render(<GainLine clipId="m" levels={{ gainDb: -12, fadeIn: 0, fadeOut: 0, gains: [] }} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={() => {}} />);
+    expect(bed.container.querySelector("svg")).not.toHaveAttribute("data-automated");
+  });
+
+  it("puts the whole-clip readout above the pressed spot, whole values without a decimal", () => {
+    const { at } = setup();
+    fireEvent.pointerDown(at("clip"), { button: 0, clientX: 450, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(at("clip"), { clientX: 450, clientY: 100 + gainY(6, 16, 82) - gainY(-4, 16, 82), pointerId: 1 });
+    const pill = screen.getByRole("status");
+    expect(pill).toHaveTextContent(/^\+6 dB$/);
+    expect(pill.style.left).toBe("450px");
+  });
+
   it("leaves Alt, Shift, Ctrl and Cmd clicks to the clip: no gain drag, and the clip gets the press", () => {
     const onCommit = vi.fn();
     const clip = vi.fn();
@@ -57,6 +73,10 @@ describe("10D clip volume line", () => {
     const dy = gainY(6, 16, 82) - gainY(2, 16, 82);
     fireEvent.pointerMove(at("level"), { clientX: 300, clientY: 100 + dy, pointerId: 1 });
     expect(screen.getByRole("status")).toHaveTextContent("+10 dB change · +6 dB total");
+    // Just above the plateau's middle (3 s at 100 px/s), not over the clip's name.
+    const pill = screen.getByRole("status");
+    expect(pill.style.left).toBe("300px");
+    expect(parseFloat(pill.style.top)).toBeLessThan(gainY(6, 16, 82));
     fireEvent.pointerUp(at("level"), { clientX: 300, clientY: 100 + dy, pointerId: 1 });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit.mock.calls[0]![0]).toEqual({ type: "levelChange", clipId: "s1", change: { id: "lift", offset: 2, duration: 2, gainDb: 10, ramp: 0.5 } });

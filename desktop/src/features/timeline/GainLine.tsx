@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type SVGProps } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type SVGProps } from "react";
 import type { EditOp } from "../../domain/edits";
 import type { ClipLevels, LevelChange } from "../../domain/mix";
 import type { Id } from "../../domain/types";
@@ -19,6 +19,8 @@ interface Drag {
   id?: string;
   x0: number;
   y0: number;
+  /** Where on the line the press landed, in the line's own pixels: the whole-clip readout sits above it. */
+  px: number;
   lv: ClipLevels;
 }
 
@@ -85,7 +87,8 @@ export function GainLine({
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
     cancelled.current = false;
-    setDrag({ kind, ...(id ? { id } : {}), x0: e.clientX, y0: e.clientY, lv: levels });
+    const box = (e.currentTarget.ownerSVGElement ?? e.currentTarget).getBoundingClientRect();
+    setDrag({ kind, ...(id ? { id } : {}), x0: e.clientX, y0: e.clientY, px: e.clientX - box.left, lv: levels });
   };
 
   const move = (e: ReactPointerEvent<SVGElement>) => {
@@ -147,7 +150,17 @@ export function GainLine({
   }
   flats.push([at, duration]);
   const shown = drag?.kind === "clip" ? fmt(lv.gainDb) : drag ? label(lv, drag.id) : null;
-  const automated = levels.gainDb !== 0 || levels.gains.length > 0;
+  // "Automated" is a clip with level changes; a whole-clip gain alone shows only on a selected or hovered clip.
+  const automated = levels.gains.length > 0;
+  const anchor = drag && pointOf(drag, lv, X, Y, rightRamp.current);
+  // The readout sits just above the dragged point, kept inside the clip.
+  const pill = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = pill.current;
+    if (!el || !anchor) return;
+    el.style.left = `${Math.max(0, Math.min(width - el.offsetWidth, anchor.x - el.offsetWidth / 2))}px`;
+    el.style.top = `${Math.max(0, anchor.y - el.offsetHeight - 8)}px`;
+  });
 
   return (
     <>
@@ -176,7 +189,7 @@ export function GainLine({
       })}
     </svg>
     {shown && (
-      <span className={styles.gainReadout} role="status">
+      <span ref={pill} className={styles.gainReadout} role="status" style={anchor ? { left: anchor.x, top: Math.max(0, anchor.y - 26) } : undefined}>
         {shown}
       </span>
     )}
@@ -186,6 +199,19 @@ export function GainLine({
 
 function Diamond({ x, y, edge, ...rest }: { x: number; y: number; edge: "start" | "end" | "ramp" } & SVGProps<SVGRectElement>) {
   return <rect className={styles.gainKey} x={x - 3.5} y={y - 3.5} width={7} height={7} transform={`rotate(45 ${x} ${y})`} data-gain={edge} {...rest} />;
+}
+
+/** The point a drag moves: the pressed spot on the flat line, a plateau's middle, an edge or the held ramp key. */
+function pointOf(d: Drag, lv: ClipLevels, X: (s: number) => number, Y: (db: number) => number, right: boolean): { x: number; y: number } {
+  const g = lv.gains.find((o) => o.id === d.id);
+  if (d.kind === "clip" || !g) return { x: d.px, y: Y(lv.gainDb) };
+  const plateau = Y(lv.gainDb + g.gainDb);
+  const e0 = g.offset;
+  const e1 = g.offset + g.duration;
+  if (d.kind === "level") return { x: X((e0 + e1) / 2), y: plateau };
+  if (d.kind === "start") return { x: X(e0), y: Y(lv.gainDb) };
+  if (d.kind === "end") return { x: X(e1), y: Y(lv.gainDb) };
+  return { x: X(right ? e1 - g.ramp : e0 + g.ramp), y: plateau };
 }
 
 function withChange(lv: ClipLevels, g: LevelChange): ClipLevels {
