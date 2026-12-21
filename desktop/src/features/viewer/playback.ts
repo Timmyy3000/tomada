@@ -44,20 +44,27 @@ export const pictureAt = (seq: Sequence, media: MediaAsset[], frame: Frames): La
 /** How far ahead (seconds) the standby element loads the next top picture. */
 export const LOOKAHEAD_S = 2;
 
+/** Pictures the standby elements load ahead of their cut: back-to-back short shots need more than one. */
+export const STANDBY_PICTURES = 2;
+
 /**
- * The next top picture that is a real cut from the one shown now, within the lookahead, at the media time it
- * starts at: what the standby element loads and seeks before the cut. At or past the end play restarts from
- * the top, so what's at frame 0 is next. Null when nothing cuts in time, or the next picture is a still.
+ * The next top pictures that are real cuts, within the lookahead, soonest first, each at the media time it starts
+ * at: what the standby elements load and seek before their cuts. A still needs no decode and is skipped, not a
+ * stop. At or past the end play restarts from the top, so what's at frame 0 is next.
  */
-export function nextPicture(seq: Sequence, media: MediaAsset[], frame: Frames, total: Frames): Layer | null {
-  const now = shownOf(pictureAt(seq, media, frame));
+export function nextPictures(seq: Sequence, media: MediaAsset[], frame: Frames, total: Frames): Layer[] {
+  let now = shownOf(pictureAt(seq, media, frame));
   const within = frame + Math.round(LOOKAHEAD_S * seq.fps);
   const edges = frame >= total ? [0] : [...new Set(seq.clips.flatMap((c) => [c.start, clipEnd(c)]))].filter((e) => e > frame && e <= within).sort((a, b) => a - b);
+  const out: Layer[] = [];
   for (const e of edges) {
     const p = pictureAt(seq, media, e);
-    if (p && isCut(now, shownOf(p))) return p.asset.kind === "video" ? p : null;
+    const shown = shownOf(p);
+    if (p && isCut(now, shown) && p.asset.kind === "video") out.push(p);
+    now = shown;
+    if (out.length === STANDBY_PICTURES) break;
   }
-  return null;
+  return out;
 }
 
 /** The start last traced as overflowing, so a trace names it once rather than every frame. */

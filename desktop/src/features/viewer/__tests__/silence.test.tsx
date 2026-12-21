@@ -296,6 +296,49 @@ describe("viewer silence", () => {
     }
   });
 
+  it("holds the last presented picture under a cut until the new one presents, never black", async () => {
+    const g = globalThis as { __tomadaTrace?: { kind: string; clip?: string }[] };
+    const { store } = await setup();
+    const ready = (el: HTMLVideoElement, event: string) => {
+      Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+      fireEvent(el, new Event(event));
+    };
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const street = document.querySelector<HTMLVideoElement>('video[data-layer="c-street"]')!;
+    act(() => ready(street, "playing"));
+    g.__tomadaTrace = [];
+    try {
+      act(() => store.setState({ frame: 6 * FPS })); // the cut: the interview hasn't a frame yet
+      expect(street.dataset.held).toBe("true");
+      expect(street.getAttribute("src")).toContain("street");
+      expect(street.style.zIndex).toBe("-1");
+      expect(street.paused).toBe(true);
+      expect(g.__tomadaTrace.filter((e) => e.kind === "deadlineMiss").map((e) => e.clip)).toEqual(["c-interview"]);
+      act(() => store.setState({ frame: 6 * FPS + 1 }));
+      expect(g.__tomadaTrace.filter((e) => e.kind === "deadlineMiss")).toHaveLength(1); // once per late cut
+      const interview = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+      act(() => ready(interview, "seeked"));
+      expect(street.dataset.held).toBeUndefined();
+      expect(street.getAttribute("src")).toBeNull(); // let go, unloaded
+    } finally {
+      delete g.__tomadaTrace;
+    }
+  });
+
+  it("holds nothing at a cut whose standby already has its frame", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const street = document.querySelector<HTMLVideoElement>('video[data-layer="c-street"]')!;
+    const interview = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    for (const el of [street, interview]) Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+    act(() => void fireEvent(street, new Event("playing")));
+    act(() => store.setState({ frame: 6 * FPS }));
+    expect(document.querySelector("video[data-held]")).toBeNull();
+    expect(street.getAttribute("src")).toBeNull();
+  });
+
   it("never loads a missing file ahead", async () => {
     const { store } = await setup();
     act(() => {

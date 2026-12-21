@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { assignElements, assignSlots, isCut, MAX_LAYERS, nextPicture, nextVoices, pictureAt, picturesAt, shouldSeek, sourceRange, STANDBY_VOICES } from "../playback";
+import { assignElements, assignSlots, isCut, MAX_LAYERS, nextPictures, nextVoices, pictureAt, picturesAt, shouldSeek, sourceRange, STANDBY_VOICES } from "../playback";
 import { mixAt } from "../../../domain/mix";
 import { Viewer } from "../Viewer";
 
@@ -206,12 +206,12 @@ describe("picture layers", () => {
     expect(videos().find((v) => v.getAttribute("src")!.includes("interview"))).toBe(before);
   });
 
-  it("looks 2 s ahead for the next top picture that cuts, at the time it starts; never a still", async () => {
+  it("looks 2 s ahead for the next top pictures that cut, at the time each starts; never a still", async () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     const { sequence: seq, media } = store.getState().project!;
     const total = 32 * FPS;
-    const next = (s: number) => nextPicture(seq, media, Math.round(s * FPS), total);
+    const next = (s: number) => nextPictures(seq, media, Math.round(s * FPS), total)[0] ?? null;
     expect(next(3)).toBeNull(); // the interview is 3 s away
     expect(next(4.5)?.clip.id).toBe("c-interview");
     expect(next(4.5)?.time).toBeCloseTo(10); // its source in
@@ -219,6 +219,9 @@ describe("picture layers", () => {
     expect(next(18.5)?.clip.id).toBe("c-interview"); // and when it ends, the interview is on top again
     expect(next(25)).toBeNull(); // c-still: an image, nothing to decode ahead
     expect(next(32)?.clip.id).toBe("c-street"); // at the end, play restarts from the top
+    // Two cuts inside the lead (a 1 s inset): both load ahead, in order.
+    const short = { ...seq, clips: seq.clips.map((c) => (c.id === "c-product" ? { ...c, duration: FPS } : c)) };
+    expect(nextPictures(short, media, Math.round(11.5 * FPS), total).map((l) => l.clip.id)).toEqual(["c-product", "c-interview"]);
   });
 
   it(`decodes the top ${MAX_LAYERS} layers and says the rest are in the export`, async () => {

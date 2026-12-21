@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
-import { sequenceDuration } from "../../domain/edits";
+import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset, Project, Sequence } from "../../domain/types";
 import { placedAt } from "../../domain/properties";
@@ -9,7 +9,7 @@ import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { assignElements, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { assignElements, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { MAX_VOICES, mixAt, type Voice } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -218,8 +218,11 @@ function ViewerBody({ project }: { project: Project }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
-  /** Picture elements: one per decoded layer, and one standby that loads the next top picture before its cut. */
-  const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1).fill(undefined));
+  /** Picture elements: one per decoded layer, one holding the last presented picture over a late cut, and standbys that load the next top pictures before their cuts. */
+  const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1 + STANDBY_PICTURES).fill(undefined));
+  /** The top picture whose element has presented its frame, and the last top picture that did. */
+  const [presented, setPresented] = useState<string | null>(null);
+  const lastPresented = useRef<ShownLayer | null>(null);
   /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
   const soundItems = useRef<(SlotVoice | undefined)[]>(Array(MAX_VOICES + STANDBY_VOICES).fill(undefined));
   const rootRef = useRef<HTMLDivElement>(null);
@@ -256,11 +259,24 @@ function ViewerBody({ project }: { project: Project }) {
   const shownLayers = layers.slice(-MAX_LAYERS);
   const hiddenLayers = layers.length - shownLayers.length;
   const picture = shownLayers.at(-1) ?? null;
-  // An element per clip: a layer coming or going moves nothing else. The next top picture loads and seeks in the
-  // standby element before its cut, so the cut shows an element that already has its frame instead of a reload.
-  const next = forward && !isSource ? nextPicture(seq, project.media, frame, total) : null;
-  const keyed = (l: ShownLayer) => ({ key: onTimeline(l) ? l.clip.id : "source", layer: l });
-  const wanted = [...shownLayers, ...(next && !shownLayers.some((l) => onTimeline(l) && l.clip.id === next.clip.id) ? [next] : [])].map(keyed);
+  // An element per clip: a layer coming or going moves nothing else. The next top pictures load and seek in
+  // standby elements before their cuts, so a cut shows an element that already has its frame instead of a reload.
+  const keyOf = (l: ShownLayer) => (onTimeline(l) ? l.clip.id : "source");
+  const keyed = (l: ShownLayer) => ({ key: keyOf(l), layer: l });
+  const shownKeys = shownLayers.map(keyOf);
+  const next = forward && !isSource ? nextPictures(seq, project.media, frame, total).filter((l) => !shownKeys.includes(keyOf(l))) : [];
+  // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
+  // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
+  // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
+  const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
+  if (topKey && presented === topKey) lastPresented.current = picture;
+  const prior = lastPresented.current;
+  const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) ? prior : null;
+  useEffect(() => {
+    if (held) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
+    // Once per late cut, not every frame it stays late.
+  }, [held && keyOf(held), topKey]);
+  const wanted = [...shownLayers, ...(held ? [held] : []), ...next].map(keyed);
   layerItems.current = assignElements(layerItems.current, wanted, (t) => shownOf(t.layer));
   const layerSlots = layerItems.current.map((t) => t?.layer);
   // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
@@ -408,7 +424,9 @@ function ViewerBody({ project }: { project: Project }) {
               key={i}
               layer={l}
               z={l ? shownLayers.indexOf(l) : 0}
-              standby={!!l && !shownLayers.includes(l)}
+              standby={!!l && !shownLayers.includes(l) && l !== held}
+              held={!!l && l === held}
+              onPresented={setPresented}
               seq={seq}
               frame={frame}
               forward={forward && !!l && shownLayers.includes(l)}
@@ -565,10 +583,12 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean): CSSProperties {
-  if (!onTimeline(layer)) return { zIndex: z };
-  // Standby: placed where it will show, but invisible and under everything until its cut.
-  const p = placedAt(seq.frame, layer.clip, layer.asset, standby ? layer.clip.start : frame);
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean): CSSProperties {
+  if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
+  // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
+  // showed, under the late picture that replaces it.
+  const at = standby ? layer.clip.start : held ? Math.min(frame, clipEnd(layer.clip) - 1) : frame;
+  const p = placedAt(seq.frame, layer.clip, layer.asset, at);
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   return {
     left: pct(p.left, seq.frame.width),
@@ -577,7 +597,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
     height: pct(p.height, seq.frame.height),
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
     opacity: standby ? 0 : p.opacity,
-    zIndex: standby ? -1 : z,
+    zIndex: standby || held ? -1 : z,
   };
 }
 
@@ -589,6 +609,8 @@ function PictureLayer({
   layer,
   z,
   standby,
+  held,
+  onPresented,
   seq,
   frame,
   forward,
@@ -601,6 +623,10 @@ function PictureLayer({
   z: number;
   /** Loads and holds the next top picture's first frame, unseen and paused, until its cut. */
   standby: boolean;
+  /** The last picture that presented, kept paused on its frame under a cut whose picture isn't ready yet. */
+  held: boolean;
+  /** Called with this layer's key once it is shown and has its frame: the held picture can go. */
+  onPresented: (key: string) => void;
   seq: Sequence;
   frame: Frames;
   forward: boolean;
@@ -615,14 +641,29 @@ function PictureLayer({
   const assetUrl = video?.url;
   // What the element plays: the asset URL, or an object URL for bundled demo media in the packaged app.
   const url = usePlayableUrl(assetUrl);
-  useMediaSync(ref, url, layer?.time ?? 0, forward, muted, shownOf(layer));
+  // Held: stays where it is. Asking for its last playhead time would seek it back and restart a decode.
+  const time = held && ref.current ? ref.current.currentTime : (layer?.time ?? 0);
+  useMediaSync(ref, url, time, forward, muted, shownOf(layer));
+  const key = layer ? (onTimeline(layer) ? layer.clip.id : "source") : null;
+  // Before paint: a standby that already has its frame clears the hold in the same commit as its cut.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !key || standby || held || !url) return;
+    const check = () => {
+      if (el.readyState >= HAVE_CURRENT_DATA && !el.seeking) onPresented(key);
+    };
+    check();
+    const events = ["loadeddata", "seeked", "playing"] as const;
+    events.forEach((e) => el.addEventListener(e, check));
+    return () => events.forEach((e) => el.removeEventListener(e, check));
+  }, [key, standby, held, url, onPresented]);
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, carriesSound ? 1 : 0);
   }, [carriesSound]);
   usePlayWatch(ref, video, url, forward, "picture", carriesSound);
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
-  const style = layer ? layerStyle(layer, seq, frame, z, standby) : undefined;
+  const style = layer ? layerStyle(layer, seq, frame, z, standby, held) : undefined;
   return (
     <>
       <video
@@ -641,6 +682,7 @@ function PictureLayer({
         }}
         onLoadedData={() => onLoaded(assetUrl)}
         data-standby={standby || undefined}
+        data-held={held || undefined}
         data-layer={placed ? layer.clip.id : undefined}
         aria-hidden
       />
