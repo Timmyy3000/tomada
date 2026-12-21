@@ -6,6 +6,21 @@ import { EditorShell } from "./EditorShell";
 
 export function App({ client, initial }: { client: TomadaClient; initial?: Partial<EditorState> }) {
   const [store] = useState(() => createEditorStore(client, initial));
+  // The project shown (none on Home), for the desktop app's session record.
+  useEffect(() => {
+    if (!client.showing) return;
+    const shownOf = (s: EditorState) => (s.screen === "editor" ? (s.project?.id ?? null) : null);
+    let last = shownOf(store.getState());
+    client.showing(last);
+    const stop = store.subscribe((s) => {
+      const now = shownOf(s);
+      if (now !== last) client.showing!((last = now));
+    });
+    return () => {
+      stop();
+      client.showing!(null);
+    };
+  }, [client, store]);
   return (
     <ClientContext.Provider value={client}>
       <StoreContext.Provider value={store}>

@@ -1,0 +1,204 @@
+//! The app's session record, read by agents' `tomada-mcp` servers (`app_session`,
+//! engine docs/engine-process.md "The app beside the server").
+//!
+//! - `<home>/roots.json`: the app's workspace folder(s), default first.
+//! - `<home>/sessions/<pid>.json`: what this process shows. Rewritten when the
+//!   webview reports a change, on window focus and at least every 30 s (the
+//!   engine ignores a record whose file was not written for 90 s), deleted on
+//!   a clean exit. Stale records of crashed runs are removed at startup.
+//!
+//! Every write goes to a temporary file in the same folder and is renamed over
+//! the real one, so a reader never sees half a file. It lives here, not in the
+//! webview: a hidden WebView2 throttles its timers to about once a minute.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How often the record is rewritten while nothing changes; the engine's cutoff is 90 s.
+pub const HEARTBEAT: Duration = Duration::from_secs(20);
+/// A record not written for this long belongs to a run that is gone.
+pub const STALE: Duration = Duration::from_secs(90);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Project {
+    pub path: String,
+    pub branch: String,
+    pub revision: u64,
+}
+
+#[derive(Serialize)]
+struct Record<'a> {
+    version: u32,
+    pid: u32,
+    app_version: &'a str,
+    started: &'a str,
+    updated: String,
+    projects: &'a [Project],
+}
+
+pub struct Session {
+    home: PathBuf,
+    pid: u32,
+    app_version: String,
+    started: String,
+    projects: Mutex<Vec<Project>>,
+}
+
+/// The per-user Tomada folder: `TOMADA_HOME`, else the platform's config folder.
+pub fn home() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("TOMADA_HOME").filter(|h| !h.is_empty()) {
+        return Some(h.into());
+    }
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env("APPDATA").map(|a| a.join("Tomada"))
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support/Tomada"))
+    } else {
+        env("XDG_CONFIG_HOME").map(|c| c.join("tomada")).or_else(|| env("HOME").map(|h| h.join(".config/tomada")))
+    }
+}
+
+/// UTC to the second, `2026-12-20T21:04:11Z`.
+pub fn utc(t: SystemTime) -> String {
+    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Write `bytes` to `path` through a temporary file in the same folder.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("record"), std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// A path as the engine wants it: absolute, without the Windows `\\?\` prefix.
+fn plain(p: &str) -> String {
+    p.strip_prefix(r"\\?\UNC\").map(|r| format!(r"\\{r}")).or_else(|| p.strip_prefix(r"\\?\").map(str::to_owned)).unwrap_or_else(|| p.to_owned())
+}
+
+impl Session {
+    pub fn new(home: PathBuf, app_version: &str) -> Self {
+        Session { home, pid: std::process::id(), app_version: app_version.to_owned(), started: utc(SystemTime::now()), projects: Mutex::new(Vec::new()) }
+    }
+
+    fn record_path(&self) -> PathBuf {
+        self.home.join("sessions").join(format!("{}.json", self.pid))
+    }
+
+    /// Rewrite this process's record, even when nothing changed: the engine goes by the file's modified time.
+    pub fn write(&self) -> std::io::Result<()> {
+        let projects = self.projects.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let record = Record { version: 1, pid: self.pid, app_version: &self.app_version, started: &self.started, updated: utc(SystemTime::now()), projects: &projects };
+        write_atomic(&self.record_path(), &serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?)
+    }
+
+    /// What the app shows now; written at once.
+    pub fn set_projects(&self, projects: Vec<Project>) -> std::io::Result<()> {
+        let projects = projects.into_iter().filter(|p| Path::new(&plain(&p.path)).is_absolute()).map(|p| Project { path: plain(&p.path), ..p }).collect();
+        *self.projects.lock().unwrap_or_else(|e| e.into_inner()) = projects;
+        self.write()
+    }
+
+    pub fn set_roots(&self, roots: &[String]) -> std::io::Result<()> {
+        let roots: Vec<String> = roots.iter().map(|r| plain(r)).filter(|r| Path::new(r).is_absolute()).collect();
+        write_atomic(&self.home.join("roots.json"), &serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "roots": roots })).map_err(std::io::Error::other)?)
+    }
+
+    /// Delete this process's record (a clean exit).
+    pub fn remove(&self) {
+        let _ = std::fs::remove_file(self.record_path());
+    }
+
+    /// Delete other runs' records not written for `STALE`: their app is gone. Never this process's.
+    pub fn prune(&self, now: SystemTime) {
+        let Ok(entries) = std::fs::read_dir(self.home.join("sessions")) else { return };
+        let own = self.record_path();
+        for e in entries.flatten() {
+            let path = e.path();
+            if path == own || path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age > STALE);
+            if old {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tomada-session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn formats_utc_to_the_second() {
+        assert_eq!(utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(UNIX_EPOCH + Duration::from_secs(1_798_146_251)), "2026-12-24T21:04:11Z");
+        assert_eq!(utc(UNIX_EPOCH + Duration::from_secs(951_782_400)), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn writes_the_record_and_roots_the_engine_reads_then_removes_it() {
+        let home = temp_home("write");
+        let s = Session::new(home.clone(), "0.1.0");
+        s.set_roots(&[r"\\?\C:\Users\me\Documents\Tomada Test".into(), "relative".into()]).unwrap();
+        let roots: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("roots.json")).unwrap()).unwrap();
+        if cfg!(windows) {
+            assert_eq!(roots, serde_json::json!({ "version": 1, "roots": [r"C:\Users\me\Documents\Tomada Test"] }));
+        }
+        let abs = if cfg!(windows) { r"\\?\C:\Work\Cut.toma" } else { "/work/Cut.toma" };
+        s.set_projects(vec![Project { path: abs.into(), branch: "main".into(), revision: 12 }, Project { path: "rel.toma".into(), branch: "main".into(), revision: 1 }]).unwrap();
+        let rec: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("sessions").join(format!("{}.json", std::process::id()))).unwrap()).unwrap();
+        assert_eq!(rec["version"], 1);
+        assert_eq!(rec["pid"], std::process::id());
+        assert_eq!(rec["app_version"], "0.1.0");
+        assert_eq!(rec["projects"], serde_json::json!([{ "path": if cfg!(windows) { r"C:\Work\Cut.toma" } else { "/work/Cut.toma" }, "branch": "main", "revision": 12 }]));
+        // Nothing half-written is left beside it.
+        let names: Vec<String> = std::fs::read_dir(home.join("sessions")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec![format!("{}.json", std::process::id())]);
+        s.remove();
+        assert!(!home.join("sessions").join(format!("{}.json", std::process::id())).exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn prunes_other_runs_records_older_than_90_s_only() {
+        let home = temp_home("prune");
+        let s = Session::new(home.clone(), "0.1.0");
+        s.write().unwrap();
+        let sessions = home.join("sessions");
+        std::fs::write(sessions.join("999999.json"), b"{}").unwrap();
+        // Seen from 2 minutes in the future: the other record is stale, this run's own is never touched.
+        s.prune(SystemTime::now() + Duration::from_secs(120));
+        assert!(!sessions.join("999999.json").exists());
+        assert!(s.record_path().exists());
+        std::fs::write(sessions.join("999998.json"), b"{}").unwrap();
+        s.prune(SystemTime::now());
+        assert!(sessions.join("999998.json").exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+}

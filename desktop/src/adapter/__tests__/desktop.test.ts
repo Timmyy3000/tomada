@@ -22,6 +22,8 @@ function fakeHost(over: Partial<Host> = {}): Host {
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,
     rememberWorkspace: vi.fn(),
+    reportRoots: vi.fn(async () => {}),
+    reportProjects: vi.fn(async () => {}),
     ...over,
   };
 }
@@ -48,6 +50,7 @@ describe("startDesktopEngine", () => {
     expect(spawn).toHaveBeenCalledWith(ROOT);
     expect(os.ensureWorkspace).toHaveBeenCalledWith(ROOT);
     expect(os.rememberWorkspace).toHaveBeenCalledWith(ROOT);
+    expect(os.reportRoots).toHaveBeenCalledWith([ROOT]); // roots.json, for agents' engines
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -166,6 +169,38 @@ describe("DesktopEngineClient", () => {
     expect(await client.listRecents()).toEqual([]);
     await client.restoreRecent(opened);
     expect(await client.listRecents()).toEqual([opened]);
+  });
+
+  it("reports the project shown and the revision shown to the session record, and nothing on Home", async () => {
+    const M = "a".repeat(64);
+    let head = 4;
+    const t = engine();
+    const responder = t.responder!;
+    t.responder = (m) => {
+      const name = (m.params as { name?: string } | undefined)?.name;
+      if (name === "project_status")
+        return toolResult(m.id!, {
+          contract: "0.14.0",
+          revision: head,
+          head_revision: head,
+          state_hash: String(head),
+          state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [{ id: "v", media: M, stream: "video", track: 0, start: "0", source_in: "0", duration: "1" }] } },
+          media: [{ hash: M, name: "a.mp4", path: "media/a.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } }],
+          branches: [{ name: "main", tip: head, can_undo: true, can_redo: false }],
+        });
+      if (name === "edit_apply") return toolResult(m.id!, { revision: ++head, parent: head - 1, state_hash: "x", retried: false });
+      return responder(m);
+    };
+    const os = fakeHost();
+    const client = new DesktopEngineClient(t, ROOT, os);
+    await client.openProject("Cut.toma");
+    expect(os.reportProjects).not.toHaveBeenCalled(); // opened is not shown yet
+    client.showing("Cut.toma");
+    expect(os.reportProjects).toHaveBeenLastCalledWith([{ path: `${ROOT}/Cut.toma`, branch: "main", revision: 4 }]);
+    await client.applyEdit("Cut.toma", { type: "move", clipIds: ["v"], delta: 3 });
+    expect(os.reportProjects).toHaveBeenLastCalledWith([{ path: `${ROOT}/Cut.toma`, branch: "main", revision: 5 }]);
+    client.showing(null);
+    expect(os.reportProjects).toHaveBeenLastCalledWith([]);
   });
 
   it("still lists this session's recents when the workspace can't be read", async () => {

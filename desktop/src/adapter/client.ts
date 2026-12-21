@@ -69,6 +69,12 @@ export interface TomadaClient {
    */
   unsupportedEdit?(op: EditOp, seq: Sequence): string | null;
 
+  /**
+   * The project the app shows now (null on Home). The desktop app reports it, with the revision shown, in its
+   * session record so agents' engines can find "the project I have open". Absent: nothing is reported.
+   */
+  showing?(projectId: Id | null): void;
+
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;

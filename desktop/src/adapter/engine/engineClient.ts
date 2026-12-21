@@ -72,6 +72,7 @@ export class EngineClient implements TomadaClient {
   private readonly newId: () => string;
   private ready: Promise<ServerInfo> | null = null;
   private open = new Map<Id, Open>();
+  private shown: Id | null = null;
   private recents: RecentProject[] = [];
   /** Session-only track settings (hidden, locked, colour) per project. */
   private localTracks = new Map<Id, Map<Id, LocalTrack>>();
@@ -109,6 +110,20 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Stop the engine (closes its stdin; it exits 0). */
+  showing(projectId: Id | null): void {
+    this.shown = projectId;
+    this.reportShown(this.shownProject());
+  }
+
+  /** The shown project's absolute path and the revision the app shows (its head as last applied). */
+  protected shownProject(): { path: string; revision: number } | null {
+    const p = this.shown === null ? undefined : this.open.get(this.shown);
+    return p ? { path: joinRoot(this.root, p.rel), revision: p.head } : null;
+  }
+
+  /** Called when the shown project or its shown revision changes. The desktop client writes the session record. */
+  protected reportShown(_shown: { path: string; revision: number } | null): void {}
+
   close(): void {
     this.mcp.close();
   }
@@ -406,7 +421,9 @@ export class EngineClient implements TomadaClient {
 
   private apply(projectId: Id, p: Open, status: EngineStatus) {
     const timeline = status.state.timeline!;
+    const moved = p.head !== status.head_revision;
     p.head = status.head_revision;
+    if (moved && projectId === this.shown) this.reportShown(this.shownProject());
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.clips = new Map(timeline.clips.map((c) => [c.id, c]));

@@ -61,3 +61,17 @@ describe("starting a project from files", () => {
     }
   });
 });
+
+describe("the desktop session record", () => {
+  it("tells the client which project is shown: the open one in the editor, none on Home", async () => {
+    const showing = vi.fn();
+    const client = Object.assign(new FixtureClient(), { showing });
+    const { unmount } = render(<App client={client} />);
+    await screen.findByText("First walkthrough");
+    expect(showing).toHaveBeenLastCalledWith(null);
+    await userEvent.setup({ delay: null }).click(screen.getByText("First walkthrough"));
+    await vi.waitFor(() => expect(showing).toHaveBeenLastCalledWith("p-walkthrough"));
+    unmount();
+    expect(showing).toHaveBeenLastCalledWith(null);
+  });
+});
