@@ -1,4 +1,4 @@
-import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 
 /*
@@ -42,8 +42,10 @@ export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): R
   return config;
 }
 
-/** What Tomada reads of the user's Codex config: their MCP servers' names, and whether the provider in use takes a key. */
+/** What Tomada reads of the user's Codex config: their MCP servers' names, their model, and whether its provider takes a key. */
 interface UserConfig {
+  model?: string | null;
+  model_reasoning_effort?: string | null;
   mcp_servers?: Record<string, unknown> | null;
   model_provider?: string | null;
   model_providers?: Record<string, { env_key?: unknown } | null> | null;
@@ -51,6 +53,34 @@ interface UserConfig {
 
 /** Whether Codex's provider reads a key from the environment (`env_key`) rather than its login. Never which one. */
 export const codexKeyed = (c: UserConfig): boolean => !!(c.model_provider && c.model_providers?.[c.model_provider]?.env_key);
+
+/** A row of Codex's `model/list` (0.179), as far as Tomada reads it. */
+interface CodexModel {
+  model: string;
+  displayName: string;
+  hidden: boolean;
+  isDefault: boolean;
+  supportedReasoningEfforts: { reasoningEffort: string }[];
+  defaultReasoningEffort: string;
+}
+
+/**
+ * Codex's list as Tomada offers it, without the models Codex hides. The default is the model the user's config names,
+ * at the effort it names; the list's own default only stands in for a config that names none.
+ */
+export function codexModels(list: CodexModel[], config: UserConfig): ProviderModel[] {
+  const shown = list.filter((m) => !m.hidden);
+  const own = config.model ?? shown.find((m) => m.isDefault)?.model;
+  const models = shown.map((m): ProviderModel => {
+    const efforts = m.supportedReasoningEfforts.map((e) => e.reasoningEffort);
+    const isDefault = m.model === own;
+    const set = isDefault ? config.model_reasoning_effort : null;
+    const effort = set && efforts.includes(set) ? set : m.defaultReasoningEffort;
+    return { model: m.model, name: m.displayName, efforts, ...(efforts.includes(effort) ? { defaultEffort: effort } : {}), ...(isDefault ? { isDefault: true as const } : {}) };
+  });
+  // A configured model the list doesn't have (a gateway's own) is still what Codex runs by default.
+  return models.some((m) => m.isDefault) ? models : [{ model: null, name: "Codex default", ...(own ? { detail: own } : {}), efforts: [], isDefault: true }, ...models];
+}
 
 interface Turn {
   id: string | null;
@@ -254,6 +284,39 @@ export class CodexProvider implements AgentProvider {
     readonly installed = true,
   ) {}
 
+  /** Says hello to a started app-server, and refuses a version Tomada wasn't checked with. */
+  private async greet(peer: RpcPeer): Promise<void> {
+    const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
+    const version = codexVersion(init.userAgent);
+    if (!version || !VERIFIED_CODEX.includes(version.split(".").slice(0, 2).join("."))) {
+      throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX.join(", ")}; this is ${version ?? "an unknown version"}.`);
+    }
+    peer.notify("initialized");
+  }
+
+  async models(cwd: string): Promise<ProviderModel[]> {
+    if (!this.installed) throw new Error("Codex isn't installed (not found on PATH).");
+    const proc = this.start();
+    const peer = new RpcPeer(proc, { notification: () => {}, request: () => Promise.reject(new Error("Nothing runs here.")) });
+    try {
+      await this.greet(peer);
+      const { config } = await peer.request<{ config: UserConfig }>("config/read", { cwd });
+      const all: CodexModel[] = [];
+      const pages = new Set<string | null>();
+      // Until there is no next page, or one comes round again.
+      for (let cursor: string | null = null; !pages.has(cursor); ) {
+        pages.add(cursor);
+        const page: { data: CodexModel[]; nextCursor: string | null } = await peer.request("model/list", { cursor, includeHidden: false });
+        all.push(...page.data);
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      return codexModels(all, config);
+    } finally {
+      proc.kill();
+    }
+  }
+
   async open(options: SessionOptions): Promise<AgentSession> {
     const proc = this.start();
     let session: CodexSession | null = null;
@@ -263,12 +326,7 @@ export class CodexProvider implements AgentProvider {
     });
     proc.onClose((reason) => session?.lost(reason));
     try {
-      const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
-      const version = codexVersion(init.userAgent);
-      if (!version || !VERIFIED_CODEX.includes(version.split(".").slice(0, 2).join("."))) {
-        throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX.join(", ")}; this is ${version ?? "an unknown version"}.`);
-      }
-      peer.notify("initialized");
+      await this.greet(peer);
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
       const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
       const thread = {

@@ -1,5 +1,5 @@
 import type { BridgeCall, BridgeCancel, BridgeResult } from "./bridge";
-import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId } from "./events";
+import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId, ProviderModel } from "./events";
 
 /*
  * The agent host: one session per chat, on the provider the chat uses. The app sends commands and gets back the one
@@ -18,6 +18,7 @@ export interface OpenOptions {
 
 export type HostCommand =
   | { cmd: "status" }
+  | { cmd: "models"; provider: ProviderId }
   | { cmd: "open"; chatId: string; provider: ProviderId; options: OpenOptions }
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; allow: boolean }
@@ -28,10 +29,15 @@ export type HostCommand =
 export type HostOutput =
   | AgentEvent
   | { type: "status"; installed: Record<ProviderId, boolean> }
+  /** The models a provider offers; null when it couldn't say. */
+  | { type: "models"; provider: ProviderId; models: ProviderModel[] | null }
   | { type: "opened"; chatId: string }
   | { type: "error"; chatId: string; message: string }
   | BridgeCall
   | BridgeCancel;
+
+/** How long a provider may take to list its models (ms). */
+const MODELS_MS = 20_000;
 
 export class AgentHost {
   private readonly sessions = new Map<string, { session: AgentSession; busy: boolean }>();
@@ -48,6 +54,7 @@ export class AgentHost {
   async handle(c: HostCommand): Promise<void> {
     if (c.cmd === "mcp.result") return this.bridge?.settle(c);
     if (c.cmd === "status") return this.out({ type: "status", installed: { claude: this.providers.claude.installed, codex: this.providers.codex.installed } });
+    if (c.cmd === "models") return this.models(c.provider);
     const fail = (message: string) => this.out({ type: "error", chatId: c.chatId, message });
     const open = this.sessions.get(c.chatId);
     switch (c.cmd) {
@@ -96,6 +103,16 @@ export class AgentHost {
         this.bridge?.cancelChat(c.chatId, true);
         return;
     }
+  }
+
+  /** Never left unanswered: a provider that fails, says nothing or takes too long has no list. */
+  private async models(id: ProviderId): Promise<void> {
+    const provider = id === "claude" || id === "codex" ? this.providers[id] : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), MODELS_MS)));
+    const models = provider?.installed ? await Promise.race([provider.models(this.fixed.cwd).catch(() => null), late]) : null;
+    clearTimeout(timer);
+    this.out({ type: "models", provider: id, models: models?.length ? models : null });
   }
 
   closeAll(): void {

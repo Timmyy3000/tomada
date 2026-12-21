@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { CanUseTool, McpServerConfig, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import type { CanUseTool, McpServerConfig, ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -42,6 +42,23 @@ const CLAUDE_CLOUDS = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLA
 /** Whether one of those is in use, so `claude` login can't put a refusal right. Only looks at what is set. */
 export const claudeKeyed = (env: Record<string, string | undefined>): boolean =>
   CLAUDE_KEYS.some((k) => !!env[k]) || CLAUDE_CLOUDS.some((k) => !/^(0|false|no|off)?$/i.test(env[k] ?? ""));
+
+/**
+ * Claude's list as Tomada offers it. Its rows are aliases ("opus") that name the model they stand for now: a choice
+ * keeps that exact model, so it never changes under the user. Its "default" row stays the default, whatever that is.
+ */
+export function claudeModels(list: ModelInfo[]): ProviderModel[] {
+  const seen = new Set<string | null>();
+  return list.flatMap((m) => {
+    const isDefault = m.value === "default";
+    const exact = m.resolvedModel ?? m.value;
+    // Two names for one model: the second keeps its own, so both can be chosen.
+    const model = isDefault ? null : seen.has(exact) ? m.value : exact;
+    if (seen.has(model)) return [];
+    seen.add(model);
+    return [{ model, name: m.displayName, ...(exact !== m.displayName && exact !== "default" ? { detail: exact } : {}), efforts: m.supportsEffort ? [...(m.supportedEffortLevels ?? [])] : [], ...(isDefault ? { isDefault: true as const } : {}) }];
+  });
+}
 
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
@@ -263,6 +280,22 @@ export class ClaudeProvider implements AgentProvider {
     /** Read at each open, so a sign-in the user changes is picked up by the next chat. */
     private readonly env: () => Record<string, string | undefined> = claudeEnv,
   ) {}
+
+  /** Asked of a query that is never sent a message: it starts Claude, which answers from its own settings, and stops. */
+  async models(cwd: string): Promise<ProviderModel[]> {
+    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
+    const idle = new Inbox();
+    const query = this.run({
+      prompt: idle,
+      options: { cwd, ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}), env: this.env(), tools: [], settingSources: [], strictMcpConfig: true, mcpServers: {} },
+    });
+    try {
+      return claudeModels(await query.supportedModels());
+    } finally {
+      idle.end();
+      query.close?.();
+    }
+  }
 
   async open(options: SessionOptions): Promise<AgentSession> {
     // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.

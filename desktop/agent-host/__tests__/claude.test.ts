@@ -1,9 +1,9 @@
-import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelInfo, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeEnv, ClaudeProvider, splitToolName, type QueryFn } from "../claude";
+import { claudeEnv, claudeModels, ClaudeProvider, splitToolName, type QueryFn } from "../claude";
 import type { ProviderEvent } from "../events";
 
 /**
@@ -233,5 +233,39 @@ describe("Claude's environment", () => {
     expect(claudeEnv({ PATH: "C:/bin" }, settings("{ not json"))).toEqual({ PATH: "C:/bin" });
     expect(claudeEnv({ PATH: "C:/bin" }, join(tmpdir(), "tomada-no-such-home"))).toEqual({ PATH: "C:/bin" });
     expect(claudeEnv({ PATH: "C:/bin" }, settings(JSON.stringify({ env: ["A=1"] })))).toEqual({ PATH: "C:/bin" });
+  });
+});
+
+describe("Claude's models", () => {
+  const levels: ModelInfo["supportedEffortLevels"] = ["low", "medium", "high"];
+  const list: ModelInfo[] = [
+    { value: "default", resolvedModel: "claude-opus-5-6", displayName: "Default (recommended)", description: "", supportsEffort: true, supportedEffortLevels: levels },
+    { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus", description: "", supportsEffort: true, supportedEffortLevels: levels },
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6", displayName: "Opus (1M)", description: "" },
+    { value: "gw/custom:1", displayName: "gw/custom:1", description: "" },
+  ];
+
+  it("keeps the exact model behind each alias, the default as the default, and only the efforts reported", () => {
+    expect(claudeModels(list)).toEqual([
+      { model: null, name: "Default (recommended)", detail: "claude-opus-5-6", efforts: levels, isDefault: true },
+      { model: "claude-opus-5-6", name: "Opus", detail: "claude-opus-5-6", efforts: levels },
+      { model: "opus[1m]", name: "Opus (1M)", detail: "claude-opus-5-6", efforts: [] }, // the same model by another name: still its own choice
+      { model: "gw/custom:1", name: "gw/custom:1", efforts: [] },
+    ]);
+  });
+
+  it("asks the installed Claude with the user's environment, sends it nothing, and closes it", async () => {
+    let closed = 0;
+    const seen: Options[] = [];
+    const run = (({ options }: { options: Options }) => {
+      seen.push(options);
+      return { supportedModels: async () => list, close: () => closed++ } as unknown as Query;
+    }) as QueryFn;
+    expect(await new ClaudeProvider(run, "C:/claude.exe", () => ({ ANTHROPIC_BASE_URL: "https://gw.example" })).models("C:/work")).toHaveLength(4);
+    expect(seen[0]).toMatchObject({ cwd: "C:/work", pathToClaudeCodeExecutable: "C:/claude.exe", env: { ANTHROPIC_BASE_URL: "https://gw.example" }, tools: [], settingSources: [], strictMcpConfig: true });
+    const failing = (() => ({ supportedModels: async () => Promise.reject(new Error("no")), close: () => closed++ }) as unknown as Query) as QueryFn;
+    await expect(new ClaudeProvider(failing, "C:/claude.exe", () => ({})).models("C:/work")).rejects.toThrow("no");
+    expect(closed).toBe(2);
+    await expect(new ClaudeProvider(run, null).models("C:/work")).rejects.toThrow("isn't installed");
   });
 });

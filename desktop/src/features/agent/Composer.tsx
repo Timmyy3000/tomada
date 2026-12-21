@@ -3,9 +3,9 @@ import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, Square, X }
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { useDropZone } from "../../app/dnd/itemDrag";
-import type { ReferenceTarget } from "../../domain/types";
+import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
-import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { focusMenu, onMenuKeyDown, RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
@@ -420,14 +420,21 @@ function Thumb({ src }: { src: string }) {
   return <img src={src} alt="" onError={() => setFailed(true)} />;
 }
 
+/** The name on the button: the model's own, or the exact model where the name doesn't say which version it is. */
+const exactName = (m: AgentModel) => (m.detail && !m.isDefault && !/\d/.test(m.label) ? m.detail : m.label);
+
 function ModelPicker() {
   const api = useEditorApi();
   const models = useEditor((s) => s.connection?.models);
   const modelId = useEditor((s) => s.modelId);
+  const lists = useEditor((s) => s.modelLists);
   const [open, setOpen] = useState(false);
+  const baseId = useId();
   const close = useCallback(() => setOpen(false), []);
   const current = models?.find((m) => m.id === modelId);
   if (!models?.length) return null;
+  const providers = [...new Set(models.map((m) => m.provider))];
+  const name = current ? exactName(current) : null;
   return (
     <Popover
       open={open}
@@ -440,43 +447,70 @@ function ModelPicker() {
           className={styles.textTool}
           aria-haspopup="menu"
           aria-expanded={open}
-          aria-label={`Model: ${current?.label ?? "None"}`}
-          onClick={() => setOpen((o) => !o)}
+          aria-label={`Model: ${name ?? "None"}`}
+          title={name ?? undefined}
+          onClick={() => {
+            if (!open) api.getState().loadModels();
+            setOpen((o) => !o);
+          }}
         >
-          {current?.label ?? "Choose model"}
+          {name ?? "Choose model"}
         </button>
       }
     >
       <div role="menu" aria-label="Model" className={styles.modelMenu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-        {models.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            role="menuitemradio"
-            aria-checked={m.id === modelId}
-            className={styles.menuRow}
-            onClick={() => {
-              api.getState().setModel(m.id);
-              setOpen(false);
-            }}
-          >
-            <span className={styles.checkSlot}>{m.id === modelId && <Check size={14} aria-hidden />}</span>
-            <span className={[styles.menuName, styles.ellipsis].join(" ")}>{m.label}</span>
-            <span className={styles.menuProvider}>{m.provider}</span>
-          </button>
-        ))}
+        {providers.map((provider, i) => {
+          const rows = models.filter((m) => m.provider === provider);
+          const owner = providerOf(rows[0]!.id);
+          const list = owner && lists[owner];
+          return (
+            <div key={provider} role="group" aria-labelledby={`${baseId}-${i}`} className={styles.menuGroup}>
+              <p id={`${baseId}-${i}`} className={styles.menuGroupLabel}>
+                {provider}
+              </p>
+              {rows.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={m.id === modelId}
+                  className={styles.menuRow}
+                  onClick={() => {
+                    api.getState().setModel(m.id);
+                    setOpen(false);
+                  }}
+                >
+                  <span className={styles.checkSlot}>{m.id === modelId && <Check size={14} aria-hidden />}</span>
+                  <span className={[styles.menuName, styles.ellipsis].join(" ")}>{m.label}</span>
+                  {m.detail && <span className={styles.menuDetail}>{m.detail}</span>}
+                </button>
+              ))}
+              {(list === "loading" || list === "failed") && (
+                <p className={styles.menuNote} role="status">
+                  {list === "loading" ? "Loading models…" : "Couldn't get the model list."}
+                </p>
+              )}
+            </div>
+          );
+        })}
       </div>
     </Popover>
   );
 }
 
+/** An effort level as shown; the provider's own word goes to it. */
+const effortLabel = (level: string) => (level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1));
+
 function EffortPicker() {
   const api = useEditorApi();
-  const efforts = useEditor((s) => s.connection?.models.find((m) => m.id === s.modelId)?.efforts);
+  const model = useEditor((s) => s.connection?.models.find((m) => m.id === s.modelId));
   const effort = useEditor((s) => s.effort);
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
-  if (!efforts?.length) return null;
+  if (!model?.efforts.length) return null;
+  // A provider that doesn't say what it runs the model at: leaving it alone is a choice too.
+  const levels: (string | null)[] = model.defaultEffort ? model.efforts : [null, ...model.efforts];
+  const shown = effort === null ? "Default" : effortLabel(effort);
   return (
     <Popover
       open={open}
@@ -489,17 +523,17 @@ function EffortPicker() {
           className={styles.textTool}
           aria-haspopup="menu"
           aria-expanded={open}
-          aria-label={`Effort: ${effort ?? "Default"}`}
+          aria-label={`Effort: ${shown}`}
           onClick={() => setOpen((o) => !o)}
         >
-          {effort ?? "Effort"}
+          {effort === null ? "Effort" : shown}
         </button>
       }
     >
       <div role="menu" aria-label="Effort" className={styles.effortMenu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-        {efforts.map((level) => (
+        {levels.map((level) => (
           <button
-            key={level}
+            key={level ?? "default"}
             type="button"
             role="menuitemradio"
             aria-checked={level === effort}
@@ -510,7 +544,7 @@ function EffortPicker() {
             }}
           >
             <span className={styles.checkSlot}>{level === effort && <Check size={14} aria-hidden />}</span>
-            <span className={styles.menuName}>{level}</span>
+            <span className={styles.menuName}>{level === null ? "Default" : effortLabel(level)}</span>
           </button>
         ))}
       </div>

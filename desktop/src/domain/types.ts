@@ -366,8 +366,14 @@ export interface AgentModel {
   id: string;
   label: string;
   provider: string;
+  /** The exact model behind a label that doesn't say it ("Opus" → "claude-opus-5-6"). */
+  detail?: string;
+  /** Effort levels as the provider names them; none when the model has no effort. */
   efforts: string[];
+  /** What it runs at when none is chosen, where the provider says. */
   defaultEffort?: string;
+  /** The provider's own default. */
+  isDefault?: true;
 }
 
 export interface AgentConnection {

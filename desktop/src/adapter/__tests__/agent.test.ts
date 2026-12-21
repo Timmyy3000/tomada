@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeProvider, type FakeStep } from "../../../agent-host/fake";
+import type { ProviderModel } from "../../../agent-host/events";
 import { AgentHost, type HostCommand } from "../../../agent-host/host";
 import { AgentLink, promptOf, type ProviderEvent } from "../agent";
 import type { ChatMessage } from "../../domain/types";
@@ -8,8 +9,8 @@ import { McpClient } from "../engine/mcp";
 import { FakeTransport, toolResult } from "../engine/__tests__/fakeTransport";
 
 /** The real agent host over fake providers, behind an in-memory line transport, as the sidecar would be. */
-function setup(turns: FakeStep[][], installed = { claude: true, codex: true }) {
-  const claude = new FakeProvider("claude", turns, installed.claude);
+function setup(turns: FakeStep[][], installed = { claude: true, codex: true }, list: ProviderModel[] | null = null) {
+  const claude = new FakeProvider("claude", turns, installed.claude, list);
   const codex = new FakeProvider("codex", turns, installed.codex);
   const sent: HostCommand[] = [];
   let spawned = 0;
@@ -37,9 +38,29 @@ function setup(turns: FakeStep[][], installed = { claude: true, codex: true }) {
 const message = (text: string, references: ChatMessage["references"] = []): ChatMessage => ({ id: "m", role: "user", text, at: 0, references });
 
 describe("the app's link to the agent host", () => {
-  it("offers only the installed providers' models", async () => {
-    expect((await setup([], { claude: true, codex: false }).link.connection("C:/work/cut.toma")).models.map((m) => m.id)).toEqual(["claude:opus", "claude:sonnet"]);
+  it("offers only the installed providers, each with its own default until its list comes", async () => {
+    expect((await setup([], { claude: true, codex: false }).link.connection("C:/work/cut.toma")).models).toEqual([{ id: "claude:default", label: "Claude Code default", provider: "Claude Code", efforts: [], isDefault: true }]);
     expect(await setup([], { claude: false, codex: false }).link.connection("C:/work/cut.toma")).toEqual({ status: "disconnected", models: [], installed: { claude: false, codex: false } });
+  });
+
+  it("gives a provider's own models, null when it can't say, and opens the session with the exact one, colons and all", async () => {
+    const list = [{ model: null, name: "Default", detail: "claude-x", efforts: ["low"], isDefault: true as const }, { model: "us.claude-x-v1:0", name: "X", efforts: ["low", "max"], defaultEffort: "max" }];
+    const { link, claude, exit } = setup([[{ text: "one" }], [{ text: "two" }]], { claude: true, codex: true }, list);
+    expect(await link.models("C:/work/cut.toma", "claude")).toEqual([
+      { id: "claude:default", label: "Default", provider: "Claude Code", detail: "claude-x", efforts: ["low"], isDefault: true },
+      { id: "claude:us.claude-x-v1:0", label: "X", provider: "Claude Code", efforts: ["low", "max"], defaultEffort: "max" },
+    ]);
+    expect(await link.models("C:/work/cut.toma", "codex")).toBeNull();
+    // Another model mid-chat keeps the conversation.
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:default" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "claude:us.claude-x-v1:0", effort: "max" }, () => {});
+    expect(claude.opened).toEqual([{ cwd: "C:/work", mcp: null }, { cwd: "C:/work", mcp: null, model: "us.claude-x-v1:0", effort: "max", resume: "fake-session" }]);
+    // The host goes while it's asked: answered, not left waiting.
+    claude.models = () => new Promise(() => {});
+    const waiting = link.models("C:/work/cut.toma", "claude");
+    await new Promise((r) => setTimeout(r, 0));
+    exit();
+    expect(await waiting).toBeNull();
   });
 
   it("opens the chat's session once, streams each turn, and reopens with the conversation on a new effort", async () => {

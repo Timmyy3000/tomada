@@ -1,16 +1,25 @@
 import type { AgentSendResult } from "../../adapter/client";
 import type { ProviderEvent } from "../../adapter/agent";
 import { FixtureClient } from "../../adapter/fixtureClient";
-import type { AgentConnection } from "../../domain/types";
-import { createEditorStore, PROVIDERS_KEY } from "../store";
+import type { AgentConnection, AgentModel } from "../../domain/types";
+import { createEditorStore, MODEL_KEY, PROVIDERS_KEY } from "../store";
 
-/** The fixture client, with the agent host's answer: both providers installed, and a turn whose end is chosen per test. */
+const row = (id: string, label: string, provider: string, more: Partial<AgentModel> = {}): AgentModel => ({ id, label, provider, efforts: [], ...more });
+const CLAUDE = [row("claude:default", "Default", "Claude Code", { isDefault: true }), row("claude:claude-opus-5-6", "Opus", "Claude Code", { efforts: ["low", "max"] })];
+const CODEX = [row("codex:gpt-a", "GPT-A", "Codex", { efforts: ["low"], defaultEffort: "low" }), row("codex:gpt-b", "GPT-B", "Codex", { efforts: ["low", "max"], defaultEffort: "max", isDefault: true })];
+
+/** The fixture client, with the agent host's answer: both providers installed, their lists, and a turn whose end is chosen per test. */
 class HostClient extends FixtureClient {
   sent: string[] = [];
+  asked: string[] = [];
+  lists: Record<string, AgentModel[] | null> = { claude: CLAUDE, codex: CODEX };
   end: ProviderEvent = { type: "turn.done", turnId: "t1", status: "completed" };
   override async agentConnection(): Promise<AgentConnection> {
-    const model = (id: string, provider: string) => ({ id, label: id, provider, efforts: [] });
-    return { status: "connected", models: [model("claude:opus", "Claude"), model("codex:default", "Codex")], installed: { claude: true, codex: true } };
+    return { status: "connected", models: [row("claude:default", "Claude Code default", "Claude Code", { isDefault: true }), row("codex:default", "Codex default", "Codex", { isDefault: true })], installed: { claude: true, codex: true } };
+  }
+  async agentModels(_p: string, provider: "claude" | "codex"): Promise<AgentModel[] | null> {
+    this.asked.push(provider);
+    return this.lists[provider]!;
   }
   override async sendAgentMessage(_p: string, _c: string, _m: unknown, model: { id: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.sent.push(model.id);
@@ -20,8 +29,8 @@ class HostClient extends FixtureClient {
   }
 }
 
-async function setup() {
-  const client = new HostClient();
+const settled = () => new Promise((r) => setTimeout(r, 0));
+async function setup(client = new HostClient()) {
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   return { store, client };
@@ -35,30 +44,98 @@ const send = async (store: Awaited<ReturnType<typeof setup>>["store"], text: str
 beforeEach(() => localStorage.clear());
 
 describe("AI providers (24B, C, M; decision 0041)", () => {
-  it("offers no model until a provider is connected, then only that provider's, kept across launches", async () => {
-    const { store } = await setup();
+  it("offers no model until a provider is connected, then its own list, starting on its default", async () => {
+    const { store, client } = await setup();
     expect(store.getState().connection).toMatchObject({ status: "disconnected", models: [] });
     expect(store.getState().modelId).toBeNull();
+    expect(client.asked).toEqual([]); // nothing is started for a provider that isn't connected
     store.getState().setProviderConnected("codex", true);
-    expect(store.getState().connection?.models.map((m) => m.id)).toEqual(["codex:default"]);
-    expect(store.getState().modelId).toBe("codex:default");
+    // Usable at once on Codex's own default, before the list has come.
+    expect(store.getState()).toMatchObject({ modelId: "codex:default", modelLists: { codex: "loading" } });
+    await settled();
+    expect(store.getState().connection?.models).toEqual(CODEX);
+    // The same default, now by name, at the effort the user's Codex is set to. Not a switch, so nothing is said.
+    expect(store.getState()).toMatchObject({ modelId: "codex:gpt-b", effort: "max", toast: null });
     expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: true });
-
-    const next = await setup();
-    expect(next.store.getState().connection?.models.map((m) => m.id)).toEqual(["codex:default"]);
-    // Disconnecting the chosen provider takes its model out of the composer; another isn't picked in its place.
-    next.store.getState().setProviderConnected("codex", false);
-    expect(next.store.getState()).toMatchObject({ modelId: null, connection: { status: "disconnected", models: [] } });
+    // Disconnecting the chosen provider takes its models out; none is picked in its place.
+    store.getState().setProviderConnected("codex", false);
+    expect(store.getState()).toMatchObject({ modelId: null, connection: { status: "disconnected", models: [] } });
   });
 
   it("never switches provider: with the other one connected too, disconnecting the chosen one leaves none chosen", async () => {
     const { store } = await setup();
     store.getState().setProviderConnected("codex", true);
     store.getState().setProviderConnected("claude", true);
-    expect(store.getState().modelId).toBe("codex:default");
     store.getState().setProviderConnected("codex", false);
+    await settled(); // the other's list coming in doesn't choose one either
     expect(store.getState().modelId).toBeNull();
-    expect(store.getState().connection?.models.map((m) => m.id)).toEqual(["claude:opus"]);
+    expect(store.getState().connection?.models).toEqual(CLAUDE);
+  });
+
+  it("keeps the chosen model and effort across launches, and names it before its list has come", async () => {
+    const { store } = await setup();
+    store.getState().setProviderConnected("claude", true);
+    store.getState().setProviderConnected("codex", true);
+    await settled();
+    store.getState().setModel("claude:claude-opus-5-6");
+    expect(store.getState().effort).toBeNull(); // Claude doesn't say what it runs at
+    store.getState().setEffort("max");
+
+    const next = await setup();
+    expect(next.store.getState()).toMatchObject({ modelId: "claude:claude-opus-5-6", effort: "max" });
+    expect(next.store.getState().connection?.models.find((m) => m.id === "claude:claude-opus-5-6")?.label).toBe("Opus");
+    await send(next.store, "go");
+    expect(next.client.sent).toEqual(["claude:claude-opus-5-6"]);
+    await settled();
+    expect(next.store.getState()).toMatchObject({ modelId: "claude:claude-opus-5-6", effort: "max", toast: null });
+
+    // An effort only the last model ran at by default doesn't follow; a picked one does, where the next model has it.
+    next.store.getState().setModel("codex:gpt-b");
+    expect(next.store.getState().effort).toBe("max");
+    next.store.getState().setModel("codex:gpt-a");
+    expect(next.store.getState().effort).toBe("low");
+    next.store.getState().setModel("claude:claude-opus-5-6");
+    expect(next.store.getState().effort).toBeNull();
+  });
+
+  it("falls back to the provider's default, and says so, when the saved model is no longer offered", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true, codex: true }));
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "codex:gpt-old", label: "GPT-Old", effort: "low" }));
+    const { store } = await setup();
+    await settled();
+    expect(store.getState()).toMatchObject({ modelId: "codex:gpt-b", effort: "max" });
+    expect(store.getState().toast?.text).toBe("GPT-Old is no longer offered by Codex. Now using its default, GPT-B.");
+    // Said once.
+    const again = await setup();
+    await settled();
+    expect(again.store.getState()).toMatchObject({ modelId: "codex:gpt-b", toast: null });
+  });
+
+  it("without a list, keeps the provider on its own default and the saved model, and asks again when the picker opens", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ codex: true }));
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "codex:gpt-a", label: "GPT-A", effort: null }));
+    const client = new HostClient();
+    client.lists.codex = null;
+    const { store } = await setup(client);
+    await settled();
+    expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", modelLists: { codex: "failed" }, toast: null });
+    expect(store.getState().connection?.models.map((m) => m.label)).toEqual(["Codex default", "GPT-A"]);
+    client.lists.codex = CODEX;
+    store.getState().loadModels();
+    await settled();
+    expect(store.getState().connection?.models).toEqual(CODEX);
+    store.getState().loadModels();
+    expect(client.asked).toEqual(["codex", "codex"]); // a list that came isn't asked for again
+  });
+
+  it("waits for a saved model whose provider isn't connected, rather than start on another provider", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ codex: true }));
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "claude:claude-opus-5-6", label: "Opus", effort: null }));
+    const { store } = await setup();
+    await settled();
+    expect(store.getState().modelId).toBeNull();
+    store.getState().setProviderConnected("claude", true);
+    expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
   });
 
   it("marks a provider signed out until a turn completes, and gives the request back to send again (no pause)", async () => {
@@ -70,7 +147,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: true });
     expect(store.getState().chats[0]!.draft).toBe("Cut the pause");
     expect(store.getState().chats[0]!.messages.at(-1)!.activity).toMatchObject({ status: "failed", error });
-    expect(store.getState().modelId).toBe("claude:opus"); // still the user's choice, never another provider
+    expect(store.getState().modelId).toBe("claude:default"); // still the user's choice, never another provider
 
     // Any other end says nothing about the sign-in.
     client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "Overloaded" };

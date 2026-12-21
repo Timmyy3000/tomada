@@ -94,8 +94,26 @@ export interface AgentSession {
   close(): void;
 }
 
+/** A model the user's own install offers, as it reports it. */
+export interface ProviderModel {
+  /** What a session is opened with: the exact model. Null for the provider's own default, which opens with none. */
+  model: string | null;
+  /** The provider's display name for it. */
+  name: string;
+  /** The exact model behind a name that doesn't say it ("Opus" → "claude-opus-5-6"). */
+  detail?: string;
+  /** Effort levels as the provider names them, lowest first; none when it has no effort. */
+  efforts: string[];
+  /** The effort it runs at when none is chosen, where the provider says. */
+  defaultEffort?: string;
+  /** The one the provider runs when the user hasn't chosen. */
+  isDefault?: true;
+}
+
 export interface AgentProvider {
   readonly id: ProviderId;
+  /** The models this user can choose, asked of the install itself. Rejects when it can't say. */
+  models(cwd: string): Promise<ProviderModel[]>;
   /** Whether the user's own install was found. Tomada never offers a provider that isn't installed. */
   readonly installed: boolean;
   open(options: SessionOptions): Promise<AgentSession>;

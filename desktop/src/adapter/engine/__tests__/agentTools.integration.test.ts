@@ -47,7 +47,7 @@ function scriptedAgent(project: string, media: string, log: string[]): AgentProv
       close: () => {},
     };
   };
-  return { id: "claude", installed: true, open };
+  return { id: "claude", installed: true, open, models: async () => [] };
 }
 
 describe.skipIf(!BIN)("the agent edits through Tomada's MCP (TOMADA_MCP)", { timeout: 60_000 }, () => {

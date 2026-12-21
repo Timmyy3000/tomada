@@ -93,6 +93,46 @@ describe("Agent panel", () => {
     expect(screen.queryByRole("button", { name: /^Effort:/ })).not.toBeInTheDocument();
   });
 
+  it("groups the exact models by provider, moves through them by keyboard, and names the exact one chosen", async () => {
+    const { store, user } = await setup();
+    const many = Array.from({ length: 12 }, (_, i) => ({ id: `codex:gpt-${i}`, label: `GPT-${i}`, provider: "Codex", efforts: ["low", "xhigh"], defaultEffort: "low" }));
+    act(() =>
+      store.setState({
+        connection: {
+          status: "connected",
+          installed: { claude: true, codex: true },
+          models: [
+            { id: "claude:default", label: "Default", detail: "claude-opus-5-6", provider: "Claude Code", efforts: [], isDefault: true },
+            { id: "claude:claude-opus-5-6", label: "Opus", detail: "claude-opus-5-6", provider: "Claude Code", efforts: ["low", "xhigh"] },
+            ...many,
+          ],
+        },
+        modelLists: { claude: "failed", codex: "ready" },
+        modelId: "claude:default",
+        effort: null,
+      }),
+    );
+    const button = () => screen.getByRole("button", { name: /^Model:/ });
+    expect(button()).toHaveTextContent("Default");
+    expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
+    await user.click(button());
+    const claude = screen.getByRole("group", { name: "Claude Code" });
+    expect(within(claude).getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["Defaultclaude-opus-5-6", "Opusclaude-opus-5-6"]);
+    expect(within(claude).getByRole("status")).toHaveTextContent("Couldn't get the model list.");
+    expect(within(screen.getByRole("group", { name: "Codex" })).getAllByRole("menuitemradio")).toHaveLength(12);
+    // Across the groups: End is the last model of the last provider, and Down from it comes round to the first.
+    await user.keyboard("{End}");
+    expect(screen.getByRole("menuitemradio", { name: "GPT-11" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
+    expect(button()).toHaveTextContent("claude-opus-5-6"); // "Opus" alone doesn't say which
+    // Claude doesn't say what it runs at, so its own default can be chosen again.
+    await user.click(screen.getByRole("button", { name: "Effort: Default" }));
+    expect(screen.getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["Default", "Low", "Extra high"]);
+    await user.click(screen.getByRole("menuitemradio", { name: "Extra high" }));
+    expect(store.getState().effort).toBe("xhigh");
+  });
+
   it("filters clips with @, adds a chip on Enter, and closes on Escape", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Match @product.");
