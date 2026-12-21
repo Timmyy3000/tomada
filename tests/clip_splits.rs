@@ -281,6 +281,13 @@ fn a_split_changes_nothing_that_is_heard() {
     let near = 2 * 144_000..2 * 145_920;
     same("the samples by the cut after a trim of the far edge", &track(&mut ws, 0, 4)[near.clone()], &voice[near]);
     let back = ws.edit_undo(P, far.revision).unwrap();
+    // A trim of its near edge keeps cut_after; here what is left (13/100 + 1/20 s)
+    // no longer holds two ramps of 1/10 s, so they are shortened to half of it.
+    let near = ws.edit_apply(P, back.revision, &[Op::TrimClip { id: "s2".into(), edge: tomada::Edge::Start, to: Some(t(151, 50)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let now = part(&mut ws, "s2");
+    assert_eq!((now.offset, now.cut_before, now.duration, now.cut_after, now.ramp), (Time::ZERO, Time::ZERO, t(13, 100), t(1, 20), t(9, 100)));
+    assert_eq!(near.notes.len(), 1, "{:?}", near.notes);
+    let back = ws.edit_undo(P, near.revision).unwrap();
 
     // Joined in order, the parts are the one change again, and so is the state.
     let joined = ws.edit_apply(P, back.revision, &[join("a", "s1"), join("a", "s2"), join("a", "s3")], None, None).unwrap();
