@@ -1,0 +1,63 @@
+# Building and testing Tomada
+
+Run these commands from the repository root.
+
+## Build and test
+
+Needs Rust 1.91.1 (picked up from `rust-toolchain.toml`), a C compiler for the bundled SQLite, and a Vulkan, DX12 or Metal adapter. A software adapter such as Mesa llvmpipe is enough. Video and audio need the `ffmpeg` and `ffprobe` programs on `PATH`, or named by `TOMADA_FFMPEG` and `TOMADA_FFPROBE`, built with libx264, FFV1 and AAC. Tested with FFmpeg 6.1.
+
+```
+cargo test
+```
+
+The tests start the real `tomada-mcp` binary and talk MCP to it.
+
+`tests/e2e.rs` covers stills: initialize, tool listing and calls; placing, editing and undoing a title; ink bounds checked against the PNG on disk; a failed batch leaving nothing behind; stale revisions; output path safety; a server restart; and replay through the SDK with identical state and pixels on the same adapter.
+
+`tests/first_cut.rs` covers the first cut. It generates synthetic media, lays a founder's dialogue under a muted screen insert, branches, and moves the insert six frames earlier. The test works out the expected result on its own: it picks each source frame with its own arithmetic and decodes the sources and the rendered files with FFmpeg directly. It checks that
+
+- both boundaries of the insert move by exactly six frames, with its source in-point and duration unchanged
+- every frame of both versions is the right source frame, and the two versions differ only inside the union of the two insert ranges
+- the dialogue is sample-identical between the versions and to the source, and the insert's own sound never leaks
+- a retried request applies once, and a stale one is refused
+- a range preview holds the same frames and samples as the full render
+- both versions survive a server restart and replay through the SDK to the same states and the same bytes
+- missing or changed media is named by hash and never replaced by another file
+- the exported timeline has the same cut points, links that resolve, and a report that lists every loss
+
+It also covers a 30000/1001 fps timeline with clips that fall between frames, a clip smaller than the canvas, a title over moving video, and opening an M0 project.
+
+`tests/editable_type.rs` covers editable type. Over MCP alone, an agent lays out a logo, a headline and a right-to-left line, replaces one word of the headline and edits one path of the logo. The test checks that
+
+- the named ranges before the edit keep their numbers, their text and their exact pixels; the one after it still selects the same word
+- the other layers and the other paths report the same shaping, bounds and measured ink, and no pixel changes outside the edited word or path
+- an edit that would cut through a named range is refused and says which
+- undo restores each state and each frame byte for byte, and after a restart every revision replays through the SDK to the same pixels
+
+The SDK tests check combining accents (composed and decomposed spellings give the same ink; stacked marks sit over their letter), ligatures (one cluster, one glyph, and off under tracking), kerning, Arabic joining forms and right-to-left order, a mixed-direction line with font fallback, that rendered ink matches the outlines edge for edge with nothing clipped, that a missing glyph is an error, how ranges follow insertions and deletions, exact placement of SVG paths, even-odd fill, every refusal of the SVG subset, and every stated limit.
+
+`tests/motion.rs` covers motion on a quarter-size canvas. Over MCP alone, an agent builds a sequence with a headline that lands out of depth, squashes, opens its tracking and lets a camera through its first O, over a rule drawn by length; then changes MOTION to MOTIONLAB. The test checks that
+
+- single frames asked for in a shuffled order, for both headlines, are the frames that played, and still are after a restart
+- from some frame on the O's outline holds the whole canvas, the headline leaves no ink, and the frame equals the frame of a revision without the headline, pixel for pixel
+- the two headlines differ only while the headline is on screen, and the sound not at all
+
+The SDK tests work out every channel of every letter at every frame with their own arithmetic, and where depth, squash, tracking and the camera put each letter; check that a stroke grows from its start by the trimmed length; that removing, replacing and undoing a motion restore states and pixels; and every refusal, such as a camera target that no longer exists or depth behind the viewer.
+
+`tests/incremental.rs` covers incremental rendering on a quarter-size canvas: two shots with a headline that lands out of a blur, a drawn rule, a second blurred line and a translucent layer overlapping both. Every incremental render in it is compared frame for frame with a clean one. The test checks that
+
+- an edit to a layer of one shot draws exactly that layer's frames and takes the other shot from the cache, also over MCP and after a restart
+- moving a clip, changing its source in-point and changing the sound never serve a frame or a sample from before the edit
+- ranges, single frames, branches and undo share frames, and a clean render neither reads nor fills the cache
+- the cache stays within its limit while a render runs, and truncated or altered entries are dropped and redrawn
+- a blurred layer is the Gaussian of the sharp one, worked out separately, on black and over a picture, up to the canvas edge
+
+## Fixtures and licences
+
+- `fixtures/still.png` is synthetic, generated by `examples/make_fixture.rs`.
+- No video or audio is checked in. `examples/make_media.rs` generates the test media from FFmpeg's built-in test patterns and tone generators, with the same bytes on every run of one FFmpeg build.
+- `fixtures/mark.svg` and `fixtures/underline.svg` are synthetic and written by hand for the tests.
+- `fixtures/fonts/Inter-Bold.otf` is Inter 4.1 by The Inter Project Authors, from <https://github.com/rsms/inter/releases/tag/v4.1>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-Inter.txt`.
+- `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
+- `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.
+- The fonts are unmodified. Shaping uses [HarfRust](https://github.com/harfbuzz/harfrust) (MIT), with `unicode-bidi`, `unicode-script` and `unicode-segmentation` (MIT or Apache-2.0); SVG is read with `roxmltree` (MIT or Apache-2.0).
