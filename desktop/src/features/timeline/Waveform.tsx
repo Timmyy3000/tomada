@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import type { Frames, MediaAsset } from "../../domain/types";
 import { barHeight, levelAt, usePeaks, type Peaks } from "../media/peaks";
 import styles from "./Timeline.module.css";
@@ -50,31 +50,35 @@ export function waveTile(peaks: Peaks, pps: number, index: number): Float32Array
   return t;
 }
 
-/** The part of the svg (its own x) that is on screen in the timeline scroller, or null to draw it all. */
-function useVisible(ref: RefObject<SVGSVGElement | null>): [number, number] | null {
+/**
+ * The part of the svg (its own x) that is on screen in the timeline scroller, or null to draw it all. Subscribes once
+ * per element; `geometry` (anything that moves the svg in the scroller: its place, width and zoom) measures again.
+ * A playhead tick changes none of it, so playback never re-subscribes or reads layout here (20ebb13 review).
+ */
+function useVisible(el: SVGSVGElement | null, geometry: readonly unknown[]): [number, number] | null {
   const [vis, setVis] = useState<[number, number] | null>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const scroller = el?.closest<HTMLElement>("[data-wave-viewport]");
+  const scroller = el?.closest<HTMLElement>("[data-wave-viewport]") ?? null;
+  const measure = useCallback(() => {
     if (!el || !scroller) return;
-    const update = () => {
-      const w = scroller.clientWidth;
-      if (!w) return setVis(null);
-      const left = scroller.getBoundingClientRect().left - el.getBoundingClientRect().left;
-      // Whole tiles, a tile spare each side: re-renders only when a tile edge scrolls past.
-      const a = (Math.floor(left / TILE) - 1) * TILE;
-      const b = (Math.ceil((left + w) / TILE) + 1) * TILE;
-      setVis((v) => (v && v[0] === a && v[1] === b ? v : [a, b]));
-    };
-    update();
-    scroller.addEventListener("scroll", update, { passive: true });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    const w = scroller.clientWidth;
+    if (!w) return setVis(null);
+    const left = scroller.getBoundingClientRect().left - el.getBoundingClientRect().left;
+    // Whole tiles, a tile spare each side: re-renders only when a tile edge scrolls past.
+    const a = (Math.floor(left / TILE) - 1) * TILE;
+    const b = (Math.ceil((left + w) / TILE) + 1) * TILE;
+    setVis((v) => (v && v[0] === a && v[1] === b ? v : [a, b]));
+  }, [el, scroller]);
+  useLayoutEffect(() => {
+    if (!scroller) return;
+    scroller.addEventListener("scroll", measure, { passive: true });
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     ro?.observe(scroller);
     return () => {
-      scroller.removeEventListener("scroll", update);
+      scroller.removeEventListener("scroll", measure);
       ro?.disconnect();
     };
-  });
+  }, [scroller, measure]);
+  useLayoutEffect(measure, [measure, ...geometry]);
   return vis;
 }
 
@@ -84,10 +88,12 @@ function useVisible(ref: RefObject<SVGSVGElement | null>): [number, number] | nu
  * One point per CSS pixel, each the loudest sample in that pixel's time, joined by straight lines so the
  * gaps between words stay open. Only the columns on screen are drawn, from cached tiles. Peaks are decoded
  * in the background: nothing until they exist, and silence pinches to nothing. Never a made-up shape.
+ * Memoised: its props are values, so a playhead tick in the timeline doesn't render it.
  */
-export function Waveform({
+export const Waveform = memo(function Waveform({
   asset,
   sourceIn,
+  x,
   width,
   ppf,
   fps,
@@ -96,6 +102,8 @@ export function Waveform({
 }: {
   asset: MediaAsset | undefined;
   sourceIn: Frames;
+  /** The clip's left edge in the timeline, px: when it moves, what's on screen is measured again. */
+  x: number;
   width: number;
   ppf: number;
   fps: number;
@@ -103,23 +111,20 @@ export function Waveform({
   top: number;
 }) {
   const peaks = usePeaks(asset, fps);
-  const ref = useRef<SVGSVGElement>(null);
-  const vis = useVisible(ref);
-  const start = 0;
-  const end = width;
-  if (!peaks || end - start < 2) return null;
+  const [el, setEl] = useState<SVGSVGElement | null>(null);
+  const vis = useVisible(el, [x, width, ppf, sourceIn]);
   const pps = ppf * fps;
   const offset = sourceIn * ppf;
-  const from = Math.max(start, vis?.[0] ?? start);
-  const to = Math.min(end, vis?.[1] ?? end);
-  const bottom = height;
-  const mid = (top + bottom) / 2;
-  const scale = Math.max(0, (bottom - top) / 2 - BAND_PAD);
-  // Column j covers source px [j, j + 1), drawn at its centre j + 0.5 - offset; the first and last columns reach the
-  // clip's edges. No forced zero at the ends: sound that starts at the cut shows at the cut.
-  const xs: number[] = [];
-  const half: number[] = [];
-  if (to > from) {
+  const from = Math.max(0, vis?.[0] ?? 0);
+  const to = Math.min(width, vis?.[1] ?? width);
+  const path = useMemo(() => {
+    if (!peaks || to <= from) return null;
+    const mid = (top + height) / 2;
+    const scale = Math.max(0, (height - top) / 2 - BAND_PAD);
+    // Column j covers source px [j, j + 1), drawn at its centre j + 0.5 - offset; the first and last columns reach the
+    // clip's edges. No forced zero at the ends: sound that starts at the cut shows at the cut.
+    const xs: number[] = [];
+    const half: number[] = [];
     let tile: Float32Array | null = null;
     let tileIndex = -1;
     for (let j = Math.ceil(from + offset - 0.5); j + 0.5 - offset < to; j++) {
@@ -132,19 +137,20 @@ export function Waveform({
       xs.push(j + 0.5 - offset);
       half.push(tile![j - k * TILE]! * scale);
     }
-    if (xs.length > 0) {
-      xs.unshift(from);
-      half.unshift(half[0]!);
-      xs.push(to);
-      half.push(half[half.length - 1]!);
-    }
-  }
+    if (xs.length === 0) return null;
+    xs.unshift(from);
+    half.unshift(half[0]!);
+    xs.push(to);
+    half.push(half[half.length - 1]!);
+    return linePath(xs, half, mid);
+  }, [peaks, pps, offset, from, to, top, height]);
+  if (!peaks || width < 2) return null;
   return (
-    <svg ref={ref} className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
-      {xs.length > 2 && <path d={linePath(xs, half, mid)} />}
+    <svg ref={setEl} className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
+      {path && <path d={path} />}
     </svg>
   );
-}
+});
 
 /** A closed path along (x, mid − h) left to right and back along (x, mid + h), in straight segments. */
 export function linePath(xs: number[], half: number[], mid: number): string {

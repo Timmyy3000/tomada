@@ -1,0 +1,62 @@
+import { act, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { conformanceProject, FPS } from "../../../conformance/fixture";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Timeline } from "../Timeline";
+
+vi.mock("../../media/peaks", async (orig) => {
+  const { fakePeaks } = await import("../../../test/fakePeaks");
+  return { ...(await orig<object>()), usePeaks: () => fakePeaks };
+});
+
+/*
+ * Playback moves the playhead every frame. The waveforms don't change with it: a frame tick must not re-subscribe
+ * their scroll listener and ResizeObserver or rebuild their paths (20ebb13 review P2). 20 sound clips, 300 ticks.
+ */
+let observers = 0;
+let scrollSubs = 0;
+class CountingObserver {
+  constructor() {
+    observers++;
+  }
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+}
+const realAdd = EventTarget.prototype.addEventListener;
+afterEach(() => {
+  EventTarget.prototype.addEventListener = realAdd;
+  vi.unstubAllGlobals();
+});
+
+describe("waveforms during playback", () => {
+  it("a playhead tick re-subscribes nothing", { timeout: 30_000 }, () => {
+    vi.stubGlobal("ResizeObserver", CountingObserver);
+    EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: unknown[]) {
+      if (type === "scroll") scrollSubs++;
+      return realAdd.call(this, type, ...(rest as [EventListener]));
+    };
+    const project = conformanceProject();
+    const { linkId: _unlinked, ...sound } = project.sequence.clips.find((c) => c.trackId === "t-a1")!;
+    // 20 sound clips across the timeline.
+    project.sequence.clips = [
+      ...project.sequence.clips.filter((c) => !c.trackId.startsWith("t-a")),
+      ...Array.from({ length: 20 }, (_, i) => ({ ...sound, id: `s${i}`, start: i * FPS, duration: FPS - 2 })),
+    ];
+    const store = createEditorStore(new FixtureClient(), { project, frame: 0 });
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    expect(document.querySelectorAll("svg[data-wave]").length).toBe(20);
+    const [o0, s0] = [observers, scrollSubs];
+    const t0 = performance.now();
+    for (let f = 1; f <= 300; f++) act(() => store.setState({ frame: f }));
+    const ms = performance.now() - t0;
+    console.log(`300 ticks, 20 sound clips: ${ms.toFixed(0)} ms (${(ms / 300).toFixed(2)} ms a tick), ${observers - o0} observers and ${scrollSubs - s0} scroll listeners made`);
+    expect(observers - o0).toBe(0);
+    expect(scrollSubs - s0).toBe(0);
+  });
+});

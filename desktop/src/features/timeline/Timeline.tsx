@@ -1778,7 +1778,7 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} top={lay.waveTop} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} x={start * ppf} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} top={lay.waveTop} />
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}

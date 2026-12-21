@@ -22,7 +22,7 @@ const FULL = (HEIGHT - TOP) / 2 - 2; // the band less its 2 px padding
 
 /** The top half of the envelope as [x, height above the middle]. */
 function top(sourceIn: number, width: number): [number, number][] {
-  const { container } = render(<Waveform asset={{} as MediaAsset} sourceIn={sourceIn} width={width} ppf={25 / FPS} fps={FPS} height={HEIGHT} top={TOP} />);
+  const { container } = render(<Waveform asset={{} as MediaAsset} sourceIn={sourceIn} x={0} width={width} ppf={25 / FPS} fps={FPS} height={HEIGHT} top={TOP} />);
   const pts = [...container.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), MID - Number(m[2])] as [number, number]);
   return pts.slice(0, pts.length / 2);
 }

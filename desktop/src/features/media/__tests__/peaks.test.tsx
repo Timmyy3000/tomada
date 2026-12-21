@@ -85,7 +85,7 @@ describe("peaks", () => {
 
   it("draws nothing until real peaks exist, nor when they can't be read: never a made-up shape", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} height={44} top={16} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={300} ppf={10} fps={30} height={44} top={16} />);
     expect(container.querySelector("svg")).toBeNull();
     // Settled before the mock goes, so the cache's one worker is free for the next test.
     await waitFor(() => expect(peaksCache.peek("blob:a")?.state).toBe("failed"));
@@ -100,7 +100,7 @@ describe("peaks", () => {
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
     // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 44, its middle at 30.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} top={16} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={600} ppf={10} fps={30} height={44} top={16} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
@@ -119,7 +119,7 @@ describe("peaks", () => {
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 0.65, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
     // 40 px a second at 25 fps: 1.6 px a frame.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
@@ -153,7 +153,7 @@ describe("peaks", () => {
     try {
       const { container } = render(
         <div data-wave-viewport>
-          <Waveform asset={asset()} sourceIn={0} width={6000} ppf={4} fps={25} height={36} top={2} />
+          <Waveform asset={asset()} sourceIn={0} x={0} width={6000} ppf={4} fps={25} height={36} top={2} />
         </div>,
       );
       await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
