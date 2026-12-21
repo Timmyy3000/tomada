@@ -73,17 +73,23 @@ fn a_job_follows_and_stops_a_render() {
     }
     assert!(seen.len() > 100, "a report per frame and clip: {}", seen.len());
 
-    // Cancel from the progress itself, a third of the way through the frames: no file, the cancelled code.
-    for (output, at) in [("cut.mkv", 0.3), ("cut.mp4", 0.02)] {
+    // Cancel from the progress itself: a third of the way through (drawing
+    // frames), early in mixing sound, and while finishing the file. No file,
+    // the cancelled code.
+    for (output, at, stage) in [("cut.mkv", 0.3, "drawing frames"), ("cut.mp4", 0.02, "mixing sound"), ("end.mkv", 0.0, "finishing the file")] {
         let job = Job::new();
         let handle = job.clone();
-        ws.set_job(job.on_progress(move |f, _| {
-            if f >= at {
-                handle.cancel()
+        let reached: Arc<Mutex<Option<String>>> = Arc::default();
+        let into = reached.clone();
+        ws.set_job(job.on_progress(move |f, doing| {
+            if f >= at && doing == stage {
+                handle.cancel();
+                into.lock().unwrap().get_or_insert_with(|| doing.to_string());
             }
         }));
         let e = ws.render_range(P, output, None, None, None, false, false).unwrap_err();
         assert_eq!(e.code, Code::Cancelled, "{e:?}");
+        assert_eq!(reached.lock().unwrap().as_deref(), Some(stage), "cancelled while {stage}");
         assert!(!root.0.join(output).exists());
         assert_eq!(leftovers(&root.0), ["whole.mkv"], "nothing half-written is left");
     }
@@ -170,6 +176,12 @@ fn over_mcp_progress_comes_before_the_reply_and_a_cancel_stops_the_call() {
         n["params"]["progress"].as_f64().unwrap()
     }).collect();
     assert!(!progress.is_empty() && progress.windows(2).all(|w| w[0] < w[1]) && *progress.last().unwrap() == 100.0, "{progress:?}");
+    // A verification ends at 100 too, never going back.
+    mcp.call(11, "render_verify", json!({ "project": P, "start": 0, "end": 2 }), Some(json!({ "progressToken": "verify" })));
+    let (notes, reply) = mcp.until(11);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let progress: Vec<f64> = notes.iter().map(|n| n["params"]["progress"].as_f64().unwrap()).collect();
+    assert!(progress.windows(2).all(|w| w[0] < w[1]) && progress.last() == Some(&100.0), "{progress:?}");
     // Without a token, none.
     mcp.call(2, "render_audio", json!({ "project": P, "output": "a.wav" }), None);
     let (notes, reply) = mcp.until(2);

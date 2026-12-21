@@ -610,9 +610,13 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                     }
                     *now = Some((id, job.clone()));
                 }
-                ws.set_job(job);
+                ws.set_job(job.clone());
                 let response = handle(ws, &msg);
                 ws.set_job(crate::Job::new());
+                // A call that succeeded ends at 100, whatever its stages reached.
+                if response.as_ref().is_some_and(|r| r.get("result").is_some_and(|r| r.get("isError") != Some(&Value::Bool(true)))) {
+                    job.progress_done();
+                }
                 *running.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Some(response) = response {
                     send(&response)?;

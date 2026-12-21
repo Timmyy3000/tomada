@@ -168,6 +168,13 @@ impl Job {
         }
     }
 
+    /// Report the whole call done.
+    pub(crate) fn progress_done(&self) {
+        if let Some(report) = &self.report {
+            report(1.0, "done");
+        }
+    }
+
     /// The stage from `lo` to `hi` of the whole call.
     fn stage(&mut self, lo: f64, hi: f64) {
         self.range = (lo, hi);
@@ -1574,6 +1581,12 @@ impl Workspace {
     /// is measured first, whatever range is asked for, and one level is
     /// chosen for all of it: see [`Normalization`].
     pub fn render_audio(&mut self, project: &str, output: &str, options: &MixOptions) -> Result<AudioRender> {
+        let out = self.render_audio_staged(project, output, options);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_audio_staged(&mut self, project: &str, output: &str, options: &MixOptions) -> Result<AudioRender> {
         if !Path::new(output).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
             return Err(Error::new(Code::InvalidRequest, "output must end in .wav"));
         }
@@ -1777,7 +1790,14 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Every staged call puts the stage back to the whole call when it ends, failed or not.
     fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+        let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_range_staged(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
             Some("mp4") => Format::Mp4,
@@ -1859,6 +1879,12 @@ impl Workspace {
     /// differ are reported and their cache entries deleted. Nothing is
     /// written to the workspace.
     pub fn render_verify(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
+        let out = self.render_verify_staged(project, revision, start, end);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_verify_staged(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
@@ -1868,12 +1894,14 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("a verification is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
         let (mut all, mut each) = (Sha256::new(), Vec::<[u8; 32]>::new());
+        self.job.stage(0.0, 0.5);
         let incremental = self.frames(&conn, &state, &library, first_frame, end_frame, false, |_, rgb| {
             all.update(rgb);
             each.push(Sha256::digest(rgb).into());
             Ok(())
         })?;
         let (mut clean_all, mut differs) = (Sha256::new(), Vec::<bool>::new());
+        self.job.stage(0.5, 1.0);
         self.frames(&conn, &state, &library, first_frame, end_frame, true, |_, rgb| {
             clean_all.update(rgb);
             let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(rgb)[..]);
@@ -1885,6 +1913,8 @@ impl Workspace {
                 cache.purge(key);
             }
         }
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         Ok(Verification {
             revision,
             state_hash,
@@ -1914,6 +1944,12 @@ impl Workspace {
     }
 
     fn render_compare_as(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
+        let out = self.render_compare_staged(project, a, b, start, end, clean);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_compare_staged(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
         let conn = self.open(project)?;
         let (_, state_a, _) = store::replay(&conn, Some(a))?;
         let (_, state_b, _) = store::replay(&conn, Some(b))?;
@@ -1933,7 +1969,9 @@ impl Workspace {
             })?;
             Ok((pass.stacks, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
         };
+        self.job.stage(0.0, 0.45);
         let (shown_a, pixels_a, a_reuse) = render(self, &state_a)?;
+        self.job.stage(0.45, 0.9);
         let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
         // What a frame draws from: the media, source frame and transform of each of its pictures, not the clip ids.
@@ -1942,8 +1980,12 @@ impl Workspace {
         let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
+        self.job.stage(0.9, 0.95);
         let pcm_a = self.mix(tl_a, &library, first_sample, end_sample, None, true)?.pcm;
+        self.job.stage(0.95, 1.0);
         let pcm_b = self.mix(tl_b, &library, first_sample, end_sample, None, true)?.pcm;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         let differs = |i: usize| pcm_a[i * 2].to_bits() != pcm_b[i * 2].to_bits() || pcm_a[i * 2 + 1].to_bits() != pcm_b[i * 2 + 1].to_bits();
         let samples = pcm_a.len() / 2;
         let first_differing = (0..samples).find(|i| differs(*i));
