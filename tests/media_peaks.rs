@@ -115,6 +115,11 @@ fn every_millisecond_holds_its_peak_and_a_second_call_reads_the_cache() {
     assert!(read.cached && read.peaks == whole.peaks);
     assert_eq!((other.media_full_hashes(), other.media_fingerprints(), other.sound_decoders_started()), (0, 0, 0));
 
+    // cache_clear forgets them, in memory too: the next call decodes.
+    ws.cache_clear();
+    let cleared = ws.media_peaks(P, &hash, None, None, None, None).unwrap();
+    assert!(!cleared.cached && cleared.peaks == whole.peaks);
+
     // A range is the same levels as that part of the whole.
     let part = ws.media_peaks(P, &hash, Some(1.2), Some(2.6), None, None).unwrap();
     assert_eq!((part.start_s, part.end_s, part.count), (1.2, 2.6, 1400));

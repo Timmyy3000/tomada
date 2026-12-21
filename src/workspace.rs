@@ -937,8 +937,10 @@ impl Workspace {
         }
     }
 
-    /// Delete every cached frame. Projects and outputs are not touched.
+    /// Delete every cached frame, decoded sound and peak levels, and the peaks kept in memory. Projects and outputs are not touched.
     pub fn cache_clear(&mut self) -> CacheCleared {
+        // Peaks kept in memory go too: the next call decodes, after checking the file.
+        self.peaks_memo = None;
         self.cache.as_mut().map_or(CacheCleared { entries: 0, bytes: 0 }, |cache| cache.clear())
     }
 
