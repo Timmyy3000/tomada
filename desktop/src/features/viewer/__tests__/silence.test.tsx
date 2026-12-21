@@ -251,6 +251,31 @@ describe("viewer silence", () => {
     expect(pop()).toBeUndefined();
   });
 
+  it("loads a standby for a second sound carrying on from the same one, not for the first", async () => {
+    const { store } = await setup();
+    const at = (n: number) => n * FPS;
+    const split = (extra: boolean) =>
+      act(() =>
+        store.setState((s) => {
+          const seq = s.project!.sequence;
+          const rest = { trackId: "t-a1", assetId: "m-interview", sourceIn: at(14), start: at(10), duration: at(14) };
+          const clips = seq.clips.filter((c) => c.id !== "c-interview-a" && c.id !== "c-music");
+          clips.push({ ...rest, id: "c-a", sourceIn: at(10), start: at(6), duration: at(4) }, { ...rest, id: "c-b" });
+          if (extra) clips.push({ ...rest, id: "c-c", trackId: "t-a2" });
+          return { project: { ...s.project!, sequence: { ...seq, clips, tracks: seq.tracks.map((t) => ({ ...t, muted: false })) } } };
+        }),
+      );
+    const standbys = () => [...document.querySelectorAll<HTMLAudioElement>("audio[data-standby]")].filter((a) => a.src.includes("interview")).length;
+    split(false);
+    act(() => store.setState({ frame: at(9) }));
+    act(() => store.getState().setPlaying(true));
+    expect(standbys()).toBe(0); // one heir: it takes the heard sound's element at the joint
+    act(() => store.getState().setPlaying(false));
+    split(true);
+    act(() => store.getState().setPlaying(true));
+    expect(standbys()).toBe(1); // two heirs: the second loads ahead
+  });
+
   it("never loads a missing file ahead", async () => {
     const { store } = await setup();
     act(() => {

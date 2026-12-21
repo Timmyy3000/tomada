@@ -72,12 +72,17 @@ export function nextVoices(seq: Sequence, media: MediaAsset[], frame: Frames, to
   const within = frame + Math.round(LOOKAHEAD_S * seq.fps);
   const starts = frame >= total ? [0] : [...new Set(seq.clips.map((c) => c.start))].filter((s) => s > frame && s <= within).sort((a, b) => a - b);
   const out: Voice[] = [];
+  // Each heard sound hands its element to one heir only, as assignElements does: a second sound carrying on from
+  // the same one (a split copied to another track) needs a standby of its own.
+  const reserved = new Set<Voice>();
   for (const s of starts) {
     for (const v of mixAt(seq, media, s).voices) {
       if (out.length === STANDBY_VOICES) return out;
       // A file that can't play here (missing, outside the workspace) is never loaded ahead: it would only fail early.
-      if (v.asset.status === "missing" || v.asset.status === "noPreview") continue;
-      if (v.clip.start === s && !heard.some((h) => continues(shownOf(h), shownOf(v)))) out.push(v);
+      if (v.asset.status === "missing" || v.asset.status === "noPreview" || v.clip.start !== s) continue;
+      const heir = heard.find((h) => !reserved.has(h) && continues(shownOf(h), shownOf(v)));
+      if (heir) reserved.add(heir);
+      else out.push(v);
     }
   }
   return out;
