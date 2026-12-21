@@ -215,6 +215,38 @@ describe("viewer silence", () => {
     expect(sound.currentTime).toBe(11.2 + 1 / FPS);
   });
 
+  it("aligns a same-file pair on the first frame after both seeks land at a cut (played from 0.5 s before)", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 5.5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    let ms = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => ms);
+    act(() => store.setState({ frame: 6 * FPS })); // the cut: both start seeking
+    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    let seeking = true;
+    let shown = 10;
+    let heard = 10.2; // mid-seek, the two read different times: not a reason to seek
+    let lipSeeks = 0;
+    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => shown, set: (v: number) => void (shown = v) });
+    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
+    for (const el of [picture, sound]) Object.defineProperty(el, "seeking", { configurable: true, get: () => seeking });
+    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => heard, set: (v: number) => void ((heard = v), lipSeeks++) });
+    for (let f = 1; f <= 15; f++) {
+      ms += 1000 / FPS;
+      act(() => store.setState({ frame: 6 * FPS + f })); // 0.5 s seeking: nothing is chased
+    }
+    expect(lipSeeks).toBe(0);
+    // Both land, the sound 300 ms behind its picture (Windows, L13 at 28.3 s).
+    seeking = false;
+    shown = 10.38;
+    heard = 10.08;
+    ms += 1000 / FPS;
+    act(() => store.setState({ frame: 6 * FPS + 16 }));
+    expect(lipSeeks).toBe(1);
+    expect(Math.abs(shown - heard)).toBeLessThanOrEqual(0.045);
+  });
+
   it("never chases a lip seek that lands late: one correction per 500 ms, not one per frame", async () => {
     const { store } = await setup();
     act(() => store.setState({ frame: 7 * FPS }));
