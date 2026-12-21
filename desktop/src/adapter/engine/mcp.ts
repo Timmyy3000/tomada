@@ -71,8 +71,8 @@ type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
- * A minimal MCP client over a line transport: initialize, tools/call, and
- * nothing else. One instance per engine process.
+ * A minimal MCP client over a line transport: initialize, tools/call, and the
+ * server's notifications (0.17 project_watch). One instance per engine process.
  */
 export class McpClient {
   private nextId = 1;
@@ -82,6 +82,8 @@ export class McpClient {
   private protocol: string | null = null;
   private queue: Promise<void> = Promise.resolve();
   private ended!: () => void;
+  /** Receives each server notification (a line with a method and no id), such as notifications/tomada/revision. */
+  onNotification: ((method: string, params: unknown) => void) | null = null;
   /** Settles when the engine process has ended (its files are released). */
   readonly exitedPromise = new Promise<void>((resolve) => (this.ended = resolve));
 
@@ -189,7 +191,11 @@ export class McpClient {
     } catch {
       return; // not ours to interpret; stdout carries only protocol messages
     }
-    if (!isObj(msg) || typeof msg.id !== "number") return; // notifications and server requests are ignored
+    if (isObj(msg) && typeof msg.method === "string" && msg.id === undefined) {
+      this.onNotification?.(msg.method, msg.params);
+      return;
+    }
+    if (!isObj(msg) || typeof msg.id !== "number") return; // server requests are ignored
     const p = this.pending.get(msg.id);
     if (!p) return; // late answer after a timeout
     this.pending.delete(msg.id);

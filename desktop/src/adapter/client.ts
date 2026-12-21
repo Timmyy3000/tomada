@@ -114,6 +114,12 @@ export interface TomadaClient {
    */
   changedElsewhere?(projectId: Id): Promise<boolean>;
   /**
+   * Engine mode: be told at once when the project changes elsewhere, instead of asking changedElsewhere on a timer.
+   * `changed` says something arrived (call changedElsewhere, then openProject); `ended` says notices stopped and
+   * polling takes over. Returns stop. Absent: poll.
+   */
+  watchChanges?(projectId: Id, changed: () => void, ended: () => void): () => void;
+  /**
    * Engine mode: render the whole sequence, as it is now, to an MP4 in the
    * workspace's exports folder. Resolves when the file is written. `signal`
    * cancels it where the client can (canCancelExport), leaving no file.

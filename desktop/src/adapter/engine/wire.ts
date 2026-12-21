@@ -144,3 +144,50 @@ export interface EngineRangeRender {
   reuse?: unknown;
   adapter?: unknown;
 }
+
+/* Live refresh (contract 0.17.0): project_watch notifications and timeline_diff. */
+
+/** notifications/tomada/revision: the watched branch's tip moved, whoever committed. */
+export interface RevisionNotice {
+  project: string;
+  branch: string;
+  revision: number;
+  state_hash: string;
+  /** The tip this watch last reported. */
+  previous_revision: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label?: string;
+  redo_label?: string;
+  /** The committing MCP client's name, when recorded. */
+  author?: string;
+  /** Committed through this server: this app's own edit, already applied. */
+  own: boolean;
+}
+
+/** notifications/tomada/media: files linked or relinked (an import makes no revision). */
+export interface MediaNotice {
+  project: string;
+  added: EngineMedia[];
+  removed: string[];
+}
+
+/** notifications/tomada/watch_ended: the file can no longer be read and the watch is gone. */
+export interface WatchEnded {
+  project: string;
+  reason: string;
+}
+
+/** timeline_diff: what differs between two revisions. */
+export interface TimelineDiff {
+  from: number;
+  to: number;
+  state_hash: string;
+  /** `from` isn't in the file: read project_status instead. */
+  reset?: boolean;
+  clips: { added: EngineClip[]; changed: EngineClip[]; removed: string[] };
+  audio_tracks: { changed: EngineAudioTrack[]; removed: number[] };
+  tracks: { video_top?: number; audio_top?: number };
+  /** Other parts that differ (canvas, background, layers, timeline): read project_status again. */
+  sections: string[];
+}

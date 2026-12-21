@@ -1,0 +1,148 @@
+import { EngineClient } from "../engineClient";
+import type { EngineClip, EngineStatus, TimelineDiff } from "../wire";
+import { FakeTransport, initResult, toolResult } from "./fakeTransport";
+
+const M = "a".repeat(64);
+const N = "b".repeat(64);
+const clip = (id: string, start: string): EngineClip => ({ id, media: M, stream: "video", track: 0, start, source_in: "0", duration: "1" });
+const media = (hash: string, name: string) => ({
+  hash,
+  name,
+  path: `media/${name}`,
+  bytes: 1,
+  video: { width: 320, height: 240, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" },
+});
+
+/** An engine at head 1 holding clips a and b, that answers project_watch and timeline_diff. */
+function engine(diff: Partial<TimelineDiff> = {}) {
+  const t = new FakeTransport();
+  const calls: string[] = [];
+  let watchRevision = 1;
+  const status = (): EngineStatus => ({
+    contract: "0.18.0",
+    revision: 1,
+    head_revision: 1,
+    state_hash: "1",
+    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("a", "0"), clip("b", "1")] } },
+    media: [media(M, "a.mp4")],
+    branches: [{ name: "main", tip: 1, can_undo: false, can_redo: false }],
+  });
+  t.responder = (msg) => {
+    if (msg.method === "initialize") return initResult(msg.id!);
+    const name = msg.params?.name as string;
+    calls.push(name);
+    if (name === "project_status") return toolResult(msg.id!, status());
+    if (name === "project_watch") return toolResult(msg.id!, { project: "p.toma", branch: "main", revision: watchRevision });
+    if (name === "project_unwatch") return toolResult(msg.id!, {});
+    if (name === "timeline_diff") {
+      const out: TimelineDiff = {
+        from: 1,
+        to: 3,
+        state_hash: "3",
+        clips: { added: [clip("c", "2")], changed: [clip("a", "5")], removed: ["b"] },
+        audio_tracks: { changed: [], removed: [] },
+        tracks: {},
+        sections: [],
+        ...diff,
+      };
+      return toolResult(msg.id!, out);
+    }
+    return undefined;
+  };
+  const revision = (revision: number, own = false) =>
+    t.emit({
+      jsonrpc: "2.0",
+      method: "notifications/tomada/revision",
+      params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: revision - 1, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, author: "an agent", own },
+    });
+  return { t, calls, revision, setWatchRevision: (r: number) => (watchRevision = r) };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+async function watched(diff?: Partial<TimelineDiff>) {
+  const e = engine(diff);
+  const client = new EngineClient(e.t, "/ws");
+  await client.openProject("p.toma");
+  const changed = vi.fn();
+  const ended = vi.fn();
+  const stop = client.watchChanges("p.toma", changed, ended);
+  await settle();
+  e.calls.length = 0;
+  return { ...e, client, changed, ended, stop };
+}
+
+describe("live refresh (project_watch)", () => {
+  it("answers changedElsewhere from the notices with no read, and catches up with timeline_diff", async () => {
+    const { client, calls, revision, changed } = await watched();
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    revision(3);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    expect(calls).toEqual([]);
+
+    const project = await client.openProject("p.toma");
+    expect(calls).toEqual(["timeline_diff"]);
+    expect(project.sequence.clips.map((c) => [c.id, c.start])).toEqual(expect.arrayContaining([["a", 150], ["c", 60]]));
+    expect(project.sequence.clips.map((c) => c.id)).not.toContain("b");
+    expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Agent's" });
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+  });
+
+  it("skips its own commits and notices it has already applied", async () => {
+    const { client, revision, changed } = await watched();
+    revision(2, true);
+    revision(1);
+    expect(changed).toHaveBeenCalledTimes(1); // the stale one still wakes the app, which then finds nothing
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+  });
+
+  it("reads project_status when the diff resets or another section changed", async () => {
+    for (const diff of [{ reset: true }, { sections: ["canvas"] }]) {
+      const { client, calls, revision } = await watched(diff);
+      revision(3);
+      const project = await client.openProject("p.toma");
+      expect(calls).toEqual(["timeline_diff", "project_status"]);
+      expect(project.sequence.clips.map((c) => c.id)).toEqual(["a", "b"]);
+    }
+  });
+
+  it("adds media from a media notice without a read", async () => {
+    const { client, calls, t, changed } = await watched();
+    t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [media(N, "b.mp4")], removed: [] } });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    const project = await client.openProject("p.toma");
+    expect(calls).toEqual([]);
+    expect(project.media.map((m) => m.name)).toEqual(expect.arrayContaining(["a.mp4", "b.mp4"]));
+  });
+
+  it("reloads when the tip moved before the watch began", async () => {
+    const e = engine();
+    e.setWatchRevision(2);
+    const client = new EngineClient(e.t, "/ws");
+    await client.openProject("p.toma");
+    const changed = vi.fn();
+    client.watchChanges("p.toma", changed, vi.fn());
+    await settle();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
+  it("falls back to polling when the engine ends the watch, and unwatches on stop", async () => {
+    const { client, calls, t, ended, stop } = await watched();
+    stop();
+    await settle();
+    expect(calls).toEqual(["project_unwatch"]);
+
+    const again = vi.fn();
+    client.watchChanges("p.toma", vi.fn(), again);
+    await settle();
+    t.emit({ jsonrpc: "2.0", method: "notifications/tomada/watch_ended", params: { project: "p.toma", reason: "moved" } });
+    expect(again).toHaveBeenCalledTimes(1);
+    expect(ended).not.toHaveBeenCalled();
+    calls.length = 0;
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    expect(calls).toEqual(["project_status"]);
+  });
+});

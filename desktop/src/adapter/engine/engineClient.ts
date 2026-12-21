@@ -7,7 +7,7 @@ import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineUndo } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -59,6 +59,22 @@ interface Open {
   storedSolo: Set<Id>;
   /** main's undo and redo state, as the engine reports it. */
   history: History;
+  /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
+  timeline: EngineTimeline;
+  canvas: { width: number; height: number };
+}
+
+/** A project watched for changes made elsewhere (0.17 project_watch), and what has arrived since the last catch-up. */
+interface Watch {
+  changed: () => void;
+  ended: () => void;
+  /** project_watch answered: notices now arrive, and changedElsewhere needs no read. */
+  live: boolean;
+  /** The newest revision notice not yet applied. */
+  notice?: RevisionNotice | undefined;
+  media: MediaNotice[];
+  /** Read everything again (the tip moved before the watch began). */
+  reload: boolean;
 }
 
 type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
@@ -86,6 +102,7 @@ export class EngineClient implements TomadaClient {
   /** Session-only track settings (hidden, locked, colour) per project. */
   private localTracks = new Map<Id, Map<Id, LocalTrack>>();
   private addedAt = new Map<string, number>();
+  private watches = new Map<Id, Watch>();
 
   constructor(
     transport: LineTransport,
@@ -97,6 +114,7 @@ export class EngineClient implements TomadaClient {
     this.mcp = new McpClient(transport, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? defaultId;
+    this.mcp.onNotification = (method, params) => this.notified(method, params);
   }
 
   /** Initialize and check the contract. Every call waits for this; call it early to fail fast. */
@@ -194,6 +212,14 @@ export class EngineClient implements TomadaClient {
   /** The id is the .toma path relative to the workspace root. */
   async openProject(id: Id): Promise<Project> {
     await this.connect();
+    const open = this.open.get(id);
+    const watch = this.watches.get(id);
+    if (open && watch?.live && !watch.reload && (watch.notice || watch.media.length)) {
+      const caught = await this.catchUp(open, watch);
+      if (caught) return caught;
+    }
+    // Cleared before the read: a notice that arrives during it is newer and stays.
+    if (watch) Object.assign(watch, { reload: false, notice: undefined, media: [] });
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
     const project = await this.load(id, status);
     this.remember(project);
@@ -355,10 +381,15 @@ export class EngineClient implements TomadaClient {
     return { ...p.history };
   }
 
-  /** One project_status read compared with the head last handed out; what this client holds is untouched. */
+  /**
+   * Whether the project moved past the head last handed out. Watched (0.17): from the notices, with no read.
+   * Otherwise one project_status read. Either way what this client holds is untouched.
+   */
   async changedElsewhere(projectId: Id): Promise<boolean> {
     const p = this.open.get(projectId);
     if (!p) return false;
+    const w = this.watches.get(projectId);
+    if (w?.live) return w.reload || w.media.length > 0 || (w.notice !== undefined && w.notice.revision > p.head);
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel });
     return status.head_revision !== p.head;
   }
@@ -498,10 +529,122 @@ export class EngineClient implements TomadaClient {
     if (moved && projectId === this.shown) this.reportShown(this.shownProject());
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
-    p.clips = new Map(timeline.clips.map((c) => [c.id, c]));
     p.media = new Map(status.media.map((m) => [m.hash, m]));
-    p.storedSolo = storedSolos(timeline);
-    p.seq = withLocalTracks(toSequence(timeline, status.state.canvas, p.fps), this.localTracks.get(projectId), p.storedSolo);
+    p.timeline = timeline;
+    p.canvas = status.state.canvas;
+    this.rebuild(p);
+  }
+
+  /** The UI's view of `p.timeline`. */
+  private rebuild(p: Open) {
+    p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
+    p.storedSolo = storedSolos(p.timeline);
+    p.seq = withLocalTracks(toSequence(p.timeline, p.canvas, p.fps), this.localTracks.get(p.rel), p.storedSolo);
+  }
+
+  /* ------------------------------------------------------ live refresh */
+
+  /**
+   * Be told when the project changes elsewhere (contract 0.17.0 project_watch): `changed` on each notice of another
+   * client's commit or a media link, `ended` when the engine stops the watch by itself (poll instead). Then
+   * openProject catches up with timeline_diff. Returns stop, which unwatches: a watch keeps the file open, and on
+   * Windows an open file can't be renamed or moved.
+   */
+  watchChanges(projectId: Id, changed: () => void, ended: () => void): () => void {
+    const w: Watch = { changed, ended, live: false, media: [], reload: false };
+    this.watches.set(projectId, w);
+    const mine = () => this.watches.get(projectId) === w;
+    const p = this.open.get(projectId);
+    const started = p
+      ? this.mcp.callTool<{ revision: number }>("project_watch", { project: p.rel }).then((r) => {
+          if (!mine()) return true;
+          w.live = true;
+          // A commit between the last read and the watch has no notice of its own.
+          if (r.revision !== p.head) {
+            w.reload = true;
+            changed();
+          }
+          return true;
+        })
+      : Promise.resolve(false);
+    void started.then(
+      (ok) => !ok && mine() && this.endWatch(projectId),
+      () => mine() && this.endWatch(projectId),
+    );
+    return () => {
+      if (!mine()) return;
+      this.watches.delete(projectId);
+      void started.then((ok) => (ok ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
+    };
+  }
+
+  private endWatch(projectId: Id) {
+    const w = this.watches.get(projectId);
+    this.watches.delete(projectId);
+    w?.ended();
+  }
+
+  private notified(method: string, params: unknown) {
+    const project = (params as { project?: unknown } | null)?.project;
+    const id = typeof project === "string" ? this.openIdFor(project) : undefined;
+    const w = id === undefined ? undefined : this.watches.get(id);
+    if (!w || id === undefined) return;
+    if (method === "notifications/tomada/revision") {
+      const n = params as RevisionNotice;
+      if (n.own) return; // this app's own edit, applied when it was made
+      w.notice = n;
+    } else if (method === "notifications/tomada/media") {
+      w.media.push(params as MediaNotice);
+    } else if (method === "notifications/tomada/watch_ended") {
+      this.endWatch(id);
+      return;
+    } else return;
+    w.changed();
+  }
+
+  /** The open project a notice names, by the path the engine echoes (as given, or resolved). */
+  private openIdFor(project: string): Id | undefined {
+    const abs = normalize(stripVerbatim(project));
+    for (const [id, p] of this.open) if (project === p.rel || abs === normalize(joinRoot(this.root, p.rel))) return id;
+    return undefined;
+  }
+
+  /**
+   * Apply what the notices brought: the timeline from timeline_diff (from the head last applied to the newest
+   * notice) and media from the media notices. Null when only a whole read will do (a reset, or another section
+   * changed such as the canvas or the master level), and the caller reads project_status.
+   */
+  private async catchUp(p: Open, w: Watch): Promise<Project | null> {
+    const notice = w.notice;
+    const media = w.media;
+    w.notice = undefined;
+    w.media = [];
+    // Revisions only grow (an undo adds one), so a notice at or below head is already applied.
+    if (notice && notice.revision > p.head) {
+      const d = await this.mcp.callTool<TimelineDiff>("timeline_diff", { project: p.rel, from_revision: p.head, to_revision: notice.revision });
+      if (d.reset || d.sections.length > 0) return null;
+      const changed = new Map(d.clips.changed.map((c) => [c.id, c]));
+      const removed = new Set(d.clips.removed);
+      const tracks = new Map((p.timeline.audio_tracks ?? []).map((t) => [t.track, t]));
+      for (const t of d.audio_tracks.removed) tracks.delete(t);
+      for (const t of d.audio_tracks.changed) tracks.set(t.track, t);
+      const { audio_tracks: _old, ...rest } = p.timeline;
+      const audio = [...tracks.values()].sort((a, b) => a.track - b.track);
+      p.timeline = {
+        ...rest,
+        clips: [...p.timeline.clips.filter((c) => !removed.has(c.id)).map((c) => changed.get(c.id) ?? c), ...d.clips.added].sort(engineOrder),
+        ...(audio.length ? { audio_tracks: audio } : {}),
+      };
+      p.head = notice.revision;
+      p.history = { canUndo: notice.can_undo, canRedo: notice.can_redo, ...(notice.undo_label ? { undoLabel: notice.undo_label } : {}) };
+      this.rebuild(p);
+      if (p.rel === this.shown) this.reportShown(this.shownProject());
+    }
+    for (const m of media) {
+      for (const hash of m.removed) p.media.delete(hash);
+      for (const added of m.added) p.media.set(added.hash, added);
+    }
+    return this.projectOf(p);
   }
 
   private async load(rel: string, status: EngineStatus): Promise<Project> {
@@ -510,12 +653,28 @@ export class EngineClient implements TomadaClient {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
     }
     const fps = parseTime(timeline.frame_rate);
-    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), storedSolo: new Set(), history: { canUndo: false, canRedo: false } };
+    const p: Open = {
+      rel,
+      head: status.head_revision,
+      fps,
+      seq: undefined as unknown as Sequence,
+      clips: new Map(),
+      media: new Map(),
+      storedSolo: new Set(),
+      history: { canUndo: false, canRedo: false },
+      timeline,
+      canvas: status.state.canvas,
+    };
     this.apply(rel, p, status);
     this.open.set(rel, p);
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
     if (rel === this.shown) this.reportShown(this.shownProject());
-    const media = await Promise.all(status.media.map((m) => this.asset(m, fps)));
+    return this.projectOf(p);
+  }
+
+  private async projectOf(p: Open): Promise<Project> {
+    const rel = p.rel;
+    const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p.fps)));
     return {
       id: rel,
       name: basename(rel).replace(/\.toma$/i, ""),
@@ -565,4 +724,11 @@ export class EngineClient implements TomadaClient {
     };
     this.recents = [...this.recents.filter((r) => r !== existing), entry];
   }
+}
+
+/** The order project_status lists clips in: stream (video first), track, start, then id. */
+function engineOrder(a: EngineClip, b: EngineClip): number {
+  const [x, y] = [parseTime(a.start), parseTime(b.start)];
+  const start = x.n * y.d - y.n * x.d; // denominators are positive
+  return (a.stream === b.stream ? 0 : a.stream === "video" ? -1 : 1) || a.track - b.track || (start < 0n ? -1 : start > 0n ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

@@ -273,7 +273,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     b.close();
   });
 
-  it("shows another client's commit within about 1.5 s with no user action, and never reloads when nothing changed", async () => {
+  it("shows another client's commit pushed by project_watch with no user action, and never reads when nothing changed", async () => {
     const store = createEditorStore(a);
     await store.getState().openProject(project.id);
     const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
@@ -284,15 +284,20 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
         store.getState().selectClips([first]);
         store.getState().seek(12);
       });
-      // A quiet project: the checks run, but nothing is reloaded.
+      // A quiet project: watched, so nothing is read or reloaded.
+      const tools = vi.spyOn((a as unknown as { mcp: McpClient }).mcp, "callTool");
       const reopen = vi.spyOn(a, "openProject");
       await new Promise((r) => setTimeout(r, 1300));
       expect(reopen).not.toHaveBeenCalled();
+      expect(tools).not.toHaveBeenCalled();
 
       // An agent moves the pair 3 frames on its own connection.
       const theirs = await b.openProject(project.id);
       await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [first]), delta: 3 }, "Move clip.mp4");
-      await waitFor(() => expect(store.getState().project!.sequence.clips.map((c) => c.start)).toEqual([3, 3]), { timeout: 1500 });
+      // Pushed, not polled: well inside the old one-second tick, caught up from timeline_diff with no status read.
+      await waitFor(() => expect(store.getState().project!.sequence.clips.map((c) => c.start)).toEqual([3, 3]), { timeout: 500 });
+      expect(tools.mock.calls.map((c) => c[0])).toEqual(["timeline_diff"]);
+      tools.mockRestore();
       expect(store.getState().toast?.text).toBe("Updated from agent");
       // Selection and playhead stay; the agent's edit is the one Undo would take back.
       expect(store.getState().selectedClipIds).toEqual([first]);
@@ -307,6 +312,42 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     project = await a.openProject(project.id);
     const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -3 });
     project = { ...project, sequence: r.sequence };
+  });
+
+  it("catches up from timeline_diff to the same project a fresh read gives", async () => {
+    const changed = vi.fn();
+    const stop = a.watchChanges(project.id, changed, () => {});
+    const { client: b } = await start();
+    try {
+      await waitFor(async () => expect(await a.changedElsewhere(project.id)).toBe(false));
+      // An agent splits the pair and moves the right halves: clips added and changed in one commit, then another.
+      let theirs = await b.openProject(project.id);
+      const [first] = theirs.sequence.clips;
+      const at = first!.start + Math.floor(first!.duration / 2);
+      const split = await b.applyEdit(project.id, { type: "split", clipIds: withLinked(theirs.sequence, [first!.id]), at }, "Split");
+      theirs = { ...theirs, sequence: split.sequence };
+      const right = theirs.sequence.clips.filter((c) => c.start === at).map((c) => c.id);
+      await b.applyEdit(project.id, { type: "move", clipIds: right, delta: 6 }, "Move");
+      await waitFor(() => expect(changed).toHaveBeenCalled());
+      // Wait until the notice for the second commit is in, then catch up once.
+      await new Promise((r) => setTimeout(r, 200));
+      const caught = await a.openProject(project.id);
+      const { client: c } = await start();
+      const fresh = await c.openProject(project.id);
+      c.close();
+      // Clips in the same order; track settings differ only by what this session holds (a lock, a colour).
+      expect(caught.sequence.clips).toEqual(fresh.sequence.clips);
+      expect(caught.sequence.tracks.map((t) => t.id)).toEqual(fresh.sequence.tracks.map((t) => t.id));
+      expect(await a.historyState(project.id)).toEqual(await b.historyState(project.id));
+      expect(await a.changedElsewhere(project.id)).toBe(false);
+      // Back where the next tests expect it.
+      await b.undo(project.id);
+      await b.undo(project.id);
+    } finally {
+      stop();
+      b.close();
+    }
+    project = await a.openProject(project.id);
   });
 
   it("reopens the same timeline and history after a restart", async () => {

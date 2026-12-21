@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import { createEditorStore } from "../../state/store";
-import { EXTERNAL_CHECK_MS, watchExternalChanges } from "../externalChanges";
+import { EXTERNAL_CHECK_MS, EXTERNAL_RETRY_MS, watchExternalChanges } from "../externalChanges";
 
 let visibility: DocumentVisibilityState = "visible";
 const setVisibility = (v: DocumentVisibilityState) => {
@@ -134,5 +134,68 @@ describe("store.syncExternal", () => {
     const reopen = vi.spyOn(client, "openProject");
     expect(await store.getState().syncExternal()).toBe(false);
     expect(reopen).not.toHaveBeenCalled();
+  });
+});
+
+describe("watchExternalChanges, pushed", () => {
+  const pushed = () => {
+    const h = { notify: () => {}, ended: () => {}, stopped: false };
+    const subscribe = (notify: () => void, ended: () => void) => {
+      Object.assign(h, { notify, ended });
+      return () => void (h.stopped = true);
+    };
+    return { h, subscribe };
+  };
+
+  it("syncs on each notice and never on a timer, until the watch ends and polling takes over", async () => {
+    const sync = vi.fn(async () => {});
+    const { h, subscribe } = pushed();
+    const stop = watchExternalChanges(sync, () => false, subscribe);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 5);
+    expect(sync).not.toHaveBeenCalled();
+    h.notify();
+    expect(sync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 3);
+    expect(sync).toHaveBeenCalledTimes(1);
+    h.ended();
+    expect(sync).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 2);
+    expect(sync).toHaveBeenCalledTimes(4);
+    stop();
+    expect(h.stopped).toBe(true);
+  });
+
+  it("keeps a notice that arrives mid-drag, mid-sync or while hidden, and syncs it as soon as it can", async () => {
+    let finish = () => {};
+    const sync = vi.fn(() => new Promise<void>((r) => (finish = r)));
+    let busy = true;
+    const { h, subscribe } = pushed();
+    const stop = watchExternalChanges(sync, () => busy, subscribe);
+    h.notify();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_RETRY_MS * 3);
+    expect(sync).not.toHaveBeenCalled();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(EXTERNAL_RETRY_MS);
+    expect(sync).toHaveBeenCalledTimes(1);
+
+    h.notify(); // during that sync
+    await vi.advanceTimersByTimeAsync(EXTERNAL_RETRY_MS * 3);
+    expect(sync).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sync).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    setVisibility("hidden");
+    h.notify();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 3);
+    expect(sync).toHaveBeenCalledTimes(2);
+    setVisibility("visible");
+    expect(sync).toHaveBeenCalledTimes(3);
+    finish();
+    await vi.advanceTimersByTimeAsync(EXTERNAL_CHECK_MS * 3);
+    expect(sync).toHaveBeenCalledTimes(3); // nothing more pending, and no timer
+    stop();
   });
 });
