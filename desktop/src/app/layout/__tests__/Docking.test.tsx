@@ -407,7 +407,7 @@ describe("names and references that follow the layout", () => {
     expect(rail).toHaveAttribute("aria-controls", "stack-right-1");
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     // Not on screen: the column it is docked in.
-    act(() => store.getState().setRailTool("text"));
+    act(() => store.getState().setRailTool("more"));
     expect(rail).toHaveAttribute("aria-controls", "right-panels");
     expect(controlled()).not.toBeNull();
   });
