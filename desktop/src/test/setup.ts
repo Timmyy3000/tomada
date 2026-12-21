@@ -1,8 +1,11 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { useLayout } from "../app/layout/store";
 import { forgetUnplayable } from "../adapter/playability";
+
+// A loaded CI runner can take over waitFor's default 1 s for an engine answering over a real pipe.
+if ((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.CI) configure({ asyncUtilTimeout: 5000 });
 
 // The layout store is app-wide; start every test from the default layout and empty storage.
 afterEach(() => {

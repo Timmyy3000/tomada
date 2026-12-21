@@ -50,6 +50,35 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   let a: EngineClient;
   let project: Project;
   const clip = () => project.media[0]!;
+  let made = 0;
+
+  /**
+   * Each test starts on its own engine and project: they shared one before, and one slow step on CI failed every test
+   * after it. "empty" is a new project, "media" adds clip.mp4, "pair" (the default) puts its linked picture and sound
+   * at 0 on V1 and A1.
+   */
+  async function fresh(level: "empty" | "media" | "pair" = "pair"): Promise<void> {
+    ({ client: a } = await start());
+    project = await a.createProject({ name: `Cut ${++made}`, folder: root });
+    if (level === "empty") return;
+    await a.importPaths(project.id, [`${root}/media/clip.mp4`]);
+    project = await a.openProject(project.id);
+    if (level === "media") return;
+    const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration, "V1");
+    if (!plan.ok) throw new Error(plan.reason);
+    project = { ...project, sequence: (await a.applyEdit(project.id, plan.op)).sequence };
+  }
+
+  // Engines a test started stop with it.
+  let mark = 0;
+  beforeEach(() => {
+    mark = procs.length;
+  });
+  afterEach(async () => {
+    const mine = procs.slice(mark);
+    for (const t of mine) t.close();
+    await Promise.all(mine.map((t) => t.exited));
+  });
 
   beforeAll(async () => {
     fs = await nodeModule<Fs>("node:fs/promises");
@@ -58,7 +87,6 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await fs.mkdir(`${root}/media`);
     await makeClip(`${root}/media/clip.mp4`);
     await fs.writeFile(`${root}/media/bad.mp4`, "not a video");
-    ({ client: a } = await start());
   }, 60_000);
 
   afterAll(async () => {
@@ -67,12 +95,14 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     if (root) await fs.rm(root, { recursive: true, force: true });
   });
 
-  it("connects and reports the contract", () => {
+  it("connects and reports the contract", async () => {
+    ({ client: a } = await start());
     expect(a.serverInfo?.contract).toBe(ENGINE_CONTRACT);
     expect(a.mode).toBe("engine");
   });
 
   it("creates a project at 1920x1080, 30 fps", async () => {
+    ({ client: a } = await start());
     // Home's New project passes the client's default folder; it must land at the root.
     expect(a.defaultFolder).toBe(root);
     project = await a.createProject({ name: "First Cut", folder: a.defaultFolder });
@@ -87,6 +117,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("imports media inside the root and rejects the rest with reasons", async () => {
+    await fresh("empty");
     const r = await a.importPaths(project.id, [
       `${root}/media/clip.mp4`,
       `${root}/media/clip.mp4`, // same bytes again: one asset
@@ -107,6 +138,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("inserts linked picture and sound as one undoable edit", async () => {
+    await fresh("media");
     const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration, "V1");
     if (!plan.ok) throw new Error(plan.reason);
     expect(plan.clipIds).toHaveLength(2);
@@ -121,11 +153,13 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("reads the same timeline back", async () => {
+    await fresh();
     const again = await a.openProject(project.id);
     expect(again.sequence).toEqual(project.sequence);
   });
 
   it("inserts a linked pair onto new rows (V2, A2) as one edit, still linked, and undoes it whole", async () => {
+    await fresh();
     // V1 and A1 are busy at 0:00, so placement adds the next rows, as an add at the playhead does.
     const plan = insertOps(project.sequence, clip(), 0, 0, clip().duration);
     if (!plan.ok) throw new Error(plan.reason);
@@ -141,6 +175,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("moves a linked pair together, and Undo names the move by its label", async () => {
+    await fresh();
     const ids = withLinked(project.sequence, [project.sequence.clips[0]!.id]);
     expect(ids).toHaveLength(2);
     const r = await a.applyEdit(project.id, { type: "move", clipIds: ids, delta: 15 }, "Move clip.mp4");
@@ -151,19 +186,20 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("names the edit in the Undo tooltip imperatively, while the status stays past tense", async () => {
+    await fresh();
     const store = createEditorStore(a);
     await store.getState().openProject(project.id);
     const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
     try {
       act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
       fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
-      // The engine answers over a real pipe, so wait for it; a loaded CI runner can take over the default 1 s.
-      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/), { timeout: 10_000 });
+      // The engine answers over a real pipe, so wait for it.
+      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
       // The top-bar Undo (the status's own Undo has no tooltip).
       const undo = within(screen.getByRole("banner")).getAllByRole("button", { name: "Undo" }).find((el) => el.hasAttribute("title"))!;
       expect(undo).toHaveAttribute("title", "Undo Delete clip.mp4  Ctrl+Z");
       fireEvent.click(undo);
-      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2), { timeout: 10_000 });
+      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2));
     } finally {
       view.unmount();
     }
@@ -171,6 +207,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("runs a ripple trim (13E Q) as one batch: the real engine takes it as one undo step", async () => {
+    await fresh();
     const before = project.sequence;
     const at = before.clips[0]!.start + 10;
     const plan = ripplePlan(before, "start", at, [], project.media);
@@ -184,6 +221,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("trims both ends of a pair in one batch, and passes refusals through verbatim", async () => {
+    await fresh();
     const ids = project.sequence.clips.map((c) => c.id);
     const r = await a.applyEdit(project.id, { type: "batch", ops: ids.map((id) => ({ type: "trim" as const, clipId: id, edge: "end" as const, delta: -10 })) });
     expect(r.sequence.clips.map((c) => c.duration)).toEqual([50, 50]);
@@ -196,20 +234,23 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("splits a linked pair into two linked pairs", async () => {
+    await fresh();
     const ids = project.sequence.clips.map((c) => c.id);
     const r = await a.applyEdit(project.id, { type: "split", clipIds: ids, at: 30 });
     expect(r.sequence.clips).toHaveLength(4);
     const links = new Set(r.sequence.clips.map((c) => c.linkId));
     expect(links.size).toBe(2);
     expect(r.sequence.clips.map((c) => [c.start, c.sourceIn, c.duration]).sort((x, y) => x[0]! - y[0]!)).toEqual([
-      [15, 0, 15],
-      [15, 0, 15],
-      [30, 15, 35],
-      [30, 15, 35],
+      [0, 0, 30],
+      [0, 0, 30],
+      [30, 30, 30],
+      [30, 30, 30],
     ]);
   });
 
   it("undoes the newest edit, whole batch at once, and redoes it", async () => {
+    await fresh();
+    await a.applyEdit(project.id, { type: "split", clipIds: project.sequence.clips.map((c) => c.id), at: 30 });
     const before = (await a.historyState(project.id)).undoLabel;
     const r = await a.undo(project.id);
     expect(r!.sequence).toEqual(project.sequence);
@@ -219,25 +260,24 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(again).toMatchObject({ canUndo: true, canRedo: false });
     expect(again!.undoLabel).toBe(before);
     expect(await a.redo(project.id)).toBeNull();
-    // Leave the project as the earlier tests expect: undone.
-    expect(await a.undo(project.id)).not.toBeNull();
   });
 
   it("takes a ripple delete with two clips shifting on each track: moves go front first (13E)", async () => {
+    await fresh();
     const base = (await a.openProject(project.id)).sequence;
     const first = await a.applyEdit(project.id, { type: "split", clipIds: base.clips.map((c) => c.id), at: 30 });
     const right = first.sequence.clips.filter((c) => c.start === 30).map((c) => c.id);
     const pieces = await a.applyEdit(project.id, { type: "split", clipIds: right, at: 45 });
-    // Each track: 15–30, 30–45, 45–65. Ripple delete the first piece: the other two shift 15 frames earlier.
-    const head = pieces.sequence.clips.find((c) => c.start === 15)!;
+    // Each track: 0–30, 30–45, 45–60. Ripple delete the first piece: the other two shift 30 frames earlier.
+    const head = pieces.sequence.clips.find((c) => c.start === 0)!;
     const plan = ripplePlan(pieces.sequence, "delete", 0, [head.id], project.media);
     if (!plan.ok) throw new Error(plan.reason);
     const r = await a.applyEdit(project.id, plan.op, "Ripple delete clip.mp4");
     expect(r.sequence.clips.map((c) => [c.start, c.duration]).sort((x, y) => x[0]! - y[0]!)).toEqual([
+      [0, 15],
+      [0, 15],
       [15, 15],
       [15, 15],
-      [30, 20],
-      [30, 20],
     ]);
     for (let i = 0; i < 3; i++) await a.undo(project.id);
     expect((await a.openProject(project.id)).sequence).toEqual(base);
@@ -245,6 +285,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("mutes an audio track in the engine and keeps lock and colour for the session", async () => {
+    await fresh();
     let r = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { muted: true } });
     expect(r.sequence.tracks.find((t) => t.id === "A1")!.muted).toBe(true);
     r = await a.applyEdit(project.id, { type: "track", trackId: "V1", patch: { locked: true, color: "teal" } });
@@ -255,6 +296,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("refuses an edit planned against an old head, without retrying", async () => {
+    await fresh();
     const { client: b } = await start();
     const theirs = await b.openProject(project.id);
     await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [theirs.sequence.clips[0]!.id]), delta: 3 });
@@ -266,14 +308,15 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
 
     // What the store does next: reload, then edits plan against the new head.
     project = await a.openProject(project.id);
-    expect(project.sequence.clips.map((c) => c.start)).toEqual([18, 18]);
-    const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -18 });
+    expect(project.sequence.clips.map((c) => c.start)).toEqual([3, 3]);
+    const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -3 });
     expect(r.sequence.clips.map((c) => c.start)).toEqual([0, 0]);
     project = { ...project, sequence: r.sequence };
     b.close();
   });
 
   it("shows another client's commit pushed by project_watch with no user action, and never reads when nothing changed", async () => {
+    await fresh();
     const store = createEditorStore(a);
     await store.getState().openProject(project.id);
     const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
@@ -308,13 +351,10 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       view.unmount();
       b.close();
     }
-    // Back where the next tests expect it.
-    project = await a.openProject(project.id);
-    const r = await a.applyEdit(project.id, { type: "move", clipIds: withLinked(project.sequence, [project.sequence.clips[0]!.id]), delta: -3 });
-    project = { ...project, sequence: r.sequence };
   });
 
   it("catches up from timeline_diff to the same project a fresh read gives", async () => {
+    await fresh();
     const changed = vi.fn();
     const stop = a.watchChanges(project.id, changed, () => {});
     const { client: b } = await start();
@@ -340,9 +380,6 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       expect(caught.sequence.tracks.map((t) => t.id)).toEqual(fresh.sequence.tracks.map((t) => t.id));
       expect(await a.historyState(project.id)).toEqual(await b.historyState(project.id));
       expect(await a.changedElsewhere(project.id)).toBe(false);
-      // Back where the next tests expect it.
-      await b.undo(project.id);
-      await b.undo(project.id);
     } finally {
       stop();
       b.close();
@@ -351,9 +388,12 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("reopens the same timeline and history after a restart", async () => {
+    await fresh();
+    await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { muted: true } });
+    project = { ...project, sequence: (await a.applyEdit(project.id, { type: "track", trackId: "V1", patch: { locked: true, color: "teal" } })).sequence };
     const history = await a.historyState(project.id);
     a.close();
-    await procs[0]!.exited;
+    await procs.at(-1)!.exited;
     ({ client: a } = await start());
     const reopened = await a.openProject(project.id);
     expect(reopened.sequence.clips).toEqual(project.sequence.clips);
@@ -365,6 +405,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("keeps a split's source alignment and links after a restart, and undoes it whole", async () => {
+    await fresh();
     const [first] = project.sequence.clips;
     const at = first!.start + Math.floor(first!.duration / 2);
     const split = await a.applyEdit(project.id, { type: "split", clipIds: [first!.id], at });
@@ -392,6 +433,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("opens a clip another client placed (0.14.0 transform and framing) and keeps it through the app's edits", async () => {
+    await fresh();
     const pic = project.sequence.clips.find((c) => c.trackId.startsWith("V"))!;
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
@@ -423,6 +465,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("opens a clip level another client set (0.16.0 set_clip_gain), plays at it, and keeps it through the app's edits", async () => {
+    await fresh();
     const sound = project.sequence.clips.find((c) => c.trackId.startsWith("A"))!;
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
@@ -440,7 +483,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     let p = await a.openProject(project.id);
     const at = (seq: typeof p.sequence, id: string) => seq.clips.find((c) => c.id === id)!;
     expect(at(p.sequence, sound.id).levels?.gainDb).toBe(-9);
-    // Heard at -9 dB in the middle of the clip, as the engine renders it (with its track heard: an earlier test mutes A1).
+    // Heard at -9 dB in the middle of the clip, as the engine renders it (with every track heard).
     const mid = (sound.start + sound.duration / 2) / p.sequence.fps;
     const heard = { ...p.sequence, tracks: p.sequence.tracks.map((tr) => ({ ...tr, muted: false, soloed: false })) };
     expect(20 * Math.log10(levelAt(heard, at(heard, sound.id), mid))).toBeCloseTo(-9, 6);
@@ -457,6 +500,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("solo stays the app's: 0.18 refuses to store one, and the app never sends it", async () => {
+    await fresh();
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
     const mcp = new McpClient(t);
@@ -476,6 +520,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("keeps no settings entry for a track put back to all defaults, so its row can go (solo.test's fake does the same)", async () => {
+    await fresh();
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
     const mcp = new McpClient(t);
@@ -494,6 +539,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("sets a track level and the master level as undoable edits another client sees", async () => {
+    await fresh();
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
     const mcp = new McpClient(t);
@@ -523,6 +569,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("shows media as missing when its file is gone", async () => {
+    await fresh();
     await fs.rename(`${root}/media/clip.mp4`, `${root}/media/moved.mp4`);
     try {
       const p = await a.openProject(project.id);
@@ -534,6 +581,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("relinks missing media to where its file is now (media_import of the same bytes), and keeps it there", async () => {
+    await fresh();
     await fs.mkdir(`${root}/media/found`, { recursive: true });
     await fs.rename(`${root}/media/clip.mp4`, `${root}/media/found/clip.mp4`);
     try {
@@ -558,23 +606,22 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     } finally {
       await fs.rename(`${root}/media/found/clip.mp4`, `${root}/media/clip.mp4`);
     }
-    // Back where the other tests expect it.
-    const back = (await a.openProject(project.id)).media[0]!;
-    await a.relinkMedia(project.id, back.id, joinRoot(root, "media/clip.mp4"));
-    expect((await a.openProject(project.id)).media[0]!.status).toBe("ready");
   });
 
   it("exports the timeline to an MP4 in exports/ and never replaces an earlier one", async () => {
+    await fresh();
+    const base = project.id.replace(/\.toma$/, "");
     await fs.mkdir(`${root}/exports`, { recursive: true });
     const r = await a.exportVideo(project.id);
-    expect(r).toMatchObject({ fileName: "First Cut.mp4", relativePath: "exports/First Cut.mp4", width: 1920, height: 1080, frames: sequenceDuration(project.sequence) });
+    expect(r).toMatchObject({ fileName: `${base}.mp4`, relativePath: `exports/${base}.mp4`, width: 1920, height: 1080, frames: sequenceDuration(project.sequence) });
     expect(r.seconds).toBeCloseTo(r.frames / 30, 6);
     expect(await exists(r.path)).toBe(true);
-    expect(r.path).toBe(joinRoot(root, "exports/First Cut.mp4"));
+    expect(r.path).toBe(joinRoot(root, `exports/${base}.mp4`));
     await expect(a.exportVideo(project.id)).rejects.toBeInstanceOf(EngineError);
   }, 120_000);
 
   it("refuses unsafe paths, in the client and in the engine", async () => {
+    await fresh("empty");
     await expect(a.createProject({ name: "Out", folder: "/tmp" })).rejects.toMatchObject({ code: "unsafe_path" });
     await expect(a.createProject({ name: "Out", folder: "../x" })).rejects.toMatchObject({ code: "unsafe_path" });
     const t = await spawnEngine(BIN!, root);
@@ -590,6 +637,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("undoes until there is nothing left", async () => {
+    await fresh();
     let steps = 0;
     while (await a.undo(project.id)) steps++;
     expect(steps).toBeGreaterThan(0);
@@ -599,6 +647,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("gives a file without a sound stream no sound clip", async () => {
+    ({ client: a } = await start());
     await makeClip(`${root}/media/silent.mp4`, 1, false);
     const p = await a.createProject({ name: "Silent", folder: root });
     const r = await a.importPaths(p.id, [`${root}/media/silent.mp4`]);
@@ -611,6 +660,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   it("fails cleanly with the engine's last output when it dies mid-session", async () => {
+    await fresh("empty");
     const { client, t } = await start();
     t.kill();
     const err = (await client.openProject(project.id).catch((e: unknown) => e)) as EngineError;
