@@ -1,5 +1,5 @@
 /* Audio mixer (group 19, Review-19 frames): takes over the right column. */
-.mixer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--color-raised); border-radius: var(--radius-panel); }
+.mixer { container-type: inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--color-raised); border-radius: var(--radius-panel); }
 .header { display: flex; align-items: center; gap: var(--space-8); height: 52px; padding: 0 var(--space-12) 0 var(--space-8); border-bottom: 1px solid var(--color-rule); flex: none; }
 .title { flex: 1; margin: 0; font-size: var(--type-title-size); line-height: var(--type-title-leading); font-weight: var(--weight-semibold); }
 
@@ -10,7 +10,8 @@
 .sectionTitle { margin: 0; font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
 .note { margin: 0; color: var(--color-text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); }
 
-.track { display: flex; flex-direction: column; gap: var(--space-8); }
+.track { display: flex; flex-direction: column; }
+.track + .track { margin-top: 14px; }
 .trackHead { display: flex; align-items: center; gap: var(--space-8); }
 .trackName { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: var(--space-8); font-weight: var(--weight-semibold); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .trackName svg { flex: none; color: var(--color-text-muted); }
@@ -20,27 +21,44 @@
 /* A stored solo the engine no longer applies: outlined, not filled. */
 .toggle[data-stale] { color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); }
 
-.fader { display: flex; align-items: center; gap: var(--space-12); }
-.slider { --fill: 83.3%; flex: 1; min-width: 0; appearance: none; -webkit-appearance: none; height: 16px; margin: 0; background: transparent; }
-.slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--color-accent) var(--fill), var(--color-pressed) var(--fill)); }
-.slider::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--color-accent) var(--fill), var(--color-pressed) var(--fill)); }
-.slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 1px solid var(--color-control-border); border-radius: 50%; background: var(--color-raised); }
-.slider::-moz-range-thumb { width: 14px; height: 14px; border: 1px solid var(--color-control-border); border-radius: 50%; background: var(--color-raised); }
-.slider:disabled { opacity: 0.45; cursor: not-allowed; }
-.db { width: 72px; height: 32px; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-4); padding: 0 var(--space-12); border-radius: var(--radius-control); background: var(--color-hover); font-variant-numeric: tabular-nums; flex: none; }
-.fader:has(:disabled) .db { color: var(--color-text-muted); }
-.unit { color: var(--color-text-muted); font-size: var(--type-meta-size); }
-.dbInput { width: 100%; min-width: 0; border: 0; padding: 0; background: transparent; text-align: right; font: inherit; font-variant-numeric: tabular-nums; }
+/* The level box sits in the strip's header, before mute and solo. */
+.db { width: 72px; height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 0.25em; padding: 0 var(--space-8); border-radius: var(--radius-control); background: var(--color-hover); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; flex: none; }
+.dbInput { field-sizing: content; min-width: 1ch; max-width: 100%; border: 0; padding: 0; background: transparent; text-align: right; font: inherit; font-variant-numeric: tabular-nums; }
+.masterHead { display: flex; align-items: center; justify-content: space-between; }
 
-/* Meters: a fixed gradient revealed up to the level, so colours stay where the scale puts them. */
-.meter { position: relative; height: 4px; border-radius: 2px; background: var(--color-pressed); overflow: hidden; }
+/*
+ * A strip (19H): fader, meters, 0 guide and scale between the same bounds, 24 px in from both panel edges, on one
+ * −60…+12 mapping. --at is the fader's place on it, 0..1. Below, y is from the rail's top.
+ */
+.strip { position: relative; margin: 19px var(--space-8) 0; --zero: calc(100% * 5 / 6); }
+.strip::before, .strip::after { content: ""; position: absolute; top: 0; left: 0; height: 4px; border-radius: 2px; pointer-events: none; }
+.strip::before { right: 0; background: var(--color-pressed); }
+.strip::after { width: calc(var(--at) * 100%); background: var(--color-accent); }
+/* The input reaches 6 px past each end, so the 12 px thumb's centre runs exactly from one bound to the other. */
+.slider { position: relative; z-index: 1; display: block; width: calc(100% + 12px); height: 16px; margin: -6px -6px 0; appearance: none; -webkit-appearance: none; background: transparent; }
+.slider::-webkit-slider-runnable-track { height: 16px; background: transparent; }
+.slider::-moz-range-track { height: 16px; background: transparent; }
+.slider::-webkit-slider-thumb { -webkit-appearance: none; box-sizing: border-box; width: 12px; height: 12px; margin-top: 2px; border: 1.5px solid var(--color-text-muted); border-radius: 50%; background: var(--color-raised); }
+.slider::-moz-range-thumb { box-sizing: border-box; width: 12px; height: 12px; border: 1.5px solid var(--color-text-muted); border-radius: 50%; background: var(--color-raised); }
+.slider:disabled { opacity: 0.45; cursor: not-allowed; }
+.meters { display: flex; flex-direction: column; gap: 3px; margin-top: 9px; }
+/* 0 dB and 0 dBFS: one guide through the fader and the meters. */
+.zero { position: absolute; left: var(--zero); top: -7px; bottom: 20px; width: 1px; background: var(--color-text-muted); pointer-events: none; }
+.scale { position: relative; height: 18px; margin-top: 6px; color: var(--color-text-muted); font-size: 11px; line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.scale > span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.scale > [data-zero] { color: var(--color-text); font-weight: var(--weight-semibold); }
+@container (max-width: 300px) {
+  .scale > [data-minor] { display: none; }
+}
+
+/* Meters: a fixed gradient revealed up to the level, so colours stay where the scale puts them: green to −12 dBFS,
+   amber to 0, red only past 0. */
+.meter { position: relative; height: 4px; border-radius: 2px; background: var(--color-rule); overflow: hidden; }
 .meter[data-unavailable] { background: repeating-linear-gradient(90deg, var(--color-pressed) 0 4px, transparent 4px 8px); }
-.meterFill { position: absolute; inset: 0; background: linear-gradient(to right, var(--track-green) 0 75%, var(--track-amber) 75% 97%, var(--color-error) 97%); }
+.meterFill { position: absolute; inset: 0; background: linear-gradient(to right, var(--meter-ok) 0 calc(100% * 4 / 6), var(--meter-hot) calc(100% * 4 / 6) calc(100% * 5 / 6), var(--color-error) calc(100% * 5 / 6)); }
 
 .master { border-top: 1px solid var(--color-rule); }
-.masterMeters { display: flex; flex-direction: column; gap: var(--space-4); }
-.scale { display: flex; justify-content: space-between; margin-top: var(--space-4); color: var(--color-text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.peak { margin: 0; display: flex; align-items: center; gap: var(--space-16); }
+.peak { margin: 0; display: flex; align-items: center; gap: var(--space-16); padding-top: var(--space-16); border-top: 1px solid var(--color-rule); }
 .peakLabel { color: var(--color-text-muted); }
 .peakValue { font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .peakValue[data-clipping] { color: var(--color-error); }

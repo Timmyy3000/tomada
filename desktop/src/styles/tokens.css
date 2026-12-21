@@ -103,6 +103,9 @@
   --tint-opacity: 0.24;
   /* Waveform fill: the clip's colour mixed toward the text colour (10D frames: #42745d on green). */
   --wave-tint: 66%;
+  /* Mixer meters (19H): green to −12 dBFS, amber to 0. */
+  --meter-ok: #388261;
+  --meter-hot: #d6a043;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -128,6 +131,7 @@
     --color-playhead: #ff918a;
     --link-rest-opacity: 0.34;
     --wave-tint: 52%;
+    --meter-ok: #6eba8e;
   }
 }
 
@@ -153,4 +157,5 @@
   --color-playhead: #ff918a;
   --link-rest-opacity: 0.34;
   --wave-tint: 52%;
+  --meter-ok: #6eba8e;
 }

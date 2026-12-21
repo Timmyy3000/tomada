@@ -173,6 +173,27 @@ describe("Audio mixer (group 19)", () => {
     expect(seq().masterGainDb).toBe(2);
   });
 
+  it("puts the fader, meters, 0 guide and scale on one −60…+12 mapping (19H)", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    await act(async () => store.getState().edit({ type: "track", trackId: "t-a2", patch: { gainDb: 6 } }, "Music"));
+    meters.reading = { tracks: new Map([["t-a2", 0]]), master: [12, -60] };
+    flushFrame();
+    const strip = (id: string) => screen.getByRole("slider", { name: id }).parentElement!;
+    // Unity gain sits at the 0 guide, 5/6 across; +6 dB at 66/72.
+    expect(Number(strip("Audio level").style.getPropertyValue("--at"))).toBeCloseTo(5 / 6, 9);
+    expect(Number(strip("Music level").style.getPropertyValue("--at"))).toBeCloseTo(66 / 72, 9);
+    const labels = [...strip("Music level").querySelectorAll<HTMLElement>("[aria-hidden] > span")].map((e) => `${e.textContent}@${parseFloat(e.style.left).toFixed(2)}`);
+    expect(labels).toEqual(["\u221260@0.00", "\u221248@16.67", "\u221236@33.33", "\u221224@50.00", "\u221212@66.67", "0@83.33", "+12@100.00"]);
+    // The meters read dBFS on the same scale: 0 dBFS at the guide, +12 at the end.
+    expect(within(track("t-a2")).getByRole("meter")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByRole("meter", { name: "Master meter, left" })).toHaveAttribute("aria-valuemax", "12");
+    expect(screen.getByRole("meter", { name: "Master meter, left" })).toHaveAttribute("aria-valuenow", "12");
+    // The level box sits in the strip's header, before mute and solo.
+    const head = within(track("t-a2")).getByRole("button", { name: "Mute Music" }).parentElement!;
+    expect(within(head).getByRole("textbox", { name: "Music level in dB" })).toHaveValue("+6");
+  });
+
   it("meters each track and the mix, and says when the mix clips", async () => {
     const store = await setup();
     act(() => store.getState().setMixerOpen(true));
@@ -180,7 +201,7 @@ describe("Audio mixer (group 19)", () => {
     meters.reading = { tracks: new Map([["t-a1", -12]]), master: [-6, -4] };
     flushFrame();
     expect(within(track("t-a1")).getByRole("meter")).toHaveAttribute("aria-valuenow", "-12");
-    expect(within(track("t-a2")).getByRole("meter")).toHaveAttribute("aria-valuenow", "-48"); // nothing played there
+    expect(within(track("t-a2")).getByRole("meter")).toHaveAttribute("aria-valuenow", "-60"); // nothing played there
     expect(within(mixer()).getByText("-4.0 dBFS")).toBeInTheDocument();
     expect(within(mixer()).queryByText("Clipping")).toBeNull();
     meters.reading = { tracks: new Map([["t-a1", 1]]), master: [1, 0.5] };
