@@ -220,42 +220,59 @@ export class EngineClient implements TomadaClient {
   /** Called when the shown project or its shown revision changes. The desktop client writes the session record. */
   protected reportShown(_shown: { path: string; revision: number } | null): void {}
 
-  private peaksEngine: Promise<McpClient> | null = null;
+  /** Engines of their own beside this client's (with the export spawner), started on first use and again after one stops. */
+  private readonly sideEngines = new Map<"peaks" | "agent", Promise<McpClient>>();
 
-  /**
-   * The engine media_peaks runs in. A whole-file decode can take seconds, and the engine answers one call at a time,
-   * so with the export spawner it gets a read-only engine of its own (started on first use, again after it stops) and
-   * edits never wait behind it. Without one, this client's engine.
-   */
-  private peaksMcp(): Promise<McpClient> {
-    // Decodes queued at close() would otherwise start an engine nothing closes, holding the project's files open.
-    if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
+  private sideEngine(kind: "peaks" | "agent", label: string): Promise<McpClient> | null {
     const spawn = this.options.exportEngine;
-    if (!spawn) return this.connect().then(() => this.mcp);
-    if (this.peaksEngine) return this.peaksEngine;
+    if (!spawn) return null;
+    const running = this.sideEngines.get(kind);
+    if (running) return running;
     const started: Promise<McpClient> = (async () => {
-      const mcp = new McpClient(await spawn(), { clientName: "tomada-desktop-peaks" });
+      const mcp = new McpClient(await spawn(), { clientName: `tomada-desktop-${kind}` });
       void mcp.exitedPromise.then(() => {
-        if (this.peaksEngine === started) this.peaksEngine = null;
+        if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
       });
       const info = await mcp.initialize();
       if (info.contract !== ENGINE_CONTRACT) {
         mcp.close();
-        throw new EngineError("unsupported", `The waveform engine reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
+        throw new EngineError("unsupported", `The ${label} reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
       }
       return mcp;
     })();
-    this.peaksEngine = started;
+    this.sideEngines.set(kind, started);
     started.catch(() => {
-      if (this.peaksEngine === started) this.peaksEngine = null;
+      if (this.sideEngines.get(kind) === started) this.sideEngines.delete(kind);
     });
     return started;
+  }
+
+  /**
+   * The engine media_peaks runs in. A whole-file decode can take seconds, and the engine answers one call at a time,
+   * so with the export spawner it gets a read-only engine of its own and edits never wait behind it. Without one,
+   * this client's engine.
+   */
+  private peaksMcp(): Promise<McpClient> {
+    // Decodes queued at close() would otherwise start an engine nothing closes, holding the project's files open.
+    if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
+    return this.sideEngine("peaks", "waveform engine") ?? this.connect().then(() => this.mcp);
+  }
+
+  /**
+   * An agent's Tomada tool call (agent-host/bridge.ts), run on an engine of its own. Never this client's: the watch
+   * skips this client's own edits, so the open timeline catches the agent's like any other client's (project_watch).
+   */
+  agentTools(method: "tools/list" | "tools/call", params: unknown): Promise<unknown> {
+    if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
+    const engine = this.sideEngine("agent", "agent's engine");
+    if (!engine) return Promise.reject(new EngineError("unsupported", "Tomada's tools need an engine of their own, which this app can't start."));
+    return engine.then((m) => m.forward(method, params));
   }
 
   close(): void {
     this.closing = true;
     this.preview?.close();
-    void this.peaksEngine?.then((m) => m.close(), () => {});
+    for (const e of this.sideEngines.values()) void e.then((m) => m.close(), () => {});
     this.mcp.close();
   }
 

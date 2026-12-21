@@ -36,7 +36,9 @@ export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): R
   const config: Record<string, unknown> = {};
   for (const f of LOCKED_FEATURES) config[`features.${f}`] = false;
   for (const name of userServers) if (name !== TOMADA_SERVER) config[`mcp_servers.${name}.enabled`] = false;
-  if (mcp) config[`mcp_servers.${TOMADA_SERVER}`] = "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}) } : { command: mcp.command, args: mcp.args };
+  // Tomada's own tools run without asking, as Claude's allowedTools lets them (Codex would otherwise ask for each call).
+  const approve = { default_tools_approval_mode: "approve" };
+  if (mcp) config[`mcp_servers.${TOMADA_SERVER}`] = "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}), ...approve } : { command: mcp.command, args: mcp.args, ...approve };
   return config;
 }
 

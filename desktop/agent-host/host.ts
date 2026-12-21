@@ -1,3 +1,4 @@
+import type { BridgeCall, BridgeResult } from "./bridge";
 import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId } from "./events";
 
 /*
@@ -21,13 +22,15 @@ export type HostCommand =
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; allow: boolean }
   | { cmd: "interrupt"; chatId: string }
-  | { cmd: "close"; chatId: string };
+  | { cmd: "close"; chatId: string }
+  | BridgeResult;
 
 export type HostOutput =
   | AgentEvent
   | { type: "status"; installed: Record<ProviderId, boolean> }
   | { type: "opened"; chatId: string }
-  | { type: "error"; chatId: string; message: string };
+  | { type: "error"; chatId: string; message: string }
+  | BridgeCall;
 
 export class AgentHost {
   private readonly sessions = new Map<string, { session: AgentSession; busy: boolean }>();
@@ -37,9 +40,12 @@ export class AgentHost {
     private readonly out: (o: HostOutput) => void,
     /** Fixed at start: the workspace every session works in, and Tomada's MCP. */
     private readonly fixed: { cwd: string; mcp: McpEndpoint | null },
+    /** Where the app's answers to Tomada tool calls go (bridge.ts). */
+    private readonly bridge?: { settle(r: BridgeResult): void },
   ) {}
 
   async handle(c: HostCommand): Promise<void> {
+    if (c.cmd === "mcp.result") return this.bridge?.settle(c);
     if (c.cmd === "status") return this.out({ type: "status", installed: { claude: this.providers.claude.installed, codex: this.providers.codex.installed } });
     const fail = (message: string) => this.out({ type: "error", chatId: c.chatId, message });
     const open = this.sessions.get(c.chatId);

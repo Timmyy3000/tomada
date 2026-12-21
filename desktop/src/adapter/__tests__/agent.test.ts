@@ -43,10 +43,10 @@ describe("the app's link to the agent host", () => {
   it("opens the chat's session once, streams each turn, and reopens with the conversation on a new effort", async () => {
     const { link, claude, sent, spawned } = setup([[{ text: "one" }], [{ text: "two" }], [{ text: "three" }]]);
     const events: ProviderEvent[] = [];
-    expect(await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus", effort: "High" }, (e) => events.push(e))).toEqual({ delivered: true });
+    expect(await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:opus", effort: "High" }, (e) => events.push(e))).toEqual({ delivered: true });
     expect(events.map((e) => e.type)).toEqual(["session", "turn.started", "text.delta", "turn.done"]);
-    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "claude:opus", effort: "High" }, () => {});
-    await link.send("c1", "C:/work/cut.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "claude:opus", effort: "High" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
     expect(sent.filter((c) => c.cmd === "open")).toHaveLength(2);
     expect(claude.opened).toEqual([
       { cwd: "C:/work", mcp: null, model: "opus", effort: "high" },
@@ -57,8 +57,8 @@ describe("the app's link to the agent host", () => {
 
   it("starts a new conversation on another provider, and runs Codex's own default model", async () => {
     const { link, codex } = setup([[{ text: "one" }], [{ text: "two" }]]);
-    await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:sonnet" }, () => {});
-    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "codex:default" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:sonnet" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "codex:default" }, () => {});
     expect(codex.opened).toEqual([{ cwd: "C:/work", mcp: null }]);
   });
 
@@ -67,10 +67,10 @@ describe("the app's link to the agent host", () => {
     claude.open = async () => {
       throw new Error("Claude isn't installed (not found on PATH).");
     };
-    expect(await link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn't installed (not found on PATH)." });
+    expect(await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn't installed (not found on PATH)." });
 
     const events: ProviderEvent[] = [];
-    const turn = link.send("c2", "C:/work/cut.toma", message("a"), { id: "codex:default" }, (e) => {
+    const turn = link.send("c2", "C:/work/cut.toma", "cut.toma", message("a"), { id: "codex:default" }, (e) => {
       events.push(e);
       if (e.type === "approval.needed") exit();
     });
@@ -81,20 +81,20 @@ describe("the app's link to the agent host", () => {
   it("holds back a request stopped while its session opens, and the next one goes out", async () => {
     const { link, sent } = setup([[{ text: "one" }]]);
     const events: ProviderEvent[] = [];
-    const turn = link.send("c1", "C:/work/cut.toma", message("a"), { id: "claude:opus" }, (e) => events.push(e));
+    const turn = link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, (e) => events.push(e));
     link.interrupt("c1");
     expect(await turn).toEqual({ delivered: true });
     expect(events).toEqual([{ type: "turn.done", turnId: "", status: "interrupted" }]);
     expect(sent.some((c) => c.cmd === "send")).toBe(false);
-    await link.send("c1", "C:/work/cut.toma", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: "claude:opus" }, () => {});
     expect(sent.filter((c) => c.cmd === "send")).toHaveLength(1);
   });
 
   it("starts the host for the open project, and again in another folder's", async () => {
     const { link, roots, claude } = setup([[{ text: "one" }], [{ text: "two" }]]);
-    await link.send("c1", "C:/work/intro/cut.toma", message("a"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/intro/cut.toma", message("b"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/teaser/cut.toma", message("c"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/intro/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/intro/cut.toma", "cut.toma", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/teaser/cut.toma", "cut.toma", message("c"), { id: "claude:opus" }, () => {});
     expect(roots).toEqual(["C:/work/intro/cut.toma", "C:/work/teaser/cut.toma"]);
     expect(claude.opened.map((o) => [o.cwd, o.resume])).toEqual([
       ["C:/work/intro", undefined],
@@ -104,9 +104,9 @@ describe("the app's link to the agent host", () => {
 
   it("keeps one host and every chat's session for two projects in one folder", async () => {
     const { link, roots, claude, spawned } = setup([[{ text: "one" }], [{ text: "two" }], [{ text: "three" }]]);
-    await link.send("c1", "C:/work/intro/a.toma", message("a"), { id: "claude:opus" }, () => {});
-    await link.send("c2", "C:/work/intro/b.toma", message("b"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/intro/a.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
+    await link.send("c1", "C:/work/intro/a.toma", "a.toma", message("a"), { id: "claude:opus" }, () => {});
+    await link.send("c2", "C:/work/intro/b.toma", "b.toma", message("b"), { id: "claude:opus" }, () => {});
+    await link.send("c1", "C:/work/intro/a.toma", "a.toma", message("c"), { id: "claude:opus", effort: "Low" }, () => {});
     expect(spawned()).toBe(1);
     expect(roots).toEqual(["C:/work/intro/a.toma"]);
     // c1 reopens on a new effort with its conversation: its session survived the other project's turn.
@@ -118,9 +118,43 @@ describe("the app's link to the agent host", () => {
   });
 
   it("sends what the user pointed at with the words", () => {
-    expect(promptOf(message("Cut this"))).toBe("Cut this");
-    expect(promptOf(message("Cut this", [{ id: "r", target: { kind: "range", start: 330, end: 420, label: "0:11-0:14" } }]))).toBe(
-      'Cut this\n\nThe user pointed at these (Tomada ids, times in frames):\n- {"kind":"range","start":330,"end":420,"label":"0:11-0:14"}',
+    const project = '\n\n(Open project: "intro/cut.toma", the `project` argument of the tomada tools.)';
+    expect(promptOf(message("Cut this"), "intro/cut.toma")).toBe(`Cut this${project}`);
+    expect(promptOf(message("Cut this", [{ id: "r", target: { kind: "range", start: 330, end: 420, label: "0:11-0:14" } }]), "intro/cut.toma")).toBe(
+      `Cut this\n\nThe user pointed at these (Tomada ids, times in frames):\n- {"kind":"range","start":330,"end":420,"label":"0:11-0:14"}${project}`,
     );
+  });
+
+  it("runs the agent's Tomada tool calls on the app's engine and answers the host that asked", async () => {
+    const sent: HostCommand[] = [];
+    let emit: (l: string) => void = () => {};
+    const transport: LineTransport = {
+      send: (line) => {
+        const c = JSON.parse(line) as HostCommand;
+        sent.push(c);
+        if (c.cmd === "status") emit(JSON.stringify({ type: "status", installed: { claude: true, codex: false } }));
+      },
+      onLine: (cb) => (emit = cb),
+      onExit: () => {},
+      close: () => {},
+    };
+    const ran: [string, unknown][] = [];
+    const link = new AgentLink(
+      async () => transport,
+      async (method, params) => {
+        ran.push([method, params]);
+        if ((params as { name?: string }).name === "boom") throw new Error("The engine stopped.");
+        return { structuredContent: { revision: 5 }, isError: false };
+      },
+    );
+    await link.connection("C:/work/cut.toma");
+    emit(JSON.stringify({ type: "mcp.call", callId: "m1", method: "tools/call", params: { name: "edit_apply", arguments: { project: "cut.toma" } } }));
+    emit(JSON.stringify({ type: "mcp.call", callId: "m2", method: "tools/call", params: { name: "boom" } }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ran[0]).toEqual(["tools/call", { name: "edit_apply", arguments: { project: "cut.toma" } }]);
+    expect(sent.filter((c) => c.cmd === "mcp.result")).toEqual([
+      { cmd: "mcp.result", callId: "m1", result: { structuredContent: { revision: 5 }, isError: false } },
+      { cmd: "mcp.result", callId: "m2", error: "The engine stopped." },
+    ]);
   });
 });

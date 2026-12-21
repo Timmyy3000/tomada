@@ -48,7 +48,7 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
-    this.agent = new AgentLink(agentHost);
+    this.agent = new AgentLink(agentHost, (method, params) => this.agentTools(method, params));
   }
 
   private readonly agent: AgentLink;
@@ -64,7 +64,7 @@ export class DesktopEngineClient extends EngineClient {
   }
 
   override sendAgentMessage(projectId: string, chatId: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
-    return this.agent.send(chatId, this.projectFile(projectId), message, model, onEvent);
+    return this.agent.send(chatId, this.projectFile(projectId), projectId, message, model, onEvent);
   }
 
   approveAgent(chatId: string, approvalId: string, allow: boolean): void {

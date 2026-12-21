@@ -60,6 +60,8 @@ export interface ServerInfo {
 /** MCP protocol revision this client asks for; the server answers with its choice. */
 export const PROTOCOL_VERSION = "2025-06-18";
 export const DEFAULT_TIMEOUT_MS = 30_000;
+/** An agent's tool call may render or measure a long timeline. */
+const AGENT_CALL_MS = 10 * 60_000;
 
 /** One progress notice for a call (contract 0.20.0): a percent, and what the engine is doing now. */
 export interface Progress {
@@ -160,6 +162,14 @@ export class McpClient {
     if (result.isError === true) throw toolError(name, body);
     if (body === undefined) throw new EngineError("protocol", `${name}: the engine's reply has no content.`);
     return body as T;
+  }
+
+  /**
+   * A tools/list or tools/call passed on as it is, for an agent's MCP client (agent-host/bridge.ts): the engine's
+   * result unchanged, a tool error included (isError), so the agent reads it as the engine wrote it.
+   */
+  forward(method: "tools/list" | "tools/call", params: unknown, timeoutMs = AGENT_CALL_MS): Promise<unknown> {
+    return this.request(method, isObj(params) ? params : {}, { timeoutMs });
   }
 
   close(): void {

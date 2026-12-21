@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider } from "./claude";
 import { CodexProvider, type CodexProcess } from "./codex";
-import { AgentHost, type HostCommand } from "./host";
+import { McpBridge } from "./bridge";
+import { AgentHost, type HostCommand, type HostOutput } from "./host";
 import { rootProblem } from "./root";
 
 /*
@@ -78,11 +79,14 @@ function startCodex(): CodexProcess {
   };
 }
 
+const out = (o: HostOutput) => process.stdout.write(`${JSON.stringify(o)}\n`);
+// Tomada's MCP is the host's own local endpoint; its tool calls go to the app, which runs them on an engine.
+const bridge = new McpBridge(out);
 const host = new AgentHost(
   { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
-  (o) => process.stdout.write(`${JSON.stringify(o)}\n`),
-  // Tomada's MCP is the host's own (slice 3 forwards it to the app's engine); none until then.
-  { cwd: root, mcp: null },
+  out,
+  { cwd: root, mcp: await bridge.listen() },
+  bridge,
 );
 
 createInterface({ input: process.stdin })
@@ -98,5 +102,6 @@ createInterface({ input: process.stdin })
   })
   .on("close", () => {
     host.closeAll();
+    bridge.close();
     process.exit(0);
   });
