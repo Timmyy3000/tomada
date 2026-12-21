@@ -1071,6 +1071,12 @@ pub enum Op {
         /// level changes or fades: the clip as it was. Leave out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore: Option<Box<Clip>>,
+        /// Set by the engine on the stored trim when it shortened level
+        /// changes or fades, so an engine older than contract 0.25.0, which
+        /// refused such a trim, reports the project as newer rather than
+        /// damaged. Leave out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shortens: bool,
     },
     /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
     /// heard changes: the two clips together play exactly what the one

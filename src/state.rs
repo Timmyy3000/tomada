@@ -1035,7 +1035,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let op = |(start, on): (Time, u32)| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None, track: track.map(|_| on) };
             Ok((op(new), op(old)))
         }
-        Op::TrimClip { id, edge, to, delta_frames, restore } => {
+        Op::TrimClip { id, edge, to, delta_frames, restore, shortens: _ } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
             let was = tl.clips[i].clone();
@@ -1053,7 +1053,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     return Err(e);
                 }
                 let back = if *edge == Edge::Start { was.start } else { was.start.plus(was.duration)? };
-                return Ok((op.clone(), Op::TrimClip { id: id.clone(), edge: *edge, to: Some(back), delta_frames: None, restore: None }));
+                return Ok((op.clone(), Op::TrimClip { id: id.clone(), edge: *edge, to: Some(back), delta_frames: None, restore: None, shortens: false }));
             }
             let (start, end) = (was.start, was.start.plus(was.duration)?);
             let old = if *edge == Edge::Start { start } else { end };
@@ -1134,8 +1134,8 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let shortened = now.gains.len() != was.gains.len() || now.gains.iter().zip(&was.gains).any(|(a, b)| (a.duration, a.ramp) != (b.duration, b.ramp)) || (now.fade_in, now.fade_out) != (was.fade_in, was.fade_out);
             let restore = shortened.then(|| Box::new(was.clone()));
             Ok((
-                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(new), delta_frames: None, restore: None },
-                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(old), delta_frames: None, restore },
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(new), delta_frames: None, restore: None, shortens: shortened },
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(old), delta_frames: None, restore, shortens: false },
             ))
         }
         Op::SplitClip { id, at, frame, new_id } => {

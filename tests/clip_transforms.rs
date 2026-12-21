@@ -178,7 +178,7 @@ fn a_transform_places_the_picture_over_the_tracks_below() {
 
     // With no clip below, the canvas is black round the inset.
     let alone = {
-        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
+        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None, shortens: false }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
         let rgb = frame(&mut ws, K);
         head = ws.edit_undo(P, short.revision).unwrap().revision;
         rgb
@@ -238,7 +238,7 @@ fn a_transform_is_one_undoable_edit_that_stays_with_the_clip() {
         .edit_apply(
             P,
             placed.revision,
-            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3) }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None }],
+            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3) }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None, shortens: false }],
             None,
             None,
         )
