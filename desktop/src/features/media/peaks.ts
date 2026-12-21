@@ -1,3 +1,4 @@
+import { enginePeaks } from "../../adapter/peakSource";
 import { offlineContext } from "../../adapter/probe";
 import type { MediaAsset } from "../../domain/types";
 import { asyncCache, type Entry } from "./asyncCache";
@@ -11,6 +12,8 @@ import { asyncCache, type Entry } from "./asyncCache";
 export interface Peaks {
   rate: number;
   peak: Int16Array;
+  /** Source seconds of the first bucket (engine media_peaks source_start); absent is 0. */
+  start?: number;
 }
 
 export const PEAK_RATE = 1000;
@@ -51,8 +54,9 @@ export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, 
  * silence and for times past the end of the sound.
  */
 export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
-  const a = Math.max(0, Math.floor(fromSec * p.rate));
-  const b = Math.min(p.peak.length, Math.max(a + 1, Math.ceil(toSec * p.rate)));
+  const from = fromSec - (p.start ?? 0);
+  const a = Math.max(0, Math.floor(from * p.rate));
+  const b = Math.min(p.peak.length, Math.max(a + 1, Math.ceil((toSec - (p.start ?? 0)) * p.rate)));
   let v = 0;
   for (let i = a; i < b; i++) if (p.peak[i]! > v) v = p.peak[i]!;
   return v / FULL;
@@ -70,6 +74,8 @@ export function barHeight(level: number): number {
 }
 
 async function decodePeaks(url: string): Promise<Peaks> {
+  const engine = enginePeaks.get(url);
+  if (engine) return engine();
   const ctx = offlineContext(decodeRate(lengths.get(url)));
   if (!ctx) throw new Error("No WebAudio");
   const res = await fetch(url);

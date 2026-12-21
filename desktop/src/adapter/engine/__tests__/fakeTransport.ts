@@ -15,6 +15,13 @@ export class FakeTransport implements LineTransport {
     const msg = JSON.parse(line) as Msg;
     this.sent.push(msg);
     if (msg.id !== undefined && this.responder) {
+      // Since 0.28 a project_status without detail "full" is a summary, with no state, media or branches: a fake that
+      // answered it in full would hide a read that forgot to ask.
+      const args = msg.params?.arguments as { detail?: string } | undefined;
+      if (msg.method === "tools/call" && msg.params?.name === "project_status" && args?.detail !== "full") {
+        queueMicrotask(() => this.emit(toolResult(msg.id!, { error: { code: "invalid_request", message: "project_status without detail \"full\" is a summary (0.28)" } }, true)));
+        return;
+      }
       const out = this.responder(msg);
       if (out !== undefined) queueMicrotask(() => this.emit(out));
     }
@@ -42,7 +49,7 @@ export const toolResult = (id: number, body: unknown, isError = false) => ({
   result: { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError },
 });
 
-export const initResult = (id: number, contract = "0.25.0") => ({
+export const initResult = (id: number, contract = "0.28.0") => ({
   jsonrpc: "2.0",
   id,
   result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "0.0.1", contract } },

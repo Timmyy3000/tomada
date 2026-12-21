@@ -36,7 +36,7 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     procs.push(t);
     const mcp = new McpClient(t);
     await mcp.initialize();
-    return { mcp, status: () => mcp.callTool<EngineStatus>("project_status", { project: project.id }) };
+    return { mcp, status: () => mcp.callTool<EngineStatus>("project_status", { project: project.id, detail: "full" }) };
   };
 
   beforeAll(async () => {

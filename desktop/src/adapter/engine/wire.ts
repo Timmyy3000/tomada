@@ -123,6 +123,17 @@ export interface EngineUndo {
   state_hash: string;
 }
 
+/** media_peaks (0.26): a file's sound as peak levels, 1000 a second, mono, 0..32767. */
+export interface EnginePeaks {
+  has_audio: boolean;
+  note?: string;
+  /** Source time of the first level: a clip's source_in counts from the file's zero, the levels from here. */
+  source_start?: Time;
+  bins_per_second: number;
+  /** 16-bit little-endian signed levels, base64. */
+  peaks?: string;
+}
+
 export interface EngineRedo {
   revision: number;
   /** The edit made again. */

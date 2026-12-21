@@ -6,9 +6,11 @@ import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResul
 import { exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
-import { parseTime, type Rational } from "./time";
+import { parseTime, toNumber, type Rational } from "./time";
+import { enginePeaks } from "../peakSource";
+import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EnginePeaks, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -72,6 +74,9 @@ interface Open {
   /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
   trackMoves: Map<number, Map<Id, Id>>;
 }
+
+/** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
+const PEAKS_TIMEOUT_MS = 60_000;
 
 /** How soon a watched project whose catch-up read failed is tried again. */
 const WATCH_RETRY_MS = 1000;
@@ -339,7 +344,7 @@ export class EngineClient implements TomadaClient {
     if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
     const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
     p.media.set(m.hash, m);
-    return this.asset(m, p.fps);
+    return this.asset(m, p);
   }
 
   /** Where `assetId`'s file is, as an absolute path, or null when the project has no such media. */
@@ -363,7 +368,7 @@ export class EngineClient implements TomadaClient {
         const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
         p.media.set(m.hash, m);
         if (imported.some((a) => a.id === m.hash)) continue;
-        imported.push(await this.asset(m, p.fps));
+        imported.push(await this.asset(m, p));
       } catch (e) {
         rejected.push({ name, reason: (e as Error).message });
       }
@@ -421,7 +426,7 @@ export class EngineClient implements TomadaClient {
   /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */
   private async result(p: Open, fpsBefore: number): Promise<EditResult> {
     const r: EditResult = { sequence: structuredClone(p.seq), ...p.history };
-    if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p.fps)));
+    if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
     return r;
   }
 
@@ -806,7 +811,7 @@ export class EngineClient implements TomadaClient {
 
   private async projectOf(p: Open): Promise<Project> {
     const rel = p.rel;
-    const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p.fps)));
+    const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
     return {
       id: rel,
       name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
@@ -819,19 +824,34 @@ export class EngineClient implements TomadaClient {
     };
   }
 
-  private async asset(m: EngineMedia, fps: Rational): Promise<MediaAsset> {
+  /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. */
+  async mediaPeaks(rel: string, hash: string): Promise<Peaks> {
+    await this.connect();
+    const r = await this.mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash }, PEAKS_TIMEOUT_MS);
+    if (!r.has_audio || !r.peaks) throw new EngineError("unsupported", r.note ?? "This file has no sound.");
+    const bytes = Uint8Array.from(atob(r.peaks), (ch) => ch.charCodeAt(0));
+    // Little-endian 16-bit, as every platform the app runs on stores them.
+    const peak = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+    return { rate: r.bins_per_second, peak, ...(r.source_start ? { start: toNumber(parseTime(r.source_start)) } : {}) };
+  }
+
+  private async asset(m: EngineMedia, p: Open): Promise<MediaAsset> {
+    const fps = p.fps;
     let addedAt = this.addedAt.get(m.hash);
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const abs = mediaPath(this.root, m.path);
     const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
     const previewable = present !== false && !!this.options.allowMedia && outsideWorkspace(this.root, m.path) && (await this.options.allowMedia(abs));
-    return toMediaAsset(m, fps, {
+    const asset = toMediaAsset(m, fps, {
       root: this.root,
       addedAt,
       ...(present === undefined ? {} : { present }),
       ...(previewable ? { previewable } : {}),
       ...(this.options.mediaUrl ? { mediaUrl: this.options.mediaUrl } : {}),
     });
+    // The waveform reads its levels from the engine, at the file's full rate, instead of decoding the file in the UI.
+    if (asset.url && asset.hasAudio) enginePeaks.set(asset.url, () => this.mediaPeaks(p.rel, m.hash));
+    return asset;
   }
 
   private setLocal(projectId: Id, patch: Map<Id, LocalTrack>) {

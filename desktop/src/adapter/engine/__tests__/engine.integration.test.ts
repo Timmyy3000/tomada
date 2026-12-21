@@ -461,7 +461,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     procs.push(t);
     const mcp = new McpClient(t);
     await mcp.initialize();
-    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id });
+    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id, detail: "full" });
     const { head_revision } = await status();
     await expect(
       mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, batch_id: "integration-solo", ops: [{ op: "set_track", track: 0, solo: true }] }),
@@ -480,7 +480,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     procs.push(t);
     const mcp = new McpClient(t);
     await mcp.initialize();
-    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id });
+    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id, detail: "full" });
     const { head_revision } = await status();
     const set = (rev: number, muted: boolean) => mcp.callTool("edit_apply", { project: project.id, expected_revision: rev, batch_id: `defaults-${muted}`, ops: [{ op: "set_track", track: 3, muted }] });
     await set(head_revision, true);
@@ -498,7 +498,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     procs.push(t);
     const mcp = new McpClient(t);
     await mcp.initialize();
-    const timeline = async () => (await mcp.callTool<EngineStatus>("project_status", { project: project.id })).state.timeline!;
+    const timeline = async () => (await mcp.callTool<EngineStatus>("project_status", { project: project.id, detail: "full" })).state.timeline!;
     await a.openProject(project.id);
     const track = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { gainDb: -6 } });
     expect(track.sequence.tracks.find((x) => x.id === "A1")!.gainDb).toBe(-6);

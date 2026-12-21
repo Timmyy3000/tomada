@@ -25,7 +25,7 @@ function fakeEngine(harborChannels = 2) {
   ];
   const applied: EngineOp[][] = [];
   const status = (): EngineStatus => ({
-    contract: "0.25.0",
+    contract: "0.28.0",
     revision: head,
     head_revision: head,
     state_hash: String(head),
