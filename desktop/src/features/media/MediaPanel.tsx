@@ -457,7 +457,7 @@ function MediaRow({
   onDoubleClick: () => void;
   onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
-  const problem = asset.status === "missing" || asset.status === "failed";
+  const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
   const meta = problem
     ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read."))
     : asset.status === "analyzing"

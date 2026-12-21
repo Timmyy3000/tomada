@@ -327,4 +327,17 @@ describe("MediaPanel: add at the playhead", () => {
     expect(clips().length).toBe(before);
     expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
   });
+
+  it("says why media outside the workspace has no preview, and still adds it: the engine uses it", async () => {
+    const user = userEvent.setup();
+    const why = "Preview can't read files outside the workspace folder, C:\\Tomada. Export still uses it.";
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });
+    });
+    expect(row("harbor.mp4")).toHaveTextContent(why);
+    const before = clips().length;
+    await user.dblClick(row("harbor.mp4"));
+    expect(clips().length).toBeGreaterThan(before);
+  });
 });

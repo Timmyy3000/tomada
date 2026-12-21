@@ -10,7 +10,8 @@ export type Id = string;
 export type Frames = number;
 
 export type MediaKind = "video" | "audio" | "image";
-export type MediaStatus = "ready" | "analyzing" | "missing" | "failed";
+/** noPreview: the engine uses it (edits, export), but preview can't read it (outside the workspace folder). */
+export type MediaStatus = "ready" | "analyzing" | "missing" | "failed" | "noPreview";
 
 /** Stream codecs as ffprobe names them ("h264", "hevc", "aac", "eac3"), where known. */
 export interface Codecs {
@@ -34,7 +35,7 @@ export interface MediaAsset {
   thumbnailUrl?: string;
   folderId?: Id;
   status: MediaStatus;
-  /** Shown when status is failed or missing. */
+  /** Shown when status is failed, missing or noPreview. */
   statusDetail?: string;
   addedAt: number;
 }

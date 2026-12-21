@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { EngineError } from "./mcp";
-import { mediaPath, stripVerbatim } from "./paths";
+import { isAbsolute, mediaPath, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
 
@@ -174,6 +174,15 @@ export interface MediaOptions {
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
   const url = o.mediaUrl?.(abs);
+  // The engine reads files in any of its roots; preview reads only the workspace folder (the asset scope), so a
+  // file outside it would be refused by the viewer while showing ready. Say so instead.
+  const status = o.present === false ? "missing" : isAbsolute(m.path) ? "noPreview" : "ready";
+  const statusDetail =
+    status === "missing"
+      ? `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.`
+      : status === "noPreview"
+        ? `Preview can't read files outside the workspace folder, ${stripVerbatim(o.root)}. Export still uses it. To preview it, move it into the workspace folder and import it again.`
+        : undefined;
   return {
     id: m.hash,
     name: m.name,
@@ -185,8 +194,8 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
       ? { codecs: { ...(m.video?.codec ? { video: m.video.codec } : {}), ...(m.audio?.codec ? { audio: m.audio.codec } : {}) } }
       : {}),
     ...(url ? { url } : {}),
-    status: o.present === false ? "missing" : "ready",
-    ...(o.present === false ? { statusDetail: `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.` } : {}),
+    status,
+    ...(statusDetail ? { statusDetail } : {}),
     addedAt: o.addedAt,
   };
 }

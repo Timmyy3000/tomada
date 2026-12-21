@@ -5,6 +5,7 @@ import { FakeTransport } from "./fakeTransport";
 import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, type EditContext } from "../mapping";
 import { mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
+import { mediaErrorMessage } from "../../../features/viewer/playback";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
 
 const fps = parseTime("30");
@@ -349,5 +350,14 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: false, mediaUrl: (abs) => (urls.push(abs), `asset://${abs}`) });
     expect(urls).toEqual(["D:\\Footage\\b.mp4"]);
     expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back or import it again from its new place.");
+  });
+
+  it("says a file outside the workspace folder can't be previewed, instead of showing it ready", () => {
+    const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
+    const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: true });
+    expect(a.status).toBe("noPreview");
+    expect(a.statusDetail).toBe("Preview can't read files outside the workspace folder, C:\\Users\\me\\Tomada Test. Export still uses it. To preview it, move it into the workspace folder and import it again.");
+    expect(mediaErrorMessage(a)).toBe(`Can't play b.mp4. ${a.statusDetail}`);
+    expect(toMediaAsset({ ...m, path: "media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
   });
 });
