@@ -33,15 +33,15 @@
   color: var(--color-text);
 }
 
-/* Work in progress (an export) stays on one line: its stage gives way first, then the text, cut with an ellipsis (L17). */
+/* Work in progress (an export) stays on one line and whole; only its stage gives way, cut with an ellipsis (L17).
+   Flex shrink is weighted, so a text that may shrink at all loses a subpixel and its last letters with it. */
 .text[data-working] {
   display: block;
-  flex: 0 1 auto;
+  flex: none;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .progress { display: contents; }
-.stage { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
+.stage { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
 .percent { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .action {

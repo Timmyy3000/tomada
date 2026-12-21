@@ -115,7 +115,7 @@ describe("Action status (decision 0037)", () => {
     expect(screen.queryByTestId("export-progress")).toBeNull();
   });
 
-  it("keeps an export's status on one line, its stage giving way first, and an edit's free to wrap (L17)", async () => {
+  it("keeps an export's status on one line, only its stage giving way, and an edit's free to wrap (L17)", async () => {
     const client = new BackgroundClient();
     const { store } = await setup(client);
     vi.spyOn(console, "warn").mockImplementation(() => {});
