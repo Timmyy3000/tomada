@@ -44,9 +44,9 @@ describe("engine state -> UI", () => {
     expect(seq.frame).toEqual({ width: 1920, height: 1080, backdrop: "#000000" });
   });
 
-  it("shows a solo an older client stored in the engine (0.16 still renders it)", () => {
+  it("marks a solo an older client stored in the engine as stale, not applied (0.17+ mixes ignore it)", () => {
     const seq = ctx([clip("a", "audio", 0, "0", "1")], { audio_tracks: [{ track: 0, role: "audio", muted: false, solo: true }] }).seq;
-    expect(seq.tracks.find((t) => t.id === "A1")!.soloed).toBe(true);
+    expect(seq.tracks.find((t) => t.id === "A1")).toMatchObject({ soloed: false, storedSolo: true });
   });
 
   it("always shows V1 and A1", () => {

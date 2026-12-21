@@ -237,25 +237,25 @@ function readSize(x: unknown, limits: { min: number; max: number }, fallback: nu
 
 /**
  * Turn any saved value into a valid Layout. Never throws. Keeps every piece it can and falls back
- * to DEFAULT_LAYOUT for the rest: unknown and duplicate panels are dropped, missing panels are
+ * to `fallback` (the first-run layout for this window, 21F) for the rest: unknown and duplicate panels are dropped, missing panels are
  * added to the right column, sizes are clamped to LIMITS, and anything unrecognisable (bad
  * version, non-JSON text, null, an array) yields the default.
  */
-export function validateLayout(input: unknown): Layout {
+export function validateLayout(input: unknown, fallback: Layout = DEFAULT_LAYOUT): Layout {
   let value = input;
   if (typeof value === "string") {
     try {
       value = JSON.parse(value);
     } catch {
-      return DEFAULT_LAYOUT;
+      return fallback;
     }
   }
-  if (!isRecord(value) || value.version !== 1) return DEFAULT_LAYOUT;
+  if (!isRecord(value) || value.version !== 1) return fallback;
 
   const seen = new Set<PanelId>();
   const readColumn = (x: unknown, side: Side): Column => {
-    const fallback = DEFAULT_LAYOUT[side];
-    if (!isRecord(x)) return { ...fallback, stacks: [] };
+    const column = fallback[side];
+    if (!isRecord(x)) return { ...column, stacks: [] };
     const stacks: Stack[] = [];
     for (const s of Array.isArray(x.stacks) ? x.stacks : []) {
       if (!isRecord(s) || !Array.isArray(s.tabs)) continue;
@@ -273,8 +273,8 @@ export function validateLayout(input: unknown): Layout {
     }
     return {
       stacks,
-      width: readSize(x.width, LIMITS[side], fallback.width),
-      collapsed: typeof x.collapsed === "boolean" ? x.collapsed : fallback.collapsed,
+      width: readSize(x.width, LIMITS[side], column.width),
+      collapsed: typeof x.collapsed === "boolean" ? x.collapsed : column.collapsed,
     };
   };
 

@@ -660,6 +660,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           const fixed = how === "copy" ? await client.copyMediaIn!(p.id, assetId) : await client.locateMedia!(p.id, assetId);
           if (!fixed) return false;
+          if (fixed.id !== assetId) {
+            // Other contents: the engine added it as new media and the original is unchanged.
+            set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
+            const still = asset.status === "missing" ? "is still missing" : "still can't play here";
+            get().notify(`${fixed.name} isn't the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} was added to Media.`);
+            return false;
+          }
           set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.id === assetId ? fixed : m)) } } : {}));
           get().notify(how === "copy" ? `Copied ${asset.name} into the workspace. It plays and exports from there.` : `Found ${asset.name}. Its clips play from there.`);
           return true;

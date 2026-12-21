@@ -29,7 +29,7 @@ import {
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { beginItemDrag, useDropZone, useItemDrag, type DragItem, type Verdict } from "../../app/dnd/itemDrag";
-import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, withLinked } from "../../domain/edits";
+import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, staleSolo, withLinked } from "../../domain/edits";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -729,6 +729,11 @@ function TimelineBody({ project }: { project: Project }) {
   /* Track header actions */
 
   const toggleTrack = (t: Track, key: "hidden" | "muted" | "locked" | "soloed") => {
+    // A stale stored solo (see Track.storedSolo): a click clears it in the engine.
+    if (key === "soloed" && staleSolo(t)) {
+      void api.getState().edit({ type: "track", trackId: t.id, patch: { soloed: false } }, `Cleared the stored solo on ${t.ref}`, `Clear the stored solo on ${t.ref}`);
+      return;
+    }
     const on = !t[key];
     const verb =
       key === "hidden" ? (on ? "Hid" : "Showed") : key === "muted" ? (on ? "Muted" : "Unmuted") : key === "soloed" ? (on ? "Soloed" : "Stopped soloing") : on ? "Locked" : "Unlocked";

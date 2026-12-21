@@ -14,6 +14,7 @@ export const WORK_TIMEOUT_MS = 120_000;
  * row (a moved file put back, without redoing a file that never works every few
  * seconds), or at once through `retry`; without `retryAfterMs` only `retry` asks again.
  * A `low` ask waits behind every other one (a Media tile behind the timeline), and moves up when asked normally.
+ * Low work never takes the last free slot (unless there's only one), so a normal ask can start at once.
  */
 export function asyncCache<T>(
   work: (key: string) => Promise<T>,
@@ -31,7 +32,8 @@ export function asyncCache<T>(
 
   const notify = () => listeners.forEach((l) => l());
   const pump = () => {
-    while (running < concurrency && (queue.length || lowQueue.length)) {
+    const lowSlots = Math.max(1, concurrency - 1);
+    while ((queue.length && running < concurrency) || (lowQueue.length && running < lowSlots)) {
       const key = queue.shift() ?? lowQueue.shift()!;
       running++;
       // Let the caller's render and the import finish first.

@@ -71,6 +71,8 @@ export interface Track {
   locked: boolean;
   /** Hear only soloed tracks when any track is soloed. A label on the mix, not an effect. */
   soloed: boolean;
+  /** Engine only: an older client stored a solo here. Shown as stale, never applied (0.17+ mixes ignore it). */
+  storedSolo?: true;
   /** Clip-body tint override; null follows the role's default. Never changes rendered media. */
   color: TrackColor | null;
   /** Engine only: this track goes down under clips on tracks with these roles. See domain/mix.ts. */

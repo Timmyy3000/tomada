@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { AlertTriangle, ArrowLeft, Headphones, PanelRightClose, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { staleSolo } from "../../domain/edits";
 import type { Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { RoleIcon } from "../timeline/TrackMenu";
@@ -62,8 +63,10 @@ export const parseDb = (text: string): number | null => {
 
 /**
  * A fader and its dB box (engine 0.18 track and master levels). Dragging moves only this control; the level is
- * set, as one undoable edit, when the slider is let go or a typed value is entered. The box reverts on Escape or blur.
+ * set, as one undoable edit, when the slider is let go (pointer or a step key) or a typed value is entered. Escape
+ * and blur drop an uncommitted drag in either.
  */
+const STEP_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 function Fader({ label, db, onCommit }: { label: string; db: number; onCommit: (db: number) => void }) {
   const [draft, setDraft] = useState<number | null>(null);
   const [text, setText] = useState<string | null>(null);
@@ -89,8 +92,13 @@ function Fader({ label, db, onCommit }: { label: string; db: number; onCommit: (
         aria-valuetext={`${formatDb(shown)} dB`}
         onChange={(e) => setDraft(Number(e.currentTarget.value))}
         onPointerUp={() => commit(draft)}
-        onKeyUp={() => commit(draft)}
-        onBlur={() => commit(draft)}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || draft === null) return;
+          e.stopPropagation();
+          setDraft(null);
+        }}
+        onKeyUp={(e) => STEP_KEYS.has(e.key) && commit(draft)}
+        onBlur={() => setDraft(null)}
       />
       <label className={styles.db}>
         <input
@@ -128,8 +136,12 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
   const twice = (t: Track) => tracks.filter((x) => x.role === t.role).length > 1;
   const name = (t: Track) => (twice(t) ? `${ROLE_LABEL[t.role]} ${t.ref}` : ROLE_LABEL[t.role]);
   const toggle = (t: Track, key: "muted" | "soloed") => {
-    const on = !t[key];
-    const [done, doing] = key === "muted" ? (on ? ["Muted", "Mute"] : ["Unmuted", "Unmute"]) : on ? ["Soloed", "Solo"] : ["Stopped soloing", "Stop soloing"];
+    // A stale stored solo (see Track.storedSolo): a click clears it in the engine.
+    const stale = key === "soloed" && staleSolo(t);
+    const on = stale ? false : !t[key];
+    const [done, doing] = stale
+      ? ["Cleared the stored solo on", "Clear the stored solo on"]
+      : key === "muted" ? (on ? ["Muted", "Mute"] : ["Unmuted", "Unmute"]) : on ? ["Soloed", "Solo"] : ["Stopped soloing", "Stop soloing"];
     void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${done} ${t.ref}`, `${doing} ${t.ref}`);
   };
   const clipping = peak !== null && peak >= 0;
@@ -177,7 +189,7 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
                 <IconButton label={`Mute ${name(t)}`} title={t.muted ? `Unmute ${name(t)}` : `Mute ${name(t)} (also in the export)`} aria-pressed={t.muted} className={styles.toggle} onClick={() => toggle(t, "muted")}>
                   {t.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
                 </IconButton>
-                <IconButton label={`Solo ${name(t)}`} title={t.soloed ? `Stop soloing ${name(t)}` : `Solo ${name(t)} (listening only, not in the export)`} aria-pressed={t.soloed} className={styles.toggle} onClick={() => toggle(t, "soloed")}>
+                <IconButton label={`Solo ${name(t)}`} title={staleSolo(t) ? "Stored solo, not applied" : t.soloed ? `Stop soloing ${name(t)}` : `Solo ${name(t)} (listening only, not in the export)`} aria-pressed={t.soloed} data-stale={staleSolo(t) ? "" : undefined} className={styles.toggle} onClick={() => toggle(t, "soloed")}>
                   <Headphones size={16} />
                 </IconButton>
               </div>

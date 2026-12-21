@@ -1,3 +1,4 @@
+import { heard } from "../../../domain/mix";
 import { EngineClient } from "../engineClient";
 import type { EngineAudioTrack, EngineClip, EngineStatus } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -48,21 +49,41 @@ function engine(audio: EngineAudioTrack[], clips: EngineClip[]) {
 }
 
 const soloed = (p: { sequence: { tracks: { id: string; soloed: boolean }[] } }, id: string) => p.sequence.tracks.find((x) => x.id === id)?.soloed;
+const stored = (p: { sequence: { tracks: { id: string; storedSolo?: true }[] } }, id: string) => !!p.sequence.tracks.find((x) => x.id === id)?.storedSolo;
 
-describe("solo the engine stored (0.16 still renders it)", () => {
-  it("shows it, and turning it off clears it in the engine as one undoable edit", async () => {
+describe("a solo an older client stored in the engine (0.18 leaves it out of every mix)", () => {
+  it("is shown as stale and leaves the preview mix unchanged", async () => {
+    const { t, applied } = engine([{ track: 0, role: "audio", muted: false, solo: true }, { track: 1, role: "music", muted: false, solo: false }], [sound("s", 0), sound("m", 1)]);
+    const client = new EngineClient(t, "/ws");
+    const p = await client.openProject("p.toma");
+    expect(stored(p, "A1")).toBe(true);
+    expect(soloed(p, "A1")).toBe(false);
+    // Preview equals export: the engine mixes A2 too, so the preview does.
+    expect(heard(p.sequence, "A1")).toBe(true);
+    expect(heard(p.sequence, "A2")).toBe(true);
+    expect(applied).toHaveLength(0); // opening never writes
+  });
+
+  it("turning it off clears it in the engine as one undoable edit", async () => {
     const { t, state, applied } = engine([{ track: 0, role: "audio", muted: false, solo: true }], [sound("s", 0)]);
     const client = new EngineClient(t, "/ws");
-    expect(soloed(await client.openProject("p.toma"), "A1")).toBe(true);
-    // Opening never writes.
-    expect(applied).toHaveLength(0);
+    await client.openProject("p.toma");
     const off = await client.applyEdit("p.toma", { type: "track", trackId: "A1", patch: { soloed: false } });
     expect(applied[0]!.ops).toEqual([{ op: "set_track", track: 0, solo: false }]);
-    expect(state.audio[0]!.solo).toBe(false); // what an export reads
-    expect(soloed(off, "A1")).toBe(false);
-    // Undo brings the engine's solo back, and the app shows it: no held "off" hides it.
+    expect(state.audio[0]!.solo).toBe(false);
+    expect(stored(off, "A1")).toBe(false);
+    // Undo brings the engine's solo back, and the app shows it as stale again.
     await client.undo("p.toma");
-    expect(soloed(await client.openProject("p.toma"), "A1")).toBe(true);
+    expect(stored(await client.openProject("p.toma"), "A1")).toBe(true);
+  });
+
+  it("removing its track clears it, so it can't come back on sound put there later", async () => {
+    const { t, state, applied } = engine([{ track: 1, role: "audio", muted: false, solo: true }], [sound("s1", 0), sound("s2", 1)]);
+    const client = new EngineClient(t, "/ws");
+    await client.openProject("p.toma");
+    await client.applyEdit("p.toma", { type: "removeTrack", trackId: "A2" });
+    expect(applied[0]!.ops).toEqual([{ op: "set_track", track: 1, solo: false }, { op: "remove_clip", id: "s2" }]);
+    expect(state.audio[0]!.solo).toBe(false);
   });
 
   it("a new solo stays the app's: nothing is sent", async () => {

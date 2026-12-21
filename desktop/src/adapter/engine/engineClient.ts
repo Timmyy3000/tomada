@@ -217,7 +217,8 @@ export class EngineClient implements TomadaClient {
    */
   /**
    * Link `assetId` to the file at `absPath` (inside the root): media_import of the same bytes relinks it by hash,
-   * so every clip using it plays it from there. A file with other contents is refused and not linked as the asset.
+   * so every clip using it plays it from there. A file with other contents can't stand in for it: the engine adds it
+   * as new media, which is returned (its id isn't `assetId`), and `assetId` stays as it was.
    */
   async relinkMedia(projectId: Id, assetId: Id, absPath: string): Promise<MediaAsset> {
     const p = await this.require(projectId);
@@ -226,10 +227,6 @@ export class EngineClient implements TomadaClient {
     const rel = relativeTo(this.root, absPath);
     if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
     const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-    if (m.hash !== assetId) {
-      p.media.set(m.hash, m);
-      throw EngineError.own("media", `${basename(absPath)} isn't the same file as ${was.name} (its contents differ), so ${was.name} wasn't relinked.`);
-    }
     p.media.set(m.hash, m);
     return this.asset(m, p.fps);
   }

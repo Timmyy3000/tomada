@@ -163,6 +163,8 @@ describe("MediaPanel", () => {
         disconnect() {}
       },
     );
+    // usePeaks asks through `use`, which calls the cache's own get.
+    const ask = vi.spyOn(peaksCache, "use");
     try {
       mount();
       const audio = store.getState().project!.media.find((m) => m.kind === "audio")!;
@@ -171,7 +173,11 @@ describe("MediaPanel", () => {
       expect(peaksCache.peek(key)).toBeUndefined();
       act(() => seen.forEach((cb) => cb([{ isIntersecting: true }])));
       expect(peaksCache.peek(key)).toBeDefined();
+      // A tile asks at low priority, behind the timeline.
+      expect(ask).toHaveBeenCalledWith(key, true);
+      expect(ask).not.toHaveBeenCalledWith(key, false);
     } finally {
+      ask.mockRestore();
       vi.unstubAllGlobals();
       peaksCache.reset();
     }
@@ -452,13 +458,18 @@ describe("MediaPanel: add at the playhead", () => {
     await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
     expect(locateMedia).toHaveBeenCalledWith("p-walkthrough", "m-beach");
     expect(within(row("beach-01.mov")).queryByRole("button")).toBeNull();
-    // A refusal says why, in the app's words.
+    // A file with other contents comes back as new media: it's added, and the missing one stays missing.
     set("m-beach", { status: "missing" });
-    locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 isn't the same file as beach-01.mov (its contents differ), so beach-01.mov wasn't relinked."));
+    locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
+    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
+    expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
+    expect(row("other-take.mp4")).toBeInTheDocument();
+    // A refusal says why, in the app's words.
+    locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 is outside the workspace."));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
-    expect(store.getState().toast?.text).toBe("b.mp4 isn't the same file as beach-01.mov (its contents differ), so beach-01.mov wasn't relinked.");
-    expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
+    expect(store.getState().toast?.text).toBe("b.mp4 is outside the workspace.");
   });
 
   it("says why media outside the workspace can't be previewed or exported, and still adds it (an agent's engine may)", async () => {

@@ -89,6 +89,51 @@ describe("Audio mixer (group 19)", () => {
     expect(music().gainDb ?? 0).toBe(0);
   });
 
+  it("drops a fader drag on Escape or blur, and commits on a step key's release only", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    const music = () => store.getState().project!.sequence.tracks.find((t) => t.id === "t-a2")!;
+    const fader = screen.getByRole("slider", { name: "Music level" });
+    const box = () => screen.getByRole("textbox", { name: "Music level in dB" });
+    const outside = vi.fn();
+    window.addEventListener("keydown", outside);
+    try {
+      fireEvent.change(fader, { target: { value: "-10" } });
+      fireEvent.keyDown(fader, { key: "Escape" });
+      expect(outside).not.toHaveBeenCalled(); // the drag's Escape, not the editor's
+      fireEvent.keyUp(fader, { key: "Escape" });
+      expect(box()).toHaveValue("0");
+      fireEvent.change(fader, { target: { value: "-8" } });
+      await act(async () => fireEvent.blur(fader));
+      expect(box()).toHaveValue("0");
+      // Some other key let go mid-drag isn't a release.
+      fireEvent.change(fader, { target: { value: "-7" } });
+      await act(async () => fireEvent.keyUp(fader, { key: "Shift" }));
+      expect(music().gainDb ?? 0).toBe(0);
+      await act(async () => fireEvent.keyUp(fader, { key: "ArrowLeft" }));
+      expect(music().gainDb).toBe(-7);
+      // With nothing dragged, Escape is left to the editor.
+      fireEvent.keyDown(fader, { key: "Escape" });
+      expect(outside).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", outside);
+    }
+  });
+
+  it("shows a solo stored in the engine as stale, and a click clears it", async () => {
+    const store = await setup();
+    const p = store.getState().project!;
+    act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, tracks: p.sequence.tracks.map((t) => (t.id === "t-a1" ? { ...t, storedSolo: true as const } : t)) } } }));
+    act(() => store.getState().setMixerOpen(true));
+    const solo = within(track("t-a1")).getByRole("button", { name: "Solo Audio" });
+    expect(solo).toHaveAttribute("title", "Stored solo, not applied");
+    expect(solo).toHaveAttribute("aria-pressed", "false");
+    expect(solo).toHaveAttribute("data-stale");
+    const edit = vi.spyOn(store.getState(), "edit");
+    await act(async () => fireEvent.click(solo));
+    expect(edit).toHaveBeenCalledWith({ type: "track", trackId: "t-a1", patch: { soloed: false } }, "Cleared the stored solo on A1", "Clear the stored solo on A1");
+  });
+
   it("sets a typed level on Enter, clamped to the fader; Escape and blur put the shown value back", async () => {
     const store = await setup();
     act(() => store.getState().setMixerOpen(true));

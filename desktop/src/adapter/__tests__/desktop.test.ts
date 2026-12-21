@@ -374,10 +374,9 @@ describe("DesktopEngineClient.exportVideo", () => {
 
     const other = new DesktopEngineClient(relinking("media/a.mp4", "o".repeat(64)).t, ROOT, fakeHost({ pickMedia: async () => ["/elsewhere/b.mp4"] }));
     await other.openProject("Cut.toma");
-    await expect(other.locateMedia("Cut.toma", "m".repeat(64))).rejects.toMatchObject({
-      own: true,
-      message: "b.mp4 isn't the same file as a.mp4 (its contents differ), so a.mp4 wasn't relinked.",
-    });
+    // Other contents: the engine added it as new media; the missing one is left as it was.
+    expect(await other.locateMedia("Cut.toma", "m".repeat(64))).toMatchObject({ id: "o".repeat(64) });
+    expect((await other.openProject("Cut.toma")).media.find((m) => m.id === "m".repeat(64))).toBeDefined();
   });
 
   it("refuses a missing original by name before starting an export engine", async () => {

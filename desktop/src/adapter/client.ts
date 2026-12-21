@@ -94,7 +94,10 @@ export interface TomadaClient {
    * entry point for dropped files, so a faster import pipeline can replace its body.
    */
   importDroppedPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
-  /** Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. */
+  /**
+   * Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. Like
+   * locateMedia, resolves to the asset now linked: a file with other contents comes back as new media (another id).
+   */
   copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
   /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
   locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;

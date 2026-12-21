@@ -223,6 +223,9 @@ export function snapFrame(seq: Sequence, frame: Frames, threshold: Frames, exclu
   return bestDist <= threshold ? best : frame;
 }
 
+/** A solo an older client stored in the engine that this app isn't applying: shown as stale, a click clears it. */
+export const staleSolo = (t: Track): boolean => !!t.storedSolo && !t.soloed;
+
 /** A track is audible unless muted, or another track is soloed and it isn't. */
 export function isAudible(seq: Sequence, trackId: Id): boolean {
   const t = seq.tracks.find((x) => x.id === trackId);

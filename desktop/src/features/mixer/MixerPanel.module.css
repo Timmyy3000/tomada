@@ -17,6 +17,8 @@
 .toggle { width: 32px; height: 32px; border-radius: var(--radius-control); background: var(--color-hover); }
 .toggle[aria-pressed="true"] { background: var(--color-accent); color: var(--color-on-accent); }
 .toggle[aria-pressed="true"]:hover { background: var(--color-accent-hover); }
+/* A stored solo the engine no longer applies: outlined, not filled. */
+.toggle[data-stale] { color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); }
 
 .fader { display: flex; align-items: center; gap: var(--space-12); }
 .slider { --fill: 83.3%; flex: 1; min-width: 0; appearance: none; -webkit-appearance: none; height: 16px; margin: 0; background: transparent; }

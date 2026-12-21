@@ -38,8 +38,8 @@ export function parseTrackId(id: Id): TrackRef | null {
 
 const AUDIO_ROLES: readonly AudioRole[] = ["dialogue", "voiceover", "music", "effects", "audio"];
 
-function track(id: Id, role: TrackRole, initialRole: TrackRole, muted: boolean, soloed: boolean): Track {
-  return { id, ref: id, role, initialRole, hidden: false, muted, locked: false, soloed, color: null };
+function track(id: Id, role: TrackRole, initialRole: TrackRole, muted: boolean, storedSolo: boolean): Track {
+  return { id, ref: id, role, initialRole, hidden: false, muted, locked: false, soloed: false, color: null, ...(storedSolo ? { storedSolo: true as const } : {}) };
 }
 
 /** Suffix of the sound clip linked to picture clip X: its id is `X-sound`. */
@@ -92,8 +92,8 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
   for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
   for (let k = 0; k <= maxAudio; k++) {
     const s = settings.get(k);
-    // A solo an older client stored is shown: on engine 0.16 it still solos the export. Turning it off clears
-    // it in the engine (see "track" in toEngineOps); a new solo stays the app's (monitoring only).
+    // A solo an older client stored is shown as stale, not previewed: 0.17+ leaves it out of every mix, and preview
+    // equals export. Turning it off clears it in the engine (see "track" in toEngineOps); a new solo stays the app's.
     const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
     if (s?.gain_db) t.gainDb = s.gain_db;
     if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
@@ -279,14 +279,15 @@ const trackRef = (plan: EditPlan, id: Id): TrackRef | null => parseTrackId(plan.
 
 /**
  * Resolve the session-held track settings over the engine's: a held value wins, otherwise the engine's
- * (solo from `storedSolo`, the rest are never stored). Safe to call again on an already-resolved sequence.
+ * (the engine stores none of them; its legacy solo only marks `storedSolo`). Safe to call again on an already-resolved sequence.
  */
 export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined, storedSolo: ReadonlySet<Id> = new Set()): Sequence {
   return {
     ...seq,
     tracks: seq.tracks.map((t) => {
       const l = local?.get(t.id) ?? {};
-      return { ...t, hidden: l.hidden ?? false, locked: l.locked ?? false, color: l.color ?? null, soloed: l.soloed ?? storedSolo.has(t.id) };
+      const { storedSolo: _stale, ...rest } = t;
+      return { ...rest, hidden: l.hidden ?? false, locked: l.locked ?? false, color: l.color ?? null, soloed: l.soloed ?? false, ...(storedSolo.has(t.id) ? { storedSolo: true as const } : {}) };
     }),
   };
 }
@@ -450,12 +451,13 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
       const out: { muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
-        if (value === current[key]) continue; // already so; nothing to ask for
         if (key === "soloed" && value === false && ctx.storedSolo?.has(op.trackId)) {
-          // A solo stored in the engine (0.16 still renders it): turning it off clears it there, as one undoable
-          // edit, and drops any held solo so an undo shows the engine's again. Never written on open.
+          // A solo stored in the engine (shown as stale, never applied): turning it off clears it there, as one
+          // undoable edit, and drops any held solo so an undo shows the engine's again. Never written on open.
           out.solo = false;
           plan.local.set(op.trackId, { ...plan.local.get(op.trackId), soloed: undefined });
+        } else if (value === current[key]) {
+          continue; // already so; nothing to ask for
         } else if (key === "soloed" && value === false) {
           plan.local.set(op.trackId, { ...plan.local.get(op.trackId), soloed: undefined });
         } else if (key === "hidden" || key === "locked" || key === "color" || key === "soloed") {
@@ -484,9 +486,11 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const ref = trackRef(plan, op.trackId)!;
       // The row goes: so do its held settings, or a row re-added with the same id would inherit them.
       plan.local.set(op.trackId, { hidden: undefined, locked: undefined, soloed: undefined, color: undefined });
-      return [...ctx.clips.values()]
+      // A stored solo would stay on the engine's row and come back on sound put there later.
+      const clear: EngineOp[] = ctx.storedSolo?.has(op.trackId) ? [{ op: "set_track", track: ref.track, solo: false }] : [];
+      return [...clear, ...[...ctx.clips.values()]
         .filter((c) => c.stream === ref.stream && c.track === ref.track)
-        .map((c) => ({ op: "remove_clip" as const, id: c.id }));
+        .map((c) => ({ op: "remove_clip" as const, id: c.id }))];
     }
 
     case "props":

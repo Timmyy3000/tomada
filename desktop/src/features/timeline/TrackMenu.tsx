@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AudioLines, Check, Clapperboard, Film, Headphones, Image, MessageSquare, MicVocal, Music, PictureInPicture2, Trash2, Type, Zap } from "lucide-react";
+import { staleSolo } from "../../domain/edits";
 import type { Track, TrackRole } from "../../domain/types";
 import { colorName, colorVar, clipColor, ROLE_LABEL, rolesFor, TRACK_COLORS } from "./trackStyle";
 import styles from "./Timeline.module.css";
@@ -207,7 +208,7 @@ export function TrackMenu({
             data-menu-item
             tabIndex={-1}
             className={styles.roleRow}
-            title="Hear only this track"
+            title={staleSolo(t) ? "Stored solo, not applied. Choose to clear it." : "Hear only this track"}
             onClick={onSolo}
           >
             <Headphones size={16} aria-hidden />

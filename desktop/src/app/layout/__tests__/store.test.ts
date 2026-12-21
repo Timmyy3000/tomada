@@ -19,7 +19,10 @@ class MemoryStorage {
 }
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("layout persistence", () => {
   it("starts from the default with empty storage", () => {
@@ -74,11 +77,13 @@ describe("layout persistence", () => {
   it.each(["{broken", "null", "[]", JSON.stringify({ version: 9 }), JSON.stringify({ version: 1, left: 1, right: { stacks: "x", width: NaN } })])(
     "recovers from corrupt storage: %s",
     (raw) => {
+      vi.spyOn(window, "innerWidth", "get").mockReturnValue(2000);
       const storage = new MemoryStorage();
       storage.data.set(LAYOUT_STORAGE_KEY, raw);
       const l = createLayoutStore(storage).getState().layout;
       expect([...l.left.stacks, ...l.right.stacks].flatMap((s) => s.tabs).sort()).toEqual(["agent", "media", "properties"]);
-      expect(l.right.width).toBeGreaterThanOrEqual(LIMITS.right.min);
+      // The first-run widths for this window (21F), not the static default.
+      expect([l.left.width, l.right.width]).toEqual([488, 466]);
     },
   );
 

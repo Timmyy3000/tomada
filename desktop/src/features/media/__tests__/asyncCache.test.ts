@@ -25,4 +25,22 @@ describe("asyncCache priority", () => {
     for (let i = 0; i < 5; i++) await step();
     expect(order).toEqual(["first", "timeline", "tile-b", "tile-a"]);
   });
+
+  it("keeps a slot free of low work, so a normal ask starts at once", async () => {
+    const started: string[] = [];
+    const cache = asyncCache(
+      (key) =>
+        new Promise<string>(() => {
+          started.push(key);
+        }),
+      2,
+    );
+    cache.get("tile-a", true);
+    cache.get("tile-b", true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(started).toEqual(["tile-a"]); // tile-b waits: the last slot is kept
+    cache.get("timeline");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(started).toEqual(["tile-a", "timeline"]);
+  });
 });

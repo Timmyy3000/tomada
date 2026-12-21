@@ -48,7 +48,7 @@ export function loadLayout(storage: KeyValue | null, viewportWidth = windowWidth
   if (!storage) return first;
   try {
     const raw = storage.getItem(LAYOUT_STORAGE_KEY);
-    return raw === null ? first : model.validateLayout(raw);
+    return raw === null ? first : model.validateLayout(raw, first);
   } catch {
     return first;
   }
