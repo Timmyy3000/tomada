@@ -18,6 +18,7 @@ function engine(diff: Partial<TimelineDiff> = {}) {
   const t = new FakeTransport();
   const calls: string[] = [];
   let watchRevision = 1;
+  const fail = { diff: 0, status: 0 };
   const status = (): EngineStatus => ({
     contract: "0.18.0",
     revision: 1,
@@ -31,10 +32,12 @@ function engine(diff: Partial<TimelineDiff> = {}) {
     if (msg.method === "initialize") return initResult(msg.id!);
     const name = msg.params?.name as string;
     calls.push(name);
-    if (name === "project_status") return toolResult(msg.id!, status());
+    const refuse = () => toolResult(msg.id!, { error: { code: "io", message: "timed out" } }, true);
+    if (name === "project_status") return fail.status-- > 0 ? refuse() : toolResult(msg.id!, status());
     if (name === "project_watch") return toolResult(msg.id!, { project: "p.toma", branch: "main", revision: watchRevision });
     if (name === "project_unwatch") return toolResult(msg.id!, {});
     if (name === "timeline_diff") {
+      if (fail.diff-- > 0) return refuse();
       const out: TimelineDiff = {
         from: 1,
         to: 3,
@@ -55,7 +58,7 @@ function engine(diff: Partial<TimelineDiff> = {}) {
       method: "notifications/tomada/revision",
       params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: revision - 1, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, author: "an agent", own },
     });
-  return { t, calls, revision, setWatchRevision: (r: number) => (watchRevision = r) };
+  return { t, calls, fail, revision, setWatchRevision: (r: number) => (watchRevision = r) };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -104,6 +107,34 @@ describe("live refresh (project_watch)", () => {
       const project = await client.openProject("p.toma");
       expect(calls).toEqual(["timeline_diff", "project_status"]);
       expect(project.sequence.clips.map((c) => c.id)).toEqual(["a", "b"]);
+    }
+  });
+
+  it("reads the whole project when the diff fails, and asks again by itself when that read fails too", async () => {
+    const { client, calls, fail, revision, changed } = await watched();
+    revision(3);
+    fail.diff = 1;
+    const project = await client.openProject("p.toma");
+    expect(calls).toEqual(["timeline_diff", "project_status"]);
+    expect(project.sequence.clips.map((c) => c.id)).toEqual(["a", "b"]);
+
+    vi.useFakeTimers();
+    try {
+      calls.length = 0;
+      changed.mockClear();
+      revision(4);
+      fail.diff = 1;
+      fail.status = 1;
+      await expect(client.openProject("p.toma")).rejects.toMatchObject({ code: "io" });
+      // No new notice comes, but the change is still pending and the watcher is woken again.
+      expect(await client.changedElsewhere("p.toma")).toBe(true);
+      changed.mockClear();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(changed).toHaveBeenCalledTimes(1);
+      await client.openProject("p.toma");
+      expect(calls).toEqual(["timeline_diff", "project_status", "project_status"]);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

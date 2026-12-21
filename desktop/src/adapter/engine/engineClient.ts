@@ -64,6 +64,9 @@ interface Open {
   canvas: { width: number; height: number };
 }
 
+/** How soon a watched project whose catch-up read failed is tried again. */
+const WATCH_RETRY_MS = 1000;
+
 /** A project watched for changes made elsewhere (0.17 project_watch), and what has arrived since the last catch-up. */
 interface Watch {
   changed: () => void;
@@ -215,12 +218,26 @@ export class EngineClient implements TomadaClient {
     const open = this.open.get(id);
     const watch = this.watches.get(id);
     if (open && watch?.live && !watch.reload && (watch.notice || watch.media.length)) {
-      const caught = await this.catchUp(open, watch);
-      if (caught) return caught;
+      try {
+        const caught = await this.catchUp(open, watch);
+        if (caught) return caught;
+      } catch {
+        // The diff failed (a timeout, a revision the file lacks): the whole read below covers what it would have.
+      }
     }
     // Cleared before the read: a notice that arrives during it is newer and stays.
     if (watch) Object.assign(watch, { reload: false, notice: undefined, media: [] });
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
+    let status: EngineStatus;
+    try {
+      status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
+    } catch (e) {
+      // Pushed, nothing else would ask again: keep the change pending and wake the watcher in a second, as a poll would.
+      if (watch && this.watches.get(id) === watch) {
+        watch.reload = true;
+        setTimeout(() => this.watches.get(id) === watch && watch.changed(), WATCH_RETRY_MS);
+      }
+      throw e;
+    }
     const project = await this.load(id, status);
     this.remember(project);
     return project;
