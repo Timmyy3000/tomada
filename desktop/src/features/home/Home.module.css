@@ -140,6 +140,3 @@
 .dropState { display: flex; flex-direction: column; align-items: center; gap: var(--space-24); text-align: center; }
 .dropList { margin: 0; padding: 0; list-style: none; font-size: var(--type-ui-size); max-height: 160px; overflow: auto; }
 
-.settings { margin: 0; padding: var(--space-8); border: 0; display: flex; flex-direction: column; gap: var(--space-4); min-width: 160px; }
-.settings legend { padding: 0; margin-bottom: var(--space-4); font-size: var(--type-meta-size); font-weight: var(--weight-semibold); }
-.radio { display: flex; align-items: center; gap: var(--space-8); height: 28px; font-size: var(--type-meta-size); }

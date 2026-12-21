@@ -3,6 +3,7 @@ import { ClientContext, type TomadaClient } from "../adapter";
 import { createEditorStore, StoreContext, useEditor, type EditorState } from "../state/store";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
+import { SettingsHost } from "../features/settings/SettingsDialog";
 
 export function App({ client, initial }: { client: TomadaClient; initial?: Partial<EditorState> }) {
   const [store] = useState(() => createEditorStore(client, initial));
@@ -26,6 +27,7 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
       <StoreContext.Provider value={store}>
         <ThemeSync />
         <Screen />
+        <SettingsHost />
       </StoreContext.Provider>
     </ClientContext.Provider>
   );
@@ -34,11 +36,17 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
 /** Mirrors the theme onto <html>. A layout effect, so a flushSync commit inside a view transition applies it at once. */
 export function ThemeSync() {
   const theme = useEditor((s) => s.theme);
+  const palette = useEditor((s) => s.palette);
   useLayoutEffect(() => {
     const root = document.documentElement;
     if (theme === "system") root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", theme);
   }, [theme]);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (palette === "default") root.removeAttribute("data-palette");
+    else root.setAttribute("data-palette", palette);
+  }, [palette]);
   return null;
 }
 

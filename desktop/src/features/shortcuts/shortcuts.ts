@@ -1,51 +1,55 @@
 /**
- * Every keyboard shortcut and pointer gesture the app implements, for the Keyboard
- * Shortcuts sheet. Each entry is backed by a handler; when a handler changes, change
- * its entry here. Keys are listed as alternatives: ["Ctrl+Shift+Z", "Ctrl+Y"].
+ * Every keyboard shortcut and pointer gesture the app implements: the one registry behind the `?` sheet and
+ * Settings → Keyboard shortcuts. Each entry is backed by a handler; when a handler changes, change its entry here.
+ * Keys are alternatives, primary first: ["Ctrl+Shift+Z", "Ctrl+Y"]. `tab` puts an entry in the Settings reference
+ * (24D–G), which shows the primary and one alternate.
  */
-export type Shortcut = { action: string; keys: string[] };
+export type ReferenceTab = "Editing" | "Timeline" | "Playback" | "Tools";
+export type Shortcut = { action: string; keys: string[]; tab?: ReferenceTab };
 export type ShortcutGroup = { title: string; items: Shortcut[] };
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "Playback",
     items: [
-      { action: "Play or pause", keys: ["Space"] }, // EditorShell, spaceKey.ts
-      { action: "Play backward", keys: ["J"] }, // Viewer
-      { action: "Pause", keys: ["K"] },
-      { action: "Play forward", keys: ["L"] },
-      { action: "Previous or next frame", keys: ["←", "→"] }, // Viewer onRootKey, Timeline
+      { action: "Play or pause", keys: ["Space"], tab: "Playback" }, // EditorShell, spaceKey.ts
+      { action: "Play backward", keys: ["J"], tab: "Playback" }, // Viewer
+      { action: "Stop", keys: ["K"], tab: "Playback" },
+      { action: "Play forward", keys: ["L"], tab: "Playback" },
+      { action: "Previous or next frame", keys: ["← / →"], tab: "Playback" }, // Viewer onRootKey, Timeline
+      { action: "Mark in", keys: ["I"], tab: "Playback" }, // Viewer on Source, Timeline range on the timeline
+      { action: "Mark out", keys: ["O"], tab: "Playback" },
       { action: "Expand the viewer", keys: ["F"] },
       { action: "Leave the expanded viewer", keys: ["Esc"] }, // EditorShell
-      { action: "Mark in or out", keys: ["I", "O"] }, // Viewer on Source, Timeline range on the timeline
     ],
   },
   {
     title: "Editing",
     items: [
-      { action: "Undo", keys: ["Ctrl+Z"] }, // EditorShell
-      { action: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"] },
-      { action: "Select all", keys: ["Ctrl+A"] }, // Timeline
-      { action: "Split at the playhead", keys: ["Ctrl+K", "Ctrl+B"] },
-      { action: "Split every track at the playhead", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"] },
-      { action: "Trim start to playhead", keys: ["Q"] }, // Timeline ripple (13E)
-      { action: "Trim end to playhead", keys: ["W"] },
-      { action: "Delete selection, leaving a gap", keys: ["Delete", "Backspace"] },
-      { action: "Ripple delete", keys: ["Shift+Delete", "Alt+Backspace"] },
-      { action: "Nudge selected clips by a frame", keys: ["Alt+←", "Alt+→"] },
-      { action: "Nudge selected clips by 5 frames", keys: ["Alt+Shift+←", "Alt+Shift+→"] },
-      { action: "Insert from the Source at the playhead", keys: [","] }, // Viewer
+      { action: "Undo", keys: ["Ctrl+Z"], tab: "Editing" }, // EditorShell
+      { action: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"], tab: "Editing" },
+      { action: "Split at playhead", keys: ["Ctrl+K", "Ctrl+B"], tab: "Editing" },
+      { action: "Split all eligible tracks", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"], tab: "Editing" },
+      { action: "Ripple delete", keys: ["Shift+Delete", "Alt+Backspace"], tab: "Editing" },
+      { action: "Trim start to playhead", keys: ["Q"], tab: "Editing" }, // Timeline ripple (13E)
+      { action: "Trim end to playhead", keys: ["W"], tab: "Editing" },
+      { action: "Delete selection", keys: ["Delete", "Backspace"], tab: "Editing" }, // leaves a gap
+      { action: "Select all", keys: ["Ctrl+A"], tab: "Editing" }, // Timeline
+      { action: "Insert selected media at playhead", keys: [","], tab: "Tools" }, // Viewer
     ],
   },
   {
     title: "Timeline",
     items: [
-      { action: "Selection tool", keys: ["V"] }, // Timeline
-      { action: "Razor tool", keys: ["C"] },
-      { action: "Snapping", keys: ["S"] },
-      { action: "Zoom in or out", keys: ["=", "-", "Ctrl+=", "Ctrl+-"] },
-      { action: "Zoom", keys: ["Ctrl+scroll"] },
-      { action: "Fit the whole cut", keys: ["\\", "Shift+Z"] },
+      { action: "Selection tool", keys: ["V"], tab: "Tools" }, // Timeline
+      { action: "Razor tool", keys: ["C"], tab: "Tools" },
+      { action: "Toggle snapping", keys: ["S"], tab: "Timeline" },
+      { action: "Zoom in", keys: ["=", "Ctrl+="], tab: "Timeline" },
+      { action: "Zoom out", keys: ["-", "Ctrl+-"], tab: "Timeline" },
+      { action: "Fit timeline", keys: ["\\", "Shift+Z"], tab: "Timeline" },
+      { action: "Nudge one frame", keys: ["Alt+← / →"], tab: "Timeline" },
+      { action: "Nudge five frames", keys: ["Alt+Shift+← / →"], tab: "Timeline" },
+      { action: "Zoom around pointer", keys: ["Ctrl+wheel"], tab: "Timeline" },
       { action: "Move the playhead", keys: ["Click the ruler"] },
       { action: "Add to the selection", keys: ["Shift+click", "Ctrl+click"] },
       { action: "Select one clip of a linked pair", keys: ["Alt+click"] },
@@ -76,14 +80,27 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "Cancel moving a panel", keys: ["Esc"] },
       { action: "Resize a panel from its divider", keys: ["Arrow keys", "Shift+arrow keys"] }, // Splitter
       { action: "Collapse or reset a panel from its divider", keys: ["Enter"] },
-      { action: "Keyboard shortcuts", keys: ["?"] },
     ],
   },
   {
-    title: "Projects",
+    title: "App",
     items: [
-      { action: "New project", keys: ["Ctrl+N"] }, // Home
-      { action: "Open project", keys: ["Ctrl+O"] },
+      { action: "New project", keys: ["Ctrl+N"], tab: "Tools" }, // Home
+      { action: "Open project", keys: ["Ctrl+O"], tab: "Tools" },
+      { action: "Open settings", keys: ["Ctrl+,"], tab: "Tools" }, // SettingsDialog
+      { action: "Keyboard shortcuts", keys: ["?"], tab: "Tools" }, // ShortcutsSheet
     ],
   },
 ];
+
+export const REFERENCE_TABS: ReferenceTab[] = ["Editing", "Timeline", "Playback", "Tools"];
+
+/** Settings' reference rows for a tab, in the order 24D–G show them. */
+export function referenceRows(tab: ReferenceTab): Shortcut[] {
+  const rows = SHORTCUT_GROUPS.flatMap((g) => g.items).filter((s) => s.tab === tab);
+  // Tools reads tools first, then insert, then the app's own keys (24G).
+  return tab === "Tools" ? [...rows.filter((s) => s.keys[0] === "V" || s.keys[0] === "C"), ...rows.filter((s) => s.keys[0] !== "V" && s.keys[0] !== "C")] : rows;
+}
+
+/** A key as the reference writes it: "Ctrl+Shift+Z" → "Ctrl + Shift + Z" (a "+" key itself stays). */
+export const spacedKey = (key: string) => key.replace(/(?<=\S)\+(?=\S)/g, " + ");

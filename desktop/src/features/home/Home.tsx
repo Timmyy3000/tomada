@@ -6,8 +6,7 @@ import { Popover } from "../../components/Popover";
 import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
-import { useEditor, useEditorApi, type Theme } from "../../state/store";
-import { useSwitchTheme } from "../../app/themeTransition";
+import { useEditor, useEditorApi } from "../../state/store";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
 import { kindOf } from "../../adapter/probe";
@@ -563,38 +562,13 @@ function StillImage({ src }: { src: string }) {
   return broken ? null : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
 }
 
+/** Home's gear: opens Settings (24), the same dialog as Edit → Settings… and Ctrl+,. */
 function SettingsButton() {
-  const [open, setOpen] = useState(false);
-  const theme = useEditor((s) => s.theme);
-  const setTheme = useSwitchTheme();
-  const close = useCallback(() => setOpen(false), []);
-  const options: { value: Theme; label: string }[] = [
-    { value: "light", label: "Light" },
-    { value: "dark", label: "Dark" },
-    { value: "system", label: "System" },
-  ];
+  const open = useEditor((s) => s.settings !== null);
+  const openSettings = useEditor((s) => s.openSettings);
   return (
-    <Popover
-      open={open}
-      onClose={close}
-      placement="below"
-      align="end"
-      label="Settings"
-      trigger={
-        <IconButton label="Settings" aria-haspopup="dialog" aria-expanded={open} data-popover-trigger onClick={() => setOpen((o) => !o)}>
-          <Settings size={18} aria-hidden />
-        </IconButton>
-      }
-    >
-      <fieldset className={styles.settings}>
-        <legend>Theme</legend>
-        {options.map((o) => (
-          <label key={o.value} className={styles.radio}>
-            <input type="radio" name="theme" value={o.value} checked={theme === o.value} onChange={() => setTheme(o.value)} />
-            {o.label}
-          </label>
-        ))}
-      </fieldset>
-    </Popover>
+    <IconButton label="Settings" aria-keyshortcuts="Control+Comma" aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
+      <Settings size={18} aria-hidden />
+    </IconButton>
   );
 }

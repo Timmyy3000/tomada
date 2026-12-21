@@ -146,14 +146,11 @@ describe("Home", () => {
     });
   });
 
-  it("settings popover changes the theme", async () => {
+  it("the gear opens Settings on General (24)", async () => {
     const user = userEvent.setup();
     renderHome();
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("radio", { name: "Dark" }));
-    expect(store.getState().theme).toBe("dark");
-    await user.click(screen.getByRole("radio", { name: "System" }));
-    expect(store.getState().theme).toBe("system");
+    expect(store.getState().settings).toBe("general");
   });
 });
 

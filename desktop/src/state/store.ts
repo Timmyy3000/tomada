@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
@@ -21,6 +22,34 @@ import type {
 } from "../domain/types";
 
 export type Theme = "system" | "light" | "dark";
+/** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
+export type SettingsPage = "general" | "shortcuts";
+
+/** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
+export const THEME_KEY = "tomada.theme";
+export const PALETTE_KEY = "tomada.palette";
+const saved = (key: string): string | null => {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+};
+const save = (key: string, value: string) => {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // Storage refused: the choice still applies for this session.
+  }
+};
+function savedTheme(): Theme {
+  const t = saved(THEME_KEY);
+  return t === "light" || t === "dark" ? t : "system";
+}
+function savedPalette(): Palette {
+  const p = saved(PALETTE_KEY);
+  return isPalette(p) ? p : "default";
+}
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
 export type RailTool = "media" | "audio" | "text" | "effects" | "more";
@@ -65,6 +94,9 @@ export interface EditorState {
   /* App */
   screen: "home" | "editor";
   theme: Theme;
+  palette: Palette;
+  /** The open Settings page; null when Settings is closed. */
+  settings: SettingsPage | null;
   recents: RecentProject[];
   homeError: string | null;
   lastImport: ImportResult | null;
@@ -123,6 +155,9 @@ export interface EditorState {
 
 export interface EditorActions {
   setTheme(theme: Theme): void;
+  setPalette(palette: Palette): void;
+  openSettings(page?: SettingsPage): void;
+  closeSettings(): void;
   loadHome(): Promise<void>;
   goHome(): void;
   openProject(id: Id): Promise<void>;
@@ -515,7 +550,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     return {
       client,
       screen: "home",
-      theme: "system",
+      theme: savedTheme(),
+      palette: savedPalette(),
+      settings: null,
       recents: [],
       homeError: null,
       lastImport: null,
@@ -548,7 +585,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lastPick: null,
       ...initial,
 
-      setTheme: (theme) => set({ theme }),
+      setTheme: (theme) => {
+        set({ theme });
+        save(THEME_KEY, theme);
+      },
+      setPalette: (palette) => {
+        set({ palette });
+        save(PALETTE_KEY, palette);
+      },
+      openSettings: (page = "general") => set({ settings: page }),
+      closeSettings: () => set({ settings: null }),
 
       loadHome: async () => set({ recents: await client.listRecents() }),
       goHome: () => {

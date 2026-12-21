@@ -1,0 +1,173 @@
+/*
+ * Colour themes (24A): a palette tints the five chrome surfaces and the six interaction tokens, per appearance.
+ * Default is tokens.css unchanged. The viewer well, footage, track roles and status colours never change.
+ * <html data-palette> is set by ThemeSync; SWATCHES in features/settings/palettes.ts mirrors panel/hover/accent.
+ */
+
+:root[data-palette="ocean"] {
+  --color-canvas: #eaf2f6;
+  --color-panel: #f6fbfd;
+  --color-raised: #fcfeff;
+  --color-hover: #e0edf3;
+  --color-rule: #c7d9e3;
+  --color-accent: #005c82;
+  --color-accent-hover: #004d70;
+  --color-accent-pressed: #003e5b;
+  --color-on-accent: #ffffff;
+  --color-focus: #005c82;
+  --color-selected: #d5ecf8;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="ocean"]:not([data-theme="light"]) {
+    --color-canvas: #111d26;
+    --color-panel: #182631;
+    --color-raised: #203440;
+    --color-hover: #274354;
+    --color-rule: #385566;
+    --color-accent: #69c7f2;
+    --color-accent-hover: #8ad7fa;
+    --color-accent-pressed: #53b6e2;
+    --color-on-accent: #10202a;
+    --color-focus: #69c7f2;
+    --color-selected: #1d4054;
+  }
+}
+:root[data-palette="ocean"][data-theme="dark"] {
+  --color-canvas: #111d26;
+  --color-panel: #182631;
+  --color-raised: #203440;
+  --color-hover: #274354;
+  --color-rule: #385566;
+  --color-accent: #69c7f2;
+  --color-accent-hover: #8ad7fa;
+  --color-accent-pressed: #53b6e2;
+  --color-on-accent: #10202a;
+  --color-focus: #69c7f2;
+  --color-selected: #1d4054;
+}
+
+:root[data-palette="forest"] {
+  --color-canvas: #ebf3ee;
+  --color-panel: #f6fbf8;
+  --color-raised: #fcfefd;
+  --color-hover: #e1eee6;
+  --color-rule: #c9dcd1;
+  --color-accent: #146042;
+  --color-accent-hover: #0c5035;
+  --color-accent-pressed: #063f2a;
+  --color-on-accent: #ffffff;
+  --color-focus: #146042;
+  --color-selected: #d6efe0;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="forest"]:not([data-theme="light"]) {
+    --color-canvas: #131f1b;
+    --color-panel: #1b2925;
+    --color-raised: #243831;
+    --color-hover: #30483f;
+    --color-rule: #415b51;
+    --color-accent: #8ddbb2;
+    --color-accent-hover: #a5e7c4;
+    --color-accent-pressed: #74c79c;
+    --color-on-accent: #10241b;
+    --color-focus: #8ddbb2;
+    --color-selected: #234535;
+  }
+}
+:root[data-palette="forest"][data-theme="dark"] {
+  --color-canvas: #131f1b;
+  --color-panel: #1b2925;
+  --color-raised: #243831;
+  --color-hover: #30483f;
+  --color-rule: #415b51;
+  --color-accent: #8ddbb2;
+  --color-accent-hover: #a5e7c4;
+  --color-accent-pressed: #74c79c;
+  --color-on-accent: #10241b;
+  --color-focus: #8ddbb2;
+  --color-selected: #234535;
+}
+
+:root[data-palette="plum"] {
+  --color-canvas: #f3eef6;
+  --color-panel: #fbf8fd;
+  --color-raised: #fefcff;
+  --color-hover: #eee5f3;
+  --color-rule: #dccfe4;
+  --color-accent: #733c88;
+  --color-accent-hover: #603172;
+  --color-accent-pressed: #4e255e;
+  --color-on-accent: #ffffff;
+  --color-focus: #733c88;
+  --color-selected: #efdff7;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="plum"]:not([data-theme="light"]) {
+    --color-canvas: #211927;
+    --color-panel: #2b2231;
+    --color-raised: #392b40;
+    --color-hover: #4a3651;
+    --color-rule: #60476a;
+    --color-accent: #d7a5f0;
+    --color-accent-hover: #e4bef8;
+    --color-accent-pressed: #c595e1;
+    --color-on-accent: #26152e;
+    --color-focus: #d7a5f0;
+    --color-selected: #442e51;
+  }
+}
+:root[data-palette="plum"][data-theme="dark"] {
+  --color-canvas: #211927;
+  --color-panel: #2b2231;
+  --color-raised: #392b40;
+  --color-hover: #4a3651;
+  --color-rule: #60476a;
+  --color-accent: #d7a5f0;
+  --color-accent-hover: #e4bef8;
+  --color-accent-pressed: #c595e1;
+  --color-on-accent: #26152e;
+  --color-focus: #d7a5f0;
+  --color-selected: #442e51;
+}
+
+:root[data-palette="ember"] {
+  --color-canvas: #f6efea;
+  --color-panel: #fdf9f6;
+  --color-raised: #fffdfc;
+  --color-hover: #f4e7de;
+  --color-rule: #e5d3c7;
+  --color-accent: #913f18;
+  --color-accent-hover: #7b3312;
+  --color-accent-pressed: #63280d;
+  --color-on-accent: #ffffff;
+  --color-focus: #913f18;
+  --color-selected: #f9e2d3;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="ember"]:not([data-theme="light"]) {
+    --color-canvas: #251d19;
+    --color-panel: #302622;
+    --color-raised: #40302a;
+    --color-hover: #503a32;
+    --color-rule: #664c41;
+    --color-accent: #fbb78d;
+    --color-accent-hover: #ffcca8;
+    --color-accent-pressed: #eda174;
+    --color-on-accent: #281a12;
+    --color-focus: #fbb78d;
+    --color-selected: #4c3227;
+  }
+}
+:root[data-palette="ember"][data-theme="dark"] {
+  --color-canvas: #251d19;
+  --color-panel: #302622;
+  --color-raised: #40302a;
+  --color-hover: #503a32;
+  --color-rule: #664c41;
+  --color-accent: #fbb78d;
+  --color-accent-hover: #ffcca8;
+  --color-accent-pressed: #eda174;
+  --color-on-accent: #281a12;
+  --color-focus: #fbb78d;
+  --color-selected: #4c3227;
+}

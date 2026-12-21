@@ -1,0 +1,21 @@
+/** Colour themes (24A). The tokens live in styles/palettes.css; these are the swatch colours, per appearance. */
+export type Palette = "default" | "ocean" | "forest" | "plum" | "ember";
+
+export const PALETTES: { id: Palette; label: string }[] = [
+  { id: "default", label: "Default" },
+  { id: "ocean", label: "Ocean" },
+  { id: "forest", label: "Forest" },
+  { id: "plum", label: "Plum" },
+  { id: "ember", label: "Ember" },
+];
+
+/** [panel, hover, accent] for each palette and appearance; mirrors palettes.css (and tokens.css for Default). */
+export const SWATCHES: Record<Palette, Record<"light" | "dark", [string, string, string]>> = {
+  default: { light: ["#f4f4f1", "#edeeeb", "#324de4"], dark: ["#1c1d21", "#2c2e34", "#a5baff"] },
+  ocean: { light: ["#f6fbfd", "#e0edf3", "#005c82"], dark: ["#182631", "#274354", "#69c7f2"] },
+  forest: { light: ["#f6fbf8", "#e1eee6", "#146042"], dark: ["#1b2925", "#30483f", "#8ddbb2"] },
+  plum: { light: ["#fbf8fd", "#eee5f3", "#733c88"], dark: ["#2b2231", "#4a3651", "#d7a5f0"] },
+  ember: { light: ["#fdf9f6", "#f4e7de", "#913f18"], dark: ["#302622", "#503a32", "#fbb78d"] },
+};
+
+export const isPalette = (v: unknown): v is Palette => PALETTES.some((p) => p.id === v);

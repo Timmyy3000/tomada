@@ -1,0 +1,188 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, PALETTE_KEY, StoreContext, THEME_KEY } from "../../../state/store";
+import { ThemeSync } from "../../../app/App";
+import { SettingsHost, matchesShortcut } from "../SettingsDialog";
+import { REFERENCE_TABS, referenceRows, SHORTCUT_GROUPS, spacedKey } from "../../shortcuts/shortcuts";
+import { SWATCHES } from "../palettes";
+
+let store: ReturnType<typeof createEditorStore>;
+function mount() {
+  store = createEditorStore(new FixtureClient());
+  render(
+    <StoreContext.Provider value={store}>
+      <ThemeSync />
+      <button type="button">Before</button>
+      <SettingsHost />
+    </StoreContext.Provider>,
+  );
+  return userEvent.setup({ delay: null });
+}
+const dialog = () => screen.getByRole("dialog", { name: "Settings" });
+const openWithKeys = () => fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-palette");
+});
+
+describe("Settings (24)", () => {
+  it("opens with Ctrl+, on General, and Escape closes it with focus back where it was", () => {
+    mount();
+    const before = screen.getByRole("button", { name: "Before" });
+    before.focus();
+    openWithKeys();
+    expect(dialog()).toHaveAttribute("aria-modal", "true");
+    expect(within(dialog()).getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
+    expect(within(dialog()).getByRole("button", { name: "General" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(before).toHaveFocus();
+  });
+
+  it("doesn't open over another dialog, and keeps the editor's keys from acting behind it", () => {
+    mount();
+    const other = document.createElement("div");
+    other.setAttribute("aria-modal", "true");
+    document.body.append(other);
+    openWithKeys();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    other.remove();
+    openWithKeys();
+    const seen: string[] = [];
+    const editor = (e: KeyboardEvent) => seen.push(e.key);
+    window.addEventListener("keydown", editor);
+    try {
+      fireEvent.keyDown(within(dialog()).getByRole("button", { name: "General" }), { key: "s" });
+      (document.activeElement as HTMLElement).blur();
+      fireEvent.keyDown(document.body, { key: "Delete" });
+      expect(seen).toEqual([]);
+    } finally {
+      window.removeEventListener("keydown", editor);
+    }
+  });
+
+  it("Appearance and Colour theme apply at once and are kept apart across launches (24A)", async () => {
+    const user = mount();
+    openWithKeys();
+    await user.click(within(dialog()).getByRole("radio", { name: "Dark" }));
+    expect(store.getState().theme).toBe("dark");
+    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+    await user.click(within(dialog()).getByRole("radio", { name: "Ocean" }));
+    expect(document.documentElement).toHaveAttribute("data-palette", "ocean");
+    expect(localStorage.getItem(THEME_KEY)).toBe("dark");
+    expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
+    // Swatches show the palette in the appearance now in use.
+    const swatch = within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
+    expect(swatch.style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+    await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
+    expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
+    const again = createEditorStore(new FixtureClient());
+    expect([again.getState().theme, again.getState().palette]).toEqual(["system", "ocean"]);
+    await user.click(within(dialog()).getByRole("radio", { name: "Default" }));
+    expect(document.documentElement).not.toHaveAttribute("data-palette");
+  });
+
+  it("swatches mirror palettes.css", () => {
+    const css = readFileSync("src/styles/palettes.css", "utf8");
+    for (const [name, modes] of Object.entries(SWATCHES)) {
+      if (name === "default") continue;
+      const light = css.slice(css.indexOf(`:root[data-palette="${name}"] {`));
+      const dark = css.slice(css.indexOf(`:root[data-palette="${name}"][data-theme="dark"] {`));
+      for (const [block, [panel, hover, accent]] of [
+        [light, modes.light],
+        [dark, modes.dark],
+      ] as const) {
+        expect(block).toMatch(new RegExp(`--color-panel: ${panel};[\\s\\S]*?--color-hover: ${hover};[\\s\\S]*?--color-accent: ${accent};`));
+      }
+    }
+  });
+});
+
+describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
+  async function openShortcuts() {
+    const user = mount();
+    openWithKeys();
+    await user.click(within(dialog()).getByRole("button", { name: "Keyboard shortcuts" }));
+    return user;
+  }
+  const rowOf = (name: string) => within(dialog()).getByRole("rowheader", { name }).closest("tr")!;
+
+  it("shows the registry by category with primary and alternate keys, using UX's labels", async () => {
+    const user = await openShortcuts();
+    expect(within(dialog()).getByRole("tab", { name: "Editing" })).toHaveAttribute("aria-selected", "true");
+    expect(rowOf("Split all eligible tracks")).toHaveTextContent("Ctrl + Shift + KCtrl + Shift + B");
+    expect(rowOf("Delete selection")).toHaveTextContent("DeleteBackspace");
+    await user.click(within(dialog()).getByRole("tab", { name: "Timeline" }));
+    expect(rowOf("Toggle snapping")).toHaveTextContent("S");
+    expect(rowOf("Fit timeline")).toHaveTextContent("\\Shift + Z");
+    await user.click(within(dialog()).getByRole("tab", { name: "Tools" }));
+    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual([
+      "Selection tool",
+      "Razor tool",
+      "Insert selected media at playhead",
+      "New project",
+      "Open project",
+      "Open settings",
+      "Keyboard shortcuts",
+    ]);
+    expect(rowOf("Open settings")).toHaveTextContent("Ctrl + ,");
+  });
+
+  it("moves between categories with the arrow keys", async () => {
+    await openShortcuts();
+    const editing = within(dialog()).getByRole("tab", { name: "Editing" });
+    act(() => editing.focus());
+    fireEvent.keyDown(editing, { key: "ArrowRight" });
+    expect(within(dialog()).getByRole("tab", { name: "Timeline" })).toHaveFocus();
+    expect(within(dialog()).getByRole("tab", { name: "Timeline" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(within(dialog()).getByRole("tab", { name: "Tools" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(within(dialog()).getByRole("tab", { name: "Editing" })).toHaveFocus();
+  });
+
+  it("searches every category by name and binding; Escape clears before it closes; no match offers Clear search", async () => {
+    const user = await openShortcuts();
+    const search = within(dialog()).getByRole("searchbox", { name: "Search shortcuts" });
+    await user.type(search, "play");
+    expect(within(dialog()).queryByRole("tablist")).toBeNull();
+    expect(within(dialog()).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Editing", "Playback", "Tools"]);
+    expect(within(dialog()).getByRole("rowheader", { name: "Split at playhead" })).toBeInTheDocument();
+    expect(within(dialog()).getByRole("rowheader", { name: "Play or pause" })).toBeInTheDocument();
+    await user.clear(search);
+    await user.type(search, "ctrl + shift + k");
+    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["Split all eligible tracks"]);
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveValue("");
+    expect(dialog()).toBeInTheDocument();
+    await user.type(search, "playx");
+    expect(within(dialog()).getByText("No shortcuts match “playx”")).toBeInTheDocument();
+    // The link under the message (the field's × has the same name).
+    await user.click(within(dialog()).getAllByRole("button", { name: "Clear search" }).at(-1)!);
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(within(dialog()).getByRole("tablist")).toBeInTheDocument();
+  });
+
+  it("keeps Tab inside the dialog", async () => {
+    const user = await openShortcuts();
+    for (let i = 0; i < 12; i++) {
+      await user.tab();
+      expect(dialog().contains(document.activeElement)).toBe(true);
+    }
+  });
+
+  it("every category has rows, and every row is a registry entry", () => {
+    for (const t of REFERENCE_TABS) expect(referenceRows(t).length).toBeGreaterThan(0);
+    const all = SHORTCUT_GROUPS.flatMap((g) => g.items);
+    for (const t of REFERENCE_TABS) for (const r of referenceRows(t)) expect(all).toContain(r);
+    expect(matchesShortcut({ action: "Undo", keys: ["Ctrl+Z"] }, "ctrl+z")).toBe(true);
+    expect(spacedKey("Ctrl+=")).toBe("Ctrl + =");
+    expect(spacedKey("Alt+Shift+← / →")).toBe("Alt + Shift + ← / →");
+  });
+});
