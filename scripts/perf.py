@@ -502,6 +502,16 @@ def preview1080(server, work, media):
         out["preview_keyed_1080p_clean_ms"], keyed = engine.timed("render_png", clean=True, **args)
         if keyed["reuse"]["rendered"] != 1 or keyed["pixels_sha256"] == blurred["pixels_sha256"]:
             sys.exit(f"preview_keyed_1080p_clean_ms: not a keyed drawing: {keyed['reuse']}")
+        # The cut between the two shots dissolved: at the cut both are drawn,
+        # the one going out past its out point and the keyed, blurred one under it.
+        cut = dict(args, frame=150)
+        plain = engine.call("render_png", clean=True, **cut)
+        engine.call("edit_apply", project=project, expected_revision=4, ops=[
+            dict(op="add_transition", transition="dissolve", **{"from": "left"}, to="right", before=1, after=1)])
+        engine.call("render_png", clean=True, **cut)
+        out["preview_dissolve_1080p_clean_ms"], dissolved = engine.timed("render_png", clean=True, **cut)
+        if dissolved["reuse"]["rendered"] != 1 or dissolved["pixels_sha256"] == plain["pixels_sha256"]:
+            sys.exit(f"preview_dissolve_1080p_clean_ms: not a dissolve: {dissolved['reuse']}")
     return out
 
 

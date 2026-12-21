@@ -1,13 +1,13 @@
 # Effects, keyframes and transitions (contract preview)
 
-**Status: preview.** Effects (blur) and keyframes are implemented; transitions are not yet. This page fixes the
-shapes so an app can be built against a fake while the engine is written.
-The engine that ships it takes the next minor contract version. Its new ops
-and clip fields are a format change: an older engine opening a project that
-uses them answers `newer_format`.
+**Status: implemented.** Effects (blur), keyframes and the dissolve are in
+the engine. This page was written first, to fix the shapes so an app could be
+built against a fake while the engine was written.
+Blur shipped in contract 0.29.0, keyframes in 0.30.0 and the dissolve in
+0.31.0. Their ops and fields are a format change: an older engine opening a
+project that uses them answers `newer_format`.
 
-Names and JSON forms below are what will ship. Behaviour marked *open* may
-still change, and the change will be noted here.
+Behaviour marked *open* may still change, and the change will be noted here.
 
 ## Where it lives in the state
 
@@ -252,6 +252,9 @@ These ops are refused when any of the following holds:
 - A side that no longer fits its clip is shortened to fit, also with a note.
   Two transitions that would then overlap on one clip are both shortened,
   in proportion to their sides, so that they meet.
+- Each op of a batch is followed on its own. A batch that separates two
+  clips and then closes the gap again removes their transition; add it
+  again at the end of the same batch.
 
 ## Not in this version
 

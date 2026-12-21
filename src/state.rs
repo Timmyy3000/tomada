@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -772,7 +772,155 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// undoes it. `rev` and `index_in_batch` name engine-assigned ids. On error
 /// `state` may be partly changed; callers work on a copy.
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
+    let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
+    if before.is_empty() || matches!(op, Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. }) {
+        return Ok((stored, inverse));
+    }
+    // Whatever the edit did to the clips, the transitions follow: a transition
+    // whose clips no longer meet goes, a side that no longer fits is shortened.
+    let tl = timeline(state)?;
+    reconcile_transitions(tl)?;
+    if tl.transitions == before {
+        return Ok((stored, inverse));
+    }
+    Ok((stored, Op::RestoreTransitions { transitions: before, then: Box::new(inverse) }))
+}
+
+/// The notes a commit gives for what an edit did to the transitions.
+pub fn transition_notes(before: &[Transition], after: &[Transition]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for t in before {
+        match after.iter().find(|u| u.id == t.id) {
+            None => notes.push(format!("transition {:?} between clips {:?} and {:?} was removed: they no longer meet at a cut", t.id, t.from, t.to)),
+            Some(u) if (u.before, u.after) != (t.before, t.after) => notes.push(format!("transition {:?} was shortened to {} s before and {} s after its cut, to fit its clips", t.id, u.before, u.after)),
+            Some(_) => {}
+        }
+    }
+    notes
+}
+
+fn find_transition(tl: &Timeline, id: &str) -> Result<usize> {
+    tl.transitions.iter().position(|t| t.id == id).ok_or_else(|| invalid(format!("no transition with id {id:?}")))
+}
+
+/// The cut a transition is on, and the two clips that meet there, when they do.
+fn cut_of<'a>(tl: &'a Timeline, t: &Transition) -> Option<(Time, &'a Clip, &'a Clip)> {
+    let from = tl.clips.iter().find(|c| c.id == t.from)?;
+    let to = tl.clips.iter().find(|c| c.id == t.to)?;
+    let cut = from.start.plus(from.duration).ok()?;
+    (from.stream == Stream::Video && to.stream == Stream::Video && from.track == to.track && cut == to.start).then_some((cut, from, to))
+}
+
+/// Transitions as they may be stored: on cuts, one to a cut, sides that fit
+/// their clips, and two on one clip never overlapping.
+fn valid_transitions(tl: &Timeline) -> Result<()> {
+    for (i, t) in tl.transitions.iter().enumerate() {
+        if !valid_id(&t.id) {
+            return Err(invalid("a transition id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+        }
+        if tl.transitions[..i].iter().any(|u| u.id == t.id) {
+            return Err(invalid(format!("a transition with id {:?} already exists", t.id)));
+        }
+        let (_, from, to) = cut_of(tl, t).ok_or_else(|| invalid(format!("clips {:?} and {:?} do not meet at a cut: a transition needs two video clips on one track, the first ending exactly where the second starts", t.from, t.to)))?;
+        if tl.transitions[..i].iter().any(|u| u.from == t.from || u.to == t.to) {
+            return Err(invalid(format!("the cut between {:?} and {:?} already has a transition", t.from, t.to)));
+        }
+        if t.before.is_negative() || t.after.is_negative() || (t.before.is_zero() && t.after.is_zero()) {
+            return Err(invalid("before and after are seconds, neither negative and not both 0"));
+        }
+        if t.before > from.duration {
+            return Err(invalid(format!("before ({} s) is longer than clip {:?} ({} s)", t.before, from.id, from.duration)));
+        }
+        if t.after > to.duration {
+            return Err(invalid(format!("after ({} s) is longer than clip {:?} ({} s)", t.after, to.id, to.duration)));
+        }
+    }
+    for c in &tl.clips {
+        let into = tl.transitions.iter().find(|t| t.to == c.id).map_or(Time::ZERO, |t| t.after);
+        let out = tl.transitions.iter().find(|t| t.from == c.id).map_or(Time::ZERO, |t| t.before);
+        if into.plus(out)? > c.duration {
+            return Err(invalid(format!("clip {:?} ({} s) cannot hold {} s of the transition into it and {} s of the one out of it; they would overlap", c.id, c.duration, into, out)));
+        }
+    }
+    Ok(())
+}
+
+fn sort_transitions(tl: &mut Timeline) {
+    let cut = |t: &Transition| tl.clips.iter().find(|c| c.id == t.to).map(|c| (c.start, c.track));
+    let mut keyed: Vec<_> = tl.transitions.drain(..).map(|t| (cut(&t), t)).collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    tl.transitions = keyed.into_iter().map(|(_, t)| t).collect();
+}
+
+/// Transitions made to fit the clips again after an edit: one whose clips no
+/// longer meet is removed; a side longer than its clip is cut to it; two on
+/// one clip that would overlap are shortened in proportion so they meet.
+fn reconcile_transitions(tl: &mut Timeline) -> Result<()> {
+    let mut kept = Vec::new();
+    for mut t in std::mem::take(&mut tl.transitions) {
+        let Some((_, from, to)) = cut_of(tl, &t) else { continue };
+        t.before = if t.before > from.duration { from.duration } else { t.before };
+        t.after = if t.after > to.duration { to.duration } else { t.after };
+        kept.push(t);
+    }
+    tl.transitions = kept;
+    for c in tl.clips.clone() {
+        let (Some(i), Some(o)) = (tl.transitions.iter().position(|t| t.to == c.id), tl.transitions.iter().position(|t| t.from == c.id)) else { continue };
+        let (into, out) = (tl.transitions[i].after, tl.transitions[o].before);
+        let total = into.plus(out)?;
+        if total > c.duration {
+            let into_fit = into.times(c.duration)?.over(total)?;
+            tl.transitions[i].after = into_fit;
+            tl.transitions[o].before = c.duration.minus(into_fit)?;
+        }
+    }
+    tl.transitions.retain(|t| !(t.before.is_zero() && t.after.is_zero()));
+    sort_transitions(tl);
+    Ok(())
+}
+
+fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     match op {
+        Op::AddTransition { transition, from, to, before, after, id } => {
+            let tl = timeline(state)?;
+            let id = id.clone().unwrap_or_else(|| format!("tr-{rev}-{index_in_batch}"));
+            tl.transitions.push(Transition { id: id.clone(), transition: *transition, from: from.clone(), to: to.clone(), before: *before, after: *after });
+            sort_transitions(tl);
+            valid_transitions(tl)?;
+            Ok((Op::AddTransition { transition: *transition, from: from.clone(), to: to.clone(), before: *before, after: *after, id: Some(id.clone()) }, Op::RemoveTransition { id }))
+        }
+        Op::UpdateTransition { id, before, after } => {
+            let tl = timeline(state)?;
+            let i = find_transition(tl, id)?;
+            if before.is_none() && after.is_none() {
+                return Err(invalid("update_transition needs before or after"));
+            }
+            let was = tl.transitions[i].clone();
+            let now = Transition { before: before.unwrap_or(was.before), after: after.unwrap_or(was.after), ..was.clone() };
+            if now == was {
+                return Err(invalid("update_transition changes nothing"));
+            }
+            tl.transitions[i] = now.clone();
+            valid_transitions(tl)?;
+            let whole = |t: &Transition| Op::UpdateTransition { id: id.clone(), before: Some(t.before), after: Some(t.after) };
+            Ok((whole(&now), whole(&was)))
+        }
+        Op::RemoveTransition { id } => {
+            let tl = timeline(state)?;
+            let t = tl.transitions.remove(find_transition(tl, id)?);
+            Ok((op.clone(), Op::AddTransition { transition: t.transition, from: t.from, to: t.to, before: t.before, after: t.after, id: Some(t.id) }))
+        }
+        Op::RestoreTransitions { transitions, then } => {
+            if check.is_some() {
+                return Err(invalid("restore_transitions is what the engine stores to undo an edit; leave it out"));
+            }
+            let (_, undone) = apply_one(state, then, rev, index_in_batch, None)?;
+            let tl = timeline(state)?;
+            let was = std::mem::replace(&mut tl.transitions, transitions.clone());
+            valid_transitions(tl)?;
+            Ok((op.clone(), Op::RestoreTransitions { transitions: was, then: Box::new(undone) }))
+        }
         Op::SetBackground { asset } => {
             if let (Some(hash), Some(check)) = (asset, check) {
                 if check.kind(hash)? != Some(AssetKind::Image) {
@@ -1327,6 +1475,10 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 tl.clips = before;
                 return Err(e);
             }
+            // The transition out of the clip now leaves from its second half.
+            for t in tl.transitions.iter_mut().filter(|t| t.from == *id) {
+                t.from = new_id.clone();
+            }
             Ok((Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(new_id.clone()) }, Op::JoinClips { id: id.clone(), next: new_id }))
         }
         Op::JoinClips { id, next } => {
@@ -1384,6 +1536,10 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if let Err(e) = place_clip(tl, joined) {
                 tl.clips = before;
                 return Err(e);
+            }
+            // The transition out of the second now leaves from the joined clip; one on the cut goes.
+            for t in tl.transitions.iter_mut().filter(|t| t.from == *next) {
+                t.from = id.clone();
             }
             Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()) }))
         }
@@ -2113,7 +2269,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new() }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

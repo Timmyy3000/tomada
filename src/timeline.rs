@@ -177,12 +177,64 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
     })
 }
 
+/// The output frames a transition draws, `first .. end`, and its clips by index.
+struct Window {
+    from: usize,
+    to: usize,
+    first: i64,
+    end: i64,
+}
+
+fn windows(tl: &Timeline) -> Result<Vec<Window>> {
+    let mut out = Vec::new();
+    for t in &tl.transitions {
+        let index = |id: &str| tl.clips.iter().position(|c| c.id == id).ok_or_else(|| Error::new(Code::Corrupt, format!("transition {:?} names clip {id:?}, which is not on the timeline", t.id)));
+        let (from, to) = (index(&t.from)?, index(&t.to)?);
+        let cut = tl.clips[to].start;
+        let (start, stop) = (cut.minus(t.before)?, cut.plus(t.after)?);
+        out.push(Window { from, to, first: grid(start, tl.frame_rate)?, end: grid(stop, tl.frame_rate)? });
+    }
+    Ok(out)
+}
+
+/// For clip `clip` at output frame `k`: the opacity a dissolve gives it, when
+/// it is the clip coming in and `k` is inside the dissolve.
+pub fn dissolve_weight(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>> {
+    let c = &tl.clips[clip];
+    let Some(t) = tl.transitions.iter().find(|t| t.to == c.id) else { return Ok(None) };
+    let (start, length) = (c.start.minus(t.before)?, t.before.plus(t.after)?);
+    let (first, end) = (grid(start, tl.frame_rate)?, grid(c.start.plus(t.after)?, tl.frame_rate)?);
+    if !(first <= k && k < end) {
+        return Ok(None);
+    }
+    let p = Time::int(k).over(tl.frame_rate)?.minus(start)?.as_f64() / length.as_f64();
+    Ok(Some(p.clamp(0.0, 1.0)))
+}
+
+/// Whether a clip lies differently from frame to frame: it has keys, or a
+/// dissolve brings it in.
+pub fn varies(tl: &Timeline, clip: usize) -> bool {
+    !tl.clips[clip].keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == tl.clips[clip].id)
+}
+
+/// How clip `clip` lies on the canvas at output frame `k`, with its keys and
+/// a dissolve's opacity.
+pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Canvas, k: i64) -> Result<Placed> {
+    let c = &tl.clips[clip];
+    let mut p = placed(c, library, canvas, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+    if let Some(w) = dissolve_weight(tl, clip, k)? {
+        p.transform.opacity *= w;
+    }
+    Ok(p)
+}
+
 pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
+    let windows = windows(tl)?;
     let mut clips = Vec::new();
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
         let t = clip_timing(tl, c)?;
-        // A clip with keys may cover the canvas at some frames and not others.
-        let covers = if c.keyframes.is_empty() { Some(placed(c, library, canvas, Time::ZERO)?.covers(canvas)) } else { None };
+        // A clip with keys, or one a dissolve brings in, may cover the canvas at some frames and not others.
+        let covers = if !varies(tl, i) { Some(placed(c, library, canvas, Time::ZERO)?.covers(canvas)) } else { None };
         clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index, covers));
     }
     // Highest track first. Two clips cannot share a track at one frame.
@@ -190,12 +242,26 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
     let mut out = Vec::with_capacity((end - first).max(0) as usize);
     for k in first..end {
         let mut stack = Stack::new();
-        for (i, c, _, _, index, covers) in clips.iter().filter(|(_, _, a, b, ..)| *a <= k && k < *b) {
+        let mut shown: Vec<usize> = clips.iter().enumerate().filter(|(_, (_, _, a, b, ..))| *a <= k && k < *b).map(|(n, _)| n).collect();
+        // Inside a dissolve both clips are drawn: the one coming in just above
+        // the one going out, past its own edge.
+        for w in windows.iter().filter(|w| w.first <= k && k < w.end) {
+            let at = |clip: usize| clips.iter().position(|e| e.0 == clip);
+            let (Some(from), Some(to)) = (at(w.from), at(w.to)) else { continue };
+            match (shown.iter().position(|n| *n == from), shown.iter().position(|n| *n == to)) {
+                (Some(p), None) => shown.insert(p, to),
+                (None, Some(p)) => shown.insert(p + 1, from),
+                _ => {}
+            }
+        }
+        for n in shown {
+            let (i, c, _, _, index, covers) = &clips[n];
+            // Past the clip's own edge the source holds its first or last frame.
             let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
             stack.push((*i, index.frame_at(source)?));
             let covers = match covers {
                 Some(covers) => *covers,
-                None => placed(c, library, canvas, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?.covers(canvas),
+                None => placed_at_frame(tl, *i, library, canvas, k)?.covers(canvas),
             };
             if covers {
                 break;
@@ -428,7 +494,7 @@ mod tests {
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
-        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None };
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new() };
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
@@ -458,7 +524,7 @@ mod tests {
     #[test]
     fn ntsc_ranges_tile_the_sample_line() {
         let l = library();
-        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None };
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new() };
         // Off the frame grid on purpose: half-open ownership decides each boundary frame.
         tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
         let timing = clip_timing(&tl, &tl.clips[0]).unwrap();

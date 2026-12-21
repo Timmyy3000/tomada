@@ -129,6 +129,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
     }
+    for t in &tl.transitions {
+        note(&mut report.dropped, &t.id, format!("the dissolve from \"{}\" to \"{}\" is not part of a cuts-only export; the receiving editor cuts straight between them", t.from, t.to));
+    }
     if tl.master_gain_db != 0.0 {
         note(&mut report.dropped, "master level", format!("the master level of the mix ({} dB) is not part of a cuts-only export; the receiving editor mixes at its own level", tl.master_gain_db));
     }

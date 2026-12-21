@@ -828,7 +828,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new() };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -860,6 +860,9 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration));
     if settings(&before.timeline) != settings(&after.timeline) {
         sections.push("timeline".to_string());
+    }
+    if a.transitions != b.transitions {
+        sections.push("transitions".to_string());
     }
     TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections }
 }
@@ -1113,7 +1116,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new() }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -1916,15 +1919,15 @@ impl Workspace {
         let mut places: HashMap<(usize, i64), Placed> = HashMap::new();
         for (offset, stack) in stacks.iter().enumerate() {
             for (clip, _) in stack {
-                let c = &tl.clips[*clip];
-                let k = if c.keyframes.is_empty() { 0 } else { first + offset as i64 };
+                let varies = timeline::varies(tl, *clip);
+                let k = if varies { first + offset as i64 } else { 0 };
                 if !places.contains_key(&(*clip, k)) {
-                    let at = if c.keyframes.is_empty() { Time::ZERO } else { Time::int(k).over(tl.frame_rate)?.minus(c.start)? };
-                    places.insert((*clip, k), timeline::placed(c, library, scene.canvas, at)?);
+                    let placed = if varies { timeline::placed_at_frame(tl, *clip, library, scene.canvas, k)? } else { timeline::placed(&tl.clips[*clip], library, scene.canvas, Time::ZERO)? };
+                    places.insert((*clip, k), placed);
                 }
             }
         }
-        let place = |clip: usize, offset: usize| places[&(clip, if tl.clips[clip].keyframes.is_empty() { 0 } else { first + offset as i64 })];
+        let place = |clip: usize, offset: usize| places[&(clip, if timeline::varies(tl, clip) { first + offset as i64 } else { 0 })];
         // The lowest picture of a frame, when it is the canvas exactly, is
         // what lies under the rest. Every other picture of a frame is drawn
         // over that by its framed size and its transform.
@@ -2951,7 +2954,9 @@ impl Workspace {
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
                     let exact = (!c.keyframes.is_empty()).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
-                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact)
+                    // How strongly a dissolve draws it, by the bits of the weight.
+                    let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
+                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, dissolve)
                 })
                 .collect::<Vec<_>>()
         };

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.30.0";
+pub const CONTRACT_VERSION: &str = "0.31.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -751,6 +751,44 @@ pub struct Timeline {
     /// nothing that is drawn or heard. Absent until one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_duration: Option<Time>,
+    /// Transitions on cuts between video clips, in timeline order. See
+    /// [`Transition`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
+}
+
+/// A transition on a cut: two video clips on one track where `from` ends
+/// exactly where `to` starts. It runs over `cut − before .. cut + after`;
+/// the cut and both clips' timing stay as they are, and sound is not
+/// touched.
+///
+/// `dissolve`: at output time t, `to` is drawn over `from` with opacity
+/// w = clamp((t − (cut − before)) / (before + after), 0, 1), each with its
+/// own effects, keys and transform. Past the cut `from` shows its source
+/// after its out point and before the cut `to` its source before its in
+/// point; where a source has no frames there, it holds its last or first.
+///
+/// An edit that moves, trims, splits or removes a clip so that the two no
+/// longer meet removes the transition in the same commit, and a side that no
+/// longer fits its clip is shortened to fit; the commit's notes say so, and
+/// undo puts it back.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub id: String,
+    pub transition: TransitionKind,
+    pub from: String,
+    pub to: String,
+    /// Seconds before the cut, on `from`.
+    pub before: Time,
+    /// Seconds after the cut, on `to`.
+    pub after: Time,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    Dissolve,
 }
 
 /// What an audio track is for. A label: it never changes a sample.
@@ -1128,6 +1166,39 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<EffectParam>,
         keys: Vec<Keyframe>,
+    },
+    /// Puts a transition on the cut where video clip `from` ends and `to`
+    /// starts on the same track. See [`Transition`]. `id` is assigned when
+    /// omitted. Refused when either side is negative, both are 0, `before`
+    /// is longer than `from` or `after` than `to`, the cut already has one,
+    /// or a clip between two transitions would not hold the `after` of the
+    /// one into it and the `before` of the one out of it.
+    AddTransition {
+        transition: TransitionKind,
+        from: String,
+        to: String,
+        before: Time,
+        after: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Changes one or both sides of a transition. Only the fields given change.
+    UpdateTransition {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Time>,
+    },
+    RemoveTransition {
+        id: String,
+    },
+    /// What the engine stores to undo an edit that removed or shortened
+    /// transitions: `then` is undone, and the transitions are put back as
+    /// they were. Leave it to the engine.
+    RestoreTransitions {
+        transitions: Vec<Transition>,
+        then: Box<Op>,
     },
     /// Sets the role, the mute or the level of an audio track. Only the
     /// fields given change. See [`AudioTrack`] for which tracks are then heard.
@@ -2905,7 +2976,8 @@ pub struct TimelineDiff {
     pub tracks: TrackTops,
     /// Other parts of the state that differ, each to be read again whole:
     /// `name`, `canvas`, `background`, `layers`, `timeline` (it was added,
-    /// or its frame rate, sample rate, master level or target duration differs).
+    /// or its frame rate, sample rate, master level or target duration differs),
+    /// `transitions` (read `timeline.transitions` again).
     pub sections: Vec<String>,
 }
 

@@ -738,12 +738,16 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let mut notes = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
+        let transitions = transitions_of(&state);
         let (s, inv) = state::apply(&mut state, op, revision, i, Some(&Check(&tx))).map_err(|mut e| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         })?;
         if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
             notes.extend(state::trim_notes(before, &state, id));
+        }
+        if matches!(inv, Op::RestoreTransitions { .. }) {
+            notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
         }
         stored.push(s);
         inverse.push(inv);
@@ -767,16 +771,20 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
 /// The notes a retried batch's first commit gave: its stored ops replayed on
 /// the state it was made from.
 fn retried_notes(conn: &Connection, parent: i64, revision: i64, ops: &[Op]) -> Result<Vec<String>> {
-    if !ops.iter().any(|op| matches!(op, Op::TrimClip { shortens: true, .. })) {
+    let mut state = rebuild(conn, Some(parent), true)?.state;
+    if !ops.iter().any(|op| matches!(op, Op::TrimClip { shortens: true, .. })) && transitions_of(&state).is_empty() {
         return Ok(Vec::new());
     }
-    let mut state = rebuild(conn, Some(parent), true)?.state;
     let mut notes = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
-        state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {revision} does not replay: {}", e.message)))?;
+        let transitions = transitions_of(&state);
+        let (_, inv) = state::apply(&mut state, op, revision, i, None).map_err(|e| corrupt(format!("revision {revision} does not replay: {}", e.message)))?;
         if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
             notes.extend(state::trim_notes(before, &state, id));
+        }
+        if matches!(inv, Op::RestoreTransitions { .. }) {
+            notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
         }
     }
     Ok(notes)
@@ -1005,4 +1013,8 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }
     Ok(AssetInfo { hash, kind, name: name.to_string(), bytes: bytes.len() as u64, width, height })
+}
+
+fn transitions_of(state: &State) -> Vec<crate::contract::Transition> {
+    state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default()
 }
