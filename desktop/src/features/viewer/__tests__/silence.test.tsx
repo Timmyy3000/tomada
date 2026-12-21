@@ -203,13 +203,41 @@ describe("viewer silence", () => {
     };
     const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
     const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    let ms = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => ms);
     clock(picture, 11.2); // its seek landed 0.2 s behind the playhead
     clock(sound, 11.0 + 1 / FPS);
     act(() => store.setState({ frame: 7 * FPS + 1 }));
     expect(sound.currentTime).toBe(11.2);
+    ms += 1000; // past the cooldown
     sound.currentTime = 11.2 + 1 / FPS; // a frame apart: left alone, no seek
     act(() => store.setState({ frame: 7 * FPS + 2 }));
     expect(sound.currentTime).toBe(11.2 + 1 / FPS);
+  });
+
+  it("never chases a lip seek that lands late: one correction per 500 ms, not one per frame", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 7 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    let ms = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => ms);
+    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    let shown = 11;
+    let heard = 10.5;
+    let seeks = 0;
+    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => shown });
+    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
+    // Every seek lands 100 ms behind where it was asked to go.
+    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => heard, set: (v: number) => void ((heard = v - 0.1), seeks++) });
+    for (let f = 1; f <= 12; f++) {
+      ms += 1000 / FPS;
+      shown += 1 / FPS;
+      heard += 1 / FPS;
+      act(() => store.setState({ frame: 7 * FPS + f }));
+    }
+    expect(seeks).toBeGreaterThanOrEqual(1);
+    expect(seeks).toBeLessThanOrEqual(2);
   });
 
   it("plays a 1-frame sound a slow frame stepped over (29 -> 31), late but whole, and not after a seek", async () => {
@@ -344,6 +372,67 @@ describe("viewer silence", () => {
     } finally {
       delete g.__tomadaTrace;
     }
+  });
+
+  it("plays a caught sound at its level as it plays: a fade-in comes up (29 -> 40)", async () => {
+    const { store } = await setup();
+    act(() =>
+      store.setState((s) => ({
+        project: {
+          ...s.project!,
+          sequence: {
+            ...s.project!.sequence,
+            clips: [...s.project!.sequence.clips, { id: "c-swell", trackId: "t-a1", assetId: "m-music", start: 30, sourceIn: 90, duration: 10, sound: { fadeIn: 8, fadeOut: 0 } }],
+          },
+        },
+      })),
+    );
+    const swell = () => [...document.querySelectorAll("audio")].find((a) => a.src.includes("music") && !a.dataset.standby);
+    act(() => store.setState({ frame: 29 }));
+    act(() => store.getState().setPlaying(true));
+    act(() => store.setState({ frame: 40 }));
+    expect(swell()!.volume).toBeLessThan(0.1); // its first sample: the fade starts from silence
+    act(() => store.setState({ frame: 46 }));
+    expect(swell()!.volume).toBeGreaterThan(0.5); // six frames in, most of the way up
+  });
+
+  it("hands a razor joint's element on, never holding the clip it continues", async () => {
+    const { store } = await setup();
+    const at = (n: number) => n * FPS;
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        const rest = seq.clips.filter((c) => c.id !== "c-interview");
+        const x = { id: "c-x", trackId: "t-v1", assetId: "m-interview", start: at(6), sourceIn: at(10), duration: at(4) };
+        return { project: { ...s.project!, sequence: { ...seq, clips: [...rest, x, { ...x, id: "c-y", start: at(10), sourceIn: at(14), duration: at(14) }] } } };
+      }),
+    );
+    act(() => store.setState({ frame: at(9) }));
+    act(() => store.getState().setPlaying(true));
+    const x = document.querySelector<HTMLVideoElement>('video[data-layer="c-x"]')!;
+    Object.defineProperty(x, "readyState", { configurable: true, value: 4 });
+    act(() => void fireEvent(x, new Event("playing")));
+    act(() => store.setState({ frame: at(10) }));
+    expect(x.dataset.layer).toBe("c-y"); // the same element carries on
+    expect(document.querySelector("video[data-held]")).toBeNull();
+  });
+
+  it("holds nothing after a gap: the picture after it comes in over black", async () => {
+    const { store } = await setup();
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        return { project: { ...s.project!, sequence: { ...seq, clips: seq.clips.map((c) => (c.id === "c-interview" ? { ...c, start: 7 * FPS } : c)) } } };
+      }),
+    );
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const street = document.querySelector<HTMLVideoElement>('video[data-layer="c-street"]')!;
+    Object.defineProperty(street, "readyState", { configurable: true, value: 4 });
+    act(() => void fireEvent(street, new Event("playing")));
+    act(() => store.setState({ frame: 6 * FPS + 15 })); // the gap
+    act(() => store.setState({ frame: 7 * FPS })); // the interview, not ready
+    expect(document.querySelector("video[data-held]")).toBeNull();
   });
 
   it("never loads a missing file ahead", async () => {
