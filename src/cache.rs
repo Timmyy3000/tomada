@@ -244,11 +244,13 @@ impl FrameCache {
     pub fn get(&mut self, key: &Key, width: u32, height: u32) -> Option<Vec<u8>> {
         let path = self.path(key);
         let mut bytes = Vec::new();
+        let clock = crate::timing::start();
         if fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_err() {
             self.forget(key);
             self.session.misses += 1;
             return None;
         }
+        let clock = crate::timing::add("cache: read a frame", clock);
         let sound = || -> Option<Vec<u8>> {
             let head = bytes.get(..HEADER)?;
             let size = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
@@ -256,7 +258,10 @@ impl FrameCache {
                 return None;
             }
             let rgb = unpack(&bytes[HEADER..], width, height)?;
-            (Sha256::digest(&rgb)[..] == head[48..80]).then_some(rgb)
+            let clock = crate::timing::add("cache: unpack a frame", clock);
+            let sound = Sha256::digest(&rgb)[..] == head[48..80];
+            crate::timing::add("cache: check a frame", clock);
+            sound.then_some(rgb)
         };
         match sound() {
             Some(rgb) => {

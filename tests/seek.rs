@@ -144,8 +144,8 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     // so the engine does not sit on an open source file.
     let at_100 = ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256;
     assert_eq!(ws.kept_decoders(), 1);
-    std::thread::sleep(std::time::Duration::from_millis(4500));
-    assert_eq!(ws.kept_decoders(), 0, "an idle decoder is let go after about three seconds");
+    std::thread::sleep(std::time::Duration::from_millis(1800));
+    assert_eq!(ws.kept_decoders(), 0, "an idle decoder is let go after about a second");
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, at_100);
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 101, true).unwrap().pixels_sha256, kept[1]);
 }

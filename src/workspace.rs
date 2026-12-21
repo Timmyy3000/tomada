@@ -30,13 +30,16 @@ const DECODER_NOTE: &str = "decoder.id";
 const SOUND_PIECE: i64 = 1 << 16;
 /// Decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
-/// How long a kept decoder waits for a request before it is let go.
-const WARM_SECONDS: u64 = 3;
+/// How long a kept decoder waits for a request before it is let go. Short,
+/// because while it waits the source file is open, and on Windows an open
+/// file cannot be renamed, moved or deleted; long enough for the next step
+/// of someone stepping or scrubbing through frames.
+const WARM: std::time::Duration = std::time::Duration::from_millis(1000);
 
 type WarmKey = (PathBuf, u32, u32);
 
 /// The decoders kept between requests. A thread started with the first one
-/// lets go of any that has waited [`WARM_SECONDS`], and ends with the workspace.
+/// lets go of any that has waited [`WARM`], and ends with the workspace.
 #[derive(Default)]
 struct Warm {
     kept: std::sync::Arc<std::sync::Mutex<Vec<(WarmKey, FrameReader, std::time::Instant)>>>,
@@ -64,9 +67,9 @@ impl Warm {
                 .name("tomada-decoders".into())
                 .spawn(move || {
                     while let Some(kept) = kept.upgrade() {
-                        kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, since)| since.elapsed().as_secs() < WARM_SECONDS);
+                        kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, _, since)| since.elapsed() < WARM);
                         drop(kept);
-                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        std::thread::sleep(std::time::Duration::from_millis(200));
                     }
                 })
                 .is_ok();
@@ -118,7 +121,7 @@ pub struct Workspace {
     /// Decoders left part-way through a file by the last request, newest
     /// last, by file and frame size. The next request for frames just ahead
     /// of one reads on from it. Each is a waiting FFmpeg process.
-    /// A decoder nobody has asked for within [`WARM_SECONDS`] is let go, so
+    /// A decoder nobody has asked for within [`WARM`] is let go, so
     /// the engine does not hold a source file open while it sits idle.
     warm: Warm,
     /// Composited frames kept for reuse. `None`: every render is clean.
@@ -1122,7 +1125,9 @@ impl Workspace {
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
                 if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten() {
+                    let clock = timing::start();
                     sink(k, &rgb)?;
+                    timing::add("encode: hand the frame on", clock);
                     memo = Some((key, rgb));
                     (composited, _) = (true, how.push(How::Reused));
                     continue;
@@ -1882,17 +1887,25 @@ impl Workspace {
             None => (self.draw(&conn, &state)?, None),
         };
         let Canvas { width, height } = state.canvas;
-        let png = image::encode_png(width, height, &rgb)?;
+        let clock = timing::start();
+        let png = image::encode_png(width, height, &rgb, frame.is_some())?;
+        let clock = timing::add("output: encode the PNG", clock);
         let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &store::media_library(&conn)?))?;
+        let clock = timing::add("output: write the PNG", clock);
+        let (pixels_sha256, file_sha256) = (sha256_hex(&rgb), sha256_hex(&png));
+        let clock = timing::add("output: hash pixels and file", clock);
+        let adapter = self.renderer()?.adapter().clone();
+        timing::add("output: name the adapter", clock);
+        timing::report("png", 1);
         Ok(Render {
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
             width,
             height,
-            pixels_sha256: sha256_hex(&rgb),
-            file_sha256: sha256_hex(&png),
-            adapter: self.renderer()?.adapter().clone(),
+            pixels_sha256,
+            file_sha256,
+            adapter,
             frame,
             reuse,
         })
