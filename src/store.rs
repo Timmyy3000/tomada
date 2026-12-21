@@ -886,6 +886,18 @@ fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
     row.map(|(info, index)| media_row(info, index)).transpose()
 }
 
+/// Every linked media file's record, without its frame index: cheap to
+/// read however long the media are.
+pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
+    let mut q = conn.prepare("SELECT info FROM media ORDER BY hash").map_err(db)?;
+    let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(json(&row.map_err(db)?, "media record")?);
+    }
+    Ok(out)
+}
+
 /// Every linked media file with its index, by hash.
 pub fn media_library(conn: &Connection) -> Result<Library> {
     let mut q = conn.prepare("SELECT hash, info, video_index FROM media ORDER BY hash").map_err(db)?;

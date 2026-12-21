@@ -176,3 +176,35 @@ fn importing_an_unchanged_file_again_reads_nothing() {
     let copy = again.media_import("a.toma", "copy.mp4").unwrap();
     assert_eq!((copy.path.as_str(), again.media_full_hashes()), ("copy.mp4", 2));
 }
+
+#[test]
+fn a_file_changed_while_it_is_read_gets_no_stamp() {
+    let root = Root::new("changed");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("a.toma", 320, 180, Time::int(30), None).unwrap();
+    // Every file is read before any is stored: change clip3 once it has been read.
+    let file = root.0.join("clip3.mp4");
+    let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = changed.clone();
+    ws.set_job(Job::new().on_progress(move |f, _| {
+        if f > 0.0 && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let mut out = std::fs::File::options().append(true).open(&file).unwrap();
+            out.write_all(b"written while the batch was being read").unwrap();
+            out.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        }
+    }));
+    let read = ws.media_import_many("a.toma", &["clip3.mp4".to_string(), "clip4.mp4".to_string()]).unwrap();
+    ws.set_job(Job::new());
+    assert!(changed.load(std::sync::atomic::Ordering::SeqCst) && read.imported == 2);
+    let old = read.results[0].media.clone().unwrap();
+
+    // A new process: the changed file has no stamp to trust, so it is read again, as new content.
+    let mut again = Workspace::without_cache(&root.0).unwrap();
+    let now = again.media_import("a.toma", "clip3.mp4").unwrap();
+    assert_eq!(again.media_full_hashes(), 1);
+    assert_ne!(now.hash, old.hash);
+    assert_eq!(now.bytes, old.bytes + 38);
+    // The unchanged one still reads nothing.
+    again.media_import("a.toma", "clip4.mp4").unwrap();
+    assert_eq!(again.media_full_hashes(), 1);
+}

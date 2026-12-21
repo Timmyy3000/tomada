@@ -172,13 +172,14 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
     let mut warnings = Vec::new();
     let mut index = Index::default();
 
-    // Count the sound's samples while the video is indexed.
-    let counting = first("audio").and_then(|s| s["channels"].as_u64().filter(|c| *c > 0)).map(|channels| {
-        let file = file.to_path_buf();
-        std::thread::spawn(move || count_samples(&file, channels as u32))
+    // Count the sound's samples while the video is indexed. If the video
+    // fails, the count is stopped and waited for: no decode outlives the probe.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut counting = first("audio").and_then(|s| s["channels"].as_u64().filter(|c| *c > 0)).map(|channels| {
+        let (file, stop) = (file.to_path_buf(), stop.clone());
+        std::thread::spawn(move || count_samples_until(&file, channels as u32, &stop))
     });
-
-    let video = match first("video") {
+    let video = (|| -> Result<Option<VideoInfo>> { Ok(match first("video") {
         None => None,
         Some(s) => {
             let tb = rational(&s["time_base"]).filter(|t| t.is_positive()).ok_or_else(|| err("the video stream has no time base"))?;
@@ -229,7 +230,14 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
             index = Index { time_base: Some(tb), pts };
             Some(info)
         }
-    };
+    }) })();
+    if video.is_err() {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(counting) = counting.take() {
+            let _ = counting.join();
+        }
+    }
+    let video = video?;
 
     let audio = match first("audio") {
         None => None,
@@ -270,16 +278,30 @@ fn packets_off() -> bool {
 }
 
 fn count_samples(file: &Path, channels: u32) -> Result<u64> {
+    count_samples_until(file, channels, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// [`count_samples`] that stops, ending its FFmpeg process, once `stop` is set.
+fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::AtomicBool) -> Result<u64> {
     let mut c = audio_command(file, None);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(c)?;
     let mut stdout = child.stdout.take().unwrap();
     let (mut total, mut buf) = (0u64, vec![0u8; 1 << 16]);
     loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err("counting audio samples was stopped"));
+        }
         match stdout.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => total += n as u64,
-            Err(e) => return Err(err(format!("decoding audio: {e}"))),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err(format!("decoding audio: {e}")));
+            }
         }
     }
     let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;

@@ -1248,11 +1248,27 @@ impl Workspace {
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
         let mut conn = self.open(project)?;
         let target = self.import_target(path)?;
-        if let Some(info) = Self::imported_unchanged(&conn, &target)? {
+        if let Some(info) = Self::imported_unchanged(&Self::imported_by_path(&conn)?, &target) {
             return Ok(info);
         }
         let read = read_import(&target);
         self.finish_import(&mut conn, &target, read)
+    }
+
+    /// What a project holds that lets an import of an unchanged file read
+    /// nothing: by the path each media was imported from, its record and
+    /// the size and modified time of its stamp. Read once per call, without
+    /// any frame index.
+    fn imported_by_path(conn: &Connection) -> Result<HashMap<String, (MediaInfo, u64, i64)>> {
+        let stamps = store::media_stamps(conn)?;
+        Ok(store::media_infos(conn)?
+            .into_iter()
+            .filter_map(|info| {
+                let stamp = stamps.get(&info.hash)?;
+                let (size, modified) = (stamp.size, stamp.modified_ns);
+                Some((info.path.clone(), (info, size, modified)))
+            })
+            .collect())
     }
 
     /// The media this project already holds for the file, when it was
@@ -1260,13 +1276,9 @@ impl Workspace {
     /// modified time its stamp records (decision 0044): importing it again
     /// then reads nothing. A file `media_verify` found changed has no stamp,
     /// so it is read again.
-    fn imported_unchanged(conn: &Connection, target: &ImportTarget) -> Result<Option<MediaInfo>> {
-        let stamps = store::media_stamps(conn)?;
+    fn imported_unchanged(known: &HashMap<String, (MediaInfo, u64, i64)>, target: &ImportTarget) -> Option<MediaInfo> {
         let (size, modified) = target.stamp;
-        Ok(store::media_library(conn)?
-            .into_values()
-            .map(|m| m.info)
-            .find(|info| info.path == target.relative && stamps.get(&info.hash).is_some_and(|s| s.size == size && s.modified_ns == nanos(modified))))
+        known.get(&target.relative).filter(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -1280,13 +1292,8 @@ impl Workspace {
         }
         let mut conn = self.open(project)?;
         let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
-        let mut unchanged: Vec<Option<MediaInfo>> = Vec::with_capacity(targets.len());
-        for target in &targets {
-            unchanged.push(match target {
-                Ok(target) => Self::imported_unchanged(&conn, target)?,
-                Err(_) => None,
-            });
-        }
+        let known = Self::imported_by_path(&conn)?;
+        let unchanged: Vec<Option<MediaInfo>> = targets.iter().map(|t| t.as_ref().ok().and_then(|t| Self::imported_unchanged(&known, t))).collect();
         let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok() && unchanged[*i].is_none()).collect();
         let jobs = import_jobs().min(todo.len()).max(1);
         let mut reads: Vec<Option<ImportRead>> = (0..targets.len()).map(|_| None).collect();
@@ -1368,11 +1375,13 @@ impl Workspace {
         let (mut info, index) = read.probed?;
         info.hash = hash;
         store::import_media(conn, &info, &index)?;
-        // What the file looks like now, so a later process need not read it all.
-        if let Ok(meta) = std::fs::metadata(file) {
-            if let (Ok(modified), Ok(sample)) = (meta.modified(), media::sampled_fingerprint(file, meta.len())) {
-                let stamp = store::Stamp { size: meta.len(), modified_ns: nanos(modified), sample };
-                store::set_media_stamp(conn, &info.hash, &stamp)?;
+        // What the file looked like when it was read, so a later process need
+        // not read it all. A file that has changed since is given no stamp:
+        // its next use or import reads it again.
+        let (size, modified) = target.stamp;
+        if Self::size_and_time(file).ok() == Some((size, modified)) {
+            if let Ok(sample) = media::sampled_fingerprint(file, size) {
+                store::set_media_stamp(conn, &info.hash, &store::Stamp { size, modified_ns: nanos(modified), sample })?;
             }
         }
         Ok(info)
