@@ -28,7 +28,7 @@ tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-di
 
 - Input and output carry one JSON-RPC 2.0 object per line, in UTF-8, ended by a newline. There are no length headers. A carriage return before the newline is accepted.
 - The error stream carries lines for people, each starting with `[tomada]`. Read it so it cannot fill up; do not parse it.
-- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: after `project_watch`, and for a call that asked for progress, never inside another message. A client that never watches and never asks for progress never receives one. A render does not return until its file is written; follow it with progress, stop it with a cancel (below), or run it on a second server so the first stays free for edits.
+- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: after `project_watch`, and for a call that asked for progress, never inside another message. A client that never watches and never asks for progress never receives one. A render does not return until its file is written; follow it with progress, stop it with a cancel (below), or run it on a second server so the first stays free for edits. The one exception to waiting is a player's sound: a `render_pcm_window` that arrives while an `audio_prewarm` runs makes the prewarm stop at its next chunk of about 1.4 s and answer first, with `yielded: true`, so the window waits for that chunk at most.
 
 The handshake is two lines:
 

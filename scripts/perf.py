@@ -61,8 +61,9 @@ What it measures:
             server, audio_prewarm of three seconds and the first window
             after it; in a ten-minute AAC source, a window nine minutes in
             (started from a seek), the next piece read on from the decoder
-            left there, and an edit_apply on a second server while the first
-            starts a deep window
+            left there, the 99th percentile of twenty windows of kept sound
+            each sent while a prewarm of fresh sound runs, and an edit_apply
+            on a second server while the first starts a deep window
   peaks     (opt-in) on an hour of 48 kHz stereo AAC speech-like sound
             with a pause every minute: the first media_peaks, which decodes
             it all; then, in a new server, a 2000-column outline of the hour
@@ -627,6 +628,26 @@ def pcm_deep(server, work, media):
         out["pcm_deep_next_ms"], after = ask((deep // piece + 2) * piece)
         if after["sources"]["decoded"] != 1:
             sys.exit(f"the window after a deep one did not decode: {after['sources']}")
+
+        # A player keeps a prewarm of the next seconds running while it asks
+        # for windows: a window sent behind a prewarm that is decoding fresh
+        # sound must not wait for all of it.
+        waits = []
+        played = deep
+        for k in range(20):
+            ahead = (60 + 20 * k) * 48000  # fresh sound each time, started from a seek
+            preview.id += 1
+            warm_id = preview.id
+            preview.send({"jsonrpc": "2.0", "id": warm_id, "method": "tools/call", "params": {"name": "audio_prewarm", "arguments": {"project": P, "revision": revision, "start_sample": ahead, "n_samples": 3 * 48000}}})
+            time.sleep(0.02)
+            preview.id += 1
+            start = time.perf_counter()
+            preview.send({"jsonrpc": "2.0", "id": preview.id, "method": "tools/call", "params": {"name": "render_pcm_window", "arguments": {"project": P, "revision": revision, "start_sample": played, "n_samples": window}}})
+            replies = [json.loads(preview.read().decode("utf-8")) for _ in range(2)]
+            waits.append((time.perf_counter() - start) * 1000)
+            if any(r.get("result", {}).get("isError", True) for r in replies) or replies[1]["result"]["structuredContent"]["sources"]["decoded"] != 0:
+                sys.exit(f"a window during a prewarm: {replies}")
+        out["pcm_window_during_prewarm_p99_ms"] = percentile(waits, 0.99)
 
         # The player's server decodes; the editing server is not held up by it.
         preview.id += 1

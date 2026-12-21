@@ -42,6 +42,7 @@
     "live_idle_cpu_percent": 0.1,
     "audio_prewarm_3s_ms": 1000,
     "pcm_window_prewarmed_ms": 50,
+    "pcm_window_during_prewarm_p99_ms": 150,
     "pcm_deep_next_ms": 100,
     "edit_during_pcm_ms": 50,
     "first_frame_spawn_to_png_ms": 250,

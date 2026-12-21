@@ -407,6 +407,9 @@ struct Mixed {
     /// Tracks with a clip in the run that mute left out.
     silent_tracks: Vec<u32>,
     sources: AudioReuse,
+    /// The clips counted in `sources`, and those of them decoded for this mix.
+    heard: Vec<String>,
+    decoded_clips: Vec<String>,
     /// False when some source's samples were started from a seek and may
     /// differ from a decode from the start (decision 0047).
     exact: bool,
@@ -418,6 +421,9 @@ struct Mixed {
 #[derive(Clone)]
 pub struct Job {
     cancel: Arc<AtomicBool>,
+    /// Set when a more urgent call is waiting: work that can stop early
+    /// with a useful result, such as a prewarm, stops at its next chunk.
+    give_way: Arc<AtomicBool>,
     report: Option<Arc<dyn Fn(f64, &str) + Send + Sync>>,
     /// The share of the whole call the current stage covers.
     range: (f64, f64),
@@ -432,7 +438,7 @@ impl Default for Job {
 impl Job {
     /// A job that reports nothing until given [`Job::on_progress`].
     pub fn new() -> Job {
-        Job { cancel: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0) }
+        Job { cancel: Arc::new(AtomicBool::new(false)), give_way: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0) }
     }
 
     /// Be told how far a call has got: a fraction from 0 to 1 of the whole
@@ -446,6 +452,17 @@ impl Job {
     /// file it had started, and fails with [`Code::Cancelled`].
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Ask the call to finish early with what it has done, because a more
+    /// urgent call is waiting. Only a call that can stop part-way with a
+    /// useful answer heeds it; `audio_prewarm` stops at its next chunk.
+    pub fn give_way(&self) {
+        self.give_way.store(true, Ordering::Relaxed);
+    }
+
+    fn yielding(&self) -> bool {
+        self.give_way.load(Ordering::Relaxed)
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -2537,6 +2554,7 @@ impl Workspace {
         // The sound of the spans ahead, decoded together.
         let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
         let mut exact = true;
+        let (mut heard, mut decoded_clips) = (Vec::new(), Vec::new());
         for (done, span) in spans.iter().enumerate() {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
@@ -2557,8 +2575,10 @@ impl Workspace {
                 None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
             };
             exact &= from_start;
+            heard.push(span.clip.clone());
             if fresh {
                 decoded += 1;
+                decoded_clips.push(span.clip.clone());
             } else {
                 reused += 1;
             }
@@ -2622,7 +2642,7 @@ impl Workspace {
             out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, exact })
+        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, exact })
     }
 
     /// The revision a render reads: the one given, or the tip of the branch
@@ -2885,11 +2905,36 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
         }
         let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
+        // In chunks of one piece of decoded sound, so a window a player asks
+        // for meanwhile waits for one chunk at most: the server sets the
+        // job's yield when one arrives, and the prewarm stops there.
+        let (mut at, mut yielded, mut exact) = (start_sample, false, true);
+        let (mut heard, mut decoded) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let mut mode = self.mode(false);
         self.seeking = true;
-        let mixed = self.mix(tl, &library, start_sample, end, tracks, false);
+        let done = (|| -> Result<()> {
+            while at < end {
+                if at > start_sample && self.job.yielding() {
+                    yielded = true;
+                    return Ok(());
+                }
+                let to = ((at / SOUND_PIECE + 1) * SOUND_PIECE).min(end);
+                let share = |s: i64| (s - start_sample) as f64 / (end - start_sample) as f64;
+                self.job.stage(share(at), share(to));
+                let mixed = self.mix(tl, &library, at, to, tracks, false)?;
+                mode = mixed.sources.mode;
+                heard.extend(mixed.heard);
+                decoded.extend(mixed.decoded_clips);
+                exact &= mixed.exact;
+                at = to;
+            }
+            Ok(())
+        })();
         self.seeking = false;
-        let mixed = mixed?;
-        Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: end, cached: self.cache.is_some(), sources: mixed.sources, exact: mixed.exact })
+        self.job.stage(0.0, 1.0);
+        done?;
+        let sources = AudioReuse { mode, reused: (heard.len() - decoded.len()) as i64, decoded: decoded.len() as i64 };
+        Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: at, cached: self.cache.is_some(), sources, exact, yielded })
     }
 
     /// Resolve a revision's timeline without rendering: where every clip

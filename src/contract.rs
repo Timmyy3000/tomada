@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.33.1";
+pub const CONTRACT_VERSION: &str = "0.34.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2687,6 +2687,10 @@ pub struct Prewarm {
     pub sources: AudioReuse,
     /// As for [`PcmWindow::exact`]: false when deep sound was started from a seek.
     pub exact: bool,
+    /// True when a window asked for meanwhile made it stop early: then
+    /// `end_sample` is where it got to, and the rest is not decoded yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yielded: bool,
 }
 
 /// Loudness and peaks of a stretch of the mix. Each is absent for silence.

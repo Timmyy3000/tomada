@@ -494,7 +494,7 @@ pub fn tools() -> Value {
                     "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to one second at the timeline's rate." },
                     "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
             &["project", "revision", "start_sample", "n_samples"]),
-        tool("audio_prewarm", "For a player that schedules sound itself, alongside render_pcm_window: decode a range of a pinned revision's sound into the cache now, so the windows of it that follow are read, not decoded. Call it when a project opens, when a seek settles, and for the seconds ahead of the playhead while playing. Nothing is mixed or returned; sources says how many clips were already decoded (reused) and how many were decoded now. Decoders are left waiting at the end of the range, so asking for the next range reads on from there. Up to 30 seconds per call; cancel it with notifications/cancelled when a window is needed sooner, and it stops at the next clip. An agent has no use for this.",
+        tool("audio_prewarm", "For a player that schedules sound itself, alongside render_pcm_window: decode a range of a pinned revision's sound into the cache now, so the windows of it that follow are read, not decoded. Call it when a project opens, when a seek settles, and for the seconds ahead of the playhead while playing. Nothing is mixed or returned; sources says how many clips were already decoded (reused) and how many were decoded now. Decoders are left waiting at the end of the range, so asking for the next range reads on from there. Up to 30 seconds per call, decoded in chunks of about 1.4 s; a render_pcm_window sent while it runs makes it stop at its next chunk and answer with yielded true and the end_sample it reached, so the window waits for one chunk at most. To stop it outright, cancel it with notifications/cancelled. An agent has no use for this.",
             json!({ "project": project,
                     "revision": { "type": "integer", "description": "The revision whose sound to decode, the one the player is pinned to." },
                     "start_sample": { "type": "integer", "minimum": 0, "description": "The first output sample, counted from 0 at the timeline's audio rate." },
@@ -625,11 +625,14 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
     }
     let send = |message: &Value| send_to(&output, message);
     // The call running now, by its id, and cancels that came before their call.
-    let running: Arc<Mutex<Option<(String, crate::Job)>>> = Arc::default();
+    let running: Arc<Mutex<Option<(String, crate::Job, String)>>> = Arc::default();
+    // Player windows read but not yet started: a prewarm that starts while
+    // one waits gives way at once.
+    let windows_waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let early: Arc<Mutex<Vec<String>>> = Arc::default();
     let (lines, requests) = std::sync::mpsc::channel::<std::io::Result<String>>();
     {
-        let (running, early) = (running.clone(), early.clone());
+        let (running, early, windows_waiting) = (running.clone(), early.clone(), windows_waiting.clone());
         // Not scoped: it may sit in a read after the requests end, and the
         // process ending is what ends it.
         std::thread::spawn(move || {
@@ -641,11 +644,22 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                         return;
                     }
                 };
-                let cancel = serde_json::from_str::<Value>(&line).ok().filter(|m| m.get("method").and_then(Value::as_str) == Some("notifications/cancelled"));
+                let parsed = serde_json::from_str::<Value>(&line).ok();
+                // A player's window waits for nothing it need not: a prewarm
+                // running now gives way at its next chunk and answers with
+                // what it has done.
+                let tool = parsed.as_ref().filter(|m| m.get("method").and_then(Value::as_str) == Some("tools/call")).and_then(|m| m.get("params")?.get("name")?.as_str());
+                if tool == Some("render_pcm_window") {
+                    windows_waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if let Some((_, job, "audio_prewarm")) = running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(i, j, t)| (i, j, t.as_str())) {
+                        job.give_way();
+                    }
+                }
+                let cancel = parsed.filter(|m| m.get("method").and_then(Value::as_str) == Some("notifications/cancelled"));
                 if let Some(message) = cancel {
                     let Some(id) = message.get("params").and_then(|p| p.get("requestId")).map(Value::to_string) else { continue };
                     match running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        Some((now, job)) if *now == id => job.cancel(),
+                        Some((now, job, _)) if *now == id => job.cancel(),
                         _ => {
                             let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
                             early.push(id);
@@ -724,6 +738,14 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                 if let Some(id) = id.filter(|_| call) {
                     // The reader holds this lock while it files a cancel, so
                     // one is either already filed here or finds the call running.
+                    let tool = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+                    match tool.as_str() {
+                        "render_pcm_window" => {
+                            let _ = windows_waiting.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1));
+                        }
+                        "audio_prewarm" if windows_waiting.load(std::sync::atomic::Ordering::SeqCst) > 0 => job.give_way(),
+                        _ => {}
+                    }
                     let mut now = running.lock().unwrap_or_else(|e| e.into_inner());
                     let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(at) = early.iter().position(|e| *e == id) {
@@ -732,7 +754,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                         send(&call_reply(&msg["id"], Err(crate::Error::new(crate::Code::Cancelled, "cancelled before it started; nothing was done"))))?;
                         continue;
                     }
-                    *now = Some((id, job.clone()));
+                    *now = Some((id, job.clone(), tool));
                 }
                 ws.set_job(job.clone());
                 let response = handle(ws, &msg);
