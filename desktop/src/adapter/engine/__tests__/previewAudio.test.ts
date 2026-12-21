@@ -13,7 +13,7 @@ describe("preview audio warm", () => {
       { sources: { reused: 0, decoded: 3 } },
     ];
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift()) : undefined);
-    const r = await new PreviewAudio(async () => t, "0.35.1").prewarm(pin, 0, 480_000);
+    const r = await new PreviewAudio(async () => t, "0.36.1").prewarm(pin, 0, 480_000);
     const warms = t.sent.filter((m) => m.method === "tools/call").map((m) => m.params!.arguments as { start_sample: number; n_samples: number });
     expect(warms.map((w) => [w.start_sample, w.n_samples])).toEqual([
       [0, 480_000],
@@ -28,7 +28,7 @@ describe("preview audio warm", () => {
     const replies = [first];
     // Anything after the first reply would keep going, so a missing guard shows as a second call.
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift() ?? { yielded: true, end_sample: 240_000 }) : undefined);
-    await new PreviewAudio(async () => t, "0.35.1").prewarm(pin, 0, 480_000);
+    await new PreviewAudio(async () => t, "0.36.1").prewarm(pin, 0, 480_000);
     return t.sent.filter((m) => m.method === "tools/call").length;
   };
 

@@ -7,7 +7,7 @@ import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, 
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -190,9 +190,12 @@ function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptio
   return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
 }
 
-export const CAPTION_FONT_BACK = "Going back to DM Sans from an imported font needs a newer engine. Use Reset to clear the style instead.";
+export const CAPTION_FONT_CUE = "One caption can't use DM Sans while all captions use an imported font. Set DM Sans for all captions instead.";
 
 export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn't built yet.";
+
+/** A cue's style, left out when it has no field: the engine refuses an empty one. */
+const cueStyle = (s: EngineCaptionStyle | undefined) => (s && Object.keys(s).length ? { style: s } : {});
 
 function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
   const source = t.source && parseTrackId(t.source.trackId);
@@ -203,7 +206,7 @@ function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
       end: framesToTime(q.end, ctx.fps),
       text: q.text,
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
-      ...(q.style ? { style: styleToEngine(q.style, ctx) } : {}),
+      ...cueStyle(q.style && styleToEngine(q.style, ctx)),
     })),
     style: styleToEngine(t.style, ctx),
     ...(t.hidden ? { hidden: true } : {}),
@@ -804,13 +807,18 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "captionStyle": {
       const cue = op.cueId ? { cue: op.cueId } : {};
       if (!op.patch) return [{ op: "set_caption_style", ...cue, reset: true }];
-      // In a patch, no font means "unchanged": back to DM Sans from an imported font can't be said until the
-      // engine takes font: null. ponytail: send null here once core ships it (asked for 0.35.1/0.35.2).
-      const track = ctx.seq.captions;
-      const shown = track && (op.cueId ? { ...track.style, ...track.cues.find((c) => c.id === op.cueId)?.style } : track.style).font;
-      if (op.patch.font === BUNDLED_FONT && shown !== undefined && shown !== BUNDLED_FONT) throw unsupported(CAPTION_FONT_BACK);
-      const fields = styleToEngine(op.patch, ctx);
-      // The engine refuses an op that changes nothing; DM Sans over DM Sans is that.
+      const fields: EngineCaptionStylePatch = styleToEngine(op.patch, ctx);
+      // DM Sans is the engine's default, reached by clearing the font (null, 0.36.1): a cue's then follows the
+      // track's, a track's goes back to DM Sans. Already clear, there is nothing to send (the engine refuses an op
+      // that changes nothing).
+      if (op.patch.font === BUNDLED_FONT) {
+        const track = ctx.seq.captions;
+        const trackFont = track?.style.font ?? BUNDLED_FONT;
+        // On a cue, clearing shows the track's font, so DM Sans can't be had there while the track has another.
+        if (op.cueId && trackFont !== BUNDLED_FONT) throw unsupported(CAPTION_FONT_CUE);
+        const own = op.cueId ? (track?.cues.find((c) => c.id === op.cueId)?.style?.font ?? BUNDLED_FONT) : trackFont;
+        if (own !== BUNDLED_FONT) fields.font = null;
+      }
       return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }
 

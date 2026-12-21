@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { CAPTION_FONT, CAPTION_FONT_BACK, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -240,18 +240,28 @@ describe("UI edits -> engine ops", () => {
     expect(toEngineOps({ type: "captionStyle", patch: { font: M } }, c)).toEqual([{ op: "set_caption_style", font: M }]);
   });
 
-  it("sends a font-only DM Sans patch only when it changes nothing, and refuses it over an imported font (review)", () => {
-    const plain = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi." }] } });
-    // Already DM Sans: nothing to send (the engine refuses an op that changes nothing).
-    expect(toEngineOps({ type: "captionStyle", patch: { font: "DM Sans" } }, plain)).toEqual([]);
-    expect(toEngineOps({ type: "captionStyle", cueId: "q1", patch: { font: "DM Sans" } }, plain)).toEqual([]);
-    // An imported font on the track, or on the cue: leaving font out would keep it, so it's refused.
-    const tracked = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi." }], style: { font: M } } });
-    expect(() => toEngineOps({ type: "captionStyle", patch: { font: "DM Sans" } }, tracked)).toThrow(expect.objectContaining({ code: "unsupported", message: CAPTION_FONT_BACK }));
-    expect(() => toEngineOps({ type: "captionStyle", cueId: "q1", patch: { font: "DM Sans" } }, tracked)).toThrow(expect.objectContaining({ message: CAPTION_FONT_BACK }));
-    const cued = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi.", style: { font: M } }] } });
-    expect(() => toEngineOps({ type: "captionStyle", cueId: "q1", patch: { font: "DM Sans" } }, cued)).toThrow(expect.objectContaining({ message: CAPTION_FONT_BACK }));
-    expect(toEngineOps({ type: "captionStyle", patch: { font: "DM Sans" } }, cued)).toEqual([]);
+  it("clears the font for DM Sans (null), sends nothing when it's already clear, and refuses what null can't say (0.36.1)", () => {
+    const track = (style?: object, cue?: object) => ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi.", ...(cue ? { style: cue } : {}) }], ...(style ? { style } : {}) } });
+    const all = { type: "captionStyle", patch: { font: "DM Sans" } } as const;
+    const one = { ...all, cueId: "q1" } as const;
+    expect(toEngineOps(all, track({ font: M }))).toEqual([{ op: "set_caption_style", font: null }]);
+    expect(toEngineOps(one, track(undefined, { font: M }))).toEqual([{ op: "set_caption_style", cue: "q1", font: null }]);
+    expect(toEngineOps({ ...all, patch: { font: "DM Sans", size: 64 } }, track({ font: M }))).toEqual([{ op: "set_caption_style", size: 64, font: null }]);
+    // Already DM Sans: nothing to clear, and the engine refuses an op that changes nothing.
+    expect(toEngineOps(all, track())).toEqual([]);
+    expect(toEngineOps(one, track())).toEqual([]);
+    expect(toEngineOps(all, track(undefined, { font: M }))).toEqual([]);
+    // On a cue null shows the track's font, so it can't mean DM Sans while the track has an imported one.
+    for (const c of [track({ font: M }), track({ font: M }, { font: M })]) {
+      expect(() => toEngineOps(one, c)).toThrow(expect.objectContaining({ code: "unsupported", message: CAPTION_FONT_CUE }));
+    }
+  });
+
+  it("leaves out a cue style with no field left in set_captions, which the engine refuses", () => {
+    const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
+    const [op] = toEngineOps({ type: "setCaptions", captions: { ...captions, cues: [...captions.cues] } }, ctx([]));
+    expect(op).toMatchObject({ op: "set_captions" });
+    expect((op as { captions: { cues: object[] } }).captions.cues).toEqual([{ id: "q1", start: "0", end: "1", text: "Hi." }]);
   });
 
   it("reads the caption track in frames: a cue shows from the first frame starting in it, like the engine's first_frame", () => {

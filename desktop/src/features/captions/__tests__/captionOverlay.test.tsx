@@ -47,7 +47,7 @@ describe("Viewer caption (18C, 18F)", () => {
     ]);
     const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
     const text = screen.getByTestId("viewer-caption").firstElementChild as HTMLElement;
-    expect(text.style.width).toBe("513px");
+    expect(text.style.width).toBe("512.45px");
     // One line is already as wide as it is: no width set.
     lines([{ top: 10, width: 400 }]);
     rerender(<CaptionOverlay seq={seq(track)} frame={12} />);

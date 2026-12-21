@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
+import "@fontsource/dm-sans/700.css"; // Bold captions, as the engine draws them
 import "@fontsource/manrope/700.css";
 import "./styles/global.css";
 import { App } from "./app/App";

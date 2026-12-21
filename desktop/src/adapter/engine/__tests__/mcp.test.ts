@@ -9,8 +9,8 @@ describe("McpClient", () => {
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : undefined);
     const mcp = new McpClient(t);
     const info = await mcp.initialize();
-    expect(info).toEqual({ name: "tomada", version: "0.0.1", contract: "0.35.1" });
-    expect(mcp.serverInfo?.contract).toBe("0.35.1");
+    expect(info).toEqual({ name: "tomada", version: "0.0.1", contract: "0.36.1" });
+    expect(mcp.serverInfo?.contract).toBe("0.36.1");
     expect(mcp.protocolVersion).toBe("2025-06-18");
     expect(t.sent.map((m) => m.method)).toEqual(["initialize", "notifications/initialized"]);
     expect(t.sent[1]!.id).toBeUndefined();

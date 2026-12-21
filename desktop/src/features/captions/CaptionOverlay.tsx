@@ -22,8 +22,8 @@ export function lineWidths(rects: Pick<DOMRect, "left" | "right" | "top" | "bott
 }
 
 /**
- * Narrow a wrapped caption to its widest line, as the engine sizes its box (src/captions.rs: the widest line plus
- * the padding). A shrink-to-fit block that wraps takes the whole wrap width; the lines' own rects don't. Narrowing
+ * Narrow a wrapped caption to its widest line, as the engine sizes its box (src/captions.rs: the widest line, and
+ * the padding around it, which the CSS draws outside this width). A shrink-to-fit block that wraps takes the whole wrap width; the lines' own rects don't. Narrowing
  * to the widest line never changes the wrap: every line still fits, and no word that didn't fit before does now.
  */
 function fitToWidestLine(el: HTMLElement) {
@@ -34,9 +34,8 @@ function fitToWidestLine(el: HTMLElement) {
   const widths = lineWidths(Array.from(range.getClientRects()));
   if (widths.length < 2) return;
   const widest = Math.max(...widths);
-  const css = getComputedStyle(el);
-  // border-box: the width carries the padding.
-  el.style.width = `${Math.ceil(widest + (parseFloat(css.paddingLeft) || 0) + (parseFloat(css.paddingRight) || 0))}px`;
+  // A hair over, so rounding to layout units never makes the widest line wrap.
+  el.style.width = `${widest + 0.05}px`;
 }
 
 /**

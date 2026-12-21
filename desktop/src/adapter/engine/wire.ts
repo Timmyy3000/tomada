@@ -110,6 +110,9 @@ export interface EngineCaptionStyle {
   background?: "none" | "box";
 }
 
+/** set_caption_style's fields: null clears one, so the next level shows (0.36.1). The app only clears the font. */
+export type EngineCaptionStylePatch = Omit<EngineCaptionStyle, "font"> & { font?: string | null };
+
 /** One cue: exact timeline seconds, start inclusive, end exclusive. */
 export interface EngineCue {
   id?: string;
@@ -240,7 +243,7 @@ export type EngineOp =
   | { op: "set_captions"; captions: EngineCaptions | null }
   | { op: "update_cue"; id: string; start?: Time; end?: Time; text?: string }
   | { op: "remove_cue"; id: string }
-  | ({ op: "set_caption_style"; cue?: string; reset?: true } & EngineCaptionStyle)
+  | ({ op: "set_caption_style"; cue?: string; reset?: true } & EngineCaptionStylePatch)
   | { op: "set_caption_track"; hidden?: boolean; locked?: boolean };
 
 /** render_range's answer (the parts this client reads). */
