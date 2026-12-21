@@ -40,14 +40,17 @@ class FakeCtx implements AudioClock {
 class FakeSource implements WindowSource {
   pending: { a: number; w: number; resolve: (w: PcmWindow) => void; reject: (e: unknown) => void }[] = [];
   asked: number[] = [];
-  warms: number[] = [];
+  warms: { a: number; keep: boolean | undefined }[] = [];
+  /** What the next warm replies: null as if cancelled. */
+  warmReply: unknown = {};
   constructor(private readonly pin: PreviewPin) {}
   window(_pin: PreviewPin, a: number, w: number) {
     this.asked.push(a);
     return new Promise<PcmWindow>((resolve, reject) => this.pending.push({ a, w, resolve, reject }));
   }
-  async prewarm(_pin: PreviewPin, a: number) {
-    this.warms.push(a);
+  async prewarm(_pin: PreviewPin, a: number, _n: number, keep?: boolean) {
+    this.warms.push({ a, keep });
+    return this.warmReply;
   }
   /** Answer the oldest request. */
   async answer() {
@@ -133,7 +136,22 @@ describe("scheduled preview audio", () => {
     await src.answer();
     expect(src.asked).toEqual([0, 24000, 48000]);
     // Warmed from where the asked-for windows end: on open, and on through the play.
-    expect(src.warms[0]).toBe(48000);
+    expect(src.warms[0]).toEqual({ a: 48000, keep: true }); // kept: the next window doesn't cancel it
+  });
+
+  it("asks again for a warm that was cancelled", async () => {
+    const pin = pinOf(48000, [30n, 1n], 20);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    src.warmReply = null;
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    src.warmReply = {};
+    await flush();
+    expect(src.warms.map((w) => w.a)).toEqual([48000, 48000]); // cancelled, so asked again on the next turn
+    await src.answer();
+    await src.answer();
+    expect(src.warms).toHaveLength(2); // warmed: not asked again
   });
 
   it("on a late window, plays what was scheduled to its end, holds the picture there, then goes on from the next sample", async () => {
@@ -153,8 +171,25 @@ describe("scheduled preview audio", () => {
     const late = ctx.started[2]!;
     expect(late.first).toBe(48000 % 65536); // nothing skipped
     expect(late.at).toBeGreaterThan(ctx.currentTime);
+    // Between the end of what was scheduled and the late window's start: still held at the boundary.
+    ctx.currentTime = late.at - 0.01;
+    expect(s.frameAt(P)).toBe(30);
     ctx.currentTime = late.at + 0.11;
     expect(s.frameAt(P)).toBe(33);
+  });
+
+  it("paused in the gap after a late window: resumes from what was heard", async () => {
+    const pin = pinOf(48000, [30n, 1n], 10);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    await src.answer();
+    await src.answer();
+    ctx.currentTime = ctx.started[0]!.at + 1.3;
+    await src.answer();
+    expect(s.stats.underruns).toBe(1);
+    expect(s.stop()).toBe(30);
   });
 
   it("drops replies for a play that was stopped, and stops every node at one boundary with the frame to resume from", async () => {

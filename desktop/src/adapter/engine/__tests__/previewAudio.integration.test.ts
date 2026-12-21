@@ -101,6 +101,13 @@ describe.skipIf(!BIN)("scheduled preview audio windows (TOMADA_MCP)", { timeout:
       return out;
     };
     expect(await both.engine.prewarm(both.pin, 0, 3 * both.pin.rate)).not.toBeNull();
+    // A warm while playing survives the next window; a warm while paused gives way to it.
+    const kept = both.engine.prewarm(both.pin, W, 3 * both.pin.rate, true);
+    await both.engine.window(both.pin, 0, W);
+    expect(await kept).not.toBeNull();
+    const settled = both.engine.prewarm(both.pin, W, 3 * both.pin.rate);
+    await both.engine.window(both.pin, 0, W);
+    expect(await settled).toBeNull();
 
     await mcp.callTool("render_audio", { project: created.id, start: "0", end: "37/10", output: "all.wav" });
     const all = wavStereo(await fs.readFile(`${root}/all.wav`));

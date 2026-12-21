@@ -119,6 +119,8 @@ export class PreviewAudio {
   private ready: Promise<McpClient> | null = null;
   private mcp: McpClient | null = null;
   private warm: AbortController | null = null;
+  /** The warm in flight was asked for while playing: windows queue behind it rather than cancel it. */
+  private keepWarm = false;
 
   constructor(
     private readonly start: () => Promise<LineTransport>,
@@ -157,7 +159,7 @@ export class PreviewAudio {
   /** Samples [a, min(a + w, N)) of the pinned mix. */
   async window(pin: PreviewPin, a: number, w: number, stateHash?: string, signal?: AbortSignal): Promise<PcmWindow> {
     if (a < 0 || a >= pin.total) throw new EngineError("invalid_request", `No window starts at sample ${a} of ${pin.total}.`);
-    this.warm?.abort();
+    if (!this.keepWarm) this.warm?.abort();
     const mcp = await this.client();
     const body = await mcp.callTool("render_pcm_window", this.args(pin, a, w), { ...(signal ? { signal } : {}) });
     return decodeWindow(body, pin, a, w, stateHash);
@@ -165,12 +167,14 @@ export class PreviewAudio {
 
   /**
    * Decode [a, a + n) ahead into the engine's cache (at most 30 s). Replaces the warm before it, and is itself
-   * cancelled by the next window: the engine stops at the next clip, and its reply is drained before anything else.
+   * cancelled by the next window (the engine stops at the next clip, and its reply is drained before anything else),
+   * unless `keep`: a warm while playing runs, the windows after it wait (it is issued a second or more ahead).
    */
-  async prewarm(pin: PreviewPin, a: number, n: number): Promise<{ reused: number; decoded: number; ms: number } | null> {
+  async prewarm(pin: PreviewPin, a: number, n: number, keep = false): Promise<{ reused: number; decoded: number; ms: number } | null> {
     if (a < 0 || a >= pin.total) return null;
     this.warm?.abort();
     const ctrl = (this.warm = new AbortController());
+    this.keepWarm = keep;
     const t0 = performance.now();
     try {
       const mcp = await this.client();
@@ -183,7 +187,10 @@ export class PreviewAudio {
       if (ctrl.signal.aborted) return null;
       throw e;
     } finally {
-      if (this.warm === ctrl) this.warm = null;
+      if (this.warm === ctrl) {
+        this.warm = null;
+        this.keepWarm = false;
+      }
     }
   }
 

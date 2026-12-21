@@ -93,6 +93,7 @@ export function useScheduledAudio(
     // A window that can't be had stops playback where the sound stopped, and says why.
     const stopWith = (e: unknown) => {
       trace("underrun", null, { error: String((e as Error)?.message ?? e) });
+      api.getState().notify("Playback stopped: Tomada couldn't get the sound for this point. Press Play to try again.");
       api.getState().setPlaying(false);
     };
     s.onError = stopWith;

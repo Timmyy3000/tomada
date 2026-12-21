@@ -25,7 +25,8 @@ export interface AudioClock {
 /** Where windows come from: the preview engine, pinned for this play. */
 export interface WindowSource {
   window(pin: PreviewPin, a: number, w: number, stateHash?: string): Promise<PcmWindow>;
-  prewarm?(pin: PreviewPin, a: number, n: number): Promise<unknown>;
+  /** `keep`: the next window doesn't cancel it. Null when it was cancelled. */
+  prewarm?(pin: PreviewPin, a: number, n: number, keep?: boolean): Promise<unknown>;
 }
 
 /** Lead from "ready" to the first sample (s): room for the graph to take the first buffer. */
@@ -144,12 +145,18 @@ export class Scheduler {
     return heard === null ? null : frameOfSample(heard, pin);
   }
 
-  /** The sample sounding at context time `time`, clamped to what is scheduled; null before the first run. */
+  /**
+   * The sample sounding at context time `time`; null before the first run. Each run is clamped to its own end (where
+   * the next run starts, or the end of what is scheduled), so the gap after an underrun holds at the last sample heard.
+   */
   private sampleAt(time: number): number | null {
-    const run = [...this.runs].reverse().find((r) => r.t0 <= time) ?? this.runs[0];
-    if (!run) return null;
+    if (!this.runs.length) return null;
+    let i = this.runs.length - 1;
+    while (i > 0 && this.runs[i]!.t0 > time) i--;
+    const run = this.runs[i]!;
+    const end = this.runs[i + 1]?.s0 ?? this.cursor;
     const s = run.s0 + Math.max(0, Math.floor((time - run.t0) * this.ctx.sampleRate));
-    return Math.min(s, this.cursor);
+    return Math.min(s, end);
   }
 
   /** Context time at the speaker when the frame painted at `paintMs` (performance.now() time) is seen. */
@@ -260,10 +267,12 @@ export class Scheduler {
     const warmFrom = Math.max(this.warmedTo, this.fetchAt);
     if (this.source.prewarm && warmFrom < pin.total && warmFrom - this.cursor < (WARM_S / 2) * pin.rate) {
       const n = WARM_S * pin.rate;
-      this.warmedTo = warmFrom + n;
-      void this.source.prewarm(pin, warmFrom, n).catch(() => {
-        if (g === this.generation) this.warmedTo = warmFrom; // try again after the next window
-      });
+      const to = (this.warmedTo = warmFrom + n);
+      // Not warmed (cancelled or failed): try again after the next window, unless a later warm already went out.
+      const retry = () => {
+        if (g === this.generation && this.warmedTo === to) this.warmedTo = warmFrom;
+      };
+      void this.source.prewarm(pin, warmFrom, n, true).then((r) => r === null && retry(), retry);
     }
   }
 }
