@@ -6,6 +6,7 @@ import { AgentHeaderActions } from "../../features/agent/AgentPanel";
 import { focusMenu, onMenuKeyDown } from "../../features/agent/shared";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
+import { stripTabs } from "./model";
 import { useLayout } from "./store";
 import { headerSlotRef } from "./headerSlots";
 import { stackId } from "./ids";
@@ -80,6 +81,9 @@ export function StackView({
   const dragging = useDockDrag((s) => s.drag?.panel);
   const suppressClick = useRef(false);
   const slotRef = useMemo(() => headerSlotRef(stack.active), [stack.active]);
+  // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
+  const hidden = useLayout((l) => l.layout.hidden);
+  const strip = stripTabs(hidden, stack);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -91,12 +95,12 @@ export function StackView({
   };
 
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = stack.tabs.indexOf(stack.active);
-    const n = stack.tabs.length;
+    const i = strip.indexOf(stack.active);
+    const n = strip.length;
     const next = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
     if (next < 0) return;
     e.preventDefault();
-    const panel = stack.tabs[next]!;
+    const panel = strip[next]!;
     useLayout.getState().setActive(panel);
     document.getElementById(`tab-${panel}`)?.focus();
   };
@@ -104,8 +108,8 @@ export function StackView({
   return (
     <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
       <div className={styles.header} data-dock-header>
-        <div className={styles.tabs} role="tablist" aria-label={`${names(stack.tabs)} panels`} onKeyDown={onTabKey}>
-          {stack.tabs.map((panel) => (
+        <div className={styles.tabs} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
+          {strip.map((panel) => (
             <button
               key={panel}
               type="button"

@@ -50,6 +50,18 @@ describe("View menu", () => {
     expect(screen.getByRole("tabpanel", { name: "Media" })).toBeInTheDocument();
   });
 
+  it("hides Agent off the tab strip like Media, and brings it back", async () => {
+    const { user } = await setup();
+    await openView(user);
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Agent" }));
+    expect(screen.queryByRole("tab", { name: "Agent" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
+    await openView(user);
+    expect(screen.getByRole("menuitemcheckbox", { name: "Agent" })).toHaveAttribute("aria-checked", "false");
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Agent" }));
+    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("brings Media back when another rail tool is selected", async () => {
     const { store, user } = await setup();
     act(() => store.getState().setRailTool("audio"));

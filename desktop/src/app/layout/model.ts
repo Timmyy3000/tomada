@@ -48,13 +48,27 @@ export function isVisible(layout: Layout, panel: PanelId): boolean {
   return !column.collapsed && column.stacks[at.stackIndex]!.active === panel;
 }
 
-/** Make `panel` the active tab of its stack. Does not uncollapse; see focusPanel. */
+export const isHidden = (layout: Layout, panel: PanelId) => !!layout.hidden?.includes(panel);
+
+/** The tabs a stack's strip shows: all but the hidden ones, though the active tab always shows. */
+export const stripTabs = (hidden: Layout["hidden"], stack: Stack) => stack.tabs.filter((t) => t === stack.active || !hidden?.includes(t));
+
+/** `layout` with `panel` on or off the hidden list. No `hidden` key when the list is empty. */
+function withHidden(layout: Layout, panel: PanelId, hidden: boolean): Layout {
+  if (isHidden(layout, panel) === hidden) return layout;
+  const list = hidden ? [...(layout.hidden ?? []), panel] : layout.hidden!.filter((p) => p !== panel);
+  const { hidden: _old, ...rest } = layout;
+  return list.length ? { ...rest, hidden: list } : rest;
+}
+
+/** Make `panel` the active tab of its stack, back on its strip if it was hidden. Does not uncollapse; see focusPanel. */
 export function setActive(layout: Layout, panel: PanelId): Layout {
   const at = locate(layout, panel);
   if (!at) return layout;
-  const stack = layout[at.side].stacks[at.stackIndex]!;
-  if (stack.active === panel) return layout;
-  return withStack(layout, at.side, at.stackIndex, { ...stack, active: panel });
+  const shown = withHidden(layout, panel, false);
+  const stack = shown[at.side].stacks[at.stackIndex]!;
+  if (stack.active === panel) return shown;
+  return withStack(shown, at.side, at.stackIndex, { ...stack, active: panel });
 }
 
 /** Make `panel` visible: activate its tab and uncollapse its column. */
@@ -66,23 +80,29 @@ export function focusPanel(layout: Layout, panel: PanelId): Layout {
 }
 
 /**
- * Hide `panel` without losing it: switch its stack to a neighbouring tab; if it is alone in its
- * stack, tuck it behind the nearest other stack in the column as a background tab; if it is alone
- * in its column, collapse the column. No-op when it is already hidden.
+ * Hide `panel` without losing it: take its tab off the strip and switch its stack to a neighbouring
+ * tab; if it is the only tab its stack shows, tuck it behind the nearest other stack in the column
+ * as a hidden tab; if it is alone in its column, collapse the column. No-op when it is already hidden.
  */
 export function hidePanel(layout: Layout, panel: PanelId): Layout {
   if (!isVisible(layout, panel)) return layout;
+  return withHidden(hideInPlace(layout, panel), panel, true);
+}
+
+function hideInPlace(layout: Layout, panel: PanelId): Layout {
   const at = locate(layout, panel)!;
   const column = layout[at.side];
   const stack = column.stacks[at.stackIndex]!;
-  if (stack.tabs.length > 1) {
-    const neighbour = stack.tabs[at.tabIndex + 1] ?? stack.tabs[at.tabIndex - 1]!;
+  const strip = stripTabs(layout.hidden, stack);
+  if (strip.length > 1) {
+    const i = strip.indexOf(panel);
+    const neighbour = strip[i + 1] ?? strip[i - 1]!;
     return withStack(layout, at.side, at.stackIndex, { ...stack, active: neighbour });
   }
   if (column.stacks.length > 1) {
     const targetIndex = at.stackIndex > 0 ? at.stackIndex - 1 : at.stackIndex + 1;
     const target = column.stacks[targetIndex]!;
-    const moved = movePanel(layout, panel, { kind: "tab", side: at.side, stackIndex: targetIndex });
+    const moved = moveTab(layout, panel, { kind: "tab", side: at.side, stackIndex: targetIndex });
     // Keep what the user was looking at in the target stack.
     const after = locate(moved, panel)!;
     return withStack(moved, after.side, after.stackIndex, { ...moved[after.side].stacks[after.stackIndex]!, active: target.active });
@@ -97,11 +117,17 @@ export function hidePanel(layout: Layout, panel: PanelId): Layout {
  * where it already is returns the same layout.
  */
 export function movePanel(layout: Layout, panel: PanelId, dest: DockDest): Layout {
+  const moved = moveTab(layout, panel, dest);
+  // A panel the user moves shows where it lands; hidePanel's own tuck keeps it hidden.
+  return moved === layout ? layout : withHidden(moved, panel, false);
+}
+
+function moveTab(layout: Layout, panel: PanelId, dest: DockDest): Layout {
   const from = locate(layout, panel);
   if (!from) return layout;
   const destColumn = layout[dest.side];
   if (dest.kind !== "column" && (destColumn.stacks.length === 0 || !Number.isInteger(dest.stackIndex))) {
-    return movePanel(layout, panel, { kind: "column", side: dest.side });
+    return moveTab(layout, panel, { kind: "column", side: dest.side });
   }
   if (dest.kind !== "column" && (dest.stackIndex < 0 || dest.stackIndex >= destColumn.stacks.length)) return layout;
 
@@ -293,7 +319,9 @@ export function validateLayout(input: unknown, fallback: Layout = DEFAULT_LAYOUT
   const timelineHeight = t === null || t === undefined || typeof t !== "number" || !Number.isFinite(t) ? null : readSize(t, LIMITS.timeline, 0);
   // A layout saved before the flag existed: set by hand when its widths aren't any window's first-run widths.
   const userSized = "userSized" in value ? value.userSized === true : !firstRunWidths(left.width, right.width);
-  return normalize({ version: 1, left, right, timelineHeight, ...(userSized ? { userSized: true as const } : {}) });
+  const saved: unknown[] = Array.isArray(value.hidden) ? value.hidden : [];
+  const hidden = PANELS.filter((p) => saved.includes(p));
+  return normalize({ version: 1, left, right, timelineHeight, ...(userSized ? { userSized: true as const } : {}), ...(hidden.length ? { hidden } : {}) });
 }
 
 /** True when the layout satisfies every invariant. For tests and debug assertions. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
+import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, stripTabs, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
 import { DEFAULT_LAYOUT, defaultLayout, LIMITS, type Layout, type PanelId } from "../types";
 
 const ok = (l: Layout) => expect(checkInvariants(l)).toEqual([]);
@@ -189,6 +189,32 @@ describe("setActive, focusPanel, hidePanel", () => {
     const l = hidePanel(DEFAULT_LAYOUT, "media");
     expect(l.left.collapsed).toBe(true);
     expect(locate(l, "media")).toEqual({ side: "left", stackIndex: 0, tabIndex: 0 });
+  });
+
+  it("hidePanel takes the tab off its strip, and showing or moving it puts it back", () => {
+    const l = hidePanel(DEFAULT_LAYOUT, "agent");
+    expect(l.hidden).toEqual(["agent"]);
+    expect(stripTabs(l.hidden, l.right.stacks[0]!)).toEqual(["properties"]);
+    const shown = focusPanel(l, "agent");
+    expect(shown.hidden).toBeUndefined();
+    expect(shown).toEqual(DEFAULT_LAYOUT);
+    expect(setActive(l, "agent").hidden).toBeUndefined();
+    expect(movePanel(l, "agent", { kind: "column", side: "left" }).hidden).toBeUndefined();
+  });
+
+  it("hidePanel of the last tab a stack shows tucks or collapses, and the active tab keeps its tab", () => {
+    const l = hidePanel(hidePanel(DEFAULT_LAYOUT, "agent"), "properties");
+    ok(l);
+    expect(l.right.collapsed).toBe(true);
+    expect(l.hidden).toEqual(["agent", "properties"]);
+    expect(stripTabs(l.hidden, l.right.stacks[0]!)).toEqual(["properties"]);
+  });
+
+  it("keeps hidden panels across a save, dropping unknown names", () => {
+    const l = hidePanel(DEFAULT_LAYOUT, "agent");
+    expect(validateLayout(JSON.stringify(l), DEFAULT_LAYOUT).hidden).toEqual(["agent"]);
+    expect(validateLayout(JSON.stringify({ ...l, hidden: ["agent", "nope", 3] }), DEFAULT_LAYOUT).hidden).toEqual(["agent"]);
+    expect(validateLayout(JSON.stringify({ ...l, hidden: [] }), DEFAULT_LAYOUT)).not.toHaveProperty("hidden");
   });
 
   it("hidePanel of a hidden panel is a no-op", () => {
