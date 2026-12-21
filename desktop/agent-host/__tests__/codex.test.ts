@@ -3,7 +3,7 @@ import { CodexProvider, codexVersion, LOCKED_FEATURES, type CodexProcess } from 
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
-function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)") {
+function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)", config: Record<string, unknown> = {}) {
   const sent: { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown }[] = [];
   let onLine: (l: string) => void = () => {};
   let onClose: (r: string) => void = () => {};
@@ -11,7 +11,7 @@ function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: fa
   const results: Record<string, unknown> = {
     initialize: { userAgent, codexHome: "/h", platformFamily: "windows", platformOs: "windows" },
     "experimentalFeature/list": { data: [{ name: "steer", enabled: true }, ...features], nextCursor: null },
-    "config/read": { config: { mcp_servers: { node_repl: { command: "node" }, pencil: { url: "http://x" } } }, origins: {} },
+    "config/read": { config: { mcp_servers: { node_repl: { command: "node" }, pencil: { url: "http://x" } }, ...config }, origins: {} },
     "thread/start": { thread: { id: "th-1" } },
     "thread/resume": { thread: { id: "th-old" } },
     "turn/start": { turn: { id: "tu-1" } },
@@ -136,7 +136,28 @@ describe("Codex through codex app-server", () => {
     await flush();
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message: "Missing environment variable: `FLEET_PROXY_KEY`." } } });
     await done;
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.", signIn: true });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.", rejected: "key" });
+  });
+
+  it("says a login can fix it only when Codex's provider runs on its login, not a key variable (founder's setup)", async () => {
+    const ended = async (config: Record<string, unknown>, message: string) => {
+      const codex = fakeCodex(undefined, undefined, config);
+      const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+      const events: ProviderEvent[] = [];
+      const done = session.send("hi", (e) => events.push(e));
+      await flush();
+      codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message } } });
+      await done;
+      return events.at(-1) as { rejected?: string };
+    };
+    const proxy = { model_provider: "proxy", model_providers: { proxy: { env_key: "SOME_KEY" }, other: {} } };
+    const bare = "unexpected status 401 Unauthorized";
+    expect((await ended({}, bare)).rejected).toBe("signIn");
+    expect((await ended({ ...proxy, model_provider: "other" }, bare)).rejected).toBe("signIn"); // another provider's key
+    expect((await ended(proxy, bare)).rejected).toBe("key");
+    expect((await ended({}, "Not logged in")).rejected).toBe("signIn");
+    expect((await ended({}, "Incorrect API key provided")).rejected).toBe("key");
+    expect((await ended(proxy, "The model is overloaded")).rejected).toBeUndefined();
   });
 
   it("keeps a Stop that comes before Codex has given the turn an id, and sends it once it has", async () => {

@@ -205,7 +205,7 @@ function Providers() {
   const signInAgain = useEditor((s) => s.signInAgain);
   return (
     <>
-      <h2 className={styles.pageTitle}>Providers</h2>
+      <h2 className={`${styles.pageTitle} ${styles.providersTitle}`}>Providers</h2>
       <p className={styles.lead}>Connect a provider here. Choose its model in the Agent panel.</p>
       <ul className={styles.providers}>
         {PROVIDERS.map(({ id, mark: Mark, install }) => {

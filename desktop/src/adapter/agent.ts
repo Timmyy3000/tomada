@@ -127,10 +127,10 @@ export class AgentLink {
         const { chatId: _, ...event } = o;
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
-        if (event.type === "turn.done" && event.signIn) {
-          // A session keeps the sign-in it opened with: every chat on this provider opens again for its next request.
+        if (event.type === "turn.done" && event.rejected) {
+          // A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request.
           for (const [id, k] of this.opened) if (k.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
-          // A conversation that never got past the sign-in has nothing to resume.
+          // A conversation that never got past the refusal has nothing to resume.
           if (before) this.sessions.set(chatId, before);
           else this.sessions.delete(chatId);
         }

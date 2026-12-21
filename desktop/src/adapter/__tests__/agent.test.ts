@@ -247,7 +247,7 @@ describe("the app's link to the agent host", () => {
         }
         if (c.cmd !== "send") return;
         emit({ type: "session", sessionId: `s-${c.chatId}`, chatId: c.chatId });
-        emit({ type: "turn.done", turnId: "t", chatId: c.chatId, ...(reject ? { status: "failed", error: "Claude rejected its sign-in.", signIn: true } : { status: "completed" }) });
+        emit({ type: "turn.done", turnId: "t", chatId: c.chatId, ...(reject ? { status: "failed", error: "Claude rejected its sign-in.", rejected: "signIn" } : { status: "completed" }) });
       },
       onLine: (cb) => (emit = (o) => cb(JSON.stringify(o))),
       onExit: () => {},

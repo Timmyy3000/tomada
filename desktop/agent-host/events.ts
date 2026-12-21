@@ -18,30 +18,45 @@ export type ProviderEvent =
   | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string }
   /** A Tomada edit committed a new revision: the timeline shows it. */
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
-  /** `signIn`: the provider rejected its sign-in; the app pauses that provider's requests until the user signs in again. */
-  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; signIn?: true };
+  /**
+   * `rejected`: the provider refused the user. "signIn": its login can fix it, so the app pauses its requests until the
+   * user signs in again. "key": a gateway or key setting, which it can't; the turn just failed.
+   */
+  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "key" };
 
 export type AgentEvent = ProviderEvent & { chatId: string };
 
 /** Tomada's MCP server, as sessions name it. */
 export const TOMADA_SERVER = "tomada";
 
-const SIGN_IN = /not logged in|\/login|missing environment variable|invalid api key|unauthori[sz]ed|\b401\b|authenticat/i;
+const REJECTED = /not logged in|\/login|missing environment variable|(invalid|incorrect) (x-)?api[- ]key|unauthori[sz]ed|\b401\b|authenticat/i;
 
 /**
- * A failure that is the provider's sign-in (signed out, or a gateway token or key that expired), said without the
- * provider's own text, which can name the user's config (a gateway, a key variable). Anything else passes through.
+ * Whether a failure is the provider refusing the user, and what would put it right: "signIn" when its own login can,
+ * "key" when it can't (a gateway token, an API key or the variable that holds one). `keyed`: the provider is set up
+ * with a gateway or key, which decides the messages that fit both, a bare 401 above all. Null for any other failure.
  */
-export function signInError(provider: ProviderId, message: string): string {
-  if (!SIGN_IN.test(message)) return message;
-  return provider === "claude"
-    ? "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings."
-    : "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.";
+export function rejection(message: string, keyed: boolean): "signIn" | "key" | null {
+  if (!REJECTED.test(message)) return null;
+  if (/missing environment variable/i.test(message)) return "key";
+  if (/not logged in/i.test(message)) return "signIn";
+  if (keyed) return "key";
+  // Claude with no key set says "Invalid API key · Run /login" when it is signed out; without that hint it's a key.
+  return /api[- ]key/i.test(message) && !/\/login/i.test(message) ? "key" : "signIn";
 }
 
-/** A failed turn's error for `turn.done`, flagged when it is the provider's sign-in. */
-export function failure(provider: ProviderId, message: string): { error: string; signIn?: true } {
-  return SIGN_IN.test(message) ? { error: signInError(provider, message), signIn: true } : { error: message };
+/**
+ * A failed turn's error for `turn.done`. A refusal is said without the provider's own text, which can name the user's
+ * config (a gateway, a key variable), and marked with what would put it right. Anything else passes through.
+ */
+export function failure(provider: ProviderId, message: string, keyed: boolean): { error: string; rejected?: "signIn" | "key" } {
+  const rejected = rejection(message, keyed);
+  if (!rejected) return { error: message };
+  const error =
+    provider === "claude"
+      ? "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings."
+      : "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.";
+  return { error, rejected };
 }
 
 /** Tomada tools that commit a revision. */

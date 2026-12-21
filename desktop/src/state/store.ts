@@ -1298,10 +1298,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)) }));
         const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
           inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
-          if (e.type === "turn.done" && e.signIn && provider) {
+          if (e.type === "turn.done" && e.rejected && provider) {
+            // Paused only for what signing in again can fix; a gateway or key setting is the user's to put right.
             const providers = get().agentProviders;
-            showAgents({ ...providers, [provider]: { ...providers[provider], expired: true } });
-            // The request comes back as the draft, to send after signing in, unless a new one was started.
+            if (e.rejected === "signIn") showAgents({ ...providers, [provider]: { ...providers[provider], expired: true } });
+            // The request comes back as the draft, to send once it's fixed, unless a new one was started.
             set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)) }));
           }
         });

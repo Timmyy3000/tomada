@@ -148,22 +148,30 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", signIn: true });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", rejected: "signIn" });
   });
 
-  it("says the same for a gateway that refuses an expired token, and passes any other failure through", async () => {
-    const results = ["API Error: 401 {\"error\":\"token expired\"} · https://gw.example", "Prompt is too long"];
-    const { run } = fakeQuery(async function* () {
-      yield { type: "result", subtype: "success", is_error: true, result: results.shift() } as unknown as SDKMessage;
-    });
-    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
-    const events: ProviderEvent[] = [];
-    await session.send("one", (e) => events.push(e));
-    await session.send("two", (e) => events.push(e));
-    const errors = events.filter((e) => e.type === "turn.done").map((e) => (e as { error?: string }).error);
-    // Only the sign-in failure pauses Claude in the app.
-    expect(events.filter((e) => e.type === "turn.done").map((e) => (e as { signIn?: true }).signIn)).toEqual([true, undefined]);
-    expect(errors).toEqual(["Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", "Prompt is too long"]);
+  it("says a login can fix it only when Claude runs on its login, not a gateway or key (founder's setup)", async () => {
+    const ended = async (env: Record<string, string>, result: string) => {
+      const { run } = fakeQuery(async function* () {
+        yield { type: "result", subtype: "success", is_error: true, result } as unknown as SDKMessage;
+      });
+      const session = await new ClaudeProvider(run, undefined, () => env).open({ cwd: "C:/work", mcp: null });
+      const events: ProviderEvent[] = [];
+      await session.send("hi", (e) => events.push(e));
+      return events.at(-1) as { error?: string; rejected?: string };
+    };
+    const rejected = "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.";
+    const expired = 'Please run /login · API Error: 401 {"error":"token expired"} · https://gw.example';
+    expect(await ended({}, expired)).toMatchObject({ error: rejected, rejected: "signIn" });
+    for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) {
+      expect(await ended({ [name]: "x" }, expired)).toMatchObject({ error: rejected, rejected: "key" });
+      expect(await ended({ [name]: "x" }, "Invalid API key · Fix external API key")).toMatchObject({ error: rejected, rejected: "key" });
+    }
+    expect(await ended({ ANTHROPIC_BASE_URL: "" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // set but empty is not set
+    expect(await ended({}, "Not logged in · Please run /login")).toMatchObject({ rejected: "signIn" });
+    const other = await ended({ ANTHROPIC_BASE_URL: "x" }, "Prompt is too long");
+    expect([other.error, other.rejected]).toEqual(["Prompt is too long", undefined]);
   });
 
   it("fails every turn at once after the query has died, instead of waiting on it", async () => {

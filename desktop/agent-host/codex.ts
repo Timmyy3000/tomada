@@ -42,6 +42,16 @@ export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): R
   return config;
 }
 
+/** What Tomada reads of the user's Codex config: their MCP servers' names, and whether the provider in use takes a key. */
+interface UserConfig {
+  mcp_servers?: Record<string, unknown> | null;
+  model_provider?: string | null;
+  model_providers?: Record<string, { env_key?: unknown } | null> | null;
+}
+
+/** Whether Codex's provider reads a key from the environment (`env_key`) rather than its login. Never which one. */
+export const codexKeyed = (c: UserConfig): boolean => !!(c.model_provider && c.model_providers?.[c.model_provider]?.env_key);
+
 interface Turn {
   id: string | null;
   emit: (e: ProviderEvent) => void;
@@ -76,6 +86,7 @@ class CodexSession implements AgentSession {
     private readonly proc: CodexProcess,
     readonly threadId: string,
     private readonly options: SessionOptions,
+    private readonly keyed: boolean,
   ) {}
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
@@ -143,7 +154,7 @@ class CodexSession implements AgentSession {
   private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string): void {
     if (this.turn !== turn) return;
     this.turn = null;
-    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error, this.keyed) : {}) });
     turn.done();
   }
 
@@ -259,7 +270,7 @@ export class CodexProvider implements AgentProvider {
       }
       peer.notify("initialized");
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
-      const read = await peer.request<{ config: { mcp_servers?: Record<string, unknown> | null } }>("config/read", { cwd: options.cwd });
+      const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
       const thread = {
         cwd: options.cwd,
         approvalPolicy: "on-request",
@@ -271,7 +282,7 @@ export class CodexProvider implements AgentProvider {
         ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })
         : await peer.request<{ thread: { id: string } }>("thread/start", thread);
       await checkLocked(peer, r.thread.id);
-      session = new CodexSession(peer, proc, r.thread.id, options);
+      session = new CodexSession(peer, proc, r.thread.id, options, codexKeyed(read.config));
       return session;
     } catch (e) {
       proc.kill();

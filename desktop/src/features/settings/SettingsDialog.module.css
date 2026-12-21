@@ -197,8 +197,10 @@
 /* Providers (24B, C, M) */
 .navSection { display: flex; flex-direction: column; gap: var(--space-4); }
 .navSection + .navSection { margin-top: var(--space-24); }
-.lead { margin: calc(-1 * var(--space-8)) 0 0; color: var(--color-text-muted); }
-.providers { margin: 0; padding: 0; list-style: none; }
+/* The frames' own offsets (heading, line, first row); General and Shortcuts keep theirs. */
+.providersTitle { margin-top: 5px; }
+.lead { margin: -1px 0 22px; color: var(--color-text-muted); }
+.providers { margin: 0 3px 0 0; padding: 0; list-style: none; }
 .provider {
   display: grid;
   grid-template-columns: 48px minmax(0, 1fr) minmax(156px, auto);
@@ -207,7 +209,7 @@
   /* One height in every state, so the rows below don't move. */
   box-sizing: border-box;
   min-height: 119px;
-  padding: 36px 0 var(--space-12);
+  padding: 36px 0 11px;
   border-bottom: 1px solid var(--color-rule);
 }
 .mark {
@@ -225,4 +227,4 @@
 .providerAction { white-space: nowrap; display: flex; flex-direction: column; align-items: stretch; padding-top: var(--space-4); }
 .providerButton { width: 100%; }
 .only { margin: var(--space-8) 0 0 var(--space-4); font-size: 13px; line-height: 19px; color: var(--color-text-muted); }
-.install { display: flex; align-items: center; min-height: 40px; color: var(--color-text-muted); }
+.install { padding-right: var(--space-24); display: flex; align-items: center; min-height: 40px; color: var(--color-text-muted); }

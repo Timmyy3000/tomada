@@ -35,6 +35,9 @@ export function claudeEnv(env: Record<string, string | undefined> = process.env,
   return { ...env, ...Object.fromEntries(Object.entries(block).filter((e): e is [string, string] => typeof e[1] === "string")) };
 }
 
+/** Whether Claude reaches its model through a gateway or key rather than its login. Only looks at what is set. */
+export const claudeKeyed = (env: Record<string, string | undefined>): boolean => ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"].some((k) => !!env[k]);
+
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
   return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}) } : { type: "stdio", command: mcp.command, args: mcp.args } };
@@ -91,8 +94,10 @@ class ClaudeSession implements AgentSession {
   private nextApproval = 1;
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   private dead: string | null = null;
+  private readonly keyed: boolean;
 
   constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
+    this.keyed = claudeKeyed(env);
     const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
       new Promise((resolve) => {
         const turn = this.turn;
@@ -171,7 +176,7 @@ class ClaudeSession implements AgentSession {
     if (this.turn !== turn) return;
     this.turn = null;
     this.tools.clear();
-    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error, this.keyed) : {}) });
     turn.done();
   }
 
