@@ -75,10 +75,13 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
       aria-label={`Keyframes on ${track.ref}`}
       // Takes focus from code only, when a lane's last key goes; Delete here has nothing to remove and never reaches
       // the clip. A click on a label or blank lane never focuses it (a diamond still takes focus), so Delete after
-      // one still deletes the selected clip.
+      // one still deletes the selected clip. Preventing the mousedown also keeps the old focus, so it is dropped by
+      // hand: a click here then acts like a click on empty space, and Delete can't reach a diamond or a field.
       tabIndex={-1}
       onMouseDown={(e) => {
-        if (!(e.target as HTMLElement).closest("[role=slider]")) e.preventDefault();
+        if ((e.target as HTMLElement).closest("[role=slider]")) return;
+        e.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur();
       }}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Delete" || e.key === "Backspace")) e.preventDefault();

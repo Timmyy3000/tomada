@@ -192,6 +192,24 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(false));
   });
 
+  it("drops a diamond's focus on a click on a label or blank lane, so Delete removes the clip, not the key (review)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    act(() => store.getState().selectClips(["c-product"]));
+    const group = screen.getByRole("group", { name: "Keyframes on V2" });
+    const keys = keyframesOf(product(store), { property: "scale" }).length;
+    act(() => within(group).getAllByRole("slider")[0]!.focus());
+    fireEvent.mouseDown(within(group).getByText("Scale"));
+    expect(document.activeElement).toBe(document.body);
+    act(() => within(group).getAllByRole("slider")[0]!.focus());
+    fireEvent.mouseDown(group);
+    expect(document.activeElement).toBe(document.body);
+    expect(keyframesOf(product(store), { property: "scale" })).toHaveLength(keys);
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(false));
+  });
+
   it("keeps the arrow keys on the dragged key after a drag that passes another (review)", async () => {
     const { store } = await setup();
     await animate(store);
