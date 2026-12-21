@@ -148,7 +148,20 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude isn't signed in. Sign in with the claude CLI, then try again." });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings." });
+  });
+
+  it("says the same for a gateway that refuses an expired token, and passes any other failure through", async () => {
+    const results = ["API Error: 401 {\"error\":\"token expired\"} · https://gw.example", "Prompt is too long"];
+    const { run } = fakeQuery(async function* () {
+      yield { type: "result", subtype: "success", is_error: true, result: results.shift() } as unknown as SDKMessage;
+    });
+    const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("one", (e) => events.push(e));
+    await session.send("two", (e) => events.push(e));
+    const errors = events.filter((e) => e.type === "turn.done").map((e) => (e as { error?: string }).error);
+    expect(errors).toEqual(["Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", "Prompt is too long"]);
   });
 
   it("fails every turn at once after the query has died, instead of waiting on it", async () => {

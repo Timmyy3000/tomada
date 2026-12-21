@@ -140,7 +140,7 @@ fn take_lines(out: &mut Vec<u8>) -> Vec<String> {
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
-/// - "agent": tomada-agent on the folder of the project file `path`, with the allow-listed environment.
+/// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
 #[tauri::command]
 pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, path: String, on_event: Channel<SidecarEvent>) -> Result<u32, String> {
     let (home, os) = (home_folder(), os_folders());

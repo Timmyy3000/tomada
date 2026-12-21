@@ -28,12 +28,14 @@ export const TOMADA_SERVER = "tomada";
 const SIGN_IN = /not logged in|\/login|missing environment variable|invalid api key|unauthori[sz]ed|\b401\b|authenticat/i;
 
 /**
- * A failure that is the provider's sign-in, said as the provider and its CLI only: the provider's own text can name
- * the user's config (a gateway, a key variable), which the panel never shows. Anything else passes through.
+ * A failure that is the provider's sign-in (signed out, or a gateway token or key that expired), said without the
+ * provider's own text, which can name the user's config (a gateway, a key variable). Anything else passes through.
  */
 export function signInError(provider: ProviderId, message: string): string {
   if (!SIGN_IN.test(message)) return message;
-  return provider === "claude" ? "Claude isn't signed in. Sign in with the claude CLI, then try again." : "Codex isn't signed in. Sign in with the codex CLI, then try again.";
+  return provider === "claude"
+    ? "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings."
+    : "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.";
 }
 
 /** Tomada tools that commit a revision. */
