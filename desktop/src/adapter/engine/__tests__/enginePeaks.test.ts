@@ -80,6 +80,16 @@ describe("waveform levels from the engine (media_peaks)", () => {
     await vi.waitFor(() => expect(side.closed).toBe(true));
   });
 
+  it("starts no engine for a decode asked after close()", async () => {
+    const { t } = engine({});
+    const spawner = vi.fn(async () => new FakeTransport());
+    const client = new EngineClient(t, "/ws", { exportEngine: spawner });
+    const project = await client.openProject("p.toma");
+    client.close();
+    await expect(client.mediaPeaks("p.toma", project.media[0]!.id)).rejects.toMatchObject({ code: "cancelled" });
+    expect(spawner).not.toHaveBeenCalled();
+  });
+
   it("draws nothing before the file's first sample", () => {
     const peaks = { rate: 1000, peak: Int16Array.from([32767, 32767]), start: 0.16 };
     expect(levelAt(peaks, 0.1, 0.15)).toBe(0);

@@ -215,6 +215,8 @@ export class EngineClient implements TomadaClient {
    * edits never wait behind it. Without one, this client's engine.
    */
   private peaksMcp(): Promise<McpClient> {
+    // Decodes queued at close() would otherwise start an engine nothing closes, holding the project's files open.
+    if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
     const spawn = this.options.exportEngine;
     if (!spawn) return this.connect().then(() => this.mcp);
     if (this.peaksEngine) return this.peaksEngine;
