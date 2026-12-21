@@ -110,13 +110,17 @@ pub struct Placed {
     pub width: f64,
     pub height: f64,
     pub transform: Transform,
+    /// The standard deviation of the blur of the picture at its framed size,
+    /// in canvas pixels: every blur of the clip's stack that is not
+    /// bypassed, as one. Zero for none.
+    pub blur: f64,
 }
 
 impl Placed {
     /// True when the picture is the canvas exactly, opaque: what a clip
     /// with no framing and no transform is.
     pub fn plain(&self, canvas: Canvas) -> bool {
-        self.transform == Transform::NONE && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+        self.transform == Transform::NONE && self.blur == 0.0 && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
 
     /// True when nothing below the picture can show.
@@ -129,7 +133,9 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas) -> Result<Placed> {
     let info = &lookup(library, c)?.info;
     let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
-    Ok(Placed { width, height, transform: c.transform.unwrap_or(Transform::NONE) })
+    // Gaussians in a row are one Gaussian: their variances add.
+    let variance: f64 = c.effects.iter().filter(|e| !e.bypass && e.effect == EffectKind::Blur).map(|e| (e.radius / 3.0).powi(2)).sum();
+    Ok(Placed { width, height, transform: c.transform.unwrap_or(Transform::NONE), blur: variance.sqrt() })
 }
 
 pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
@@ -371,7 +377,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![] }
     }
 
     #[test]

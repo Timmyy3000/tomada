@@ -148,6 +148,7 @@ Anything running as the user can write these records, so they can widen what a s
 | Mute, label or set the level of a track | `set_track` |
 | Set the master level of the mix | `set_master_gain` |
 | Reorder tracks | `move_track` with `stream`, `from` and `to` |
+| Blur a clip | `add_effect` with `effect: "blur"` and `radius`; `update_effect` and `remove_effect` by its `id` |
 | Change the canvas size | `set_canvas` with `width` and `height` |
 | Change the frame rate or sample rate | `set_timeline_rates` with `frame_rate`, `audio_rate` or both |
 | Set how long the piece should be | `set_target_duration` with `duration` or `frames` |

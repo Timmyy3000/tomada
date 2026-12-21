@@ -44,6 +44,7 @@
     "first_frame_spawn_to_png_ms": 250,
     "preview_warm_1080p_ms": 5,
     "preview_warm_1080p_direct_ms": 5,
+    "preview_blur_1080p_clean_ms": 150,
     "export_cold_10s_ms": 1500,
     "export_clean_10s_ms": 1500,
     "export_edited_10s_ms": 1500,
@@ -108,7 +109,8 @@
         "pcm_deep_seek_ms": "a deep window starts FFmpeg from a seek, about 170 ms a process on this shared machine, then decodes a second of preroll; the budget is judged on windows-reference",
         "edit_during_pcm_ms": "on this shared machine an edit of this project takes 45 to 80 ms with nothing else running; the budget is judged on windows-reference",
         "first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
-        "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it"
+        "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
+        "preview_blur_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs a 1920x1080 framed picture on the CPU; the Windows GPU is the gate"
       },
       "contract": "0.19.0",
       "updated": "2026-12-21",

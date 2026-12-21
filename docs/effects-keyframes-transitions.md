@@ -1,6 +1,6 @@
 # Effects, keyframes and transitions (contract preview)
 
-**Status: preview. Nothing here is implemented yet.** This page fixes the
+**Status: preview.** Effects (blur) are implemented; keyframes and transitions are not yet. This page fixes the
 shapes so an app can be built against a fake while the engine is written.
 The engine that ships it takes the next minor contract version. Its new ops
 and clip fields are a format change: an older engine opening a project that
@@ -70,7 +70,8 @@ an id that is stable for its life. An id is unique within its clip.
   (transform scale 1). A clip scaled to 30% shows its blur scaled by the
   same amount. Radius 0 changes nothing.
 - **Blur kernel:** a Gaussian with σ = radius / 3, with edge pixels repeated
-  past the picture's edge.
+  past the picture's edge. Two blurs in one stack draw as one, with
+  σ = √(σ₁² + σ₂²).
 - **Bypass:** `bypass: true` keeps the effect, its values and its keyframes,
   and skips it when drawing. It is left out when false.
 
@@ -161,10 +162,12 @@ Keyframe ops are refused with `invalid_op` when any of the following holds:
   other property takes a number;
 - the value is outside the range the property's static form accepts. Those
   are the ranges of `set_transform` and of the effect's parameters (opacity 0
-  to 1, radius 0 to 100). A value out of range is refused, not clamped.
+  to 1, radius 0 to 100). A value out of range is refused, not clamped;
+- `move_keyframe` or `remove_keyframe` finds no key at `from` or `at`, or
+  `clear_keyframes` finds a property with no keys.
 
-`move_keyframe` and `remove_keyframe` with no key at `from` or `at` answer
-`not_found`. So does `clear_keyframes` on a property with no keys.
+Like every refused op, these answer `invalid_op`, and so does an effect op
+naming a clip or an effect id that does not exist.
 
 **Undo**
 - One `edit_apply` is one undo entry.

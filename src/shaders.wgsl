@@ -197,7 +197,7 @@ fn fs_comp(i: CompOut) -> @location(0) vec4<f32> {
 // worked out on the CPU, so no sampler filtering is involved.
 
 struct Blur {
-    step: vec4<f32>, // x step, y step, radius in taps, unused
+    step: vec4<f32>, // x step, y step, radius in taps, 1 to repeat the edge pixels past the edge
     size: vec4<f32>, // texture w, h, unused, unused
     weights: array<vec4<f32>, 49>, // weight of tap i at [i / 4][i % 4]
 };
@@ -212,10 +212,13 @@ fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<i32>(i32(blur.size.x), i32(blur.size.y));
     var sum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     for (var i = -radius; i <= radius; i = i + 1) {
-        let q = p + step * i;
-        // Outside the texture there is no ink.
+        var q = p + step * i;
         if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
-            continue;
+            // Outside the texture there is no ink, or the edge goes on.
+            if (blur.step.w < 0.5) {
+                continue;
+            }
+            q = clamp(q, vec2<i32>(0, 0), size - vec2<i32>(1, 1));
         }
         let k = u32(abs(i));
         sum = sum + textureLoad(blur_tex, q, 0) * blur.weights[k / 4u][k % 4u];

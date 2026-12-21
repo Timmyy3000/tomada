@@ -624,6 +624,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         let t = &o.placed.transform;
         field(&mut h, "over transform", &[t.x, t.y, t.scale, t.rotation, t.opacity].map(f64::to_le_bytes).concat());
         field(&mut h, "over framed size", &[o.placed.width, o.placed.height].map(f64::to_le_bytes).concat());
+        if o.placed.blur > 0.0 {
+            field(&mut h, "over blur", &o.placed.blur.to_le_bytes());
+        }
     }
     for layer in &scene.layers {
         match &layer.rig {
@@ -1820,7 +1823,7 @@ impl Workspace {
         let groups = scene.groups(&made);
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity })
+            .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }

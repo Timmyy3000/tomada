@@ -46,6 +46,10 @@ pub struct Group<'a> {
 /// `rotation` degrees clockwise about its centre, which lands `x`, `y`
 /// pixels from the centre of the canvas, and is mixed over what is there by
 /// `opacity`. Only the canvas edge cuts it off.
+///
+/// With a `blur`, the picture is first drawn at its framed size, rounded to
+/// whole pixels, and blurred there by a Gaussian of that standard deviation
+/// with its edge pixels repeated past the edge, before it is placed.
 pub struct Plate<'a> {
     pub image: &'a Rgba,
     pub width: f64,
@@ -55,6 +59,7 @@ pub struct Plate<'a> {
     pub scale: f64,
     pub rotation: f64,
     pub opacity: f64,
+    pub blur: f64,
 }
 
 /// Cosine and sine of an angle in degrees, exact at every quarter turn.
@@ -68,6 +73,9 @@ fn turn(degrees: f64) -> (f64, f64) {
         _ => (d.to_radians().cos(), d.to_radians().sin()),
     }
 }
+
+/// Largest side of a framed picture held for a blur: wgpu's default limit.
+const MAX_FRAMED: u32 = 8192;
 
 /// Largest blur the compositor takes, as a standard deviation in pixels.
 pub const MAX_BLUR: f64 = 64.0;
@@ -344,24 +352,61 @@ impl Renderer {
             bind("background", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
         });
 
+        // A blurred plate: drawn at its framed size into `framed`, blurred
+        // across into `across` and down into `blurred`, which is then placed.
+        struct Prepared {
+            framed: wgpu::TextureView,
+            framing: wgpu::BindGroup,
+            across: wgpu::TextureView,
+            blur_across: wgpu::BindGroup,
+            blurred: wgpu::TextureView,
+            blur_down: wgpu::BindGroup,
+        }
+        let mut prepared: Vec<Prepared> = Vec::new();
         let plate_binds: Vec<wgpu::BindGroup> = plates
             .iter()
             .map(|plate| {
                 let img = plate.image;
                 let src = tex("plate", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
                 queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
+                // The framed picture is held at most as large as a texture may be;
+                // past that it is held smaller, and blurred less by as much.
+                let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
+                let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
+                let radius = blur_radius(sigma);
+                let (src, (sw, sh)) = if radius == 0 {
+                    (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
+                } else {
+                    let target = |label: &str, format| tex(label, fw, fh, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
+                    let (framed, across, blurred) = (target("framed", F::Rgba8Unorm), target("framed blurred across", F::Rgba16Float), target("framed blurred", F::Rgba16Float));
+                    let (hw, hh) = (fw as f64 / 2.0, fh as f64 / 2.0);
+                    let data = [1.0, 0.0, 0.0, 1.0, hw, hh, hw, hh, img.width as f64, img.height as f64, fw as f64, fh as f64, 1.0, 1.0, 0.0, 0.0].map(|v| v as f32);
+                    let framing = bind("framing", &self.tex_layout, &buffer("framing", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&src.create_view(&Default::default())));
+                    let weights = gaussian(sigma, radius);
+                    let uniform = |label: &str, step: [f32; 2]| {
+                        // The fourth value asks for the edge pixels to be repeated past the edge.
+                        let mut data = vec![step[0], step[1], radius as f32, 1.0, fw as f32, fh as f32, 0.0, 0.0];
+                        data.extend_from_slice(&weights);
+                        buffer(label, bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
+                    };
+                    let blur_across = bind("plate blur across", &self.tex_layout, &uniform("plate blur across", [1.0, 0.0]), Some(&framed));
+                    let blur_down = bind("plate blur down", &self.tex_layout, &uniform("plate blur down", [0.0, 1.0]), Some(&across));
+                    let view = blurred.clone();
+                    prepared.push(Prepared { framed, framing, across, blur_across, blurred, blur_down });
+                    (view, (fw as f64, fh as f64))
+                };
                 // A canvas pixel goes back into the picture by the opposite turn and scale.
                 let (cos, sin) = turn(plate.rotation);
                 let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
                 let data = [
                     cos / plate.scale, sin / plate.scale, -sin / plate.scale, cos / plate.scale,
                     cx + plate.x, cy + plate.y, plate.width / 2.0, plate.height / 2.0,
-                    img.width as f64, img.height as f64, plate.width, plate.height,
+                    sw, sh, plate.width, plate.height,
                     plate.scale, plate.opacity, 0.0, 0.0,
                 ]
                 .map(|v| v as f32);
                 let uniform = buffer("plate", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
-                bind("plate", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
+                bind("plate", &self.tex_layout, &uniform, Some(&src))
             })
             .collect();
 
@@ -483,6 +528,14 @@ impl Renderer {
         let clock = crate::timing::add("gpu: make textures and upload", clock);
         let mut enc = device.create_command_encoder(&Default::default());
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
+        for p in &prepared {
+            for (label, view, pipe, bind) in [("framing", &p.framed, &self.plate_pipe, &p.framing), ("plate blur across", &p.across, &self.blur_pipe, &p.blur_across), ("plate blur down", &p.blurred, &self.blur_pipe, &p.blur_down)] {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
         {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("background"),

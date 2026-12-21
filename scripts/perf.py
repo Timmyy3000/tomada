@@ -484,6 +484,14 @@ def preview1080(server, work, media):
             if (first["reuse"][kind] != 1 or again["reuse"]["reused"] != 1
                     or any(first[k] != again[k] for k in ("pixels_sha256", "file_sha256"))):
                 sys.exit(f"{row}: wrong preview or reuse: {first['reuse']} -> {again['reuse']}")
+        # The same inset blurred: drawing it again from the project, which
+        # frames, blurs and places the picture on the GPU.
+        engine.call("edit_apply", project=project, expected_revision=2,
+                    ops=[dict(op="add_effect", clip="left", effect="blur", radius=30)])
+        engine.call("render_png", clean=True, **args)
+        out["preview_blur_1080p_clean_ms"], blurred = engine.timed("render_png", clean=True, **args)
+        if blurred["reuse"]["rendered"] != 1 or blurred["pixels_sha256"] == again["pixels_sha256"]:
+            sys.exit(f"preview_blur_1080p_clean_ms: not a blurred drawing: {blurred['reuse']}")
     return out
 
 

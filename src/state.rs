@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -529,6 +529,38 @@ fn valid_transform(clip: &Clip) -> Result<()> {
     within("opacity", t.opacity, 0.0, 1.0)
 }
 
+fn valid_radius(radius: f64) -> Result<f64> {
+    if radius.is_finite() && (BLUR_RADIUS.0..=BLUR_RADIUS.1).contains(&radius) {
+        Ok(radius + 0.0)
+    } else {
+        Err(invalid(format!("a blur radius must be from {} to {} pixels, not {radius}", BLUR_RADIUS.0, BLUR_RADIUS.1)))
+    }
+}
+
+/// A clip's effects as they may be stored: on a video clip, with ids that
+/// are well formed and differ, and values in range.
+fn valid_effects(clip: &Clip) -> Result<()> {
+    if clip.effects.is_empty() {
+        return Ok(());
+    }
+    if clip.stream != Stream::Video {
+        return Err(invalid(format!("clip {:?} is an audio clip; effects need a video clip", clip.id)));
+    }
+    if clip.effects.len() > MAX_EFFECTS {
+        return Err(invalid(format!("a clip holds at most {MAX_EFFECTS} effects")));
+    }
+    for (i, e) in clip.effects.iter().enumerate() {
+        if !valid_id(&e.id) {
+            return Err(invalid("an effect id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+        }
+        if clip.effects[..i].iter().any(|o| o.id == e.id) {
+            return Err(invalid(format!("clip {:?} already has an effect with id {:?}", clip.id, e.id)));
+        }
+        valid_radius(e.radius)?;
+    }
+    Ok(())
+}
+
 /// A level of a track or of the whole mix, inside [`GAIN_DB`], with negative
 /// zero made zero so one level has one stored form.
 fn valid_level(db: f64) -> Result<f64> {
@@ -990,7 +1022,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch) };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new() };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1218,6 +1250,9 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
+            }
+            if a.effects != b.effects {
+                return Err(apart("their effects differ; give both the same effects first".into()));
             }
             if !a.fade_out.is_zero() || !b.fade_in.is_zero() {
                 return Err(apart("there is a fade at the cut; remove it with set_fade first".into()));
@@ -1487,6 +1522,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             valid_fades(&clip)?;
             valid_clip_gain(&mut clip)?;
             valid_transform(&clip)?;
+            valid_effects(&clip)?;
             if let Some(check) = check {
                 check_media(tl, &mut clip, check)?;
             }
@@ -1552,11 +1588,59 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f) };
             Ok((whole(after, reframed), whole(before, framed)))
         }
+        Op::AddEffect { clip, effect, radius, id, index, bypass } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            if c.stream != Stream::Video {
+                return Err(invalid(format!("clip {clip:?} is an audio clip; effects need a video clip")));
+            }
+            let id = id.clone().unwrap_or_else(|| format!("fx-{rev}-{index_in_batch}"));
+            let index = index.unwrap_or(c.effects.len() as u32);
+            if index as usize > c.effects.len() {
+                return Err(invalid(format!("index {index} is past the end of clip {clip:?}'s {} effects", c.effects.len())));
+            }
+            let new = Effect { id: id.clone(), effect: *effect, radius: valid_radius(*radius)?, bypass: *bypass };
+            c.effects.insert(index as usize, new.clone());
+            valid_effects(c)?;
+            let stored = Op::AddEffect { clip: clip.clone(), effect: new.effect, radius: new.radius, id: Some(id.clone()), index: Some(index), bypass: new.bypass };
+            Ok((stored, Op::RemoveEffect { clip: clip.clone(), id }))
+        }
+        Op::UpdateEffect { clip, id, radius, bypass, index } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            if radius.is_none() && bypass.is_none() && index.is_none() {
+                return Err(invalid("update_effect needs at least one of radius, bypass and index"));
+            }
+            let was = c.effects.iter().position(|e| &e.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no effect {id:?}")))?;
+            let before = c.effects.remove(was);
+            let to = index.unwrap_or(was as u32);
+            if to as usize > c.effects.len() {
+                return Err(invalid(format!("index {to} is past the end of clip {clip:?}'s {} effects", c.effects.len() + 1)));
+            }
+            let after = Effect { radius: match radius { Some(r) => valid_radius(*r)?, None => before.radius }, bypass: bypass.unwrap_or(before.bypass), ..before.clone() };
+            if after == before && to as usize == was {
+                return Err(invalid("update_effect changes nothing"));
+            }
+            c.effects.insert(to as usize, after.clone());
+            let whole = |e: &Effect, i: usize| Op::UpdateEffect { clip: clip.clone(), id: id.clone(), radius: Some(e.radius), bypass: Some(e.bypass), index: Some(i as u32) };
+            Ok((whole(&after, to as usize), whole(&before, was)))
+        }
+        Op::RemoveEffect { clip, id } => {
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            let was = c.effects.iter().position(|e| &e.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no effect {id:?}")))?;
+            let e = c.effects.remove(was);
+            let inverse = Op::AddEffect { clip: clip.clone(), effect: e.effect, radius: e.radius, id: Some(e.id), index: Some(was as u32), bypass: e.bypass };
+            Ok((op.clone(), inverse))
+        }
         Op::RemoveClip { id } => {
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None }
             } else {
                 Op::RestoreClip { clip: c }

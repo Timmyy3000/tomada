@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.28.0";
+pub const CONTRACT_VERSION: &str = "0.29.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -458,7 +458,39 @@ pub struct Clip {
     /// `stretch`, which is never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framing: Option<Framing>,
+    /// Video clips: picture effects, applied in order to the picture as its
+    /// framing sizes it, before the transform. See [`Effect`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
 }
+
+/// One effect in a video clip's stack. Its id is the clip's own name for it
+/// and stays the same while it exists.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Effect {
+    pub id: String,
+    pub effect: EffectKind,
+    /// `blur`: canvas pixels at the size the clip's framing gives
+    /// (transform scale 1), inside [`BLUR_RADIUS`]. A Gaussian with
+    /// σ = radius / 3, with the picture's edge pixels repeated past its
+    /// edge. Two blurs in one stack draw as one with σ = √(σ₁² + σ₂²).
+    pub radius: f64,
+    /// Kept with its values and skipped when drawing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    Blur,
+}
+
+/// The radius a blur may have, in pixels.
+pub const BLUR_RADIUS: (f64, f64) = (0.0, 100.0);
+/// Effects one clip may hold.
+pub const MAX_EFFECTS: usize = 32;
 
 /// How a video clip's picture is sized to the canvas before any
 /// [`Transform`]. In every case the picture is centred on the canvas.
@@ -904,6 +936,37 @@ pub enum Op {
         opacity: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+    },
+    /// Adds an effect to a video clip's stack, at `index` (default: the end,
+    /// where it applies last). `id` is assigned when omitted and must be
+    /// new in the clip. The stored form has `id` and `index`.
+    AddEffect {
+        clip: String,
+        effect: EffectKind,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bypass: bool,
+    },
+    /// Changes an effect of a clip: its value, its bypass, or its place in
+    /// the stack. Only the fields given change. The stored form has all three.
+    UpdateEffect {
+        clip: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypass: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Removes an effect from a clip.
+    RemoveEffect {
+        clip: String,
+        id: String,
     },
     /// Sets the role, the mute or the level of an audio track. Only the
     /// fields given change. See [`AudioTrack`] for which tracks are then heard.
