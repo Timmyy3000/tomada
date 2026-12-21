@@ -569,6 +569,12 @@ function MediaRow({
   // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
   const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
   const detailId = `media-detail-${asset.id}`;
+  const item = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const tip = short !== undefined && (hover || focused) && !dismissed;
+  const closeTip = useCallback(() => setDismissed(true), []);
   const meta = problem
     ? (short ?? detail!)
     : asset.status === "analyzing"
@@ -592,8 +598,30 @@ function MediaRow({
         if (e.detail > 1) e.preventDefault();
       }}
       onPointerDown={problem ? undefined : onPointerDown}
-      title={compact && used ? `${asset.name}, on the timeline` : asset.name}
+      // A recovery state's floating detail carries the name too, so there is one tooltip, not two.
+      title={short ? undefined : compact && used ? `${asset.name}, on the timeline` : asset.name}
       aria-describedby={short ? detailId : undefined}
+      ref={item}
+      onPointerEnter={short ? () => setHover(true) : undefined}
+      onPointerLeave={
+        short
+          ? () => {
+              setHover(false);
+              if (!focused) setDismissed(false);
+            }
+          : undefined
+      }
+      // Keyboard focus on the item or its button shows the detail; a click's focus doesn't (decision 0040).
+      onFocus={short ? () => setFocused(document.documentElement.dataset.input === "keyboard") : undefined}
+      onBlur={
+        short
+          ? (e) => {
+              if (item.current?.contains(e.relatedTarget as Node | null)) return;
+              setFocused(false);
+              if (!hover) setDismissed(false);
+            }
+          : undefined
+      }
     >
       <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} grid={grid} fps={fps} used={used} />
       <span className={styles.rowText}>
@@ -601,7 +629,7 @@ function MediaRow({
         <span
           className={[styles.rowMeta, problem && styles.rowError, grid && problem && !short && styles.tileProblem].filter(Boolean).join(" ")}
           // A tile clamps an unclassified error to three lines (UX grid frame); a recovery state's short status never is.
-          title={problem ? detail : undefined}
+          title={problem && !short ? detail : undefined}
         >
           {problem && <CircleAlert size={12} aria-hidden />}
           {grid && !problem ? <span className="visually-hidden">{meta}</span> : meta}
@@ -609,10 +637,11 @@ function MediaRow({
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
         {short && (
-          <span id={detailId} className={styles.detail}>
+          <span id={detailId} className="visually-hidden">
             {detail}
           </span>
         )}
+        {tip && item.current && <DetailTip anchor={item.current} name={asset.name} text={detail!} onClose={closeTip} />}
         {fix && (
           <button
             type="button"
@@ -639,6 +668,59 @@ function MediaRow({
         </span>
       )}
     </div>
+  );
+}
+
+const TIP_EDGE = 8;
+const TIP_GAP = 6;
+/**
+ * A recovery state's whole reason, path and all (UX): floats beside the item on hover and keyboard focus, at the body so
+ * the panel's scroll clip can't cut it, kept inside the window. Beside the item where there's room, so the item and its
+ * button stay clear; else below it, else above. Escape hides it and leaves focus where it is. Screen readers get the
+ * same text from the item's description, so this copy is hidden from them.
+ */
+function DetailTip({ anchor, name, text, onClose }: { anchor: HTMLElement; name: string; text: string; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const place = () => {
+      const a = anchor.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      let left = a.right + TIP_GAP;
+      let top = a.top;
+      if (left + w > vw - TIP_EDGE) {
+        left = a.left;
+        top = a.bottom + TIP_GAP + h <= vh - TIP_EDGE ? a.bottom + TIP_GAP : a.top - TIP_GAP - h;
+      }
+      el.style.left = `${Math.max(TIP_EDGE, Math.min(left, vw - TIP_EDGE - w))}px`;
+      el.style.top = `${Math.max(TIP_EDGE, Math.min(top, vh - TIP_EDGE - h))}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchor, text]);
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return createPortal(
+    <div ref={ref} className={styles.detailTip} data-media-detail aria-hidden>
+      <span className={styles.detailTipName}>{name}</span>
+      {text}
+    </div>,
+    document.body,
   );
 }
 

@@ -487,17 +487,35 @@ describe("MediaPanel: add at the playhead", () => {
     });
     // A short status, the same in list and grid (UX); the whole sentence is its tooltip and the row's description.
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
-    expect(within(row("harbor.mp4")).getByTitle(why)).toHaveTextContent("Outside workspace");
+    const status = within(row("harbor.mp4")).getByText("Outside workspace");
     expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
     // Never clamped: only an unclassified error is.
-    expect(within(row("harbor.mp4")).getByTitle(why).className).not.toMatch(/tileProblem/);
+    expect(status.className).not.toMatch(/tileProblem/);
+    // One floating tooltip, on hover and on keyboard focus, outside the panel; Escape hides it and keeps focus.
+    const tip = () => document.querySelector("[data-media-detail]");
+    expect(tip()).toBeNull();
+    fireEvent.pointerEnter(row("harbor.mp4"));
+    expect(tip()).toHaveTextContent(`harbor.mp4${why}`);
+    expect(row("harbor.mp4").contains(tip())).toBe(false);
+    fireEvent.pointerLeave(row("harbor.mp4"));
+    expect(tip()).toBeNull();
+    document.documentElement.dataset.input = "keyboard";
+    act(() => row("harbor.mp4").focus());
+    expect(tip()).toHaveTextContent(why);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(tip()).toBeNull();
+    expect(document.activeElement).toBe(row("harbor.mp4"));
+    act(() => row("harbor.mp4").blur());
+    document.documentElement.dataset.input = "pointer";
+    act(() => row("harbor.mp4").focus()); // a click's focus: no tooltip
+    expect(tip()).toBeNull();
     expect(row("harbor.mp4").querySelector('[data-state="failed"]')).toHaveTextContent("No preview");
     const gone = "Not found at D:\\Footage\\street.mov. Put it back, or choose Locate… to show where it is now.";
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.name === "street.mov" ? { ...m, status: "missing" as const, statusDetail: gone } : m)) } });
     });
-    expect(within(row("street.mov")).getByTitle(gone)).toHaveTextContent("File not found");
+    expect(within(row("street.mov")).getByText("File not found")).toBeInTheDocument();
     expect(row("street.mov")).toHaveAccessibleDescription(gone);
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));

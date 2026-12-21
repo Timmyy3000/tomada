@@ -182,19 +182,27 @@
   font-weight: var(--weight-semibold);
 }
 .fix:hover { background: var(--color-pressed); }
-/* What's wrong in full (path and all): read out with the row, shown under it while the row has keyboard focus. */
-.detail { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-:is(.row, .tile):focus-visible .detail {
-  position: static;
-  width: auto;
-  height: auto;
-  clip-path: none;
-  white-space: normal;
-  overflow-wrap: anywhere;
+/* A recovery state's whole reason (DetailTip): fixed to the window, outside the panel's scroll clip. */
+.detailTip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: var(--space-8);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  color: var(--color-text);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-leading);
-  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
+.detailTipName { font-weight: var(--weight-semibold); }
 .unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
 .problem .thumb { opacity: 0.5; }
 .used { display: inline-flex; color: var(--color-text-muted); flex: none; }
