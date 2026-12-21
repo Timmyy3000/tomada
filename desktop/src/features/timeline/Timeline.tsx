@@ -1893,7 +1893,8 @@ function ClipView({
             bottom={height - 2}
             editable={!t.locked && !picking && tool === "select"}
             onCommit={onGain}
-            onSelect={onSelect}
+            // As a body click: a clip already in the selection keeps the selection as it is.
+            onSelect={() => !selected && onSelect()}
           />
         </>
       ) : (
