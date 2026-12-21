@@ -1,0 +1,13 @@
+/* 17B: a small chip at the clip's end. */
+.badge {
+  flex: none;
+  margin-left: auto;
+  margin-right: var(--space-4);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-tag);
+  background: var(--color-raised);
+  color: var(--color-accent);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-leading);
+  font-weight: var(--weight-semibold);
+}
