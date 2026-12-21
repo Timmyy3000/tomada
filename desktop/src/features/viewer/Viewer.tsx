@@ -22,6 +22,18 @@ import styles from "./Viewer.module.css";
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
+/**
+ * Add the Source's marked range (the whole file without marks) at the timeline playhead: Add, or `,` (0045).
+ * Starts from V1 / A1 and takes the nearest free track, creating one if needed: never stacks. A refusal is said
+ * in the action status, like every other edit (decision 0037).
+ */
+async function addFromSource(s: EditorStore) {
+  const asset = s.playTarget === "source" && s.source ? s.project?.media.find((m) => m.id === s.source!.assetId) : undefined;
+  if (!asset || !s.source) return;
+  const range = sourceRange(s.source.markIn, s.source.markOut, asset.duration);
+  if (await s.insertMedia(asset.id, { start: s.frame, sourceIn: range.start, duration: range.end - range.start })) s.backToTimeline();
+}
+
 export function Viewer() {
   const project = useEditor((s) => s.project);
   if (!project) return null;
@@ -359,7 +371,7 @@ function ViewerBody({ project }: { project: Project }) {
     peaksCache.retry(url);
   };
 
-  // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks on Source.
+  // Viewer-wide keys (not while typing): F expand, J/K/L shuttle, I/O marks and , (insert) on Source.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -380,6 +392,9 @@ function ViewerBody({ project }: { project: Project }) {
       } else if ((k === "i" || k === "o") && s.playTarget === "source" && s.source) {
         e.preventDefault();
         markAt(s, k === "i" ? "in" : "out", s.source.frame);
+      } else if (k === "," && !e.shiftKey && s.playTarget === "source" && s.source) {
+        e.preventDefault();
+        void addFromSource(s);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -396,15 +411,7 @@ function ViewerBody({ project }: { project: Project }) {
 
   const seek = (f: Frames) => api.getState().seek(f);
 
-  const add = async () => {
-    const s = api.getState();
-    if (!s.project || !sourceAsset || !source) return;
-    const range = sourceRange(source.markIn, source.markOut, sourceAsset.duration);
-    const duration = range.end - range.start;
-    // Starts from V1 / A1 and takes the nearest free track, creating one if needed: never stacks.
-    // A refusal is said in the action status, like every other edit (decision 0037).
-    if (await s.insertMedia(sourceAsset.id, { start: s.frame, sourceIn: range.start, duration })) s.backToTimeline();
-  };
+  const add = () => addFromSource(api.getState());
 
   const empty = !isSource && seq.clips.length === 0;
   const range = isSource ? sourceRange(source.markIn, source.markOut, sourceAsset.duration) : null;

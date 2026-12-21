@@ -454,3 +454,81 @@ export function splitPlan(seq: Sequence, selected: Id[], at: Frames): SplitPlan 
 
 /** Clip ids a split at `at` cuts (see splitPlan). */
 export const splitTargets = (seq: Sequence, selected: Id[], at: Frames): Id[] => splitPlan(seq, selected, at).ids;
+
+export type RippleKind = "start" | "end" | "delete";
+export type RipplePlan = { ok: true; op: EditOp; ids: Id[]; join: Frames } | { ok: false; reason: string };
+
+/**
+ * A ripple as one undoable batch of trim, delete and move ops (13E; the engine has no ripple of its own).
+ *
+ * - "start" (Q) and "end" (W) trim the clip under the playhead to it: the selected clips under the playhead
+ *   or, with nothing selected, every clip under it on an unlocked track, plus their linked partners.
+ * - "delete" (Shift+Delete) removes the selected clips and their partners.
+ *
+ * Each trim or delete leaves a gap; everything after it on that track moves up to close it. A track holding a
+ * linked partner of a clip that moves closes the same gaps, so links stay in sync. A ripple that would touch a
+ * locked track, or cut into a clip in such a gap, is refused whole: never a partial one. `join` is where the
+ * playhead goes: the edit point once the gap is closed.
+ */
+export function ripplePlan(seq: Sequence, kind: RippleKind, at: Frames, selected: Id[], media: MediaAsset[] = []): RipplePlan {
+  const inside = (c: Clip) => at > c.start && at < clipEnd(c);
+  const trackOf = (c: Clip) => seq.tracks.find((t) => t.id === c.trackId);
+  const partners = (base: Clip[]) => {
+    const links = new Set(base.map((c) => c.linkId).filter(Boolean));
+    return seq.clips.filter((c) => base.includes(c) || (c.linkId && links.has(c.linkId)));
+  };
+  let targets: Clip[];
+  if (kind === "delete") {
+    targets = partners(seq.clips.filter((c) => selected.includes(c.id)));
+    if (targets.length === 0) return { ok: false, reason: "Select the clips to ripple delete." };
+  } else {
+    const base = selected.length ? seq.clips.filter((c) => selected.includes(c.id) && inside(c)) : seq.clips.filter((c) => inside(c) && !trackOf(c)?.locked);
+    if (base.length === 0) return { ok: false, reason: selected.length ? "Nothing selected is under the playhead." : "Nothing is under the playhead." };
+    targets = partners(base).filter(inside);
+  }
+  const isTarget = (c: Clip) => targets.includes(c);
+
+  // The gaps each track closes, as [from, to) ranges of the timeline as it is now.
+  const gaps = new Map<Id, [Frames, Frames][]>();
+  const addGap = (trackId: Id, gap: [Frames, Frames]) => gaps.set(trackId, [...(gaps.get(trackId) ?? []), gap]);
+  for (const c of targets) addGap(c.trackId, kind === "delete" ? [c.start, clipEnd(c)] : kind === "start" ? [c.start, at] : [at, clipEnd(c)]);
+  // Where a clip starts once trimmed: a Q-trimmed clip starts at the playhead, at the end of its gap.
+  const startOf = (c: Clip) => (kind === "start" && isTarget(c) ? at : c.start);
+  const shiftOf = (c: Clip) => -(gaps.get(c.trackId) ?? []).filter(([, to]) => to <= startOf(c)).reduce((n, [from, to]) => n + to - from, 0);
+  const shifted = () => seq.clips.filter((c) => !(kind === "delete" && isTarget(c)) && shiftOf(c) !== 0);
+  // A linked partner's track closes the same gaps (repeat: its own partners may sit on yet another track).
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const c of shifted()) {
+      for (const y of seq.clips) {
+        if (!c.linkId || y.linkId !== c.linkId || gaps.has(y.trackId)) continue;
+        gaps.set(y.trackId, [...gaps.get(c.trackId)!]);
+        grew = true;
+      }
+    }
+  }
+
+  const name = (c: Clip) => clipName(media, c);
+  const moved = shifted();
+  const touched = [...targets, ...moved];
+  const locked = seq.tracks.filter((t) => t.locked && touched.some((c) => c.trackId === t.id));
+  if (locked.length) return { ok: false, reason: `${locked.map((t) => t.ref).join(" and ")} ${locked.length === 1 ? "is" : "are"} locked, so nothing was rippled.` };
+  for (const [trackId, ranges] of gaps) {
+    const hit = seq.clips.find((c) => c.trackId === trackId && !isTarget(c) && ranges.some(([from, to]) => c.start < to && clipEnd(c) > from));
+    if (hit) return { ok: false, reason: `That would cut into ${name(hit)} on ${trackOf(hit)?.ref}, so nothing was rippled.` };
+  }
+  // Linked clips stay in sync: every clip of a link moves against its source (start - sourceIn) by the same amount.
+  const drift = (c: Clip) => (kind === "end" && isTarget(c) ? 0 : shiftOf(c));
+  for (const c of touched) {
+    const off = c.linkId && seq.clips.find((x) => x.linkId === c.linkId && !(kind === "delete" && isTarget(x)) && drift(x) !== drift(c));
+    if (off && !(kind === "delete" && isTarget(c))) return { ok: false, reason: `That would put ${name(c)} out of sync with its linked clip on ${trackOf(off)?.ref}, so nothing was rippled.` };
+  }
+
+  const ops: EditOp[] = [];
+  if (kind === "delete") ops.push({ type: "delete", clipIds: targets.map((c) => c.id) });
+  else for (const c of targets) ops.push({ type: "trim", clipId: c.id, edge: kind, delta: kind === "start" ? at - c.start : at - clipEnd(c) });
+  // Front first, so no clip lands on one still to move.
+  for (const c of [...moved].sort((a, b) => a.start - b.start)) ops.push({ type: "move", clipIds: [c.id], delta: shiftOf(c) });
+  const join = kind === "end" ? at : Math.min(...targets.map((c) => c.start));
+  return { ok: true, op: { type: "batch", ops }, ids: targets.map((c) => c.id), join };
+}

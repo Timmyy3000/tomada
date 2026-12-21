@@ -1,3 +1,4 @@
+import { ripplePlan } from "../../../features/timeline/editMath";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { EditorShell } from "../../../app/EditorShell";
@@ -155,7 +156,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
     try {
       act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
-      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
       // The engine answers over a real pipe, so wait for it.
       await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
       // The top-bar Undo (the status's own Undo has no tooltip).
@@ -166,6 +167,19 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     } finally {
       view.unmount();
     }
+    project = await a.openProject(project.id);
+  });
+
+  it("runs a ripple trim (13E Q) as one batch: the real engine takes it as one undo step", async () => {
+    const before = project.sequence;
+    const at = before.clips[0]!.start + 10;
+    const plan = ripplePlan(before, "start", at, [], project.media);
+    if (!plan.ok) throw new Error(plan.reason);
+    const r = await a.applyEdit(project.id, plan.op, "Trim start of clip.mp4");
+    for (const c of before.clips) expect(r.sequence.clips.find((x) => x.id === c.id)).toMatchObject({ start: c.start, duration: c.duration - 10, sourceIn: c.sourceIn + 10 });
+    await a.undo(project.id);
+    const back = (await a.openProject(project.id)).sequence.clips.map(({ id, start, duration, sourceIn }) => ({ id, start, duration, sourceIn }));
+    expect(back).toEqual(before.clips.map(({ id, start, duration, sourceIn }) => ({ id, start, duration, sourceIn })));
     project = await a.openProject(project.id);
   });
 

@@ -42,6 +42,8 @@ const refusal = () => {
   return el;
 };
 const clip = (name: RegExp) => screen.getAllByRole("button", { name }).find((el) => el.hasAttribute("data-clip-id"))!;
+/** Ctrl+K (0045 split at the playhead), wherever focus is now. */
+const splitKey = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "k", ctrlKey: true });
 const press = (el: Element, opts: Partial<PointerEventInit> = {}) => {
   fireEvent.pointerDown(el, { button: 0, clientX: 10, clientY: 10, ...opts });
   fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 10 });
@@ -158,7 +160,7 @@ describe("Timeline", () => {
     const store = await setup();
     act(() => store.getState().seek(13 * FPS));
     press(clip(/^product\.mp4/));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => fireEvent.keyDown(clip(/^product\.mp4/), { key: "k", ctrlKey: true }));
     const products = store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-product");
     expect(products).toHaveLength(2);
     expect(products.map((c) => [c.start, c.duration])).toEqual([
@@ -168,13 +170,16 @@ describe("Timeline", () => {
     expect(store.getState().toast?.text).toBe("Split product.mp4 at 0:13");
   });
 
-  it("S splits with the timeline focused", async () => {
+  it("Ctrl+B (CapCut's) splits like Ctrl+K with the timeline focused; S toggles snapping and no longer splits", async () => {
     const store = await setup();
     act(() => store.getState().seek(10 * FPS));
     const before = store.getState().project!.sequence.clips.length;
     const el = clip(/^interview-b\.mp4, V1/);
     el.focus();
     await act(async () => fireEvent.keyDown(el, { key: "s" }));
+    expect(store.getState().snapping).toBe(false);
+    expect(store.getState().project!.sequence.clips).toHaveLength(before);
+    await act(async () => fireEvent.keyDown(el, { key: "b", ctrlKey: true }));
     // Nothing selected: everything under the playhead (interview picture + sound, music) splits.
     await waitFor(() => expect(store.getState().project!.sequence.clips.length).toBe(before + 3));
   });
@@ -206,7 +211,7 @@ describe("Timeline", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
     press(clip(/^product\.mp4/));
     expect(clip(/^product\.mp4/)).toHaveAttribute("data-locked");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete selection" })));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
   });
 
@@ -271,9 +276,9 @@ describe("Timeline layout stability", () => {
   });
 
   it.each([
-    [680, ["Split at playhead", "Delete", "Snap to edges and playhead", "Mixer", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
-    [600, ["Split at playhead", "Delete", "Snap to edges and playhead", "Mixer", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
-    [440, ["Split at playhead", "Snap to edges and playhead", "More timeline options"]],
+    [800, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
+    [700, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
+    [440, ["Selection tool", "Razor tool", "Snapping", "More timeline options"]],
   ] as const)("keeps one toolbar row at %i px: the slider goes first, then the secondary actions move to More (decision 10)", async (width, names) => {
     const real = Element.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
@@ -546,7 +551,7 @@ describe("Timeline split", () => {
       store.getState().seek(13 * FPS);
     });
     press(clip(/^interview-b\.mp4, V1/));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => splitKey());
     expect(store.getState().toast?.text).toBe("Split interview-b.mp4 at 0:13");
     const after = store.getState().project!.sequence;
     const halves = after.clips.filter((c) => c.assetId === "m-interview");
@@ -586,11 +591,11 @@ describe("Timeline split", () => {
     const store = await setup();
     act(() => store.getState().seek(13 * FPS));
     press(clip(/^street\.mov/));
-    expect(screen.getByRole("button", { name: "Split at playhead" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
     const before = store.getState().project!.sequence;
     const el = clip(/^street\.mov/);
     el.focus();
-    await act(async () => fireEvent.keyDown(el, { key: "s" }));
+    await act(async () => fireEvent.keyDown(el, { key: "k", ctrlKey: true }));
     expect(store.getState().project!.sequence).toBe(before);
     expect(store.getState().toast?.text).toBe("Nothing selected is under the playhead.");
   });
@@ -602,13 +607,13 @@ describe("Timeline split", () => {
     press(clip(/^product\.mp4/));
     const el = clip(/^product\.mp4/);
     el.focus();
-    await act(async () => fireEvent.keyDown(el, { key: "s" }));
+    await act(async () => fireEvent.keyDown(el, { key: "k", ctrlKey: true }));
     expect(store.getState().toast?.text).toBe("V2 is locked.");
     expect(store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-product")).toHaveLength(1);
     // A linked partner on a locked track: the picture splits, the sound is skipped and named.
     await act(async () => store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1"));
     press(clip(/^interview-b\.mp4, V1/));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => splitKey());
     expect(store.getState().toast?.text).toBe("Split interview-b.mp4 at 0:13 · skipped locked A1");
     const seq = store.getState().project!.sequence;
     expect(seq.clips.filter((c) => c.trackId === "t-v1" && c.assetId === "m-interview")).toHaveLength(2);
@@ -628,7 +633,7 @@ describe("Timeline split", () => {
     noOverlaps(store);
     act(() => store.getState().seek(17 * FPS));
     // The drop selected the new picture and its sound.
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => splitKey());
     expect(store.getState().toast?.text).toBe("Split beach-01.mov at 0:17");
     noOverlaps(store);
     const seq = store.getState().project!.sequence;
@@ -671,7 +676,7 @@ describe("Timeline split", () => {
       store.getState().selectClips([]);
       store.getState().seek(15 * FPS);
     });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => splitKey());
     noOverlaps(store);
     const cutRows = store.getState().project!.sequence.clips.filter((c) => c.start === 15 * FPS).map((c) => c.trackId).sort();
     expect(cutRows).toEqual(["t-a1", "t-a2", "t-a3", "t-v1", "t-v2", "t-v3"]);
@@ -684,7 +689,7 @@ describe("Timeline split", () => {
       store.getState().seek(17 * FPS + 8);
     });
     press(clip(/^interview-b\.mp4, V1/));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Split at playhead" })));
+    await act(async () => splitKey());
     const right = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-v1" && c.start === 17 * FPS + 8)!;
     const rightSound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.start === 17 * FPS + 8)!;
     const shift = 39; // 1.3 s
@@ -709,9 +714,9 @@ describe("Timeline split", () => {
   it("draws flat 144 px icon-only headers: role icon, then visibility or volume, then lock on every row; beds behind the clips", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
-    // Undo moved to the editor top bar (decision 0037); the toolbar starts with Split.
+    // Undo moved to the editor top bar (decision 0037); the toolbar starts with the tools (0045).
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect(tools.querySelector("button")).toHaveAccessibleName("Split at playhead");
+    expect(tools.querySelector("button")).toHaveAccessibleName("Selection tool");
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // Headers have no card of their own: the panel colour, no radius.
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
@@ -852,8 +857,8 @@ describe("10D approved changes", () => {
     expect(document.querySelector("[data-playhead-head]")).toBeNull();
     const bed = screen.getByTestId("timeline-empty");
     expect(bed).toHaveTextContent("Import mediaor drop files here");
-    expect(screen.getByRole("button", { name: "Split at playhead" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete selection" })).toBeDisabled();
     // Zero time and the one-minute guide stay.
     expect(screen.getByText("1:00")).toBeInTheDocument();
   });

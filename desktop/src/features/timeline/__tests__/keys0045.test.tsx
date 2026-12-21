@@ -1,0 +1,166 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { EditorShell } from "../../../app/EditorShell";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { Timeline } from "../Timeline";
+
+vi.mock("../../media/peaks", async (orig) => {
+  const { fakePeaks } = await import("../../../test/fakePeaks");
+  return { ...(await orig<object>()), usePeaks: () => fakePeaks };
+});
+
+const FPS = 30;
+
+/** The walkthrough demo: V1 street 0–6, interview 6–24 (linked sound on A1), beach 24–32; V2 product 12–20. */
+async function setup(at = 10 * FPS, shell = false) {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  store.setState({ frame: at });
+  render(<StoreContext.Provider value={store}>{shell ? <EditorShell /> : <Timeline />}</StoreContext.Provider>);
+  return store;
+}
+const key = (k: string, opts: KeyboardEventInit = {}) => act(async () => void fireEvent.keyDown(document.activeElement ?? document.body, { key: k, ...opts }));
+const clipOf = (store: Awaited<ReturnType<typeof setup>>, id: string) => store.getState().project!.sequence.clips.find((c) => c.id === id);
+const el = (id: string) => document.querySelector<HTMLElement>(`[data-clip-id="${id}"]`)!;
+
+describe("Ripple trim and delete keys (13E)", () => {
+  it("Q trims the selected clip's start to the playhead, closes the gap, parks at the join, one undo", async () => {
+    const store = await setup();
+    act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    await key("q");
+    expect(clipOf(store, "c-interview")).toMatchObject({ start: 6 * FPS, duration: 14 * FPS, sourceIn: 14 * FPS });
+    expect(clipOf(store, "c-beach")!.start).toBe(20 * FPS);
+    expect(store.getState().frame).toBe(6 * FPS);
+    expect(store.getState().toast?.text).toBe("Trimmed the start of interview-b.mp4 to the playhead");
+    await act(async () => void (await store.getState().undo()));
+    expect(clipOf(store, "c-interview")).toMatchObject({ start: 6 * FPS, duration: 18 * FPS, sourceIn: 10 * FPS });
+    expect(clipOf(store, "c-beach")!.start).toBe(24 * FPS);
+  });
+
+  it("W trims the end; Shift+Delete and Alt+Backspace ripple delete; plain Delete leaves the gap", async () => {
+    const store = await setup();
+    act(() => store.getState().selectClips(["c-interview"]));
+    await key("w");
+    expect(clipOf(store, "c-interview")!.duration).toBe(4 * FPS);
+    expect(clipOf(store, "c-beach")!.start).toBe(10 * FPS);
+    act(() => store.getState().selectClips(["c-street"]));
+    await key("Delete", { shiftKey: true });
+    expect(clipOf(store, "c-street")).toBeUndefined();
+    expect(clipOf(store, "c-interview")!.start).toBe(0);
+    expect(clipOf(store, "c-interview-a")!.start).toBe(0); // its sound kept sync
+    expect(store.getState().frame).toBe(0);
+    act(() => store.getState().selectClips(["c-interview"]));
+    await key("Backspace", { altKey: true });
+    expect(clipOf(store, "c-beach")!.start).toBe(0);
+    act(() => store.getState().selectClips(["c-beach"]));
+    await key("Delete");
+    expect(clipOf(store, "c-beach")).toBeUndefined();
+  });
+
+  it("refuses a ripple onto a locked track and says which", async () => {
+    const store = await setup();
+    await act(async () => void (await store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1")));
+    act(() => store.getState().selectClips(["c-interview"]));
+    const before = store.getState().project!.sequence;
+    await key("q");
+    expect(store.getState().project!.sequence).toBe(before);
+    expect(store.getState().toast?.text).toBe("A1 is locked, so nothing was rippled.");
+    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
+  });
+});
+
+describe("0045 keys on the timeline", () => {
+  it("V and C pick the tool; with the razor a click splits the clip and its sound there", async () => {
+    const store = await setup();
+    await key("c");
+    expect(store.getState().tool).toBe("razor");
+    expect(screen.getByRole("button", { name: "Razor tool" })).toHaveAttribute("aria-pressed", "true");
+    const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
+    fireEvent.pointerDown(el("c-interview"), { button: 0, clientX: 15 * FPS * ppf, clientY: 10 });
+    await act(async () => {});
+    const halves = store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-interview");
+    expect(halves).toHaveLength(4); // picture and sound, each in two
+    expect(halves.some((c) => c.start === 15 * FPS)).toBe(true);
+    await key("v");
+    expect(store.getState().tool).toBe("select");
+  });
+
+  it("Ctrl+Shift+K splits everything under the playhead whatever is selected", async () => {
+    const store = await setup(14 * FPS);
+    act(() => store.getState().selectClips(["c-street"]));
+    const before = store.getState().project!.sequence.clips.length;
+    await key("K", { ctrlKey: true, shiftKey: true });
+    // interview, its sound, product and music.
+    expect(store.getState().project!.sequence.clips).toHaveLength(before + 4);
+  });
+
+  it("zooms with = and - (and Ctrl+), fits with \\ and Shift+Z", async () => {
+    const store = await setup();
+    await key("=");
+    expect(store.getState().zoom).toBe(2);
+    await key("=", { ctrlKey: true });
+    expect(store.getState().zoom).toBe(4);
+    await key("-");
+    expect(store.getState().zoom).toBe(2);
+    await key("\\");
+    expect(store.getState().zoom).toBe(1);
+    await key("=");
+    await key("Z", { shiftKey: true });
+    expect(store.getState().zoom).toBe(1);
+  });
+
+  it("S toggles snapping, arrows step a frame, Alt+Shift+arrows nudge 5 frames, Ctrl+A selects every clip", async () => {
+    const store = await setup();
+    await key("s");
+    expect(store.getState().snapping).toBe(false);
+    await key("ArrowRight");
+    expect(store.getState().frame).toBe(10 * FPS + 1);
+    await key("ArrowLeft");
+    expect(store.getState().frame).toBe(10 * FPS);
+    // `,` and `.` no longer step frames.
+    await key(".");
+    expect(store.getState().frame).toBe(10 * FPS);
+    act(() => store.getState().selectClips(["c-product"]));
+    await key("ArrowRight", { altKey: true, shiftKey: true });
+    expect(clipOf(store, "c-product")!.start).toBe(12 * FPS + 5);
+    await key("a", { ctrlKey: true });
+    expect(store.getState().selectedClipIds).toHaveLength(store.getState().project!.sequence.clips.length);
+  });
+
+  it("I and O mark a range on the timeline at the playhead", async () => {
+    const store = await setup(4 * FPS);
+    await key("i");
+    act(() => store.getState().seek(9 * FPS));
+    await key("o");
+    expect(screen.getByTitle("Drag to the Agent to reference this range")).toBeInTheDocument();
+  });
+
+  it("never fires while typing in a field", async () => {
+    const store = await setup();
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    act(() => store.getState().selectClips(["c-interview"]));
+    fireEvent.keyDown(input, { key: "q" });
+    fireEvent.keyDown(input, { key: "c" });
+    await act(async () => {});
+    expect(clipOf(store, "c-interview")!.duration).toBe(18 * FPS);
+    expect(store.getState().tool).toBe("select");
+    input.remove();
+  });
+});
+
+describe("`,` inserts from the Source", () => {
+  it("adds the Source's marked range at the timeline playhead", async () => {
+    const store = await setup(40 * FPS, true);
+    act(() => {
+      store.getState().previewSource("m-harbor");
+      store.getState().setSource({ markIn: 2 * FPS, markOut: 5 * FPS });
+    });
+    await key(",");
+    const added = store.getState().project!.sequence.clips.filter((c) => c.assetId === "m-harbor");
+    expect(added[0]).toMatchObject({ start: 40 * FPS, sourceIn: 2 * FPS, duration: 3 * FPS });
+    expect(store.getState().playTarget).toBe("timeline");
+  });
+});

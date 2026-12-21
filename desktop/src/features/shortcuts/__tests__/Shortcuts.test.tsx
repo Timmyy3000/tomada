@@ -110,7 +110,7 @@ describe("Timeline menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
     const menu = screen.getByRole("dialog", { name: "Timeline options" });
     expect(menu.querySelector("p")).toBeNull();
-    expect(within(menu).getByRole("button", { name: /Fit whole cut/ })).toHaveTextContent("Shift+Z");
+    expect(within(menu).getByRole("button", { name: /Fit whole cut/ })).toHaveTextContent("\\");
     expect(menu).not.toHaveTextContent(/Alt-drag|Ctrl \+ scroll/);
   });
 });

@@ -31,6 +31,10 @@
 /* Same weight as the hover rule and later, so an active toggle stays selected under the pointer. */
 :is(.toolbar, .header) :global(button[aria-pressed="true"]):not(:active) { background: var(--color-selected); }
 .toolbar :global(button):disabled { opacity: 0.4; }
+.divider { width: 1px; height: 16px; margin: 0 var(--space-4); background: var(--color-rule); flex: none; }
+/* Razor tool (C): a clip click splits it there; no move or trim. */
+.root[data-tool="razor"] .clip:not([data-locked]) { cursor: crosshair; }
+.root[data-tool="razor"] .handle { display: none; }
 /* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
 .timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .timecode .muted { font-weight: 400; }

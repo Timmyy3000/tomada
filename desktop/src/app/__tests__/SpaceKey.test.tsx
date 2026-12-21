@@ -18,7 +18,7 @@ beforeEach(() => {
 async function setup() {
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
-  // 0:13: the playhead is over clips, so Split is enabled.
+  // 0:13: the playhead is over clips, so Trim end (W) is enabled.
   store.setState({ frame: 13 * FPS });
   render(
     <StoreContext.Provider value={store}>
@@ -35,18 +35,18 @@ async function setup() {
 const clipEl = () => document.querySelector<HTMLElement>('[data-clip-id="c-product"]')!;
 
 describe("Space plays and pauses wherever focus is", () => {
-  it("on the timeline Split button: toggles once and does not split", async () => {
+  it("on the timeline Trim end button: toggles once and does not trim", async () => {
     const { store, user, toggles } = await setup();
-    const split = screen.getByRole("button", { name: "Split at playhead" });
+    const split = screen.getByRole("button", { name: "Trim end to playhead" });
     expect(split).toBeEnabled();
-    const clips = store.getState().project!.sequence.clips.length;
+    const clips = store.getState().project!.sequence.clips;
     split.focus();
     await user.keyboard(" ");
     expect(toggles).toEqual([true]);
-    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+    expect(store.getState().project!.sequence.clips).toEqual(clips);
     await user.keyboard(" ");
     expect(toggles).toEqual([true, false]);
-    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+    expect(store.getState().project!.sequence.clips).toEqual(clips);
   });
 
   it("after clicking Mute A1: Space pauses and leaves A1 muted", async () => {
@@ -163,21 +163,21 @@ describe("Space plays and pauses wherever focus is", () => {
 
   it("held down with key repeat: toggles once and the button still doesn't fire", async () => {
     const { store, user, toggles } = await setup();
-    const clips = store.getState().project!.sequence.clips.length;
+    const clips = store.getState().project!.sequence.clips;
     const downs: boolean[] = [];
     const count = (e: KeyboardEvent) => downs.push(e.repeat);
     window.addEventListener("keydown", count, true);
-    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    screen.getByRole("button", { name: "Trim end to playhead" }).focus();
     await user.keyboard("[Space>5/]");
     window.removeEventListener("keydown", count, true);
     expect(downs).toEqual([false, true, true, true, true]);
     expect(toggles).toEqual([true]);
-    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+    expect(store.getState().project!.sequence.clips).toEqual(clips);
   });
 
   it("stops the page from scrolling and the control from seeing the key", async () => {
     await setup();
-    const split = screen.getByRole("button", { name: "Split at playhead" });
+    const split = screen.getByRole("button", { name: "Trim end to playhead" });
     const seen = vi.fn();
     split.addEventListener("keydown", seen);
     split.addEventListener("keyup", seen);
@@ -194,11 +194,11 @@ describe("Space plays and pauses wherever focus is", () => {
 describe("Space keeps its meaning where it is typed or chosen", () => {
   it("Enter still activates a focused button", async () => {
     const { store, user, toggles } = await setup();
-    const clips = store.getState().project!.sequence.clips.length;
-    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    const clips = store.getState().project!.sequence.clips;
+    screen.getByRole("button", { name: "Trim end to playhead" }).focus();
     await user.keyboard("{Enter}");
     await act(async () => {});
-    expect(store.getState().project!.sequence.clips.length).toBeGreaterThan(clips);
+    expect(store.getState().project!.sequence.clips).not.toEqual(clips);
     expect(toggles).toEqual([]);
   });
 
@@ -235,7 +235,7 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
 
   it("IME composition is never taken", async () => {
     const { toggles } = await setup();
-    const split = screen.getByRole("button", { name: "Split at playhead" });
+    const split = screen.getByRole("button", { name: "Trim end to playhead" });
     fireEvent.keyDown(split, { key: " ", isComposing: true });
     fireEvent.keyDown(split, { key: " ", keyCode: 229 });
     expect(toggles).toEqual([]);
@@ -243,7 +243,7 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
 
   it("modified Space is not play/pause", async () => {
     const { toggles } = await setup();
-    const split = screen.getByRole("button", { name: "Split at playhead" });
+    const split = screen.getByRole("button", { name: "Trim end to playhead" });
     for (const mod of ["shiftKey", "ctrlKey", "altKey", "metaKey"]) fireEvent.keyDown(split, { key: " ", [mod]: true });
     expect(toggles).toEqual([]);
   });
@@ -262,11 +262,11 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
     const { store, user, toggles } = await setup();
     act(() => store.getState().startPick());
     expect(store.getState().picking).not.toBeNull();
-    const clips = store.getState().project!.sequence.clips.length;
-    screen.getByRole("button", { name: "Split at playhead" }).focus();
+    const clips = store.getState().project!.sequence.clips;
+    screen.getByRole("button", { name: "Trim end to playhead" }).focus();
     await user.keyboard(" ");
     expect(toggles).toEqual([]);
     expect(store.getState().playing).toBe(false);
-    expect(store.getState().project!.sequence.clips).toHaveLength(clips);
+    expect(store.getState().project!.sequence.clips).toEqual(clips);
   });
 });

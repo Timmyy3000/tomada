@@ -9,7 +9,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ArrowLeftFromLine,
+  ArrowRightFromLine,
   Ellipsis,
+  MousePointer2,
   Eye,
   EyeOff,
   FoldHorizontal,
@@ -47,6 +50,7 @@ import {
   planMove,
   rowKind,
   snapTargets,
+  ripplePlan,
   splitPlan,
   trimDelta,
   trimLabel,
@@ -54,6 +58,7 @@ import {
   type DragContext,
   type MovePlan,
   type Placement,
+  type RippleKind,
   type RowKind,
   type SnapTarget,
 } from "./editMath";
@@ -85,11 +90,13 @@ import { UnplayableMark } from "../media/UnplayableMark";
 const ROW_GAP = 6;
 /**
  * Toolbar widths (px) below which the zoom slider, then the secondary actions (Mixer among them), leave the row
- * (measured before the Mixer button: 541 and 465 px needed; the Mixer button adds MIXER_BUTTON).
+ * (before the Mixer button and the 0045 tools: 541 and 465 px needed; the Mixer button adds MIXER_BUTTON, the
+ * Selection tool, Q, W and the divider TOOLS).
  */
 const MIXER_BUTTON = 80;
-export const TOOLBAR_FULL = 560 + MIXER_BUTTON;
-export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON;
+const TOOLS = 121;
+export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS;
+export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON + TOOLS;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
@@ -213,6 +220,7 @@ function TimelineBody({ project }: { project: Project }) {
   const frame = useEditor((s) => s.frame);
   const selected = useEditor((s) => s.selectedClipIds);
   const zoom = useEditor((s) => s.zoom);
+  const tool = useEditor((s) => s.tool);
   const mixerOpen = useEditor((s) => s.mixerOpen);
   const toggleMixer = () => {
     api.getState().setMixerOpen(!mixerOpen);
@@ -248,8 +256,8 @@ function TimelineBody({ project }: { project: Project }) {
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
-  // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Delete, Fit and the zoom
-  // buttons move into More. Split, Snap and the time always stay.
+  // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
+  // buttons move into More. The tools, Snap and the time always stay.
   const noSlider = panelWidth < TOOLBAR_FULL;
   const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
@@ -340,6 +348,32 @@ function TimelineBody({ project }: { project: Project }) {
     );
   }, [api]);
 
+  /** Ctrl+Shift+K: every clip under the playhead on an unlocked track, whatever is selected. */
+  const splitAll = useCallback(async () => {
+    const s = api.getState();
+    if (!s.project) return;
+    const plan = splitPlan(s.project.sequence, [], s.frame);
+    if (plan.ids.length === 0) return s.notify(plan.reason ?? "Nothing to split.");
+    await s.edit({ type: "split", clipIds: plan.ids, at: s.frame }, `Split ${who(namesOf(s.project, plan.ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}`, `Split ${who(namesOf(s.project, plan.ids))}`);
+  }, [api]);
+
+  /** Q / W / Shift+Delete (13E): one undoable batch, then the playhead parks at the join. */
+  const ripple = useCallback(
+    async (kind: RippleKind) => {
+      const s = api.getState();
+      if (!s.project) return;
+      const plan = ripplePlan(s.project.sequence, kind, s.frame, s.selectedClipIds, s.project.media);
+      if (!plan.ok) return s.notify(plan.reason);
+      const names = who(namesOf(s.project, plan.ids));
+      const [done, doing] =
+        kind === "start" ? [`Trimmed the start of ${names} to the playhead`, `Trim start of ${names}`] : kind === "end" ? [`Trimmed the end of ${names} to the playhead`, `Trim end of ${names}`] : [`Ripple deleted ${names}`, `Ripple delete ${names}`];
+      if (!(await s.edit(plan.op, done, doing))) return;
+      s.seek(plan.join);
+      if (kind === "delete") s.selectClips([]);
+    },
+    [api],
+  );
+
   const remove = useCallback(async () => {
     const s = api.getState();
     if (!s.project || s.selectedClipIds.length === 0) return;
@@ -351,7 +385,7 @@ function TimelineBody({ project }: { project: Project }) {
   }, [api]);
 
   const nudge = useCallback(
-    async (dir: 1 | -1) => {
+    async (dir: number) => {
       const s = api.getState();
       if (!s.project || s.selectedClipIds.length === 0) return;
       // Frame nudges ignore snapping.
@@ -384,38 +418,58 @@ function TimelineBody({ project }: { project: Project }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [api, picking]);
 
-  // Timeline keys work when focus is in the timeline or nowhere in particular.
+  // Timeline keys (decision 0045: Premiere's, CapCut's only where Premiere leaves a key free) work when focus is in
+  // the timeline or nowhere in particular. Ctrl+Z/Y are the shell's; J/K/L, F and the Source's I/O are the viewer's.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTyping(e.target) || e.defaultPrevented || api.getState().picking) return;
       const active = document.activeElement;
       const inside = !!active && !!rootRef.current?.contains(active);
       if (!inside && active && active !== document.body) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod) return;
-      if (e.key === "s" || e.key === "S") {
-        if (e.shiftKey) return;
+      const s = api.getState();
+      const k = e.key.toLowerCase();
+      const run = (f: () => unknown) => {
         e.preventDefault();
-        void split();
-      } else if (e.key === "Z" && e.shiftKey) {
-        e.preventDefault();
-        api.getState().setZoom(1);
-      } else if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        void remove();
-      } else if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-        e.preventDefault();
-        void nudge(e.key === "ArrowLeft" ? -1 : 1);
-      } else if (inside && (e.key === "," || e.key === ".")) {
-        e.preventDefault();
-        api.getState().step(e.key === "," ? -1 : 1);
-      } else if (inside && e.key === "Escape" && range) {
-        setRange(null);
+        void f();
+      };
+      const arrow = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.altKey) return;
+        if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);
+        else if (k === "a" && !e.shiftKey) run(() => s.project && s.selectClips(s.project.sequence.clips.map((c) => c.id)));
+        else if (e.key === "=" || e.key === "+") run(() => s.setZoom(s.zoom * 2));
+        else if (e.key === "-") run(() => s.setZoom(s.zoom / 2));
+        return;
       }
+      if (e.altKey) {
+        if (arrow) run(() => nudge(arrow * (e.shiftKey ? 5 : 1)));
+        else if (e.key === "Backspace" && !e.shiftKey) run(() => ripple("delete"));
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") run(e.shiftKey && e.key === "Delete" ? () => ripple("delete") : remove);
+      else if (e.shiftKey) {
+        if (k === "z") run(() => s.setZoom(1));
+      } else if (k === "q" || k === "w") run(() => ripple(k === "q" ? "start" : "end"));
+      else if (k === "v" || k === "c") run(() => s.setTool(k === "v" ? "select" : "razor"));
+      else if (k === "s") run(() => s.toggleSnapping());
+      else if (e.key === "=" || e.key === "+") run(() => s.setZoom(s.zoom * 2));
+      else if (e.key === "-") run(() => s.setZoom(s.zoom / 2));
+      else if (e.key === "\\") run(() => s.setZoom(1));
+      else if (arrow) run(() => s.step(arrow));
+      else if ((k === "i" || k === "o") && s.playTarget === "timeline") run(() => mark(k === "i" ? "in" : "out", s.frame));
+      else if (inside && e.key === "Escape" && range) setRange(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [api, split, remove, nudge, range]);
+  }, [api, split, splitAll, remove, nudge, ripple, range]);
+
+  /** I / O on the timeline: set the marked range's start or end at the playhead, keeping the other end. */
+  const mark = (edge: "in" | "out", at: Frames) =>
+    setRange((r) => {
+      const start = edge === "in" ? at : (r?.start ?? 0);
+      const end = edge === "out" ? at : Math.max(r?.end ?? 0, at + 1);
+      return end > start ? { start, end } : edge === "in" ? { start, end: start + 1 } : null;
+    });
 
   /* Pointer interactions */
 
@@ -506,6 +560,15 @@ function TimelineBody({ project }: { project: Project }) {
       return;
     }
     const p = s.project!;
+    if (s.tool === "razor" && !e.altKey) {
+      // The razor cuts the clip (and its linked partner) where it was clicked; the selection is left alone.
+      e.preventDefault();
+      const at = frameAtClient(e.clientX);
+      const plan = splitPlan(p.sequence, [clip.id], at);
+      if (plan.ids.length === 0) return s.notify(plan.reason ?? "Nothing to split there.");
+      void s.edit({ type: "split", clipIds: plan.ids, at }, `Split ${who(namesOf(p, plan.ids))} at ${formatCompact(at, p.sequence.fps)}`, `Split ${who(namesOf(p, plan.ids))}`);
+      return;
+    }
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     // Selecting a linked clip selects its partner; Alt picks the one clip.
     const group = e.altKey ? [clip.id] : withLinked(p.sequence, [clip.id]);
@@ -862,6 +925,13 @@ function TimelineBody({ project }: { project: Project }) {
   }
 
   const splitNow = splitPlan(seq, selected, frame);
+  const trimStart = ripplePlan(seq, "start", frame, selected, project.media);
+  const trimEnd = ripplePlan(seq, "end", frame, selected, project.media);
+  const rippleDelete = ripplePlan(seq, "delete", frame, selected, project.media);
+  const menu = (f: () => unknown) => {
+    setMenuOpen(false);
+    void f();
+  };
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
   const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
   const canDelete = editable && api.getState().unsupported("delete") === null;
@@ -872,7 +942,7 @@ function TimelineBody({ project }: { project: Project }) {
   const X = (f: Frames) => TRACK_AREA_LEFT + timeToX(f, ppf);
 
   return (
-    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined}>
+    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool}>
       {picking && (
         <div className={styles.pickHint} role="status">
           <span>Pick a clip or drag a range · Esc to cancel</span>
@@ -883,27 +953,40 @@ function TimelineBody({ project }: { project: Project }) {
       )}
       <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
         <div className={styles.group}>
+          <IconButton label="Selection tool" title="Selection tool  V" aria-keyshortcuts="V" aria-pressed={tool === "select"} onClick={() => api.getState().setTool("select")}>
+            <MousePointer2 size={16} />
+          </IconButton>
           <IconButton
-            label="Split at playhead"
-            title={api.getState().unsupported("split") ?? splitNow.reason ?? "Split at playhead  S"}
-            aria-keyshortcuts="S"
-            disabled={splitNow.ids.length === 0 || api.getState().unsupported("split") !== null}
-            onClick={() => void split()}
+            label="Razor tool"
+            title={api.getState().unsupported("split") ?? "Razor tool: click a clip to split it  C"}
+            aria-keyshortcuts="C"
+            aria-pressed={tool === "razor"}
+            disabled={api.getState().unsupported("split") !== null}
+            onClick={() => api.getState().setTool("razor")}
           >
             <Scissors size={16} />
           </IconButton>
+          <span className={styles.divider} aria-hidden />
           {!compactTools && (
-            <IconButton
-              label="Delete"
-              title={api.getState().unsupported("delete") ?? "Delete  Del"}
-              aria-keyshortcuts="Delete"
-              disabled={!canDelete}
-              onClick={() => void remove()}
-            >
-              <Trash2 size={16} />
-            </IconButton>
+            <>
+              <IconButton label="Trim start to playhead" title={trimStart.ok ? "Trim start to playhead  Q" : trimStart.reason} aria-keyshortcuts="Q" disabled={!trimStart.ok} onClick={() => void ripple("start")}>
+                <ArrowRightFromLine size={16} />
+              </IconButton>
+              <IconButton label="Trim end to playhead" title={trimEnd.ok ? "Trim end to playhead  W" : trimEnd.reason} aria-keyshortcuts="W" disabled={!trimEnd.ok} onClick={() => void ripple("end")}>
+                <ArrowLeftFromLine size={16} />
+              </IconButton>
+              <IconButton
+                label="Delete selection"
+                title={api.getState().unsupported("delete") ?? "Delete selection  Delete"}
+                aria-keyshortcuts="Delete"
+                disabled={!canDelete}
+                onClick={() => void remove()}
+              >
+                <Trash2 size={16} />
+              </IconButton>
+            </>
           )}
-          <IconButton label="Snap to edges and playhead" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
+          <IconButton label="Snapping" title="Snap to edges and playhead  S" aria-keyshortcuts="S" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
             <Magnet size={16} />
           </IconButton>
           <span className={styles.timecode} aria-live="off">
@@ -917,10 +1000,10 @@ function TimelineBody({ project }: { project: Project }) {
               <Button variant="quiet" compact className={styles.mixerButton} aria-pressed={mixerOpen} title={mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer"} onClick={toggleMixer}>
                 <SlidersVertical size={16} aria-hidden /> Mixer
               </Button>
-              <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
+              <IconButton label="Fit to width" title="Fit whole cut  \" aria-keyshortcuts="\ Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
                 <FoldHorizontal size={16} />
               </IconButton>
-              <IconButton label="Zoom out" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
+              <IconButton label="Zoom out" title="Zoom out  -" aria-keyshortcuts="-" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
                 <ZoomOut size={16} />
               </IconButton>
             </>
@@ -940,7 +1023,7 @@ function TimelineBody({ project }: { project: Project }) {
           />
           )}
           {!compactTools && (
-            <IconButton label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
+            <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
               <ZoomIn size={16} />
             </IconButton>
           )}
@@ -959,16 +1042,14 @@ function TimelineBody({ project }: { project: Project }) {
             <div className={styles.menu}>
               {compactTools && (
                 <>
-                  <button
-                    type="button"
-                    className={styles.menuRow}
-                    disabled={!canDelete}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void remove();
-                    }}
-                  >
-                    Delete <kbd className={styles.kbd}>Del</kbd>
+                  <button type="button" className={styles.menuRow} disabled={!trimStart.ok} onClick={() => menu(() => ripple("start"))}>
+                    Trim start to playhead <kbd className={styles.kbd}>Q</kbd>
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={!trimEnd.ok} onClick={() => menu(() => ripple("end"))}>
+                    Trim end to playhead <kbd className={styles.kbd}>W</kbd>
+                  </button>
+                  <button type="button" className={styles.menuRow} disabled={!canDelete} onClick={() => menu(remove)}>
+                    Delete selection <kbd className={styles.kbd}>Delete</kbd>
                   </button>
                   <button type="button" className={styles.menuRow} disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
                     Zoom in
@@ -989,15 +1070,20 @@ function TimelineBody({ project }: { project: Project }) {
                   </button>
                 </>
               )}
+              <button type="button" className={styles.menuRow} disabled={!rippleDelete.ok} title={rippleDelete.ok ? undefined : rippleDelete.reason} onClick={() => menu(() => ripple("delete"))}>
+                Ripple delete <kbd className={styles.kbd}>Shift+Delete</kbd>
+              </button>
               <button
                 type="button"
                 className={styles.menuRow}
-                onClick={() => {
-                  api.getState().setZoom(1);
-                  setMenuOpen(false);
-                }}
+                disabled={splitNow.ids.length === 0 || api.getState().unsupported("split") !== null}
+                title={api.getState().unsupported("split") ?? splitNow.reason ?? undefined}
+                onClick={() => menu(split)}
               >
-                Fit whole cut <kbd className={styles.kbd}>Shift+Z</kbd>
+                Split at playhead <kbd className={styles.kbd}>Ctrl+K</kbd>
+              </button>
+              <button type="button" className={styles.menuRow} onClick={() => menu(() => api.getState().setZoom(1))}>
+                Fit whole cut <kbd className={styles.kbd}>\</kbd>
               </button>
               <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
                 {snapping ? "Turn snapping off" : "Turn snapping on"}

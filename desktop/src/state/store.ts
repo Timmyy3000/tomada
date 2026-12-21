@@ -93,6 +93,8 @@ export interface EditorState {
   /* Timeline view */
   zoom: number; // 1 = fit whole cut
   snapping: boolean;
+  /** The timeline pointer tool (0045): V selects and moves, C (razor) splits where a clip is clicked. */
+  tool: "select" | "razor";
 
   /* Panels */
   railTool: RailTool;
@@ -213,6 +215,7 @@ export interface EditorActions {
 
   setZoom(zoom: number): void;
   toggleSnapping(): void;
+  setTool(tool: EditorState["tool"]): void;
 
   setRailTool(tool: RailTool): void;
   setMixerOpen(open: boolean): void;
@@ -529,6 +532,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       expanded: false,
       zoom: 1,
       snapping: true,
+      tool: "select",
       railTool: "media",
       mixerOpen: false,
       connection: null,
@@ -826,6 +830,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       setZoom: (zoom) => set({ zoom: Math.min(Math.max(zoom, 1), 64) }),
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
+      setTool: (tool) => set({ tool }),
 
       setRailTool: (railTool) => set({ railTool }),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),

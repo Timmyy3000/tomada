@@ -14,11 +14,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "Play backward", keys: ["J"] }, // Viewer
       { action: "Pause", keys: ["K"] },
       { action: "Play forward", keys: ["L"] },
-      { action: "Previous or next frame in the viewer", keys: ["←", "→"] }, // Viewer onRootKey
-      { action: "Previous or next frame in the timeline", keys: [",", "."] }, // Timeline
+      { action: "Previous or next frame", keys: ["←", "→"] }, // Viewer onRootKey, Timeline
       { action: "Expand the viewer", keys: ["F"] },
       { action: "Leave the expanded viewer", keys: ["Esc"] }, // EditorShell
-      { action: "Mark in or out on a source", keys: ["I", "O"] },
+      { action: "Mark in or out", keys: ["I", "O"] }, // Viewer on Source, Timeline range on the timeline
     ],
   },
   {
@@ -26,16 +25,27 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { action: "Undo", keys: ["Ctrl+Z"] }, // EditorShell
       { action: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"] },
-      { action: "Split at the playhead", keys: ["S"] }, // Timeline
-      { action: "Delete selected clips", keys: ["Delete", "Backspace"] },
+      { action: "Select all", keys: ["Ctrl+A"] }, // Timeline
+      { action: "Split at the playhead", keys: ["Ctrl+K", "Ctrl+B"] },
+      { action: "Split every track at the playhead", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"] },
+      { action: "Trim start to playhead", keys: ["Q"] }, // Timeline ripple (13E)
+      { action: "Trim end to playhead", keys: ["W"] },
+      { action: "Delete selection, leaving a gap", keys: ["Delete", "Backspace"] },
+      { action: "Ripple delete", keys: ["Shift+Delete", "Alt+Backspace"] },
       { action: "Nudge selected clips by a frame", keys: ["Alt+←", "Alt+→"] },
+      { action: "Nudge selected clips by 5 frames", keys: ["Alt+Shift+←", "Alt+Shift+→"] },
+      { action: "Insert from the Source at the playhead", keys: [","] }, // Viewer
     ],
   },
   {
     title: "Timeline",
     items: [
-      { action: "Fit the whole cut", keys: ["Shift+Z"] },
+      { action: "Selection tool", keys: ["V"] }, // Timeline
+      { action: "Razor tool", keys: ["C"] },
+      { action: "Snapping", keys: ["S"] },
+      { action: "Zoom in or out", keys: ["=", "-", "Ctrl+=", "Ctrl+-"] },
       { action: "Zoom", keys: ["Ctrl+scroll"] },
+      { action: "Fit the whole cut", keys: ["\\", "Shift+Z"] },
       { action: "Move the playhead", keys: ["Click the ruler"] },
       { action: "Add to the selection", keys: ["Shift+click", "Ctrl+click"] },
       { action: "Select one clip of a linked pair", keys: ["Alt+click"] },

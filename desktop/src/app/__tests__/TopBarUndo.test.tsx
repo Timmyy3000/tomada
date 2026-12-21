@@ -26,7 +26,7 @@ describe("Undo in the editor top bar (decision 0037)", () => {
 
     const before = store.getState().project!.sequence.clips.length;
     act(() => store.getState().selectClips(["c-beach"]));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete selection" })));
     expect(store.getState().project!.sequence.clips.length).toBeLessThan(before);
     expect(undo).toBeEnabled();
     await act(async () => fireEvent.click(undo));
@@ -77,7 +77,8 @@ describe("edit labels", () => {
       store.getState().seek(clip.start + 5);
       store.getState().selectClips([clip.id, sound.id]);
     });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Split/ })));
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Split at playhead/ })));
     expect(store.getState().toast?.text).toMatch(/ · skipped locked /);
     const label = (apply.mock.calls.at(-1) as unknown[])[2];
     expect(label).toMatch(/^Split \S+$/);
