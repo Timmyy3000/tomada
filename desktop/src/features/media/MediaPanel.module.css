@@ -78,36 +78,32 @@
 .menuItem[aria-pressed="true"] { font-weight: var(--weight-semibold); }
 .checkSlot { display: inline-flex; width: 16px; justify-content: center; }
 
-.folders { margin: 0; padding: 0; list-style: none; flex: none; }
-.folder {
-  display: flex;
+.count { font-size: var(--type-meta-size); color: var(--color-text-muted); white-space: nowrap; }
+.filters { justify-content: space-between; align-items: center; }
+.filterEnd { display: inline-flex; align-items: center; gap: var(--space-4); }
+.dropdownText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The folder menu reads as the list's heading (UX: "All media" with a chevron). */
+.folderMenu { min-width: 0; background: transparent; padding: 0 var(--space-4); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
+.folderMenu:hover, .folderMenu[aria-expanded="true"] { background: var(--color-hover); }
+.dropdown:not(.folderMenu) { background: transparent; color: var(--color-text-muted); }
+.dropdown:not(.folderMenu):hover, .dropdown:not(.folderMenu)[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
+.iconTrigger {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-8);
-  width: 100%;
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  font-size: var(--type-ui-size);
-  text-align: left;
-}
-.folder:hover { background: var(--color-hover); }
-.folder[aria-pressed="true"] { background: var(--color-selected); font-weight: var(--weight-semibold); }
-.folderName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.count { font-size: var(--type-meta-size); color: var(--color-text-muted); font-weight: var(--weight-regular); }
-
-.listHeading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  height: 20px;
-  padding: 0 var(--space-8);
-  font-size: var(--type-meta-size);
-  color: var(--color-text-muted);
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   flex: none;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--color-text-muted);
 }
-.legend { display: inline-flex; align-items: center; gap: var(--space-4); }
+.iconTrigger:hover, .iconTrigger[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
+.filtered { color: var(--color-accent); }
+.menuHeading { padding: var(--space-4) var(--space-8) 2px; font-size: var(--type-meta-size); color: var(--color-text-muted); }
+.searchRow { display: flex; align-items: center; gap: var(--space-4); flex: none; }
+.searchRow > .search { flex: 1; min-width: 0; }
 
 .empty { margin: 0; padding: var(--space-8); font-size: var(--type-meta-size); color: var(--color-text-muted); }
 
@@ -116,7 +112,7 @@
 .row {
   display: flex;
   align-items: center;
-  gap: var(--space-12);
+  gap: var(--space-8);
   padding: var(--space-8);
   border-radius: var(--radius-control);
   cursor: default;
@@ -154,12 +150,68 @@
 .thumbLabel { font-size: 9px; line-height: 10px; white-space: nowrap; }
 .audioThumb { background: var(--color-hover); color: var(--color-text); }
 .rowText { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.rowName { font-size: var(--type-ui-size); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Long names wrap to two lines, then ellipsise (UX). */
+.rowName {
+  font-size: var(--type-ui-size);
+  font-weight: 500;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 .rowMeta { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 .rowError { color: var(--color-error); }
 .unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
 .problem .thumb { opacity: 0.5; }
 .used { display: inline-flex; color: var(--color-text-muted); flex: none; }
+
+/* Grid (UX 341683178:3935/3357): 16:9 pictures, the duration on the picture, a check top-left when on the timeline. */
+.grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-12) var(--space-12); }
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  cursor: default;
+  user-select: none;
+  --focus-ring-offset: -2px;
+}
+.tile:hover .tileThumb { filter: brightness(1.08); }
+.tile[aria-selected="true"] { background: var(--color-selected); }
+.tile .rowText { padding: 0 2px 2px; }
+.tileThumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: var(--radius-control); }
+.tileThumb > svg:not(.tileWave) { width: 20px; height: 20px; }
+.tileWave { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tileWave path { fill: var(--tint-audio); }
+.durationBadge {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  padding: 1px var(--space-4);
+  border-radius: var(--radius-tag);
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-leading);
+  font-variant-numeric: tabular-nums;
+}
+.usedBadge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-tag);
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+}
 
 .dragCard {
   position: fixed;

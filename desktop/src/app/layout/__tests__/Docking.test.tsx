@@ -355,7 +355,7 @@ describe("Media header actions", () => {
     await setup();
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     const buttons = within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
-    expect(buttons).toEqual(["Import", "Media panel options", "Collapse left panel"]);
+    expect(buttons).toEqual(["Show as list", "Import", "Media panel options", "Collapse left panel"]);
     expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Collapse left panel" })).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Media" })).not.toBeInTheDocument();

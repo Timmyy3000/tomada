@@ -1,10 +1,10 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Check, ChevronDown, CircleAlert, Film, Folder, ImageOff, Music, PanelLeftClose, Search, X } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Film, ImageOff, LayoutGrid, List, Music, PanelLeftClose, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { beginItemDrag, useDropZone } from "../../app/dnd/itemDrag";
-import { formatDuration } from "../../domain/time";
+import { formatDuration, formatRuler } from "../../domain/time";
 import type { Id, MediaAsset, MediaKind } from "../../domain/types";
 import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
@@ -12,6 +12,8 @@ import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
+import { barHeight, levelAt, usePeaks } from "./peaks";
+import { envelopePath } from "../timeline/Waveform";
 import { UnplayableMark } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
@@ -25,6 +27,34 @@ const hasFiles = (dt: DataTransfer) => Array.from(dt.types).includes("Files");
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 /** How long "Imported 2 files." stays when nothing else happens. */
 const NOTICE_MS = 4000;
+
+type View = "grid" | "list";
+/** Panel widths (UX 341683178:3935/3357/4365): three columns from 456 px, two from 220 px, a list below. */
+export const GRID_THREE_PX = 456;
+export const GRID_MIN_PX = 220;
+/** The user's preferred view, per user. Below GRID_MIN_PX the list shows without changing it. */
+export const MEDIA_VIEW_KEY = "tomada.mediaView.v1";
+const loadView = (): View => {
+  try {
+    return localStorage.getItem(MEDIA_VIEW_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+};
+/** What the panel shows at `width` px (null until measured): the preferred view, or a list when too narrow for two columns. */
+export function mediaLayout(width: number | null, preferred: View): { view: View; columns: number; narrow: boolean; forcedList: boolean } {
+  const forcedList = width !== null && width < GRID_MIN_PX;
+  const narrow = width !== null && width < GRID_THREE_PX;
+  const view = forcedList ? "list" : preferred;
+  return { view, columns: view === "grid" ? (narrow ? 2 : 3) : 1, narrow, forcedList };
+}
+const saveView = (v: View) => {
+  try {
+    localStorage.setItem(MEDIA_VIEW_KEY, v);
+  } catch {
+    // Blocked storage: the choice still holds for this session.
+  }
+};
 
 /**
  * `docked` when a dock tab already names the panel and its stack header holds the collapse
@@ -43,7 +73,29 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const [type, setType] = useState<TypeFilter>("all");
   const [sort, setSort] = useState<SortKey>("added");
   const [folderId, setFolderId] = useState<Id | null>(null);
-  const [menu, setMenu] = useState<"type" | "sort" | null>(null);
+  const [menu, setMenu] = useState<"folder" | "type" | "sort" | null>(null);
+  const [preferred, setPreferred] = useState<View>(loadView);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Unknown until measured (and 0 while collapsed): keep the last width.
+  const [width, setWidth] = useState<number | null>(null);
+  const hasProject = project !== null;
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      if (el.offsetWidth > 0) setWidth(el.offsetWidth);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasProject]);
+  const { view, columns, narrow, forcedList } = mediaLayout(width, preferred);
+  const toggleView = () => {
+    const next = preferred === "grid" ? "list" : "grid";
+    setPreferred(next);
+    saveView(next);
+  };
   const [importing, setImporting] = useState<string | null>(null);
   // Rejected files matter: they stay until dismissed. Success is a brief notice.
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -179,9 +231,16 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
   const importButton = (
-    <Button compact onClick={openPicker} disabled={importing !== null}>
-      Import
-    </Button>
+    <>
+      {!forcedList && (
+        <IconButton label={view === "grid" ? "Show as list" : "Show as grid"} onClick={toggleView}>
+          {view === "grid" ? <List size={16} aria-hidden /> : <LayoutGrid size={16} aria-hidden />}
+        </IconButton>
+      )}
+      <Button compact onClick={openPicker} disabled={importing !== null}>
+        Import
+      </Button>
+    </>
   );
 
   const preview = (id: Id) => {
@@ -196,8 +255,10 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     if (!visible.length) return;
     const idx = Math.max(0, visible.findIndex((m) => m.id === selectedAssetId));
     let next: number | null = null;
-    if (e.key === "ArrowDown") next = Math.min(visible.length - 1, idx + 1);
-    else if (e.key === "ArrowUp") next = Math.max(0, idx - 1);
+    if (e.key === "ArrowDown") next = Math.min(visible.length - 1, idx + columns);
+    else if (e.key === "ArrowUp") next = Math.max(0, idx - columns);
+    else if (e.key === "ArrowRight" && columns > 1) next = Math.min(visible.length - 1, idx + 1);
+    else if (e.key === "ArrowLeft" && columns > 1) next = Math.max(0, idx - 1);
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = visible.length - 1;
     // Space is the editor's play/pause, even here. A click previews; Enter (like a
@@ -249,9 +310,45 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
   const tabStop = activeIdx >= 0 ? activeIdx : 0;
   const heading = folderId === null ? "All media" : (folders.find((f) => f.id === folderId)?.name ?? "All media");
+  const folderLabels: Record<string, string> = { all: `All media (${media.length})` };
+  for (const f of folders) folderLabels[f.id] = `${f.name} (${media.filter((m) => m.folderId === f.id).length})`;
+  const filterMenu = (
+    <Popover
+      open={menu === "type"}
+      onClose={() => setMenu(null)}
+      placement="below"
+      label={narrow ? "Filter and sort" : "Type filter"}
+      trigger={
+        <button
+          type="button"
+          className={[styles.iconTrigger, type !== "all" && styles.filtered].filter(Boolean).join(" ")}
+          aria-haspopup="dialog"
+          aria-expanded={menu === "type"}
+          data-popover-trigger
+          onClick={() => setMenu(menu === "type" ? null : "type")}
+          aria-label={`Type filter: ${TYPE_LABELS[type]}${narrow ? `, sort: ${SORT_LABELS[sort]}` : ""}`}
+          title="Filter"
+        >
+          <SlidersHorizontal size={16} aria-hidden />
+        </button>
+      }
+    >
+      <div className={styles.menu}>
+        {narrow && <div className={styles.menuHeading}>Type</div>}
+        <ChoiceList value={type} labels={TYPE_LABELS} onChange={(v) => { setType(v); setMenu(null); }} />
+        {narrow && (
+          <>
+            <div className={styles.menuHeading}>Sort by</div>
+            <ChoiceList value={sort} labels={SORT_LABELS} onChange={(v) => { setSort(v); setMenu(null); }} />
+          </>
+        )}
+      </div>
+    </Popover>
+  );
 
   return (
     <div
+      ref={panelRef}
       className={[styles.panel, dropping && styles.dropping].filter(Boolean).join(" ")}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
@@ -315,6 +412,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         </div>
       )}
 
+      <div className={styles.searchRow}>
       <div className={styles.search}>
         <Search size={16} aria-hidden className={styles.searchIcon} />
         <input
@@ -344,58 +442,43 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           </IconButton>
         )}
       </div>
+      {narrow && filterMenu}
+      </div>
 
       <div className={styles.filters}>
         <ChoiceMenu
-          label="Type filter"
-          open={menu === "type"}
-          onOpen={() => setMenu(menu === "type" ? null : "type")}
+          label="Folder"
+          className={styles.folderMenu}
+          open={menu === "folder"}
+          onOpen={() => setMenu(menu === "folder" ? null : "folder")}
           onClose={() => setMenu(null)}
-          value={type}
-          labels={TYPE_LABELS}
+          value={folderId ?? "all"}
+          shown={heading}
+          labels={folderLabels}
           onChange={(v) => {
-            setType(v);
+            setFolderId(v === "all" ? null : v);
             setMenu(null);
           }}
         />
-        <ChoiceMenu
-          label="Sort"
-          open={menu === "sort"}
-          onOpen={() => setMenu(menu === "sort" ? null : "sort")}
-          onClose={() => setMenu(null)}
-          value={sort}
-          labels={SORT_LABELS}
-          onChange={(v) => {
-            setSort(v);
-            setMenu(null);
-          }}
-        />
-      </div>
-
-      <ul className={styles.folders} aria-label="Folders">
-        <li>
-          <button type="button" className={styles.folder} aria-pressed={folderId === null} onClick={() => setFolderId(null)}>
-            <Folder size={16} aria-hidden />
-            <span className={styles.folderName}>All media</span>
-            <span className={styles.count}>{media.length}</span>
-          </button>
-        </li>
-        {folders.map((f) => (
-          <li key={f.id}>
-            <button type="button" className={styles.folder} aria-pressed={folderId === f.id} onClick={() => setFolderId(f.id)}>
-              <Folder size={16} aria-hidden />
-              <span className={styles.folderName}>{f.name}</span>
-              <span className={styles.count}>{media.filter((m) => m.folderId === f.id).length}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <div className={styles.listHeading}>
-        <span id="media-list-heading">{heading}</span>
-        <span className={styles.legend}>
-          <Check size={12} aria-hidden /> on timeline
-        </span>
+        {narrow ? (
+          <span className={styles.count}>{plural(visible.length, "file", "files")}</span>
+        ) : (
+          <span className={styles.filterEnd}>
+            <ChoiceMenu
+              label="Sort"
+              open={menu === "sort"}
+              onOpen={() => setMenu(menu === "sort" ? null : "sort")}
+              onClose={() => setMenu(null)}
+              value={sort}
+              labels={SORT_LABELS}
+              onChange={(v) => {
+                setSort(v);
+                setMenu(null);
+              }}
+            />
+            {filterMenu}
+          </span>
+        )}
       </div>
 
       {visible.length === 0 ? (
@@ -406,9 +489,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         <OverlayScroll
           wrapperClassName={styles.listWrap}
           viewportRef={listRef}
-          className={styles.list}
+          className={view === "grid" ? styles.grid : styles.list}
+          style={view === "grid" ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
           role="listbox"
-          aria-labelledby="media-list-heading"
+          aria-label={heading}
+          data-view={view}
           onKeyDown={onListKey}
           onScroll={(e) => {
             if (open) listScroll.current = e.currentTarget.scrollTop;
@@ -417,6 +502,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           {visible.map((m, i) => (
             <MediaRow
               key={m.id}
+              grid={view === "grid"}
               asset={m}
               fps={fps}
               selected={m.id === selectedAssetId}
@@ -437,6 +523,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 }
 
 function MediaRow({
+  grid,
   asset,
   fps,
   selected,
@@ -447,6 +534,7 @@ function MediaRow({
   onDoubleClick,
   onPointerDown,
 }: {
+  grid: boolean;
   asset: MediaAsset;
   fps: number;
   selected: boolean;
@@ -462,14 +550,14 @@ function MediaRow({
     ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read."))
     : asset.status === "analyzing"
       ? "Analyzing…"
-      : formatDuration(asset.duration, fps);
+      : formatRuler(asset.duration, fps);
   return (
     <div
       role="option"
       aria-selected={selected}
       tabIndex={tabIndex}
       data-asset-id={asset.id}
-      className={[styles.row, problem && styles.problem].filter(Boolean).join(" ")}
+      className={[grid ? styles.tile : styles.row, problem && styles.problem].filter(Boolean).join(" ")}
       draggable={false}
       onClick={onClick}
       onDoubleClick={(e) => {
@@ -483,18 +571,18 @@ function MediaRow({
       onPointerDown={problem ? undefined : onPointerDown}
       title={asset.name}
     >
-      <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} />
+      <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} grid={grid} fps={fps} used={used} />
       <span className={styles.rowText}>
         <span className={styles.rowName}>{asset.name}</span>
         <span className={[styles.rowMeta, problem && styles.rowError].filter(Boolean).join(" ")}>
           {problem && <CircleAlert size={12} aria-hidden />}
-          {meta}
+          {grid && !problem ? <span className="visually-hidden">{meta}</span> : meta}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
       </span>
       {used && (
-        <span className={styles.used} title="Used on the timeline">
+        <span className={grid ? styles.usedBadge : styles.used} title="Used on the timeline">
           <Check size={14} aria-hidden />
           <span className="visually-hidden">On timeline</span>
         </span>
@@ -503,24 +591,28 @@ function MediaRow({
   );
 }
 
-function Thumb({ asset, duration }: { asset: MediaAsset; duration: string }) {
+function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; duration: string; grid: boolean; fps: number; used: boolean }) {
   const poster = usePoster(asset);
   const [broken, setBroken] = useState<string | null>(null);
+  // On a tile the duration sits on the picture; in a row it's the line under the name.
+  const badge = grid && asset.status === "ready" && <span className={styles.durationBadge}>{formatRuler(asset.duration, fps)}</span>;
+  const cls = [styles.thumb, grid && styles.tileThumb, grid && used && styles.withUsed];
   if (poster.state === "audio") {
     return (
-      <span className={[styles.thumb, styles.audioThumb].join(" ")} aria-hidden>
-        <Music size={16} />
+      <span className={[...cls, styles.audioThumb].filter(Boolean).join(" ")} aria-hidden>
+        {grid ? <TileWave asset={asset} fps={fps} /> : <Music size={16} />}
+        {badge}
       </span>
     );
   }
   const state = poster.state === "ready" && broken === poster.url ? "failed" : poster.state;
   return (
-    <span className={styles.thumb} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
+    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
       {state === "loading" && (
         <>
           <Film size={14} />
-          <span className={styles.thumbDuration}>{duration}</span>
+          {!grid && <span className={styles.thumbDuration}>{duration}</span>}
         </>
       )}
       {state === "failed" && (
@@ -529,27 +621,55 @@ function Thumb({ asset, duration }: { asset: MediaAsset; duration: string }) {
           <span className={styles.thumbLabel}>No preview</span>
         </>
       )}
+      {badge}
     </span>
+  );
+}
+
+const WAVE_W = 160;
+const WAVE_H = 90;
+const WAVE_POINTS = 40;
+/** An audio tile's real waveform (the timeline's envelope, whole file), or a note until its peaks are decoded. */
+function TileWave({ asset, fps }: { asset: MediaAsset; fps: number }) {
+  const peaks = usePeaks(asset, fps);
+  if (!peaks) return <Music size={20} />;
+  const seconds = asset.duration / fps;
+  const left = 14;
+  const step = (WAVE_W - 2 * left) / (WAVE_POINTS - 1);
+  const xs = Array.from({ length: WAVE_POINTS }, (_, i) => left + i * step);
+  const half = xs.map((_, i) =>
+    i === 0 || i === WAVE_POINTS - 1 ? 0 : (barHeight(levelAt(peaks, ((i - 0.5) / WAVE_POINTS) * seconds, ((i + 0.5) / WAVE_POINTS) * seconds)) * (WAVE_H * 0.5)) / 2,
+  );
+  return (
+    <svg className={styles.tileWave} viewBox={`0 0 ${WAVE_W} ${WAVE_H}`} preserveAspectRatio="none" aria-hidden data-wave="real">
+      <path d={envelopePath(xs, half, WAVE_H / 2)} />
+    </svg>
   );
 }
 
 function ChoiceMenu<K extends string>({
   label,
+  className,
   open,
   onOpen,
   onClose,
   value,
+  shown,
   labels,
   onChange,
 }: {
   label: string;
+  className?: string | undefined;
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
   value: K;
+  /** What the closed menu reads, when not the chosen item's label. */
+  shown?: string;
   labels: Record<K, string>;
   onChange: (v: K) => void;
 }) {
+  const text = shown ?? labels[value];
   return (
     <Popover
       open={open}
@@ -557,21 +677,37 @@ function ChoiceMenu<K extends string>({
       placement="below"
       label={label}
       trigger={
-        <button type="button" className={styles.dropdown} aria-haspopup="dialog" aria-expanded={open} data-popover-trigger onClick={onOpen} aria-label={`${label}: ${labels[value]}`}>
-          {labels[value]}
+        <button
+          type="button"
+          className={[styles.dropdown, className].filter(Boolean).join(" ")}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-popover-trigger
+          onClick={onOpen}
+          aria-label={`${label}: ${text}`}
+        >
+          <span className={styles.dropdownText}>{text}</span>
           <ChevronDown size={14} aria-hidden />
         </button>
       }
     >
       <div className={styles.menu}>
-        {(Object.keys(labels) as K[]).map((k) => (
-          <button key={k} type="button" className={styles.menuItem} aria-pressed={k === value} onClick={() => onChange(k)}>
-            <span className={styles.checkSlot}>{k === value && <Check size={14} aria-hidden />}</span>
-            {labels[k]}
-          </button>
-        ))}
+        <ChoiceList value={value} labels={labels} onChange={onChange} />
       </div>
     </Popover>
+  );
+}
+
+function ChoiceList<K extends string>({ value, labels, onChange }: { value: K; labels: Record<K, string>; onChange: (v: K) => void }) {
+  return (
+    <>
+      {(Object.keys(labels) as K[]).map((k) => (
+        <button key={k} type="button" className={styles.menuItem} aria-pressed={k === value} onClick={() => onChange(k)}>
+          <span className={styles.checkSlot}>{k === value && <Check size={14} aria-hidden />}</span>
+          {labels[k]}
+        </button>
+      ))}
+    </>
   );
 }
 

@@ -5,7 +5,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { useItemDrag } from "../../../app/dnd/itemDrag";
 import { cancelPointer, clearHover, fileDrag, moveTo, pressOn } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { MediaPanel } from "../MediaPanel";
+import { MEDIA_VIEW_KEY, MediaPanel, mediaLayout } from "../MediaPanel";
 import { ToolRail } from "../ToolRail";
 
 let store: ReturnType<typeof createEditorStore>;
@@ -29,8 +29,9 @@ const row = (name: string) => screen.getByRole("option", { name: new RegExp(name
 describe("MediaPanel", () => {
   it("lists project media with durations", () => {
     expect(options()).toHaveLength(7);
-    expect(within(row("product.mp4")).getByText("8 s")).toBeInTheDocument();
-    expect(within(row("interview-b.mp4")).getByText("1 min 12 s")).toBeInTheDocument();
+    // The picture's duration badge is hidden from assistive tech; the name reads it once.
+    expect(row("product.mp4")).toHaveAccessibleName(/^product\.mp4\s*0:08/);
+    expect(row("interview-b.mp4")).toHaveAccessibleName(/^interview-b\.mp4\s*1:12/);
   });
 
   it("search filters by name and Escape clears", async () => {
@@ -57,6 +58,7 @@ describe("MediaPanel", () => {
 
   it("arrow keys move selection and Enter adds at the playhead", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Show as list" }));
     await user.click(row("street.mov"));
     await user.keyboard("{ArrowDown}");
     expect(store.getState().selectedAssetId).toBe("m-interview");
@@ -81,12 +83,41 @@ describe("MediaPanel", () => {
 
   it("filters by folder and by type", async () => {
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /Sound/ }));
+    await user.click(screen.getByRole("button", { name: "Folder: All media" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Folder" })).getByRole("button", { name: /Sound/ }));
     expect(options()).toHaveLength(1);
-    await user.click(screen.getByRole("button", { name: /All media/ }));
+    expect(screen.getByRole("listbox")).toHaveAccessibleName("Sound");
+    await user.click(screen.getByRole("button", { name: "Folder: Sound" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Folder" })).getByRole("button", { name: /All media/ }));
     await user.click(screen.getByRole("button", { name: "Type filter: All types" }));
     await user.click(within(screen.getByRole("dialog", { name: "Type filter" })).getByRole("button", { name: "Audio" }));
     expect(options().map((o) => o.getAttribute("data-asset-id"))).toEqual(["m-music"]);
+  });
+
+  it("shows a grid by default; the list choice is remembered per user", async () => {
+    const user = userEvent.setup();
+    expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
+    await user.click(row("street.mov"));
+    await user.keyboard("{ArrowRight}");
+    expect(store.getState().selectedAssetId).toBe("m-interview");
+    // Three columns before the panel is measured: Down moves a row.
+    await user.keyboard("{ArrowDown}");
+    expect(store.getState().selectedAssetId).toBe(options()[4]!.getAttribute("data-asset-id"));
+    await user.click(screen.getByRole("button", { name: "Show as list" }));
+    expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "list");
+    expect(localStorage.getItem(MEDIA_VIEW_KEY)).toBe("list");
+    await user.click(screen.getByRole("button", { name: "Show as grid" }));
+    expect(localStorage.getItem(MEDIA_VIEW_KEY)).toBe("grid");
+  });
+
+  it("three columns from 456 px, two from 220 px, a list below that keeps the preferred view for when it widens", () => {
+    expect(mediaLayout(488, "grid")).toMatchObject({ view: "grid", columns: 3, narrow: false });
+    expect(mediaLayout(456, "grid")).toMatchObject({ view: "grid", columns: 3 });
+    expect(mediaLayout(455, "grid")).toMatchObject({ view: "grid", columns: 2, narrow: true });
+    expect(mediaLayout(220, "grid")).toMatchObject({ view: "grid", columns: 2 });
+    expect(mediaLayout(219, "grid")).toMatchObject({ view: "list", columns: 1, forcedList: true });
+    expect(mediaLayout(600, "list")).toMatchObject({ view: "list", columns: 1, forcedList: false });
+    expect(mediaLayout(null, "grid")).toMatchObject({ view: "grid", columns: 3 });
   });
 
   it("sorts by name", async () => {
@@ -139,12 +170,13 @@ describe("MediaPanel", () => {
       act(() => store.setState({ project: { ...p, media: [...p.media, clip] } }));
       const tile = () => row("broll.mp4").querySelector("[data-state]")!;
       expect(tile().getAttribute("data-state")).toBe("loading");
-      expect(tile().textContent).toBe("11 s");
+      // On a grid tile the duration sits on the picture as a clock.
+      expect(tile().textContent).toBe("0:11");
       expect(tile().querySelector("svg")).not.toBeNull();
       await act(async () => vi.runOnlyPendingTimers());
       await act(async () => made.at(-1)!.onerror!(new Event("error")));
       expect(tile().getAttribute("data-state")).toBe("failed");
-      expect(tile().textContent).toBe("No preview");
+      expect(tile().textContent).toBe("No preview0:11");
     } finally {
       vi.useRealTimers();
     }
