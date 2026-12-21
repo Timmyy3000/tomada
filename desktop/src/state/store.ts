@@ -17,6 +17,7 @@ import type {
   Project,
   RecentProject,
   SaveState,
+  MediaAsset,
 } from "../domain/types";
 
 export type Theme = "system" | "light" | "dark";
@@ -139,6 +140,10 @@ export interface EditorActions {
 
   /** Desktop app: import files dropped from the OS, by path. Null when no project is open. */
   importDroppedPaths(paths: string[]): Promise<ImportResult | null>;
+  /** What can be done about a media file Tomada can't use: copy it into the workspace, or locate it. Null: nothing here. */
+  mediaFix(asset: MediaAsset): "copy" | "locate" | null;
+  /** Do mediaFix's step and relink the media. Says what happened in the action status; true when relinked. */
+  fixMedia(assetId: Id): Promise<boolean>;
 
   /*
    * Edits, undo, redo and placements run one at a time in the order asked,
@@ -643,6 +648,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           return mergeImport(p.id, await client.importDroppedPaths(p.id, paths));
         } catch (e) {
           return mergeImport(p.id, { imported: [], rejected: [{ name: "Import", reason: (e as Error).message }] });
+        }
+      },
+      mediaFix: (asset) =>
+        asset.status === "noPreview" && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+      fixMedia: async (assetId) => {
+        const p = get().project;
+        const asset = p?.media.find((m) => m.id === assetId);
+        const how = asset && get().mediaFix(asset);
+        if (!p || !asset || !how) return false;
+        try {
+          const fixed = how === "copy" ? await client.copyMediaIn!(p.id, assetId) : await client.locateMedia!(p.id, assetId);
+          if (!fixed) return false;
+          set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.id === assetId ? fixed : m)) } } : {}));
+          get().notify(how === "copy" ? `Copied ${asset.name} into the workspace. It plays and exports from there.` : `Found ${asset.name}. Its clips play from there.`);
+          return true;
+        } catch (e) {
+          console.warn("Tomada: couldn't relink media", e);
+          const plain = plainError(e);
+          set({ toast: { id: ++toastId, text: plain.own ? plain.text : `Couldn't relink ${asset.name}. ${plain.text}`, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+          return false;
         }
       },
       pickAndImport: async () => {

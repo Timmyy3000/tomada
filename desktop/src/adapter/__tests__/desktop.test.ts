@@ -320,9 +320,64 @@ describe("DesktopEngineClient.exportVideo", () => {
     await client.openProject("Cut.toma");
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({
       code: "media",
-      message: `a.mp4 can't be exported. Preview and export in this app can't read files outside ${ROOT}. Move it into that folder and import it again.`,
+      message: `a.mp4 can't be exported. Preview and export in this app can't read files outside ${ROOT}. Choose Copy into workspace in Media to use it.`,
     });
     expect(exportEngine).not.toHaveBeenCalled();
+  });
+
+  it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
+    const exportEngine = vi.fn(async (): Promise<FakeTransport> => {
+      throw new Error("export engine started");
+    });
+    const client = new DesktopEngineClient(withProject(`${ROOT}/media/a.mp4`), ROOT, fakeHost(), exportEngine);
+    const p = await client.openProject("Cut.toma");
+    expect(p.media[0]!.status).toBe("ready");
+    await expect(client.exportVideo("Cut.toma")).rejects.toThrow("export engine started");
+    expect(exportEngine).toHaveBeenCalled();
+  });
+
+  /** withProject, plus a media_import that links `hash` at the path it's given. */
+  function relinking(path: string, hash = "m".repeat(64)) {
+    const t = withProject(path);
+    const responder = t.responder!;
+    const imports: string[] = [];
+    t.responder = (m) => {
+      const p = m.params as { name?: string; arguments?: { path?: string } } | undefined;
+      if (p?.name !== "media_import") return responder(m);
+      imports.push(p.arguments!.path!);
+      return toolResult(m.id!, { hash, name: p.arguments!.path!.split("/").pop(), path: p.arguments!.path, bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 300, start: "0", end: "10", codec: "h264" } });
+    };
+    return { t, imports };
+  }
+
+  it("Copy into workspace copies the outside file in and relinks the same media there", async () => {
+    const ensureInWorkspace = vi.fn(async () => "media/a.mp4");
+    const { t, imports } = relinking("D:/Footage/a.mp4");
+    const client = new DesktopEngineClient(t, ROOT, fakeHost({ ensureInWorkspace }));
+    expect((await client.openProject("Cut.toma")).media[0]!.status).toBe("noPreview");
+    const fixed = await client.copyMediaIn("Cut.toma", "m".repeat(64));
+    expect(ensureInWorkspace).toHaveBeenCalledWith(ROOT, "D:/Footage/a.mp4");
+    expect(imports).toEqual(["media/a.mp4"]);
+    expect(fixed).toMatchObject({ id: "m".repeat(64), status: "ready", url: `asset://${ROOT}/media/a.mp4` });
+  });
+
+  it("Locate relinks to the chosen file, and refuses one with other contents", async () => {
+    const same = relinking("media/a.mp4");
+    const client = new DesktopEngineClient(same.t, ROOT, fakeHost({ pickMedia: async () => ["/elsewhere/a-moved.mp4"] }));
+    await client.openProject("Cut.toma");
+    expect(await client.locateMedia("Cut.toma", "m".repeat(64))).toMatchObject({ status: "ready" });
+    expect(same.imports).toEqual(["media/a-moved.mp4"]);
+
+    const cancelled = new DesktopEngineClient(relinking("media/a.mp4").t, ROOT, fakeHost({ pickMedia: async () => [] }));
+    await cancelled.openProject("Cut.toma");
+    expect(await cancelled.locateMedia("Cut.toma", "m".repeat(64))).toBeNull();
+
+    const other = new DesktopEngineClient(relinking("media/a.mp4", "o".repeat(64)).t, ROOT, fakeHost({ pickMedia: async () => ["/elsewhere/b.mp4"] }));
+    await other.openProject("Cut.toma");
+    await expect(other.locateMedia("Cut.toma", "m".repeat(64))).rejects.toMatchObject({
+      own: true,
+      message: "b.mp4 isn't the same file as a.mp4 (its contents differ), so a.mp4 wasn't relinked.",
+    });
   });
 
   it("refuses a missing original by name before starting an export engine", async () => {

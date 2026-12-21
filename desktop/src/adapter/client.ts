@@ -94,6 +94,10 @@ export interface TomadaClient {
    * entry point for dropped files, so a faster import pipeline can replace its body.
    */
   importDroppedPaths?(projectId: Id, paths: string[]): Promise<ImportResult>;
+  /** Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. */
+  copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
+  /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
+  locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;
   /** `label` is the imperative name the engine keeps for Undo ("Delete street.mov"). */
   applyEdit(projectId: Id, op: EditOp, label?: string): Promise<EditResult>;
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */

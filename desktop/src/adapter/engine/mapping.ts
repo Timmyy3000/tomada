@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { EngineError } from "./mcp";
-import { isAbsolute, mediaPath, stripVerbatim } from "./paths";
+import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
 
@@ -179,14 +179,14 @@ export interface MediaOptions {
  * started with that one root, so neither preview nor export can read it. Agents' engines may have more roots; the
  * app's aren't widened to match (a founder decision for later).
  */
-export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Move it into that folder and import it again.`;
+export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
 
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
   const url = o.mediaUrl?.(abs);
   // The engine reads files in any of its roots; preview reads only the workspace folder (the asset scope), so a
   // file outside it would be refused by the viewer while showing ready. Say so instead.
-  const status = o.present === false ? "missing" : isAbsolute(m.path) ? "noPreview" : "ready";
+  const status = o.present === false ? "missing" : outsideWorkspace(o.root, m.path) ? "noPreview" : "ready";
   const statusDetail =
     status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.`

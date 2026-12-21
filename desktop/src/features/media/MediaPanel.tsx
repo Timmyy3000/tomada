@@ -504,6 +504,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             <MediaRow
               key={m.id}
               grid={view === "grid"}
+              fix={api.getState().mediaFix(m)}
+              onFix={() => void api.getState().fixMedia(m.id)}
               asset={m}
               fps={fps}
               selected={m.id === selectedAssetId}
@@ -525,6 +527,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
 function MediaRow({
   grid,
+  fix,
+  onFix,
   asset,
   fps,
   selected,
@@ -536,6 +540,9 @@ function MediaRow({
   onPointerDown,
 }: {
   grid: boolean;
+  /** What can be done about a file Tomada can't use here (store.mediaFix). */
+  fix: "copy" | "locate" | null;
+  onFix: () => void;
   asset: MediaAsset;
   fps: number;
   selected: boolean;
@@ -581,6 +588,23 @@ function MediaRow({
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
+        {fix && (
+          <button
+            type="button"
+            className={styles.fix}
+            // Its own action: no preview, selection or drag from the row.
+            onClick={(e) => {
+              e.stopPropagation();
+              onFix();
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            title={fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
+          >
+            {fix === "copy" ? "Copy into workspace" : "Locate…"}
+          </button>
+        )}
       </span>
       {used && (
         <span className={grid ? styles.usedBadge : styles.used} title="Used on the timeline">

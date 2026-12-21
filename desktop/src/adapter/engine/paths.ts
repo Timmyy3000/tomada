@@ -53,6 +53,14 @@ export function mediaPath(root: string, p: string): string {
   return isAbsolute(p) ? stripVerbatim(p) : joinRoot(root, p);
 }
 
+/**
+ * Whether MediaInfo.path is a file outside `root`: only an absolute path (0.15) can be, and only when it isn't under
+ * the root. Preview and export in this app read the root alone, so this is the one test for both.
+ */
+export function outsideWorkspace(root: string, p: string): boolean {
+  return isAbsolute(p) && relativeTo(root, stripVerbatim(p)) === null;
+}
+
 /** A path relative to the root, made absolute for display, in the root's own style. */
 export function joinRoot(root: string, rel: string): string {
   const r = stripVerbatim(root).replace(/[\\/]+$/, "");

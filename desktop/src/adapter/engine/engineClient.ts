@@ -4,7 +4,7 @@ import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence 
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
 import { mergeLocal, newPlan, outsideRoot, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
-import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, relativeTo, stripVerbatim } from "./paths";
+import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
 import type { EngineClip, EngineCommit, EngineMedia, EngineRangeRender, EngineStatus, EngineUndo } from "./wire";
@@ -215,6 +215,31 @@ export class EngineClient implements TomadaClient {
    * rejected: copying it in is the host's job. Importing the same bytes again
    * returns the asset already there.
    */
+  /**
+   * Link `assetId` to the file at `absPath` (inside the root): media_import of the same bytes relinks it by hash,
+   * so every clip using it plays it from there. A file with other contents is refused and not linked as the asset.
+   */
+  async relinkMedia(projectId: Id, assetId: Id, absPath: string): Promise<MediaAsset> {
+    const p = await this.require(projectId);
+    const was = p.media.get(assetId);
+    if (!was) throw new EngineError("not_found", "That media isn't in this project any more.");
+    const rel = relativeTo(this.root, absPath);
+    if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
+    const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+    if (m.hash !== assetId) {
+      p.media.set(m.hash, m);
+      throw EngineError.own("media", `${basename(absPath)} isn't the same file as ${was.name} (its contents differ), so ${was.name} wasn't relinked.`);
+    }
+    p.media.set(m.hash, m);
+    return this.asset(m, p.fps);
+  }
+
+  /** Where `assetId`'s file is, as an absolute path, or null when the project has no such media. */
+  protected async mediaFile(projectId: Id, assetId: Id): Promise<string | null> {
+    const m = (await this.require(projectId)).media.get(assetId);
+    return m ? mediaPath(this.root, m.path) : null;
+  }
+
   async importPaths(projectId: Id, paths: string[]): Promise<ImportResult> {
     const p = await this.require(projectId);
     const imported: MediaAsset[] = [];
@@ -367,7 +392,7 @@ export class EngineClient implements TomadaClient {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
-      if (isAbsolute(m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${outsideRoot(stripVerbatim(this.root))}`);
+      if (outsideWorkspace(this.root, m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${outsideRoot(stripVerbatim(this.root))}`);
       if (!this.options.mediaPresent) continue;
       const abs = mediaPath(this.root, m.path);
       if (!(await this.options.mediaPresent(abs))) throw EngineError.own("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);

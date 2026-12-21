@@ -51,6 +51,13 @@ pass through unchanged.
 it. Since 0.15.0 media another server imported from outside its first root is
 stored by its whole resolved path, on Windows in the `\\?\` form; the client
 uses that path as it is, without the prefix (`mediaPath`).
+Such media is outside this app's root only when the path isn't under it
+(`outsideWorkspace`); then Media shows it as noPreview and Export refuses it,
+by the same test. Media offers **Copy into workspace** (the host copies the
+file in) and, for a missing file, **Locate…** (the file chosen, copied in when
+outside). Both end in `relinkMedia`: `media_import` of the same bytes relinks
+the media by hash, so its clips play from the new place; a file with other
+contents is refused.
 
 **Clip level.** Since 0.16.0 an audio clip may carry `gain_db` (set with
 `set_clip_gain`, absent at 0). The client reads it into `Clip.levels.gainDb` and

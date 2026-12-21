@@ -8,6 +8,7 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { MEDIA_VIEW_KEY, MediaPanel, mediaLayout } from "../MediaPanel";
 import { ToolRail } from "../ToolRail";
 import { peaksCache, peaksKey } from "../peaks";
+import { EngineError } from "../../../adapter/engine/mcp";
 
 let store: ReturnType<typeof createEditorStore>;
 let client: FixtureClient;
@@ -426,9 +427,43 @@ describe("MediaPanel: add at the playhead", () => {
     expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
   });
 
+  it("offers Copy into workspace for media outside it and Locate for a missing file, and shows the relinked media", async () => {
+    const user = userEvent.setup();
+    const set = (id: string, patch: object) =>
+      act(() => {
+        const p = store.getState().project!;
+        store.setState({ project: { ...p, media: p.media.map((m) => (m.id === id ? { ...m, ...patch } : m)) } });
+      });
+    set("m-harbor", { status: "noPreview", statusDetail: "outside" });
+    set("m-beach", { status: "missing", statusDetail: "gone" });
+    // A client that can't do either offers nothing.
+    expect(within(row("harbor.mp4")).queryByRole("button")).toBeNull();
+    const fixed = (id: string) => ({ ...store.getState().project!.media.find((m) => m.id === id)!, status: "ready" as const, statusDetail: undefined });
+    const copyMediaIn = vi.fn(async (_p: string, id: string) => fixed(id));
+    const locateMedia = vi.fn(async (_p: string, id: string) => fixed(id));
+    Object.assign(client, { copyMediaIn, locateMedia });
+    set("m-harbor", {}); // re-render with the new client abilities
+    const selected = store.getState().selectedAssetId;
+    await user.click(within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" }));
+    expect(copyMediaIn).toHaveBeenCalledWith("p-walkthrough", "m-harbor");
+    expect(store.getState().project!.media.find((m) => m.id === "m-harbor")!.status).toBe("ready");
+    expect(store.getState().toast?.text).toBe("Copied harbor.mp4 into the workspace. It plays and exports from there.");
+    expect(store.getState().selectedAssetId).toBe(selected); // the button isn't a click on the row
+    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    expect(locateMedia).toHaveBeenCalledWith("p-walkthrough", "m-beach");
+    expect(within(row("beach-01.mov")).queryByRole("button")).toBeNull();
+    // A refusal says why, in the app's words.
+    set("m-beach", { status: "missing" });
+    locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 isn't the same file as beach-01.mov (its contents differ), so beach-01.mov wasn't relinked."));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    expect(store.getState().toast?.text).toBe("b.mp4 isn't the same file as beach-01.mov (its contents differ), so beach-01.mov wasn't relinked.");
+    expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
+  });
+
   it("says why media outside the workspace can't be previewed or exported, and still adds it (an agent's engine may)", async () => {
     const user = userEvent.setup();
-    const why = "Preview and export in this app can't read files outside C:\\Tomada. Move it into that folder and import it again.";
+    const why = "Preview and export in this app can't read files outside C:\\Tomada. Choose Copy into workspace in Media to use it.";
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });

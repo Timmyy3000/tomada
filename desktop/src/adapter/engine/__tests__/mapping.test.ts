@@ -378,9 +378,12 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
     const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: true });
     expect(a.status).toBe("noPreview");
-    expect(a.statusDetail).toBe("Preview and export in this app can't read files outside C:\\Users\\me\\Tomada Test. Move it into that folder and import it again.");
+    expect(a.statusDetail).toBe("Preview and export in this app can't read files outside C:\\Users\\me\\Tomada Test. Choose Copy into workspace in Media to use it.");
     expect(mediaErrorMessage(a)).toBe(`Can't play b.mp4. ${a.statusDetail}`);
     expect(toMediaAsset({ ...m, path: "media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
+    // A whole path is outside only when it isn't under the root (another server's extra root can be this one).
+    expect(toMediaAsset({ ...m, path: "\\\\?\\C:\\Users\\me\\Tomada Test\\media\\b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
+    expect(toMediaAsset({ ...m, path: "c:/users/me/tomada test/media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
   });
 });
 

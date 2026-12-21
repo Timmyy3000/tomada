@@ -1,6 +1,7 @@
-import type { RecentProject } from "../domain/types";
+import type { MediaAsset, RecentProject } from "../domain/types";
 import type { ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
+import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
@@ -126,6 +127,22 @@ export class DesktopEngineClient extends EngineClient {
     });
     const result = media.length ? await this.importNative(projectId, media) : { imported: [], rejected: [] };
     return { imported: result.imported, rejected: [...rejected, ...result.rejected] };
+  }
+
+  /** Copy the file of media this app can't read (outside the workspace) into its media folder and relink it there. */
+  async copyMediaIn(projectId: string, assetId: string): Promise<MediaAsset> {
+    const from = await this.mediaFile(projectId, assetId);
+    if (!from) throw new EngineError("not_found", "That media isn't in this project any more.");
+    const rel = await this.os.ensureInWorkspace(this.workspace, from);
+    return this.relinkMedia(projectId, assetId, this.os.resolveInWorkspace(this.workspace, rel));
+  }
+
+  /** Choose where a missing file is now (copied in when it's outside the workspace) and relink the media to it. */
+  async locateMedia(projectId: string, assetId: string): Promise<MediaAsset | null> {
+    const picked = (await this.os.pickMedia())[0];
+    if (!picked) return null;
+    const rel = await this.os.ensureInWorkspace(this.workspace, picked);
+    return this.relinkMedia(projectId, assetId, this.os.resolveInWorkspace(this.workspace, rel));
   }
 
   /** Copy files from outside the workspace into its media folder, then link them in the project. */

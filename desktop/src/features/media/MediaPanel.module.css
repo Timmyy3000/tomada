@@ -162,6 +162,17 @@
 }
 .rowMeta { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 .rowError { color: var(--color-error); }
+.fix {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: var(--color-hover);
+  font-size: var(--type-meta-size);
+  font-weight: var(--weight-semibold);
+}
+.fix:hover { background: var(--color-pressed); }
 .unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
 .problem .thumb { opacity: 0.5; }
 .used { display: inline-flex; color: var(--color-text-muted); flex: none; }
