@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Check, ChevronDown, CircleAlert, Film, ImageOff, LayoutGrid, List, Music, PanelLeftClose, Search, SlidersHorizontal, X } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Film, ImageOff, Import as ImportIcon, LayoutGrid, List, Music, PanelLeftClose, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { beginItemDrag, useDropZone } from "../../app/dnd/itemDrag";
@@ -237,9 +237,16 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           {view === "grid" ? <List size={16} aria-hidden /> : <LayoutGrid size={16} aria-hidden />}
         </IconButton>
       )}
-      <Button compact onClick={openPicker} disabled={importing !== null}>
-        Import
-      </Button>
+      {/* Below the list width the words don't fit beside the toggle (UX): the icon, named "Import". */}
+      {forcedList ? (
+        <IconButton label="Import" onClick={openPicker} disabled={importing !== null}>
+          <ImportIcon size={16} aria-hidden />
+        </IconButton>
+      ) : (
+        <Button compact onClick={openPicker} disabled={importing !== null}>
+          Import
+        </Button>
+      )}
     </>
   );
 
@@ -504,6 +511,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             <MediaRow
               key={m.id}
               grid={view === "grid"}
+              compact={forcedList}
               fix={api.getState().mediaFix(m)}
               onFix={() => void api.getState().fixMedia(m.id)}
               asset={m}
@@ -527,6 +535,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
 function MediaRow({
   grid,
+  compact,
   fix,
   onFix,
   asset,
@@ -540,6 +549,8 @@ function MediaRow({
   onPointerDown,
 }: {
   grid: boolean;
+  /** Below the grid's width (UX): one line, the extension always shown, and no used check (said in the name instead). */
+  compact: boolean;
   /** What can be done about a file Tomada can't use here (store.mediaFix). */
   fix: "copy" | "locate" | null;
   onFix: () => void;
@@ -577,11 +588,11 @@ function MediaRow({
         if (e.detail > 1) e.preventDefault();
       }}
       onPointerDown={problem ? undefined : onPointerDown}
-      title={asset.name}
+      title={compact && used ? `${asset.name}, on the timeline` : asset.name}
     >
       <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} grid={grid} fps={fps} used={used} />
       <span className={styles.rowText}>
-        <span className={styles.rowName}>{asset.name}</span>
+        {compact ? <OneLineName name={asset.name} /> : <span className={styles.rowName}>{asset.name}</span>}
         <span className={[styles.rowMeta, problem && styles.rowError].filter(Boolean).join(" ")}>
           {problem && <CircleAlert size={12} aria-hidden />}
           {grid && !problem ? <span className="visually-hidden">{meta}</span> : meta}
@@ -606,13 +617,26 @@ function MediaRow({
           </button>
         )}
       </span>
-      {used && (
+      {used && compact && <span className="visually-hidden">On timeline</span>}
+      {used && !compact && (
         <span className={grid ? styles.usedBadge : styles.used} title="Used on the timeline">
           <Check size={14} aria-hidden />
           <span className="visually-hidden">On timeline</span>
         </span>
       )}
     </div>
+  );
+}
+
+/** A name on one line that loses the end of its stem, never its extension: "interview-long-ta….mp4". */
+function OneLineName({ name }: { name: string }) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return <span className={styles.oneLine}><span className={styles.stem}>{name}</span></span>;
+  return (
+    <span className={styles.oneLine}>
+      <span className={styles.stem}>{name.slice(0, dot)}</span>
+      <span className={styles.ext}>{name.slice(dot)}</span>
+    </span>
   );
 }
 

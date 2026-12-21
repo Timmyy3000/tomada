@@ -160,6 +160,10 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* Below the grid's width: one line, the stem ellipsised and the extension kept (UX). */
+.oneLine { display: flex; min-width: 0; white-space: nowrap; font-size: var(--type-ui-size); font-weight: 500; }
+.stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ext { flex: none; }
 .rowMeta { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 .rowError { color: var(--color-error); }
 .fix {

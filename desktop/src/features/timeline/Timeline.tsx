@@ -1100,7 +1100,7 @@ function TimelineBody({ project }: { project: Project }) {
                 Fit whole cut <kbd className={styles.kbd}>\</kbd>
               </button>
               <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
-                {snapping ? "Turn snapping off" : "Turn snapping on"}
+                {snapping ? "Turn snapping off" : "Turn snapping on"} <kbd className={styles.kbd}>S</kbd>
               </button>
             </div>
           </Popover>

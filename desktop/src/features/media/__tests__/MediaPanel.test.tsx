@@ -490,4 +490,27 @@ describe("MediaPanel: add at the playhead", () => {
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBeGreaterThan(before);
   });
+
+  it("below 220 px: an icon-only Import, one-line names that keep the extension, and no used check (said in the name)", () => {
+    cleanup();
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(200);
+    try {
+      mount();
+      const list = screen.getByRole("listbox");
+      expect(list).toHaveAttribute("data-view", "list");
+      const importButton = screen.getByRole("button", { name: "Import" });
+      expect(importButton).toHaveAttribute("title", "Import");
+      expect(importButton).not.toHaveTextContent("Import");
+      const interview = row("street.mov");
+      expect(within(interview).getByText(".mov")).toBeInTheDocument();
+      expect(within(interview).getByText("street")).toBeInTheDocument();
+      // Used: no check mark, but the name and tooltip still say so; the thumbnail stays.
+      expect(interview).toHaveAccessibleName(/On timeline/);
+      expect(interview).toHaveAttribute("title", "street.mov, on the timeline");
+      expect(interview.querySelector("svg.lucide-check")).toBeNull();
+      expect(interview.querySelector("[aria-hidden][class*=thumb]")).not.toBeNull();
+    } finally {
+      width.mockRestore();
+    }
+  });
 });
