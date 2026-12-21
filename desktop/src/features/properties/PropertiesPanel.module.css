@@ -62,3 +62,38 @@
 .pairThumb { display: block; width: 48px; height: 30px; overflow: hidden; border-radius: var(--radius-thumb); background: var(--color-pressed); }
 .pairThumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pair .meta { margin-left: var(--space-4); }
+
+/* Transform with keyframes (17F, 60334). */
+.fields { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); }
+.derived { color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.diamond { width: 28px; height: 28px; flex: none; }
+.diamondShape { display: block; width: 9px; height: 9px; transform: rotate(45deg); border: 1.5px solid var(--color-text-muted); border-radius: 1px; }
+.diamond[data-state="animated"] .diamondShape { border-color: var(--color-accent); }
+.diamond[data-state="on"] .diamondShape { border-color: var(--color-accent); background: var(--color-accent); }
+.keyCard { display: flex; flex-direction: column; gap: var(--space-8); padding: var(--space-12); border-radius: var(--radius-control); background: var(--color-hover); }
+.keyStrip { position: relative; height: 40px; margin: 0 var(--space-8); }
+.keyStrip::before { content: ""; position: absolute; left: 0; right: 0; top: 11px; height: 2px; border-radius: 1px; background: var(--color-rule); }
+.keyPlayhead { position: absolute; top: 0; width: 2px; height: 24px; margin-left: -1px; border-radius: 1px; background: var(--color-playhead); }
+.keyDot {
+  position: absolute;
+  top: 6px;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  transform: translateX(-50%) rotate(45deg);
+  border: 1.5px solid var(--color-text-muted);
+  border-radius: 1px;
+  background: var(--color-panel);
+  cursor: pointer;
+}
+.keyDot[data-selected] { border-color: var(--color-accent); background: var(--color-accent); }
+.keyDot:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.keyTime { position: absolute; top: 24px; transform: translateX(-50%); color: var(--color-text-muted); font-size: var(--type-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.keyTime[data-selected] { color: var(--color-text); font-weight: var(--weight-semibold); }
+.keyNav { display: flex; align-items: center; gap: var(--space-4); }
+.keyCount { font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
+.keyRemove { margin-left: auto; }
+.segments { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; border-radius: var(--radius-control); background: var(--color-pressed); }
+.segment { height: 28px; border: 0; border-radius: var(--radius-small); background: transparent; color: var(--color-text-muted); font: inherit; font-size: var(--type-meta-size); cursor: pointer; }
+.segment[aria-checked="true"] { background: var(--color-raised); color: var(--color-text); font-weight: var(--weight-semibold); }
+.segment:disabled { cursor: default; opacity: 0.5; }

@@ -119,7 +119,7 @@ describe("Properties: a clip's Blur (17B)", () => {
 
   it("shows a drag in the viewer as it moves and saves it once, as one undo step", async () => {
     const { store } = await blurred();
-    const slider = screen.getByRole("slider");
+    const slider = screen.getByRole("slider", { name: "Blur radius" });
     fireEvent.change(slider, { target: { value: "18" } });
     fireEvent.change(slider, { target: { value: "24" } });
     expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", effect: "blur", radius: 24 }] });
@@ -205,7 +205,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("button", { name: "Turn Blur on for product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]).not.toHaveProperty("bypass"));
     await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
-    await user.click(screen.getByRole("button", { name: "Reset" }));
+    await user.click(screen.getByRole("button", { name: "Reset Blur on product.mp4" }));
     await waitFor(() => expect(radius(store)).toBe(12));
     await user.click(screen.getByRole("button", { name: "Remove Blur from product.mp4" }));
     await waitFor(() => expect(product(store).effects).toBeUndefined());

@@ -15,6 +15,7 @@ import type {
   Chat,
   ContextReference,
   Effect,
+  KeyProp,
   Transition,
   Frames,
   Id,
@@ -160,6 +161,8 @@ export interface EditorState {
   selectedTransitionId: Id | null;
   /** A transition the viewer shows before Apply, or while its edge is dragged (17C/I); never saved. */
   transitionPreview: Transition | null;
+  /** The keyframe Properties and the timeline lanes show as selected (17F–H); `at` is frames from the clip's start. */
+  selectedKey: { clipId: Id; prop: KeyProp; at: Frames } | null;
 
   /* Agent */
   connection: AgentConnection | null;
@@ -291,6 +294,7 @@ export interface EditorActions {
   selectCut(cut: EditorState["selectedCut"]): void;
   selectTransition(id: Id | null): void;
   setTransitionPreview(preview: Transition | null): void;
+  selectKey(key: EditorState["selectedKey"]): void;
   setMixerOpen(open: boolean): void;
   /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
@@ -606,6 +610,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         selectedCut: null,
         selectedTransitionId: null,
         transitionPreview: null,
+        selectedKey: null,
         selectedAssetId: null,
         playTarget: "timeline",
         frame: 0,
@@ -666,6 +671,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedCut: null,
       selectedTransitionId: null,
       transitionPreview: null,
+      selectedKey: null,
       connection: null,
       chats: [],
       activeChatId: null,
@@ -994,6 +1000,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
           // One selection at a time: clips, a cut or a transition.
           ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null } : {}),
+          // A selected key belongs to its clip.
+          ...(s.selectedKey && !clipIds.includes(s.selectedKey.clipId) ? { selectedKey: null } : {}),
           selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
         })),
       selectAsset: (id) => set({ selectedAssetId: id }),
@@ -1039,6 +1047,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectTransition: (selectedTransitionId) =>
         set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
+      selectKey: (selectedKey) => set({ selectedKey }),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),
       setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 

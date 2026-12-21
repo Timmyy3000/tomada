@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
-import { useEditorApi } from "../../state/store";
+import { keyframesOf, valueAt } from "../../domain/properties";
+import { useEditor, useEditorApi } from "../../state/store";
+import { Diamond, KeyCard } from "./TransformSection";
 import styles from "./PropertiesPanel.module.css";
 
 /**
@@ -13,6 +15,8 @@ import styles from "./PropertiesPanel.module.css";
  */
 export function EffectsSection({ clip, name, locked }: { clip: Clip; name: string; locked: boolean }) {
   const api = useEditorApi();
+  const frame = useEditor((s) => s.frame);
+  const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
   const effects = effectsOf(clip);
   const blocked = api.getState().unsupported("updateEffect") ?? (locked ? `${name} is on a locked track.` : null);
   const edit = (op: EditOp, label: string, undoLabel: string) => void api.getState().edit(op, label, undoLabel);
@@ -28,22 +32,54 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         </IconButton>
       </div>
       {effects.length === 0 && <p className={styles.hint}>No effects. Add one with +, or from the wand in the tool rail.</p>}
-      {effects.map((e) => (
-        <BlurRows
-          key={e.id}
-          effect={e}
-          max={maxRadius(effects, e.id)}
-          disabled={blocked}
-          onUpdate={(patch, label, undoLabel) => edit({ type: "updateEffect", clipId: clip.id, id: e.id, patch }, label, undoLabel)}
-          onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
-          onDrag={(radius) =>
-            api
-              .getState()
-              .setEffectPreview(radius === null ? null : { clipId: clip.id, effects: applyEffectOp(effects, { type: "updateEffect", clipId: clip.id, id: e.id, patch: { radius } }) })
-          }
-          name={name}
-        />
-      ))}
+      {effects.map((e) => {
+        // A keyed radius (17F) shows its value at the playhead, and a typed one sets the key there.
+        const prop = `fx:${e.id}` as const;
+        const keyed = keyframesOf(clip, prop).length > 0;
+        const animated = { props: [prop], label: "Blur radius" };
+        return (
+          <BlurRows
+            key={e.id}
+            effect={keyed ? { ...e, radius: Math.round(valueAt(clip, prop, frame)) } : e}
+            max={maxRadius(effects, e.id)}
+            disabled={blocked}
+            diamond={<Diamond clip={clip} animated={animated} disabled={blocked} />}
+            card={<KeyCard clip={clip} animated={animated} fps={fps} disabled={blocked} />}
+            onUpdate={(patch, label, undoLabel) =>
+              edit(
+                keyed && patch.radius !== undefined && patch.bypass === undefined
+                  ? {
+                      type: "value",
+                      clipIds: [clip.id],
+                      prop,
+                      value: patch.radius,
+                      frame,
+                    }
+                  : { type: "updateEffect", clipId: clip.id, id: e.id, patch },
+                label,
+                undoLabel,
+              )
+            }
+            onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
+            onDrag={(radius) =>
+              api.getState().setEffectPreview(
+                radius === null
+                  ? null
+                  : {
+                      clipId: clip.id,
+                      effects: applyEffectOp(effects, {
+                        type: "updateEffect",
+                        clipId: clip.id,
+                        id: e.id,
+                        patch: { radius },
+                      }),
+                    },
+              )
+            }
+            name={name}
+          />
+        );
+      })}
     </section>
   );
 }
@@ -56,7 +92,12 @@ function BlurRows({
   onRemove,
   onDrag,
   max,
+  diamond,
+  card,
 }: {
+  /** 17F: the radius's keyframe diamond, and the selected key's card under the row. */
+  diamond?: ReactNode;
+  card?: ReactNode;
   effect: Effect;
   /** The most this blur may take with the rest of the stack (the 192 cap). */
   max: number;
@@ -88,7 +129,9 @@ function BlurRows({
         <IconButton
           label={off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`}
           disabled={!!disabled}
-          onClick={() => onUpdate({ bypass: !off }, off ? `Turned Blur on for ${name}` : `Turned Blur off for ${name}`, off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`)}
+          onClick={() =>
+            onUpdate({ bypass: !off }, off ? `Turned Blur on for ${name}` : `Turned Blur off for ${name}`, off ? `Turn Blur on for ${name}` : `Turn Blur off for ${name}`)
+          }
         >
           {off ? <EyeOff size={16} /> : <Eye size={16} />}
         </IconButton>
@@ -97,6 +140,7 @@ function BlurRows({
           variant="quiet"
           compact
           disabled={!!disabled || effect.radius === DEFAULT_BLUR_RADIUS}
+          aria-label={`Reset Blur on ${name}`}
           onClick={() => onUpdate({ radius: DEFAULT_BLUR_RADIUS }, `Reset Blur on ${name}`, `Reset Blur on ${name}`)}
         >
           Reset
@@ -105,10 +149,11 @@ function BlurRows({
           <Trash2 size={16} />
         </IconButton>
       </div>
-      <label className={styles.effectRow}>
+      <div className={styles.effectRow}>
         <span>Radius</span>
         <input
           type="range"
+          aria-label="Blur radius"
           className={styles.slider}
           min={BLUR_RANGE.min}
           max={BLUR_RANGE.max}
@@ -146,9 +191,10 @@ function BlurRows({
           />
           px
         </span>
-      </label>
+        {diamond}
+      </div>
+      {card}
       {disabled && <p className={styles.hint}>{disabled}</p>}
     </div>
   );
 }
-
