@@ -107,6 +107,13 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
     api.getState().setTransitionPreview(null);
     commit(sides, d.edge);
   };
+  // A cancelled pointer (the OS took it, the window lost it) saves nothing: the dissolve stays as it was.
+  const onCancel = (e: PointerEvent<HTMLSpanElement>) => {
+    if (drag.current?.pointer !== e.pointerId) return;
+    drag.current = null;
+    setDraft(null);
+    api.getState().setTransitionPreview(null);
+  };
   const onKey = (edge: Edge) => (e: KeyboardEvent<HTMLSpanElement>) => {
     const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
     if (!step || locked || blocked) return;
@@ -127,7 +134,7 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
       onPointerDown={onDown(edge)}
       onPointerMove={onMove}
       onPointerUp={onUp}
-      onPointerCancel={onUp}
+      onPointerCancel={onCancel}
       onKeyDown={onKey(edge)}
     />
   );

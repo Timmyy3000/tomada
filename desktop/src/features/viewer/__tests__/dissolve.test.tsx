@@ -6,6 +6,7 @@ import { dissolveAt } from "../../../domain/transitions";
 import type { Transition } from "../../../domain/types";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { picturesAt, withDissolve } from "../playback";
+import { EffectsPanel } from "../../effects/EffectsPanel";
 import { Viewer } from "../Viewer";
 
 // p-walkthrough V1: street 0–180, interview 180–720, the cut at 0:06 (30 fps).
@@ -45,6 +46,23 @@ describe("dissolve in the viewer (17C/D)", () => {
     expect(before[1]!.time).toBeCloseTo(Math.max(0, (interview.sourceIn - 3) / 30));
     const after = withDissolve(picturesAt(seq, media, 182), seq, media, 182, { from: "c-street", to: "c-interview", w: 0.67 });
     expect(after.map((l) => l.clip.id)).toEqual(["c-street", "c-interview"]);
+  });
+
+  it("comes back to the timeline from a source file when Dissolve is picked (review P2)", async () => {
+    const store = await setup();
+    render(
+      <StoreContext.Provider value={store}>
+        <EffectsPanel />
+      </StoreContext.Provider>,
+    );
+    act(() => store.getState().previewSource("m-beach"));
+    expect(store.getState().playTarget).toBe("source");
+    act(() => store.getState().selectCut({ from: "c-street", to: "c-interview" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^Dissolve/ }));
+    expect(store.getState().playTarget).toBe("timeline");
+    expect(store.getState().frame).toBe(180);
+    expect(screen.getByText("Preview · Dissolve")).toBeInTheDocument();
+    expect(layer("c-interview")).toHaveStyle({ opacity: "0.5" });
   });
 
   it("previews a picked dissolve: blended picture, its tag and Play preview", async () => {

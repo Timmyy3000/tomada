@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit } from "../edits";
-import { cutOf, cutsOn, defaultSides, droppedTransitions, newTransitionId, settleTransitions, spanOf, transitionProblem } from "../transitions";
+import { cutOf, cutsOn, defaultSides, TITLES, droppedTransitions, newTransitionId, settleTransitions, spanOf, transitionProblem } from "../transitions";
 import type { Clip, Sequence, Transition } from "../types";
 
 // V1: a 0–180, b 180–720, c 720–960 (meeting); V2: d 360–600. A1: s 0–180 under a.
@@ -79,5 +79,15 @@ describe("transitions on cuts (17C/D/I)", () => {
   it("names new transitions tr1, tr2…", () => {
     expect(newTransitionId(seq)).toBe("tr1");
     expect(newTransitionId({ ...seq, transitions: [dissolve()] })).toBe("tr2");
+  });
+
+  it("gives titles no cuts yet, and says so if one is asked for (review P2)", () => {
+    const title = (id: string, start: number): Clip => ({ ...clip(id, "v2", start, 90), assetId: "", text: { words: id, font: "DM Sans", weight: "Semibold", size: 64, align: "center", color: "#FFFFFF", background: false } });
+    const titles: Sequence = { ...seq, clips: [title("t1", 0), title("t2", 90), clip("d", "v2", 180, 60)] };
+    // t1 → t2 meet, and so do t2 → d, but neither is a cut a dissolve can go on.
+    expect(cutsOn(titles, "v2")).toEqual([]);
+    expect(cutOf(titles, "t1", "t2")).toBeUndefined();
+    expect(transitionProblem(titles, dissolve({ from: "t1", to: "t2" }))).toBe(TITLES);
+    expect(transitionProblem(titles, dissolve({ from: "t2", to: "d" }))).toBe(TITLES);
   });
 });

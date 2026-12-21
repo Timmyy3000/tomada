@@ -98,6 +98,21 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     expect(sides(store)).toEqual([9, 6]);
   });
 
+  it("drops a drag the pointer is cancelled on, saving nothing (review P2)", async () => {
+    const { store } = await setup(true);
+    const start = screen.getByRole("slider", { name: "Start of the dissolve at 0:06" });
+    fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 100 });
+    fireEvent.pointerMove(start, { pointerId: 1, clientX: 100 - 3 * PPF });
+    expect(store.getState().transitionPreview).toMatchObject({ before: 9, after: 6 });
+    fireEvent.pointerCancel(start, { pointerId: 1, clientX: 100 - 3 * PPF });
+    expect(store.getState().transitionPreview).toBeNull();
+    expect(screen.getByRole("button", { name: "Dissolve at 0:06, 12 frames" })).toBeInTheDocument();
+    expect(sides(store)).toEqual([6, 6]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sides(store)).toEqual([6, 6]);
+    expect(store.getState().toast?.text).not.toMatch(/^Changed the dissolve/);
+  });
+
   it("steps an edge a frame with the arrow keys, and keeps at least one frame", async () => {
     const { store, user } = await setup(true);
     const end = screen.getByRole("slider", { name: "End of the dissolve at 0:06" });

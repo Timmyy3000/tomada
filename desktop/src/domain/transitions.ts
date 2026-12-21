@@ -22,7 +22,8 @@ const isPicture = (seq: Sequence, c: Clip) => seq.tracks.find((t) => t.id === c.
 
 /** The cuts on a picture track, left to right. */
 export function cutsOn(seq: Sequence, trackId: Id): Cut[] {
-  const row = seq.clips.filter((c) => c.trackId === trackId && isPicture(seq, c)).sort((a, b) => a.start - b.start);
+  // Titles have no cuts yet: the contract's transitions are between media clips.
+  const row = seq.clips.filter((c) => c.trackId === trackId && isPicture(seq, c) && !c.text).sort((a, b) => a.start - b.start);
   return row.slice(1).flatMap((b, i) => (end(row[i]!) === b.start ? [{ from: row[i]!.id, to: b.id, trackId, at: b.start }] : []));
 }
 
@@ -30,7 +31,7 @@ export function cutsOn(seq: Sequence, trackId: Id): Cut[] {
 export function cutOf(seq: Sequence, from: Id, to: Id): Cut | undefined {
   const a = seq.clips.find((c) => c.id === from);
   const b = seq.clips.find((c) => c.id === to);
-  if (!a || !b || a.trackId !== b.trackId || end(a) !== b.start || !isPicture(seq, a)) return undefined;
+  if (!a || !b || a.text || b.text || a.trackId !== b.trackId || end(a) !== b.start || !isPicture(seq, a)) return undefined;
   return { from, to, trackId: a.trackId, at: b.start };
 }
 
@@ -66,9 +67,12 @@ export function dissolveAt(seq: Sequence, frame: Frames, preview: Transition | n
  * refusals: clips that don't meet, a negative side or both zero, a side longer than its clip, an overlap
  * with the transition at a clip's other end, or a cut that already has one (other than `t` itself).
  */
+export const TITLES = "Titles can't have a transition yet.";
+
 export function transitionProblem(seq: Sequence, t: Transition): string | null {
   const a = seq.clips.find((c) => c.id === t.from);
   const b = seq.clips.find((c) => c.id === t.to);
+  if (a?.text || b?.text) return TITLES;
   if (!a || !b || !cutOf(seq, t.from, t.to)) return "A transition needs two clips that meet on one picture track.";
   if (t.before < 0 || t.after < 0 || (t.before === 0 && t.after === 0)) return "A transition needs at least one frame.";
   if (t.before > a.duration) return "It can't start before the first clip does.";
