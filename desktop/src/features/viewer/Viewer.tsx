@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
@@ -222,6 +222,12 @@ function ViewerBody({ project }: { project: Project }) {
   const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1 + STANDBY_PICTURES).fill(undefined));
   /** The top picture whose element has presented its frame, and the last top picture that did. */
   const [presented, setPresented] = useState<string | null>(null);
+  /** The same, set at once: a hold cleared before paint (a standby ready at its cut) is no missed deadline. */
+  const presentedNow = useRef<string | null>(null);
+  const markPresented = useCallback((key: string) => {
+    presentedNow.current = key;
+    setPresented(key);
+  }, []);
   const lastPresented = useRef<ShownLayer | null>(null);
   /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
   const soundItems = useRef<(SlotVoice | undefined)[]>(Array(MAX_VOICES + STANDBY_VOICES).fill(undefined));
@@ -273,7 +279,7 @@ function ViewerBody({ project }: { project: Project }) {
   const prior = lastPresented.current;
   const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) ? prior : null;
   useEffect(() => {
-    if (held) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
+    if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.
   }, [held && keyOf(held), topKey]);
   const wanted = [...shownLayers, ...(held ? [held] : []), ...next].map(keyed);
@@ -426,7 +432,7 @@ function ViewerBody({ project }: { project: Project }) {
               z={l ? shownLayers.indexOf(l) : 0}
               standby={!!l && !shownLayers.includes(l) && l !== held}
               held={!!l && l === held}
-              onPresented={setPresented}
+              onPresented={markPresented}
               seq={seq}
               frame={frame}
               forward={forward && !!l && shownLayers.includes(l)}

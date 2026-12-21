@@ -334,9 +334,16 @@ describe("viewer silence", () => {
     const interview = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
     for (const el of [street, interview]) Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
     act(() => void fireEvent(street, new Event("playing")));
-    act(() => store.setState({ frame: 6 * FPS }));
-    expect(document.querySelector("video[data-held]")).toBeNull();
-    expect(street.getAttribute("src")).toBeNull();
+    const g = globalThis as { __tomadaTrace?: { kind: string }[] };
+    g.__tomadaTrace = [];
+    try {
+      act(() => store.setState({ frame: 6 * FPS }));
+      expect(document.querySelector("video[data-held]")).toBeNull();
+      expect(street.getAttribute("src")).toBeNull();
+      expect(g.__tomadaTrace.filter((e) => e.kind === "deadlineMiss")).toEqual([]); // on time: no miss
+    } finally {
+      delete g.__tomadaTrace;
+    }
   });
 
   it("never loads a missing file ahead", async () => {
