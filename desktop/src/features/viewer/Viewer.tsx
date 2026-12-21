@@ -259,7 +259,8 @@ function ViewerBody({ project }: { project: Project }) {
     if (forward) resumeMix();
   }, [forward]);
 
-  const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.map((v) => v?.asset)].find((a) => a?.url && a.url === failedUrl);
+  // Only what is shown or heard now: a standby's failure is said when it plays, not up to 2 s before.
+  const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.filter((v) => v && !v.standby).map((v) => v!.asset)].find((a) => a?.url && a.url === failedUrl);
 
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;

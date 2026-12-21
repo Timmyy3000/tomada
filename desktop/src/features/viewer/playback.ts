@@ -75,6 +75,8 @@ export function nextVoices(seq: Sequence, media: MediaAsset[], frame: Frames, to
   for (const s of starts) {
     for (const v of mixAt(seq, media, s).voices) {
       if (out.length === STANDBY_VOICES) return out;
+      // A file that can't play here (missing, outside the workspace) is never loaded ahead: it would only fail early.
+      if (v.asset.status === "missing" || v.asset.status === "noPreview") continue;
       if (v.clip.start === s && !heard.some((h) => continues(shownOf(h), shownOf(v)))) out.push(v);
     }
   }

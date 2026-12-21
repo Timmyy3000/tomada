@@ -180,6 +180,29 @@ describe("viewer silence", () => {
     expect(seeks).not.toHaveBeenCalled();
   });
 
+  it("says a standby can't play only once it is heard, not up to 2 s early", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const standby = document.querySelector<HTMLAudioElement>("audio[data-standby]")!;
+    Object.defineProperty(standby, "error", { configurable: true, value: { code: 2 } }); // network: the file went away
+    fireEvent.error(standby);
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => store.setState({ frame: 6 * FPS + 1 }));
+    expect(screen.getByRole("status")).toHaveTextContent(/media isn't generated/); // the demo's wording for a missing file
+  });
+
+  it("never loads a missing file ahead", async () => {
+    const { store } = await setup();
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-interview" ? { ...m, status: "missing" as const } : m)) } });
+    });
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    expect(document.querySelector("audio[data-standby]")).toBeNull();
+  });
+
   it("a gap stops and unloads the picture", async () => {
     const { store, video } = await setup();
     act(() =>
