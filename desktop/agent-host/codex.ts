@@ -1,4 +1,4 @@
-import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
+import { failure, landedRevision, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 
 /*
@@ -181,10 +181,10 @@ class CodexSession implements AgentSession {
     if (this.turn) this.finish(this.turn, "failed", reason);
   }
 
-  private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string): void {
+  private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string, noModel = false): void {
     if (this.turn !== turn) return;
     this.turn = null;
-    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error, this.keyed) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
     turn.done();
   }
 
@@ -220,12 +220,12 @@ class CodexSession implements AgentSession {
         return;
       }
       case "turn/completed": {
-        const t = params.turn as { status: string; error: { message: string } | null };
+        const t = params.turn as { status: string; error: { message: string; codexErrorInfo?: unknown } | null };
         const forbidden = this.forbidden;
         this.forbidden = null;
         if (forbidden) return this.finish(turn, "failed", forbidden);
         const status = t.status === "completed" ? "completed" : t.status === "interrupted" ? "interrupted" : "failed";
-        this.finish(turn, status, t.error?.message);
+        this.finish(turn, status, t.error?.message, t.error?.codexErrorInfo === "modelNotFound");
         return;
       }
     }
@@ -294,27 +294,30 @@ export class CodexProvider implements AgentProvider {
     peer.notify("initialized");
   }
 
-  async models(cwd: string): Promise<ProviderModel[]> {
+  async models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]> {
     if (!this.installed) throw new Error("Codex isn't installed (not found on PATH).");
     const proc = this.start();
-    const peer = new RpcPeer(proc, { notification: () => {}, request: () => Promise.reject(new Error("Nothing runs here.")) });
     try {
-      await this.greet(peer);
-      const { config } = await peer.request<{ config: UserConfig }>("config/read", { cwd });
-      const all: CodexModel[] = [];
-      const pages = new Set<string | null>();
-      // Until there is no next page, or one comes round again.
-      for (let cursor: string | null = null; !pages.has(cursor); ) {
-        pages.add(cursor);
-        const page: { data: CodexModel[]; nextCursor: string | null } = await peer.request("model/list", { cursor, includeHidden: false });
-        all.push(...page.data);
-        if (!page.nextCursor) break;
-        cursor = page.nextCursor;
-      }
-      return codexModels(all, config);
+      return await unlessAborted(this.list(new RpcPeer(proc, { notification: () => {}, request: () => Promise.reject(new Error("Nothing runs here.")) }), cwd), signal);
     } finally {
       proc.kill();
     }
+  }
+
+  private async list(peer: RpcPeer, cwd: string): Promise<ProviderModel[]> {
+    await this.greet(peer);
+    const { config } = await peer.request<{ config: UserConfig }>("config/read", { cwd });
+    const all: CodexModel[] = [];
+    const pages = new Set<string | null>();
+    // Until there is no next page, or one comes round again.
+    for (let cursor: string | null = null; !pages.has(cursor); ) {
+      pages.add(cursor);
+      const page: { data: CodexModel[]; nextCursor: string | null } = await peer.request("model/list", { cursor, includeHidden: false });
+      all.push(...page.data);
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    return codexModels(all, config);
   }
 
   async open(options: SessionOptions): Promise<AgentSession> {

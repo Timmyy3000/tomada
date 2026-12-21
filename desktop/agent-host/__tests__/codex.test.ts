@@ -141,13 +141,13 @@ describe("Codex through codex app-server", () => {
   });
 
   it("says a login can fix it only when Codex's provider runs on its login, not a key variable (founder's setup)", async () => {
-    const ended = async (config: Record<string, unknown>, message: string) => {
+    const ended = async (config: Record<string, unknown>, message: string, more: object = {}) => {
       const codex = fakeCodex(undefined, undefined, config);
-      const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+      const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", model: "gpt-5.5", mcp: null });
       const events: ProviderEvent[] = [];
       const done = session.send("hi", (e) => events.push(e));
       await flush();
-      codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message } } });
+      codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message, ...more } } });
       await done;
       return events.at(-1) as { error?: string; rejected?: string };
     };
@@ -159,6 +159,10 @@ describe("Codex through codex app-server", () => {
     expect((await ended({}, "Not logged in")).rejected).toBe("signIn");
     expect((await ended({}, "Incorrect API key provided")).rejected).toBe("key");
     expect((await ended(proxy, "The model is overloaded")).rejected).toBeUndefined();
+    // A listed model the gateway doesn't serve (this PC's GPT-5.5), in its words and by Codex's own code.
+    const gone = { error: "The model gpt-5.5 isn't available to Codex here. Choose another model, then send again.", rejected: "model" };
+    expect(await ended(proxy, "unknown provider for model gpt-5.5")).toMatchObject(gone);
+    expect(await ended(proxy, "Something else.", { codexErrorInfo: "modelNotFound" })).toMatchObject(gone);
   });
 
   it("keeps a Stop that comes before Codex has given the turn an id, and sends it once it has", async () => {
@@ -232,7 +236,7 @@ describe("Codex's models", () => {
       "": { data: [row("gpt-a", { isDefault: true }), row("secret", { hidden: true })], nextCursor: "p2" },
       p2: { data: [row("gpt-b")], nextCursor: null },
     });
-    expect(await new CodexProvider(() => codex.proc).models("C:/work")).toEqual([
+    expect(await new CodexProvider(() => codex.proc).models("C:/work", new AbortController().signal)).toEqual([
       { model: "gpt-a", name: "GPT-A", efforts: ["low", "max"], defaultEffort: "low" },
       { model: "gpt-b", name: "GPT-B", efforts: ["low", "max"], defaultEffort: "max", isDefault: true },
     ]);
@@ -243,9 +247,9 @@ describe("Codex's models", () => {
 
   it("stops at a page that comes round again, and refuses a version it wasn't checked with", async () => {
     const loop = fakeCodex(undefined, undefined, {}, { "": { data: [row("gpt-a", { isDefault: true })], nextCursor: "p2" }, p2: { data: [], nextCursor: "p2" } });
-    expect(await new CodexProvider(() => loop.proc).models("C:/work")).toHaveLength(1);
+    expect(await new CodexProvider(() => loop.proc).models("C:/work", new AbortController().signal)).toHaveLength(1);
     const old = fakeCodex(undefined, "codex/0.99.0 (Windows)");
-    await expect(new CodexProvider(() => old.proc).models("C:/work")).rejects.toThrow("isn't supported yet");
+    await expect(new CodexProvider(() => old.proc).models("C:/work", new AbortController().signal)).rejects.toThrow("isn't supported yet");
     expect(old.killed()).toBe(true);
   });
 

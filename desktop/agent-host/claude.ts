@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CanUseTool, McpServerConfig, ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
+import { failure, landedRevision, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -117,9 +117,11 @@ class ClaudeSession implements AgentSession {
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   private dead: string | null = null;
   private readonly keyed: boolean;
+  private readonly model: string | undefined;
 
   constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
     this.keyed = claudeKeyed(env);
+    this.model = options.model;
     const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
       new Promise((resolve) => {
         const turn = this.turn;
@@ -198,7 +200,7 @@ class ClaudeSession implements AgentSession {
     if (this.turn !== turn) return;
     this.turn = null;
     this.tools.clear();
-    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error, this.keyed) : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? failure("claude", error, this.keyed, this.model) : {}) });
     turn.done();
   }
 
@@ -282,7 +284,7 @@ export class ClaudeProvider implements AgentProvider {
   ) {}
 
   /** Asked of a query that is never sent a message: it starts Claude, which answers from its own settings, and stops. */
-  async models(cwd: string): Promise<ProviderModel[]> {
+  async models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]> {
     if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
     const idle = new Inbox();
     const query = this.run({
@@ -290,7 +292,7 @@ export class ClaudeProvider implements AgentProvider {
       options: { cwd, ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}), env: this.env(), tools: [], settingSources: [], strictMcpConfig: true, mcpServers: {} },
     });
     try {
-      return claudeModels(await query.supportedModels());
+      return claudeModels(await unlessAborted(query.supportedModels(), signal));
     } finally {
       idle.end();
       query.close?.();

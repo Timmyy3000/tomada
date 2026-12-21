@@ -156,7 +156,7 @@ describe("Claude through the Agent SDK", () => {
       const { run } = fakeQuery(async function* () {
         yield { type: "result", subtype: "success", is_error: true, result } as unknown as SDKMessage;
       });
-      const session = await new ClaudeProvider(run, undefined, () => env).open({ cwd: "C:/work", mcp: null });
+      const session = await new ClaudeProvider(run, undefined, () => env).open({ cwd: "C:/work", model: "claude-nope-9", mcp: null });
       const events: ProviderEvent[] = [];
       await session.send("hi", (e) => events.push(e));
       return events.at(-1) as { error?: string; rejected?: string };
@@ -172,6 +172,10 @@ describe("Claude through the Agent SDK", () => {
     expect(await ended({ ANTHROPIC_BASE_URL: "" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // set but empty is not set
     expect(await ended({ CLAUDE_CODE_USE_BEDROCK: "0" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // switched off
     expect(await ended({}, "Not logged in · Please run /login")).toMatchObject({ rejected: "signIn" });
+    // A gateway's words for a model it doesn't have (this PC's), and Claude's own.
+    for (const none of ["API Error: 400 unknown provider for model claude-nope-9", "There's an issue with the selected model (claude-nope-9). It may not exist or you may not have access to it."]) {
+      expect(await ended({ ANTHROPIC_BASE_URL: "x" }, none)).toMatchObject({ error: "The model claude-nope-9 isn't available to Claude Code here. Choose another model, then send again.", rejected: "model" });
+    }
     const other = await ended({ ANTHROPIC_BASE_URL: "x" }, "Prompt is too long");
     expect([other.error, other.rejected]).toEqual(["Prompt is too long", undefined]);
   });
@@ -261,11 +265,11 @@ describe("Claude's models", () => {
       seen.push(options);
       return { supportedModels: async () => list, close: () => closed++ } as unknown as Query;
     }) as QueryFn;
-    expect(await new ClaudeProvider(run, "C:/claude.exe", () => ({ ANTHROPIC_BASE_URL: "https://gw.example" })).models("C:/work")).toHaveLength(4);
+    expect(await new ClaudeProvider(run, "C:/claude.exe", () => ({ ANTHROPIC_BASE_URL: "https://gw.example" })).models("C:/work", new AbortController().signal)).toHaveLength(4);
     expect(seen[0]).toMatchObject({ cwd: "C:/work", pathToClaudeCodeExecutable: "C:/claude.exe", env: { ANTHROPIC_BASE_URL: "https://gw.example" }, tools: [], settingSources: [], strictMcpConfig: true });
     const failing = (() => ({ supportedModels: async () => Promise.reject(new Error("no")), close: () => closed++ }) as unknown as Query) as QueryFn;
-    await expect(new ClaudeProvider(failing, "C:/claude.exe", () => ({})).models("C:/work")).rejects.toThrow("no");
+    await expect(new ClaudeProvider(failing, "C:/claude.exe", () => ({})).models("C:/work", new AbortController().signal)).rejects.toThrow("no");
     expect(closed).toBe(2);
-    await expect(new ClaudeProvider(run, null).models("C:/work")).rejects.toThrow("isn't installed");
+    await expect(new ClaudeProvider(run, null).models("C:/work", new AbortController().signal)).rejects.toThrow("isn't installed");
   });
 });

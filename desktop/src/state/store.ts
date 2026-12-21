@@ -700,11 +700,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const { models } = connection;
       const chosen = get().modelId;
       const owner = providerOf(chosen);
+      // A row from its provider's list says which efforts there are, none included; a placeholder doesn't know.
+      const listed = (m: AgentModel) => !allAgents?.installed || !!catalog[providerOf(m.id)!];
       let model = models.find((m) => m.id === chosen);
       let effort = get().effort;
       if (model) {
-        // Its list has come: an effort it doesn't have goes back to its default.
-        if (model.efforts.length) effort = effortFor(model, effort);
+        if (listed(model)) effort = effortFor(model, effort);
       } else if (chosen) {
         model = models.find((m) => m.isDefault && providerOf(m.id) === owner);
         effort = model ? effortFor(model, null) : null;
@@ -717,7 +718,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const saved = choice && models.find((m) => m.id === choice.id);
         // A saved model whose provider isn't connected waits for it, unless another was just connected instead.
         model = saved ?? (choice && choose === "any" && allAgents.installed ? undefined : models.find((m) => m.isDefault && (choose === "any" || providerOf(m.id) === choose)) ?? (allAgents.installed ? undefined : models[0]));
-        effort = saved && !saved.efforts.length ? choice.effort : model ? effortFor(model, saved ? choice.effort : null) : null;
+        effort = saved && !listed(saved) ? choice.effort : model ? effortFor(model, saved ? choice.effort : null) : null;
       }
       set({ agentProviders: providers, connection, modelId: model?.id ?? null, effort: model ? effort : null });
     };

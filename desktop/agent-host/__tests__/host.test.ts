@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { McpBridge } from "../bridge";
+import type { Query } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeProvider } from "../claude";
+import { CodexProvider } from "../codex";
 import { FakeProvider } from "../fake";
 import { AgentHost, type HostOutput } from "../host";
 
@@ -85,6 +88,44 @@ describe("agent host over a fake provider", () => {
     await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
     await host.handle({ cmd: "send", chatId: "c1", text: "go" });
     expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "failed", error: "Claude isn't signed in." });
+  });
+});
+
+describe("agent host asking for models", () => {
+  it("stops a provider that never answers, leaving no query or process behind, and says there's no list", async () => {
+    vi.useFakeTimers();
+    try {
+      const running = new Set<string>();
+      let started = 0;
+      const claude = new ClaudeProvider(
+        () => {
+          const id = `claude ${++started}`;
+          running.add(id);
+          return { supportedModels: () => new Promise(() => {}), close: () => running.delete(id) } as unknown as Query;
+        },
+        "C:/claude.exe",
+        () => ({}),
+      );
+      const codex = new CodexProvider(() => {
+        const id = `codex ${++started}`;
+        running.add(id);
+        return { write: () => {}, onLine: () => {}, onClose: () => {}, kill: () => void running.delete(id) };
+      });
+      const out: HostOutput[] = [];
+      const host = new AgentHost({ claude, codex }, (o) => out.push(o), fixed);
+      // Asked twice over, as a picker opened again would.
+      for (let i = 0; i < 2; i++) {
+        const asked = [host.handle({ cmd: "models", provider: "claude" }), host.handle({ cmd: "models", provider: "codex" })];
+        expect(running.size).toBe(2);
+        await vi.advanceTimersByTimeAsync(20_000);
+        await Promise.all(asked);
+        expect([...running]).toEqual([]);
+      }
+      expect(out.slice(0, 2)).toEqual(expect.arrayContaining([{ type: "models", provider: "claude", models: null }, { type: "models", provider: "codex", models: null }]));
+      expect(out).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

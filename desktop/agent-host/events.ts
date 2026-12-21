@@ -20,9 +20,9 @@ export type ProviderEvent =
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
   /**
    * `rejected`: the provider refused the user. "signIn": it isn't signed in, which its own CLI's login puts right.
-   * "key": a gateway or key setting, which a login can't.
+   * "key": a gateway or key setting, which a login can't. "model": it has no such model for this user.
    */
-  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "key" };
+  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "key" | "model" };
 
 export type AgentEvent = ProviderEvent & { chatId: string };
 
@@ -45,14 +45,18 @@ export function rejection(message: string, keyed: boolean): "signIn" | "key" | n
   return /api[- ]key/i.test(message) && !/\/login/i.test(message) ? "key" : "signIn";
 }
 
+/** The model isn't there for this user: a gateway's words ("unknown provider for model x"), then the providers' own. */
+const NO_MODEL = /unknown provider for model|model[_ ]not[_ ]found|not_found_error.*\bmodel\b|issue with the selected model|\bmodel\b.{0,80}\b(does not exist|doesn't exist|is not supported|is not available)/i;
+
 /**
  * A failed turn's error for `turn.done`. A refusal is said without the provider's own text, which can name the user's
  * config (a gateway, a key variable), and marked with what would put it right. Anything else passes through.
  */
-export function failure(provider: ProviderId, message: string, keyed: boolean): { error: string; rejected?: "signIn" | "key" } {
-  const rejected = rejection(message, keyed);
-  if (!rejected) return { error: message };
+export function failure(provider: ProviderId, message: string, keyed: boolean, model?: string, noModel = false): { error: string; rejected?: "signIn" | "key" | "model" } {
+  const rejected = noModel ? null : rejection(message, keyed);
+  if (!rejected && !noModel && !NO_MODEL.test(message)) return { error: message };
   const [name, cli, set] = provider === "claude" ? ["Claude Code", "claude", "gateway"] : ["Codex", "codex", "provider"];
+  if (!rejected) return { error: `${model ? `The model ${model}` : "The default model"} isn't available to ${name} here. Choose another model, then send again.`, rejected: "model" };
   const error =
     rejected === "signIn"
       ? `${name} isn't signed in. Sign in with the ${name} CLI, then send again.`
@@ -94,6 +98,16 @@ export interface AgentSession {
   close(): void;
 }
 
+/** `work`, or a rejection as soon as `signal` aborts. */
+export function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = new Promise<never>((_, reject) => {
+    const stop = () => reject(new Error("Stopped waiting for an answer."));
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  return Promise.race([work, aborted]);
+}
+
 /** A model the user's own install offers, as it reports it. */
 export interface ProviderModel {
   /** What a session is opened with: the exact model. Null for the provider's own default, which opens with none. */
@@ -112,8 +126,11 @@ export interface ProviderModel {
 
 export interface AgentProvider {
   readonly id: ProviderId;
-  /** The models this user can choose, asked of the install itself. Rejects when it can't say. */
-  models(cwd: string): Promise<ProviderModel[]>;
+  /**
+   * The models this user can choose, asked of the install itself. Rejects when it can't say, or when `signal` aborts:
+   * what it started to ask is stopped by then either way.
+   */
+  models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]>;
   /** Whether the user's own install was found. Tomada never offers a provider that isn't installed. */
   readonly installed: boolean;
   open(options: SessionOptions): Promise<AgentSession>;

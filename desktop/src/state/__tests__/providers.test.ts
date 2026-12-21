@@ -12,6 +12,7 @@ const CODEX = [row("codex:gpt-a", "GPT-A", "Codex", { efforts: ["low"], defaultE
 class HostClient extends FixtureClient {
   sent: string[] = [];
   asked: string[] = [];
+  models: object[] = [];
   lists: Record<string, AgentModel[] | null> = { claude: CLAUDE, codex: CODEX };
   end: ProviderEvent = { type: "turn.done", turnId: "t1", status: "completed" };
   override async agentConnection(): Promise<AgentConnection> {
@@ -23,6 +24,7 @@ class HostClient extends FixtureClient {
   }
   override async sendAgentMessage(_p: string, _c: string, _m: unknown, model: { id: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.sent.push(model.id);
+    this.models.push(model);
     onEvent({ type: "turn.started", turnId: "t1" });
     onEvent(this.end);
     return { delivered: true };
@@ -109,6 +111,33 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     const again = await setup();
     await settled();
     expect(again.store.getState()).toMatchObject({ modelId: "codex:gpt-b", toast: null });
+  });
+
+  it("drops a saved effort once the list says the model has none, and sends none", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ codex: true }));
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "codex:gpt-a", label: "GPT-A", effort: "max" }));
+    const client = new HostClient();
+    client.lists.codex = null;
+    const { store } = await setup(client);
+    await settled();
+    expect(store.getState().effort).toBe("max"); // only a list can say it's gone
+    client.lists.codex = [row("codex:gpt-a", "GPT-A", "Codex"), CODEX[1]!];
+    store.getState().loadModels();
+    await settled();
+    expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", effort: null });
+    await send(store, "go");
+    expect(client.models).toEqual([{ id: "codex:gpt-a" }]);
+  });
+
+  it("gives the request back when the model isn't available, and leaves the choice to the user", async () => {
+    const { store, client } = await setup();
+    store.getState().setProviderConnected("codex", true);
+    await settled();
+    store.getState().setModel("codex:gpt-a");
+    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "The model gpt-a isn't available to Codex here. Choose another model, then send again.", rejected: "model" };
+    await send(store, "Cut the pause");
+    expect(store.getState().chats[0]!.draft).toBe("Cut the pause");
+    expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", agentProviders: { codex: { connected: true, signedOut: false } } });
   });
 
   it("without a list, keeps the provider on its own default and the saved model, and asks again when the picker opens", async () => {

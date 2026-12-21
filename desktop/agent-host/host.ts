@@ -36,7 +36,7 @@ export type HostOutput =
   | BridgeCall
   | BridgeCancel;
 
-/** How long a provider may take to list its models (ms). */
+/** How long a provider may take to list its models before it is stopped (ms). */
 const MODELS_MS = 20_000;
 
 export class AgentHost {
@@ -108,9 +108,9 @@ export class AgentHost {
   /** Never left unanswered: a provider that fails, says nothing or takes too long has no list. */
   private async models(id: ProviderId): Promise<void> {
     const provider = id === "claude" || id === "codex" ? this.providers[id] : null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), MODELS_MS)));
-    const models = provider?.installed ? await Promise.race([provider.models(this.fixed.cwd).catch(() => null), late]) : null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), MODELS_MS);
+    const models = provider?.installed ? await provider.models(this.fixed.cwd, ctrl.signal).catch(() => null) : null;
     clearTimeout(timer);
     this.out({ type: "models", provider: id, models: models?.length ? models : null });
   }
