@@ -146,15 +146,17 @@ fn over_mcp_the_samples_travel_once() {
 }
 
 /// With decoded sound kept, a window is put together from cached pieces of
-/// 65,536 samples. Cuts on either side of a piece's edge, cold and then
-/// warm, still join to exactly what render_audio writes from the sources.
+/// 65,536 source samples. The clip starts at source sample 0, so timeline
+/// sample 65536 is the edge between the first two pieces: windows end one
+/// before it, at it and one after it, cold and then warm, and still join to
+/// exactly what render_audio writes from the sources.
 #[test]
 fn cached_windows_join_across_decoded_pieces() {
     let root = Root::new("cached");
     let mut ws = Workspace::new(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let long = ws.media_import(P, "2.wav").unwrap().hash;
-    let clip = Op::AddClip { id: Some("long".into()), media: long, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::new(1, 7).unwrap(), duration: Time::new(5, 2).unwrap(), gains: vec![], resampler: None, framing: None };
+    let clip = Op::AddClip { id: Some("long".into()), media: long, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(5, 2).unwrap(), gains: vec![], resampler: None, framing: None };
     let revision = ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision;
     let reference = ws.render_audio(P, "clean.wav", &MixOptions { clean: true, overwrite: true, ..MixOptions::default() }).unwrap();
     let whole = std::fs::read(&reference.path).unwrap()[audio::WAV_HEADER..].to_vec();
