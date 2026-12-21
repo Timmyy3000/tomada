@@ -152,6 +152,16 @@ const DRIFT_TOLERANCE = 0.75;
 /** Closer than this (seconds) is the same time: far under a frame, over float noise. */
 const SAME_TIME = 0.001;
 
+/**
+ * Lip sync: a sound and a picture of the same file on the same mapping (a linked clip pair) play the same media
+ * time. Each keeps to the playhead only within DRIFT_TOLERANCE, which left speech up to 0.75 s off the mouth after
+ * a slow video seek. So the sound follows the picture's own clock instead, within this many frames. Only the sound
+ * moves: an audio seek is cheap, a video seek restarts a decode.
+ */
+export const LIP_TOLERANCE_FRAMES = 1.5;
+export const sameMapping = (a: Shown | undefined, b: Shown | undefined): boolean =>
+  !!a && !!b && a.assetId === b.assetId && a.start !== undefined && b.start !== undefined && a.start - (a.sourceIn ?? 0) === b.start - (b.sourceIn ?? 0);
+
 /** What a media element is showing, for telling a real cut from a split joint. */
 export interface Shown {
   assetId: string;

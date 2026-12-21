@@ -8,7 +8,7 @@ import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { assignElements, isCut, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { assignElements, isCut, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { MAX_VOICES, mixAt } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -103,6 +103,7 @@ export function unload(el: HTMLMediaElement) {
  * Without a url the element is paused, muted and unloaded, so nothing it held stays audible.
  */
 const HAVE_METADATA = 1;
+const HAVE_CURRENT_DATA = 2;
 /** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
 const SEEK_EPSILON = 0.01;
 
@@ -430,16 +431,21 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
         </div>
-        {slots.map((v, i) => (
+        {slots.map((v, i) => {
+          const lip = v && !v.standby ? shownLayers.find((l) => onTimeline(l) && l.asset.kind === "video" && sameMapping(shownOf(l), shownOf(v))) : undefined;
+          return (
           <SoundSlot
             key={i}
             voice={v}
+            lead={lip && onTimeline(lip) ? () => rootRef.current?.querySelector<HTMLVideoElement>(`video[data-layer="${lip.clip.id}"]`) ?? null : undefined}
+            fps={fps}
             forward={forward}
             muted={silent}
             onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")}
             onLoaded={(asset) => loaded(asset?.url)}
           />
-        ))}
+          );
+        })}
       </div>
 
       <div className={styles.strip}>
@@ -604,6 +610,7 @@ function PictureLayer({
         }}
         onLoadedData={() => onLoaded(assetUrl)}
         data-standby={standby || undefined}
+        data-layer={placed ? layer.clip.id : undefined}
         aria-hidden
       />
       {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" />}
@@ -627,12 +634,17 @@ interface SlotVoice {
 /** One pooled sound element: kept on the playhead and at its voice's level, silent and unloaded when free. */
 function SoundSlot({
   voice,
+  lead,
+  fps,
   forward,
   muted,
   onError,
   onLoaded,
 }: {
   voice: SlotVoice | undefined;
+  /** The shown picture of this same file and mapping, whose clock this sound follows (lip sync). */
+  lead?: (() => HTMLVideoElement | null) | undefined;
+  fps: number;
   forward: boolean;
   muted: boolean;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined) => void;
@@ -643,6 +655,13 @@ function SoundSlot({
   const playing = forward && !voice?.standby;
   useMediaSync(ref, url, voice?.time ?? 0, playing, muted || !!voice?.standby, shownOf(voice));
   usePlayWatch(ref, voice?.asset, url, playing, "sound");
+  // Every playhead frame: follow the picture once it is presenting, never while either is seeking.
+  useEffect(() => {
+    const el = ref.current;
+    const v = lead?.();
+    if (!playing || !el || !v || el.seeking || v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
+    if (Math.abs(el.currentTime - v.currentTime) > LIP_TOLERANCE_FRAMES / fps) el.currentTime = v.currentTime;
+  }, [voice?.time, playing, lead, fps]);
   const gain = voice?.gain ?? 0;
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, gain);

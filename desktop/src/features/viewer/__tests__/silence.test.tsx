@@ -192,6 +192,26 @@ describe("viewer silence", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/media isn't generated/); // the demo's wording for a missing file
   });
 
+  it("keeps a linked sound on its picture's clock, within 1.5 frames", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 7 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const clock = (el: HTMLMediaElement, t: number) => {
+      let now = t;
+      Object.defineProperty(el, "currentTime", { configurable: true, get: () => now, set: (v: number) => void (now = v) });
+      Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+    };
+    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    clock(picture, 11.2); // its seek landed 0.2 s behind the playhead
+    clock(sound, 11.0 + 1 / FPS);
+    act(() => store.setState({ frame: 7 * FPS + 1 }));
+    expect(sound.currentTime).toBe(11.2);
+    sound.currentTime = 11.2 + 1 / FPS; // a frame apart: left alone, no seek
+    act(() => store.setState({ frame: 7 * FPS + 2 }));
+    expect(sound.currentTime).toBe(11.2 + 1 / FPS);
+  });
+
   it("never loads a missing file ahead", async () => {
     const { store } = await setup();
     act(() => {
