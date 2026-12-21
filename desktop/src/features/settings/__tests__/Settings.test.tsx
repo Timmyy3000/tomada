@@ -87,6 +87,32 @@ describe("Settings (24)", () => {
     expect(document.documentElement).not.toHaveAttribute("data-palette");
   });
 
+  it("under Follow system, swatches follow the OS when it changes appearance", async () => {
+    let dark = false;
+    const listeners = new Set<() => void>();
+    const list = {
+      get matches() {
+        return dark;
+      },
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    };
+    const was = window.matchMedia;
+    window.matchMedia = (() => list) as unknown as typeof window.matchMedia;
+    try {
+      const user = mount();
+      openWithKeys();
+      await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
+      const swatch = () => within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
+      expect(swatch().style.background).toBe("rgb(246, 251, 253)"); // ocean's light panel, #f6fbfd
+      dark = true;
+      act(() => listeners.forEach((cb) => cb()));
+      expect(swatch().style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+    } finally {
+      window.matchMedia = was;
+    }
+  });
+
   it("swatches mirror palettes.css", () => {
     const css = readFileSync("src/styles/palettes.css", "utf8");
     for (const [name, modes] of Object.entries(SWATCHES)) {

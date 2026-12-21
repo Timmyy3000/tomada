@@ -6,7 +6,7 @@ import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
 import { ActionStatus } from "./ActionStatus";
-import { resolvesDark, useSwitchTheme } from "./themeTransition";
+import { useResolvedDark, useSwitchTheme } from "./themeTransition";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
@@ -60,6 +60,7 @@ export function EditorShell() {
   const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
   const theme = useEditor((s) => s.theme);
+  const dark = useResolvedDark(theme);
   const railTool = useEditor((s) => s.railTool);
   const mixerOpen = useEditor((s) => s.mixerOpen);
   const layout = useLayout((s) => s.layout);
@@ -201,7 +202,6 @@ export function EditorShell() {
     "--timeline-height": `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;
-  const dark = resolvesDark(theme);
 
   return (
     <PanelHosts>

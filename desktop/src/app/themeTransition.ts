@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { useEditorApi, type Theme } from "../state/store";
 
@@ -7,6 +7,18 @@ export const THEME_WAVE_CLASS = "theme-wave";
 
 const media = (query: string) => (typeof window !== "undefined" && window.matchMedia?.(query).matches) || false;
 export const resolvesDark = (theme: Theme) => theme === "dark" || (theme === "system" && media("(prefers-color-scheme: dark)"));
+
+const DARK = "(prefers-color-scheme: dark)";
+function subscribeDark(changed: () => void): () => void {
+  const list = typeof window === "undefined" ? undefined : window.matchMedia?.(DARK);
+  list?.addEventListener("change", changed);
+  return () => list?.removeEventListener("change", changed);
+}
+/** resolvesDark that re-renders when the OS appearance flips under Follow system. */
+export function useResolvedDark(theme: Theme): boolean {
+  const osDark = useSyncExternalStore(subscribeDark, () => media(DARK), () => false);
+  return theme === "dark" || (theme === "system" && osDark);
+}
 
 type Transition = { finished: Promise<unknown>; ready?: Promise<unknown>; skipTransition(): void };
 type StartViewTransition = (update: () => void) => Transition;

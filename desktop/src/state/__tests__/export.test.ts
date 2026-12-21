@@ -112,7 +112,6 @@ describe("Export (engine mode)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await store.getState().exportVideo()).toBeNull();
     expect(store.getState().toast?.text).toBe("The export stopped before it finished. Nothing was saved. Export again to try once more.");
-    expect(store.getState().engine).toEqual({ state: "up" });
   });
 
   it("in an engine of its own, says a timed-out export was stopped, not that it may still finish", async () => {

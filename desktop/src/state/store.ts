@@ -620,7 +620,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           set({ engine: { state: "down", error: (e as Error).message } });
           return;
         }
-        set((s) => ({ engine: { state: "up" }, engineEpoch: s.engineEpoch + 1 }));
+        set({ engine: { state: "up" } });
         const shown = get().screen === "editor" ? get().project : null;
         if (!shown) return void (await get().loadHome());
         try {
@@ -628,6 +628,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch (e) {
           get().notify(`The engine started again, but ${shown.name} didn't open. ${(e as Error).message}`);
         }
+        // Only now: the live-refresh watch set up again on this bump needs the project open in the new engine.
+        set((s) => ({ engineEpoch: s.engineEpoch + 1 }));
       },
 
       loadHome: async () => set({ recents: await client.listRecents() }),

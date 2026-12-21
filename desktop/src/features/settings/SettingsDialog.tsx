@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CircleCheck, Keyboard, Palette as PaletteIcon, Search, X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type SettingsPage, type Theme } from "../../state/store";
-import { resolvesDark, useSwitchTheme } from "../../app/themeTransition";
+import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES } from "./palettes";
 import styles from "./SettingsDialog.module.css";
@@ -117,7 +117,7 @@ function General() {
   const palette = useEditor((s) => s.palette);
   const setPalette = useEditor((s) => s.setPalette);
   const switchTheme = useSwitchTheme();
-  const mode = resolvesDark(theme) ? "dark" : "light";
+  const mode = useResolvedDark(theme) ? "dark" : "light";
   const appearanceId = useId();
   const paletteId = useId();
   return (

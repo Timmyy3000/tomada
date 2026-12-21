@@ -39,12 +39,37 @@ async function mount() {
 }
 
 describe("engine stopped (L16)", () => {
+  it("says the edits are saved only when the header does", async () => {
+    const { client, store } = await mount();
+    act(() => store.setState({ saveState: { kind: "saved", at: 0 } }));
+    act(() => client.stop());
+    expect(screen.getByRole("alert")).toHaveTextContent("The engine stopped. Your edits are saved.");
+  });
+
+  it("sets the watch up again only once the project is open in the new engine", async () => {
+    const { client, store, user } = await mount();
+    act(() => client.stop());
+    let opened!: () => void;
+    const gate = new Promise<void>((r) => (opened = r));
+    const open = client.openProject.bind(client);
+    client.openProject = async (id) => {
+      await gate;
+      return open(id);
+    };
+    await user.click(screen.getByRole("button", { name: "Restart engine" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(store.getState().engineEpoch).toBe(0);
+    opened();
+    await waitFor(() => expect(store.getState().engineEpoch).toBe(1));
+  });
+
   it("says so at once and stops playback; Restart engine reopens the project and sets the watch up again", async () => {
     const { client, store, user } = await mount();
     expect(screen.queryByRole("alert")).toBeNull();
     act(() => store.setState({ playing: true }));
     act(() => client.stop());
-    expect(screen.getByRole("alert")).toHaveTextContent("The engine stopped. Your edits up to now are saved.");
+    // The demo header says "Not saved to disk", so the banner doesn't claim the edits are saved.
+    expect(screen.getByRole("alert")).toHaveTextContent(/^The engine stopped\.Restart engine$/);
     expect(store.getState().playing).toBe(false);
     const open = vi.spyOn(client, "openProject");
     await user.click(screen.getByRole("button", { name: "Restart engine" }));
@@ -60,7 +85,9 @@ describe("engine stopped (L16)", () => {
     client.failNext = true;
     act(() => client.stop());
     await user.click(screen.getByRole("button", { name: "Restart engine" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The engine didn't start again. tomada-mcp.exe wasn't found.");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't restart the engine\./);
+    expect(alert.querySelector("details")).toHaveTextContent("tomada-mcp.exe wasn't found.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(client.restarts).toBe(2);

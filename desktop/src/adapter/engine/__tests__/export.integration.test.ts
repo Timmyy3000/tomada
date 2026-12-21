@@ -123,4 +123,65 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     project = await a.openProject(project.id);
     expect(project.sequence.clips.length).toBeGreaterThan(0);
   });
+
+  /** An edit from another client, then undone; resolves once it is in. */
+  const editElsewhere = async () => {
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const b = new EngineClient(t, root);
+    await b.connect();
+    const theirs = await b.openProject(project.id);
+    const m = theirs.media[0]!;
+    const plan = insertOps(theirs.sequence, m, theirs.sequence.clips.reduce((e, c) => Math.max(e, c.start + c.duration), 0), 0, 30, "V1");
+    if (!plan.ok) throw new Error("planning failed");
+    await b.applyEdit(project.id, plan.op);
+    return async () => {
+      await b.undo(project.id);
+      b.close();
+    };
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+  };
+
+  it("an export engine that stops mid-render isn't the app's engine stopping: live refresh stays on", async () => {
+    const stopped = vi.fn();
+    const off = a.onEngineExit(stopped);
+    const changed = vi.fn();
+    const ended = vi.fn();
+    const unwatch = a.watchChanges(project.id, changed, ended);
+    try {
+      const running = a.exportVideo(project.id, { output: "exports/killed.mp4" });
+      for (let i = 0; i < 600 && (await scraps("killed.mp4")).length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      procs.at(-1)!.kill();
+      await expect(running).rejects.toMatchObject({ code: "engine_exited" });
+      const undo = await editElsewhere();
+      await until(() => changed.mock.calls.length > 0);
+      expect(changed).toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
+      expect(stopped).not.toHaveBeenCalled();
+      await undo();
+    } finally {
+      unwatch();
+      off();
+    }
+  });
+
+  // Last: it replaces the app's engine for the rest of the file.
+  it("after Restart engine, the reopened project is watched by push again, not polled", async () => {
+    await a.restartEngine!();
+    project = await a.openProject(project.id);
+    const changed = vi.fn();
+    const ended = vi.fn();
+    const unwatch = a.watchChanges(project.id, changed, ended);
+    try {
+      const undo = await editElsewhere();
+      await until(() => changed.mock.calls.length > 0);
+      expect(changed).toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
+      await undo();
+    } finally {
+      unwatch();
+    }
+  });
 });

@@ -16,5 +16,9 @@
   transform: translateX(-50%);
 }
 .icon { flex: none; color: var(--color-error); }
-.text { margin: 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.text { min-width: 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.text p { margin: 0; }
+.details { color: var(--color-text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); }
+.details summary { width: max-content; cursor: default; }
+.details p { overflow-wrap: anywhere; }
 .bar > button { flex: none; }
