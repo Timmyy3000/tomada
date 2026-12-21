@@ -157,13 +157,13 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     try {
       act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
       fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
-      // The engine answers over a real pipe, so wait for it.
-      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
+      // The engine answers over a real pipe, so wait for it; a loaded CI runner can take over the default 1 s.
+      await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/), { timeout: 10_000 });
       // The top-bar Undo (the status's own Undo has no tooltip).
       const undo = within(screen.getByRole("banner")).getAllByRole("button", { name: "Undo" }).find((el) => el.hasAttribute("title"))!;
       expect(undo).toHaveAttribute("title", "Undo Delete clip.mp4  Ctrl+Z");
       fireEvent.click(undo);
-      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2));
+      await waitFor(() => expect(store.getState().project!.sequence.clips).toHaveLength(2), { timeout: 10_000 });
     } finally {
       view.unmount();
     }

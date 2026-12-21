@@ -26,6 +26,35 @@ function drag(el: Element, dx: number, dy: number, cancel = false) {
 }
 
 describe("10D clip volume line", () => {
+  it("measures the readout: 8 px above the dragged point, inside the clip's right edge, never above its top", () => {
+    // jsdom lays nothing out; give the pill a size so the placement runs as in the app.
+    const W = 120;
+    const H = 18;
+    const sizes = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(W);
+    const heights = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(H);
+    try {
+      const { at } = setup();
+      // The plateau to +6 dB total: the pill's bottom sits 8 px above it, centred on the plateau's middle (3 s).
+      fireEvent.pointerDown(at("level"), { button: 0, clientX: 300, clientY: 100, pointerId: 1 });
+      fireEvent.pointerMove(at("level"), { clientX: 300, clientY: 100 + gainY(6, 16, 82) - gainY(2, 16, 82), pointerId: 1 });
+      const pill = screen.getByRole("status");
+      expect(parseFloat(pill.style.top)).toBeCloseTo(gainY(6, 16, 82) - H - 8, 6);
+      expect(parseFloat(pill.style.left)).toBe(300 - W / 2);
+      fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.pointerUp(at("level"), { clientX: 300, clientY: 100, pointerId: 1 });
+
+      // The whole-clip line pressed near the clip's end and dragged to the top: clamped to the right edge and to 0.
+      fireEvent.pointerDown(at("clip", 1), { button: 0, clientX: 590, clientY: 100, pointerId: 1 });
+      fireEvent.pointerMove(at("clip", 1), { clientX: 590, clientY: -400, pointerId: 1 });
+      const top = screen.getByRole("status");
+      expect(parseFloat(top.style.left)).toBe(600 - W);
+      expect(parseFloat(top.style.top)).toBe(0);
+    } finally {
+      sizes.mockRestore();
+      heights.mockRestore();
+    }
+  });
+
   it("shows at rest only on a clip with level changes; a whole-clip gain alone waits for select or hover", () => {
     const { container } = setup();
     expect(container.querySelector("svg")).toHaveAttribute("data-automated");
