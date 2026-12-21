@@ -307,7 +307,8 @@ mod tests {
         std::env::set_var("TOMADA_TEST_AT_START", "gateway");
         let sidecars = Sidecars::new();
         std::env::set_var("TOMADA_TEST_LATER", "x");
-        let has = |k: &str| sidecars.agent_env.iter().any(|(a, _)| a == k);
+        // Windows names are case-insensitive and its PATH is "Path".
+        let has = |k: &str| sidecars.agent_env.iter().any(|(a, _)| a.to_string_lossy().eq_ignore_ascii_case(k));
         assert!(sidecars.agent_env.iter().any(|(a, b)| a == "TOMADA_TEST_AT_START" && b == "gateway"));
         assert!(has("PATH"));
         assert!(!has("TOMADA_TEST_LATER"));
