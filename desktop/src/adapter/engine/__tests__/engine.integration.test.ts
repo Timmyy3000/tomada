@@ -413,6 +413,24 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     mcp.close();
   });
 
+  it("keeps no settings entry for a track put back to all defaults, so its row can go (solo.test's fake does the same)", async () => {
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id });
+    const { head_revision } = await status();
+    const set = (rev: number, muted: boolean) => mcp.callTool("edit_apply", { project: project.id, expected_revision: rev, batch_id: `defaults-${muted}`, ops: [{ op: "set_track", track: 3, muted }] });
+    await set(head_revision, true);
+    expect((await status()).state.timeline!.audio_tracks?.some((x) => x.track === 3)).toBe(true);
+    await set(head_revision + 1, false);
+    expect((await status()).state.timeline!.audio_tracks?.some((x) => x.track === 3) ?? false).toBe(false);
+    await a.openProject(project.id); // another client moved the head
+    await a.undo(project.id);
+    await a.undo(project.id);
+    mcp.close();
+  });
+
   it("sets a track level and the master level as undoable edits another client sees", async () => {
     const t = await spawnEngine(BIN!, root);
     procs.push(t);

@@ -56,8 +56,10 @@ Such media is outside this app's root only when the path isn't under it
 by the same test. Media offers **Copy into workspace** (the host copies the
 file in) and, for a missing file, **Locate…** (the file chosen, copied in when
 outside). Both end in `relinkMedia`: `media_import` of the same bytes relinks
-the media by hash, so its clips play from the new place; a file with other
-contents is refused.
+the media by hash, so its clips play from the new place. A file with other
+contents can't stand in for it: the engine adds it as new media, which Media
+then shows ("b.mp4 was added to Media", or "is already in Media"), and the
+original stays as it was.
 
 **Clip level.** Since 0.16.0 an audio clip may carry `gain_db` (set with
 `set_clip_gain`, absent at 0). The client reads it into `Clip.levels.gainDb` and

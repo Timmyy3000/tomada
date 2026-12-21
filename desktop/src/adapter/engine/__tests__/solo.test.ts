@@ -31,6 +31,8 @@ function engine(audio: EngineAudioTrack[], clips: EngineClip[]) {
       const before = structuredClone({ audio: state.audio, clips: state.clips });
       for (const op of args.ops ?? []) {
         if (op.op === "set_track") state.audio = state.audio.map((a) => (a.track === op.track ? { ...a, ...(op.solo === undefined ? {} : { solo: op.solo as boolean }) } : a));
+        // Like 0.18: a track back to all defaults keeps no entry.
+        state.audio = state.audio.filter((a) => a.muted || a.solo || a.role !== "audio" || a.gain_db);
         if (op.op === "remove_clip") state.clips = state.clips.filter((c) => c.id !== op.id);
       }
       undo = () => Object.assign(state, before);
@@ -70,7 +72,7 @@ describe("a solo an older client stored in the engine (0.18 leaves it out of eve
     await client.openProject("p.toma");
     const off = await client.applyEdit("p.toma", { type: "track", trackId: "A1", patch: { soloed: false } });
     expect(applied[0]!.ops).toEqual([{ op: "set_track", track: 0, solo: false }]);
-    expect(state.audio[0]!.solo).toBe(false);
+    expect(state.audio.some((x) => x.solo)).toBe(false);
     expect(stored(off, "A1")).toBe(false);
     // Undo brings the engine's solo back, and the app shows it as stale again.
     await client.undo("p.toma");
@@ -83,7 +85,9 @@ describe("a solo an older client stored in the engine (0.18 leaves it out of eve
     await client.openProject("p.toma");
     await client.applyEdit("p.toma", { type: "removeTrack", trackId: "A2" });
     expect(applied[0]!.ops).toEqual([{ op: "set_track", track: 1, solo: false }, { op: "remove_clip", id: "s2" }]);
-    expect(state.audio[0]!.solo).toBe(false);
+    expect(state.audio).toEqual([]);
+    // The row is gone: no clips and no settings left on A2.
+    expect((await client.openProject("p.toma")).sequence.tracks.map((x) => x.id)).toEqual(["V1", "A1"]);
   });
 
   it("a new solo stays the app's: nothing is sent", async () => {
