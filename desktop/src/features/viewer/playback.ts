@@ -3,6 +3,7 @@ import { mixAt, type Voice } from "../../domain/mix";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
 import { trace } from "./trace";
+import type { Dissolve } from "../../domain/transitions";
 import type { Clip, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
 
 export interface Layer {
@@ -15,7 +16,8 @@ export interface Layer {
 const layerFor = (clip: Clip, asset: MediaAsset, frame: Frames, fps: number): Layer => ({
   clip,
   asset,
-  time: (frame - clip.start + clip.sourceIn) / fps,
+  // Past its own ends a clip runs on in its source (a dissolve); before the file starts it holds the first frame.
+  time: Math.max(0, (frame - clip.start + clip.sourceIn) / fps),
 });
 
 /** Picture layers preview decodes at once (each is a decoding element); the export composites them all. */
@@ -36,6 +38,22 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
     if (covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
   }
   return out.reverse();
+}
+
+/**
+ * The pictures with a dissolve's other clip put in beside the one showing: `to` just over `from` before the cut,
+ * `from` just under `to` after it, each at its own source time (the contract has both run past the cut).
+ */
+export function withDissolve(layers: Layer[], seq: Sequence, media: MediaAsset[], frame: Frames, d: Dissolve | null): Layer[] {
+  if (!d) return layers;
+  const i = layers.findIndex((l) => l.clip.id === d.from);
+  const j = layers.findIndex((l) => l.clip.id === d.to);
+  if ((i < 0) === (j < 0)) return layers;
+  const clip = seq.clips.find((c) => c.id === (i < 0 ? d.from : d.to));
+  const asset = clip && media.find((m) => m.id === clip.assetId);
+  if (!clip || !asset || asset.kind === "audio") return layers;
+  const at = i < 0 ? j : i + 1;
+  return [...layers.slice(0, at), layerFor(clip, asset, frame, seq.fps), ...layers.slice(at)];
 }
 
 /** Topmost picture under the playhead on a visible track, or null for a gap. */

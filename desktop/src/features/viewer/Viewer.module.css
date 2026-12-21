@@ -33,6 +33,7 @@
   font-weight: 600;
 }
 .floatTag { position: absolute; top: 2px; left: 2px; z-index: 1; }
+.playPreview { position: absolute; top: 2px; right: 2px; z-index: 1; }
 .sourceName { color: var(--color-well-text-muted); font-size: var(--type-meta-size); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .flex { flex: 1; }
 .back {

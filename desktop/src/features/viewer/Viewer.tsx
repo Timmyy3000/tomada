@@ -7,10 +7,11 @@ import type { Clip, Frames, MediaAsset, Project, Sequence } from "../../domain/t
 import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../../state/store";
 import { blurOf, effectsOf } from "../../domain/effects";
+import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -254,6 +255,7 @@ function ViewerBody({ project }: { project: Project }) {
   const source = useEditor((s) => s.source);
   const expanded = useEditor((s) => s.expanded);
   const previewLabel = useEditor((s) => s.effectPreview?.label);
+  const transitionPreview = useEditor((s) => s.transitionPreview);
   const [reverse, setReverse] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -328,12 +330,15 @@ function ViewerBody({ project }: { project: Project }) {
     rootRef.current?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((el) => el.error && el.load());
   }, [forward]);
 
+  // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
+  const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
+  const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
   // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
   const layers: ShownLayer[] = isSource
     ? sourceAsset.kind === "audio"
       ? []
       : [{ asset: sourceAsset, time: source.frame / fps }]
-    : picturesAt(seq, project.media, frame);
+    : withDissolve(picturesAt(seq, project.media, frame), seq, project.media, frame, dissolve);
   const shownLayers = layers.slice(-MAX_LAYERS);
   const hiddenLayers = layers.length - shownLayers.length;
   const picture = shownLayers.at(-1) ?? null;
@@ -503,7 +508,20 @@ function ViewerBody({ project }: { project: Project }) {
       ) : null}
 
       <div className={styles.stage} data-stage="1">
-        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{previewLabel ? `Preview · ${previewLabel}` : "Timeline"}</span>}
+        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
+        {!isSource && previewCut && (
+          <Button
+            compact
+            className={styles.playPreview}
+            onClick={() => {
+              // A second ahead of the dissolve, so it is seen coming in. ponytail: plays on past it; stop is the user's.
+              api.getState().seek(Math.max(0, spanOf(previewCut, transitionPreview!).start - fps));
+              api.getState().setPlaying(true);
+            }}
+          >
+            <Play size={14} aria-hidden /> Play preview
+          </Button>
+        )}
         {CaptureControls && scheduled && (
           <Suspense fallback={null}>
             <CaptureControls />
@@ -520,6 +538,7 @@ function ViewerBody({ project }: { project: Project }) {
               onPresented={markPresented}
               seq={seq}
               frame={frame}
+              fade={dissolve && onTimeline(l) && l.clip.id === dissolve.to ? dissolve.w : 1}
               forward={forward && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
@@ -674,11 +693,12 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview): CSSProperties {
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview, fade = 1): CSSProperties {
   if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
   // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
   // showed, under the late picture that replaces it.
-  const at = standby ? layer.clip.start : held ? Math.min(frame, clipEnd(layer.clip) - 1) : frame;
+  // Past its ends (a dissolve) it keeps the placement it has at that end.
+  const at = standby ? layer.clip.start : Math.max(layer.clip.start, Math.min(frame, clipEnd(layer.clip) - 1));
   const p = placedAt(seq.frame, layer.clip, layer.asset, at);
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   return {
@@ -687,7 +707,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
     width: pct(p.width, seq.frame.width),
     height: pct(p.height, seq.frame.height),
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
-    opacity: standby ? 0 : p.opacity,
+    opacity: standby ? 0 : p.opacity * fade,
     zIndex: standby || held ? -1 : z,
     filter: blurFilter(layer.clip, seq, preview),
   };
@@ -717,6 +737,7 @@ function PictureLayer({
   onPresented,
   seq,
   frame,
+  fade,
   forward,
   muted,
   carriesSound,
@@ -733,6 +754,8 @@ function PictureLayer({
   onPresented: (key: string) => void;
   seq: Sequence;
   frame: Frames;
+  /** A dissolve's weight on its incoming picture, 1 otherwise. */
+  fade: number;
   forward: boolean;
   muted: boolean;
   /** A source file previewed on its own, playing its file's sound. */
@@ -768,7 +791,7 @@ function PictureLayer({
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
   const preview = useEditor((s) => s.effectPreview);
-  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview) : undefined;
+  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview, fade) : undefined;
   return (
     <>
       <video

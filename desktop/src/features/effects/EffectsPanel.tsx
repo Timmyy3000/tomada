@@ -84,6 +84,8 @@ export function EffectsPanel() {
     } else if (id === "dissolve" && cut) {
       const side = defaultSides(project.sequence.fps);
       api.getState().setTransitionPreview({ id: newTransitionId(project.sequence), transition: "dissolve", from: cut.from, to: cut.to, before: side, after: side });
+      // The viewer shows the blend at its midpoint.
+      api.getState().seek(cut.at);
     }
   };
   const cancel = () => {

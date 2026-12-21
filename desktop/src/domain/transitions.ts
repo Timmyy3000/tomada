@@ -42,6 +42,25 @@ export const defaultSides = (fps: number): Frames => Math.max(1, Math.round(fps 
 /** The first and last frame it covers. */
 export const spanOf = (cut: Cut, t: Pick<Transition, "before" | "after">) => ({ start: cut.at - t.before, end: cut.at + t.after });
 
+/** A dissolve under way: `to` drawn over `from` at opacity `w` (the contract's formula). */
+export interface Dissolve {
+  from: Id;
+  to: Id;
+  w: number;
+}
+
+/** The dissolve at `frame`, if one runs there. A preview stands in for its cut's own, or adds one. */
+export function dissolveAt(seq: Sequence, frame: Frames, preview: Transition | null = null): Dissolve | null {
+  const all = transitionsOf(seq).filter((t) => !preview || t.from !== preview.from || t.to !== preview.to);
+  for (const t of preview ? [...all, preview] : all) {
+    const cut = cutOf(seq, t.from, t.to);
+    if (!cut) continue;
+    const { start, end } = spanOf(cut, t);
+    if (frame >= start && frame < end) return { from: t.from, to: t.to, w: Math.min(1, Math.max(0, (frame - start) / (t.before + t.after))) };
+  }
+  return null;
+}
+
 /**
  * Why the engine would refuse this transition, in words for the user, or null. Mirrors the contract's
  * refusals: clips that don't meet, a negative side or both zero, a side longer than its clip, an overlap
