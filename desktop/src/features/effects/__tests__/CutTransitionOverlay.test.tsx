@@ -1,0 +1,115 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
+import { CutTransitionOverlay } from "../CutTransitionOverlay";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+const PPF = 2;
+const CUT = { from: "c-street", to: "c-interview" };
+
+/** The overlay on V1 as Timeline mounts it, fed the store's sequence. */
+function Lane() {
+  const seq = useEditor((s) => s.project!.sequence);
+  return (
+    <div data-testid="lane">
+      <CutTransitionOverlay seq={seq} trackId="t-v1" ppf={PPF} />
+    </div>
+  );
+}
+
+async function setup(withDissolve = false) {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  if (withDissolve) await store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 } }, "x");
+  render(
+    <StoreContext.Provider value={store}>
+      <Lane />
+    </StoreContext.Provider>,
+  );
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+type Store = Awaited<ReturnType<typeof setup>>["store"];
+const sides = (store: Store) => {
+  const t = store.getState().project!.sequence.transitions?.[0];
+  return t && [t.before, t.after];
+};
+
+describe("cut transitions on the timeline (17C/D/I)", () => {
+  it("puts a + on each cut of the track, and none on other tracks", async () => {
+    await setup();
+    // V1: street → interview at 0:06, interview → beach at 0:24.
+    expect(screen.getByRole("button", { name: "Add a transition at 0:06" }).parentElement).toHaveStyle({ left: `${180 * PPF}px` });
+    expect(screen.getByRole("button", { name: "Add a transition at 0:24" })).toBeInTheDocument();
+  });
+
+  it("picks the cut and opens Effects from its +", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Add a transition at 0:06" }));
+    expect(store.getState().selectedCut).toEqual(CUT);
+    expect(store.getState().railTool).toBe("effects");
+  });
+
+  it("shows a preview outline before Apply", async () => {
+    const { store } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    act(() => store.getState().setTransitionPreview({ id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 }));
+    const ghost = screen.getByRole("button", { name: "Add a transition at 0:06" }).parentElement!.querySelector("span");
+    expect(ghost).toHaveStyle({ left: `${-6 * PPF}px`, width: `${12 * PPF}px` });
+  });
+
+  it("draws a dissolve as a 12f bar straddling the cut, which selects it", async () => {
+    const { store, user } = await setup(true);
+    expect(screen.queryByRole("button", { name: "Add a transition at 0:06" })).toBeNull();
+    const label = screen.getByRole("button", { name: "Dissolve at 0:06, 12 frames" });
+    expect(label).toHaveTextContent("12f");
+    expect(label.parentElement).toHaveStyle({ left: `${(180 - 6) * PPF}px`, width: "24px" });
+    await user.click(label);
+    expect(store.getState().selectedTransitionId).toBe("tr1");
+    expect(label).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("drags each edge on its own, as in 17I: 12f 6/6 → 15f 9/6 → 17f 9/8, one edit per drag", async () => {
+    const { store } = await setup(true);
+    const start = screen.getByRole("slider", { name: "Start of the dissolve at 0:06" });
+    fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 100 });
+    fireEvent.pointerMove(start, { pointerId: 1, clientX: 100 - 3 * PPF });
+    // While dragging: the bar and the viewer follow; nothing is saved.
+    expect(store.getState().transitionPreview).toMatchObject({ before: 9, after: 6 });
+    expect(screen.getByRole("button", { name: "Dissolve at 0:06, 15 frames" })).toBeInTheDocument();
+    expect(sides(store)).toEqual([6, 6]);
+    fireEvent.pointerUp(start, { pointerId: 1, clientX: 100 - 3 * PPF });
+    await waitFor(() => expect(sides(store)).toEqual([9, 6]));
+    expect(store.getState().transitionPreview).toBeNull();
+    expect(store.getState().toast?.text).toBe("Changed the dissolve at 0:06 to 15 frames");
+
+    const end = screen.getByRole("slider", { name: "End of the dissolve at 0:06" });
+    fireEvent.pointerDown(end, { button: 0, pointerId: 1, clientX: 300 });
+    fireEvent.pointerUp(end, { pointerId: 1, clientX: 300 + 2 * PPF });
+    await waitFor(() => expect(sides(store)).toEqual([9, 8]));
+    // The cut and both clips stay put.
+    const clips = store.getState().project!.sequence.clips;
+    expect(clips.find((c) => c.id === "c-street")).toMatchObject({ start: 0, duration: 180 });
+    expect(clips.find((c) => c.id === "c-interview")).toMatchObject({ start: 180 });
+    await act(() => store.getState().undo());
+    expect(sides(store)).toEqual([9, 6]);
+  });
+
+  it("steps an edge a frame with the arrow keys, and keeps at least one frame", async () => {
+    const { store, user } = await setup(true);
+    const end = screen.getByRole("slider", { name: "End of the dissolve at 0:06" });
+    end.focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(() => expect(sides(store)).toEqual([6, 7]));
+    const start = screen.getByRole("slider", { name: "Start of the dissolve at 0:06" });
+    fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 0 });
+    fireEvent.pointerUp(start, { pointerId: 1, clientX: 1000 });
+    await waitFor(() => expect(sides(store)).toEqual([0, 7]));
+  });
+
+  it("is memoised, so playback ticks don't redraw it", () => {
+    expect((CutTransitionOverlay as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  });
+});

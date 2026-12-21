@@ -1,0 +1,92 @@
+/* 17C: the + sits on the cut, shown while it is pointed at or has focus. Only the + takes the pointer,
+   so both clips' trim edges at the cut still work above and below it. */
+.zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  margin-left: -12px;
+  z-index: 3;
+  pointer-events: none;
+}
+.plus {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity var(--motion-quick) ease-out;
+}
+.plus:hover,
+.zone[data-picked] .plus,
+.plus:focus-visible { opacity: 1; }
+.plus:hover { background: var(--color-accent-hover); }
+@media (prefers-reduced-motion: reduce) { .plus { transition: none; } }
+.ghost {
+  position: absolute;
+  top: 4px;
+  height: 22px;
+  margin-left: 12px;
+  border: 1px dashed var(--color-accent);
+  border-radius: var(--radius-control);
+  pointer-events: none;
+}
+
+/* 17D/I: the dissolve across its cut, with an edge to drag at each end. */
+.bar {
+  position: absolute;
+  top: 4px;
+  height: 22px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-sizing: border-box;
+}
+.bar[data-selected] { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.label {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: var(--type-meta-size);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.edge {
+  flex: none;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+  touch-action: none;
+  position: relative;
+}
+.edge::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-on-accent);
+}
+.edge[aria-disabled] { cursor: default; }
