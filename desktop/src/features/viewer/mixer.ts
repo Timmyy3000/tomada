@@ -25,6 +25,19 @@ const SMOOTHING = 0.005;
 /** Samples a meter reads each time: ~43 ms at 48 kHz, longer than one animation frame. */
 const METER_WINDOW = 2048;
 
+/**
+ * Diagnosis only (L16): `localStorage["tomada.debug.noMeters"] = "1"`, then reload, plays every sound straight into
+ * the master with no meter nodes in the graph, so a Windows run can tell whether the analysers add output latency.
+ * The Mixer's meters then read nothing.
+ */
+const noMeters = () => {
+  try {
+    return globalThis.localStorage?.getItem("tomada.debug.noMeters") === "1";
+  } catch {
+    return false;
+  }
+};
+
 function context(): AudioContext | null {
   if (ctx !== undefined) return ctx;
   const AC = (globalThis as { AudioContext?: typeof AudioContext }).AudioContext;
@@ -37,6 +50,7 @@ function context(): AudioContext | null {
     master = ctx.createGain();
     master.gain.value = masterLevel;
     master.connect(ctx.destination);
+    if (noMeters()) return ctx;
     // The splitter takes channels as they are ("discrete"): a mono source would reach L only. Up-mix to stereo
     // first, as the speakers hear it, so mono shows on both meters.
     const stereo = ctx.createGain();
@@ -62,7 +76,8 @@ function analyser(c: AudioContext): AnalyserNode {
 }
 
 /** The track's bus: a meter on the way to the master. */
-function busFor(c: AudioContext, track: string): AnalyserNode {
+function busFor(c: AudioContext, track: string): AudioNode {
+  if (masterMeters.length === 0) return master!; // no meters (diagnosis flag)
   let bus = buses.get(track);
   if (!bus) {
     bus = analyser(c);

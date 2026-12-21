@@ -64,3 +64,16 @@ describe("preview master level", () => {
     for (const bus of buses) expect(made.some((n) => n.kind === "gain" && n.out.includes(bus))).toBe(true);
   });
 });
+
+describe("meter bypass (diagnosis flag)", () => {
+  afterEach(() => localStorage.removeItem("tomada.debug.noMeters"));
+
+  it("puts no analyser in the graph and sends each element's gain straight to the master", async () => {
+    localStorage.setItem("tomada.debug.noMeters", "1");
+    const mixer = await import("../mixer");
+    mixer.setLevel(document.createElement("audio"), 1, "A1");
+    expect(made.filter((n) => n.kind === "analyser" || n.kind === "splitter")).toEqual([]);
+    const master = masterNode();
+    expect(made.some((n) => n !== master && n.kind === "gain" && n.out.includes(master))).toBe(true);
+  });
+});

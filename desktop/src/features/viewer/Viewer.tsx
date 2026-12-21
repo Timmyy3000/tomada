@@ -755,6 +755,8 @@ function SoundSlot({
   const lastLipSeek = useRef(-Infinity);
   /** The element was seen seeking and hasn't been heard since it landed: a lip seek now costs nothing audible. */
   const landing = useRef(false);
+  /** The seek in flight is this effect's own lip seek: its landing never earns another (a sparse file lands late). */
+  const ownSeek = useRef(false);
   const url = usePlayableUrl(voice?.asset.url);
   const playing = forward && !voice?.standby;
   useMediaSync(ref, url, voice?.time ?? 0, playing, muted || !!voice?.standby, shownOf(voice));
@@ -771,11 +773,18 @@ function SoundSlot({
       return;
     }
     if (el.seeking) {
-      landing.current = true;
+      if (!ownSeek.current) landing.current = true;
       return;
     }
+    ownSeek.current = false;
     const v = lead?.();
-    if (!v || v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
+    if (!v) {
+      // No picture of this file and mapping on screen (an L-cut moved on): play at normal speed, nothing to follow.
+      landing.current = false;
+      if (el.playbackRate !== 1) el.playbackRate = 1;
+      return;
+    }
+    if (v.seeking || v.paused || v.readyState < HAVE_CURRENT_DATA) return;
     const drift = v.currentTime - el.currentTime;
     if (Math.abs(drift) <= LIP_TOLERANCE_FRAMES / fps) {
       landing.current = false;
@@ -788,6 +797,7 @@ function SoundSlot({
       if (now - lastLipSeek.current < LIP_COOLDOWN_MS) return;
       lastLipSeek.current = now;
       landing.current = false;
+      ownSeek.current = true;
       trace("seek", el, { from: el.currentTime, to: v.currentTime, lip: true });
       el.currentTime = v.currentTime;
       return;

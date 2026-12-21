@@ -224,6 +224,56 @@ describe("viewer silence", () => {
     expect(seeks).toBe(0);
   });
 
+  it("plays at normal speed again once its lip-sync picture is gone (an L-cut moved on mid-nudge)", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 7 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => 11.3 });
+    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
+    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => 11.1, set: () => {} });
+    Object.defineProperty(sound, "paused", { configurable: true, get: () => false });
+    act(() => store.setState({ frame: 7 * FPS + 1 }));
+    expect(sound.playbackRate).toBeGreaterThan(1);
+    picture.setAttribute("data-layer", "elsewhere"); // the picture cut to another file
+    act(() => store.setState({ frame: 7 * FPS + 2 }));
+    expect(sound.playbackRate).toBe(1);
+  });
+
+  it("seeks a sound landing from its own seek once, then nudges: a lip seek that lands late never earns another", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 7 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    let ms = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => ms);
+    const picture = document.querySelector<HTMLVideoElement>('video[data-layer="c-interview"]')!;
+    const sound = [...document.querySelectorAll("audio")].find((a) => a.src.includes("interview") && !a.dataset.standby)!;
+    let shown = 11;
+    let heard = 10.5;
+    let seeking = true; // landing from a seek of its own (a cut)
+    let seeks = 0;
+    Object.defineProperty(picture, "currentTime", { configurable: true, get: () => shown });
+    Object.defineProperty(picture, "readyState", { configurable: true, value: 4 });
+    Object.defineProperty(sound, "seeking", { configurable: true, get: () => seeking });
+    Object.defineProperty(sound, "paused", { configurable: true, get: () => false });
+    // Every seek is in flight for the next frame, then lands 100 ms behind where it was asked to go.
+    let inFlight = 0;
+    Object.defineProperty(sound, "currentTime", { configurable: true, get: () => heard, set: (v: number) => void ((heard = v - 0.1), (seeking = true), (inFlight = 1), seeks++) });
+    act(() => store.setState({ frame: 7 * FPS + 1 }));
+    seeking = false;
+    for (let f = 2; f <= 13; f++) {
+      ms += 1000; // past the cooldown every frame: only the landing rule stops a re-seek
+      shown += 1 / FPS;
+      heard += sound.playbackRate / FPS;
+      if (inFlight > 0) inFlight--;
+      else seeking = false;
+      act(() => store.setState({ frame: 7 * FPS + f }));
+    }
+    expect(seeks).toBe(1);
+    expect(sound.playbackRate).toBeGreaterThan(1);
+  });
+
   it("starts a standby sound on its first frame, not a frame later (trace)", async () => {
     const g = globalThis as { __tomadaTrace?: { kind: string; el?: string }[] };
     g.__tomadaTrace = [];

@@ -126,6 +126,8 @@ export function createLayoutStore(storage: KeyValue | null = defaultStorage()) {
       setShares: (side, shares) => apply(model.setShares(get().layout, side, shares)),
     };
   });
+  // Launched at another size than last time, with widths no one has set: they follow this window (21F).
+  if (typeof window !== "undefined") store.getState().followWindow(window.innerWidth);
   return Object.assign(store, { flush });
 }
 

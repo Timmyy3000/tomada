@@ -45,6 +45,18 @@ describe("layout persistence", () => {
     expect([again.getState().layout.left.width, again.getState().layout.right.width]).toEqual([351, 336]);
   });
 
+  it("launched at another size, saved first-run widths follow the new window at once (21F)", () => {
+    const storage = new MemoryStorage();
+    const wide = defaultLayout(2048); // 488/466, no userSized
+    expect([wide.left.width, wide.right.width, wide.userSized]).toEqual([488, 466, undefined]);
+    storage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(wide));
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1280);
+    const s = createLayoutStore(storage);
+    const d = defaultLayout(1280);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([d.left.width, d.right.width]);
+    expect(d.left.width).not.toBe(488);
+  });
+
   it("a timeline height the user sets doesn't stop the widths following", () => {
     const s = createLayoutStore(new MemoryStorage());
     s.getState().resize("timeline", 300);
