@@ -121,21 +121,30 @@ export const Waveform = memo(function Waveform({
     if (!peaks || to <= from) return null;
     const mid = (top + height) / 2;
     const scale = Math.max(0, (height - top) / 2 - BAND_PAD);
-    // Column j covers source px [j, j + 1), drawn at its centre j + 0.5 - offset; the first and last columns reach the
-    // clip's edges. No forced zero at the ends: sound that starts at the cut shows at the cut.
+    // Column j covers source px [j, j + 1). The first and last columns are clipped to the trim, [lo, hi), and measured
+    // over just that interval, so sound in a partial column at a cut still shows; each point sits at its interval's
+    // centre. No forced zero at the ends: sound that starts at the cut shows at the cut.
+    const lo = from + offset;
+    const hi = to + offset;
     const xs: number[] = [];
     const half: number[] = [];
     let tile: Float32Array | null = null;
     let tileIndex = -1;
-    for (let j = Math.ceil(from + offset - 0.5); j + 0.5 - offset < to; j++) {
-      if (j < 0) continue;
-      const k = Math.floor(j / TILE);
-      if (k !== tileIndex) {
-        tile = waveTile(peaks, pps, k);
-        tileIndex = k;
+    for (let j = Math.floor(lo); j < hi; j++) {
+      const a = Math.max(j, lo);
+      const b = Math.min(j + 1, hi);
+      let level: number;
+      if (a > j || b < j + 1) level = barHeight(levelAt(peaks, a / pps, b / pps));
+      else {
+        const k = Math.floor(j / TILE);
+        if (k !== tileIndex) {
+          tile = waveTile(peaks, pps, k);
+          tileIndex = k;
+        }
+        level = tile![j - k * TILE]!;
       }
-      xs.push(j + 0.5 - offset);
-      half.push(tile![j - k * TILE]! * scale);
+      xs.push((a + b) / 2 - offset);
+      half.push(level * scale);
     }
     if (xs.length === 0) return null;
     xs.unshift(from);
