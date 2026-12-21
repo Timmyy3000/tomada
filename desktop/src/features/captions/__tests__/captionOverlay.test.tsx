@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captionTrack } from "../../../domain/captions";
 import type { Sequence } from "../../../domain/types";
@@ -61,5 +61,35 @@ describe("Viewer caption (18C, 18F)", () => {
     // One line in pieces is one line, so the box isn't narrowed.
     expect(lineWidths([rect(0, 200, 10, 100), rect(200, 300, 4, 108)])).toEqual([300]);
     expect(lineWidths([])).toEqual([]);
+  });
+
+  describe("fonts that load late (review)", () => {
+    const real = Object.getOwnPropertyDescriptor(document, "fonts");
+    afterEach(() => (real ? Object.defineProperty(document, "fonts", real) : Reflect.deleteProperty(document, "fonts")));
+
+    it("fits again once the cue's own face has loaded, and not after it's gone", async () => {
+      let width = 500;
+      vi.spyOn(document, "createRange").mockImplementation(
+        () => ({ selectNodeContents() {}, getClientRects: () => [10, 100].map((top) => ({ left: 0, right: width, top, bottom: top + 80 })) }) as unknown as Range,
+      );
+      const loaded: (() => void)[] = [];
+      const load = vi.fn((_font: string, _text: string) => new Promise<void>((r) => loaded.push(r)));
+      Object.defineProperty(document, "fonts", { configurable: true, value: { load } });
+      const bold = { ...track, style: { ...track.style, weight: 700 as const } };
+      const { unmount } = render(<CaptionOverlay seq={seq(bold)} frame={12} />);
+      const text = screen.getByTestId("viewer-caption").firstElementChild as HTMLElement;
+      expect(load).toHaveBeenCalledWith('700 72px "DM Sans", "DM Sans"', "We started with a sketch.");
+      expect(text.style.width).toBe("500.05px");
+      // Bold is wider than the face it was first measured in.
+      width = 540;
+      await act(async () => loaded[0]!());
+      expect(text.style.width).toBe("540.05px");
+      // The next cue's face lands after the caption is gone: nothing is measured.
+      unmount();
+      render(<CaptionOverlay seq={seq(bold)} frame={12} />).unmount();
+      const measured = vi.mocked(document.createRange).mock.calls.length;
+      await act(async () => loaded[1]!());
+      expect(document.createRange).toHaveBeenCalledTimes(measured);
+    });
   });
 });

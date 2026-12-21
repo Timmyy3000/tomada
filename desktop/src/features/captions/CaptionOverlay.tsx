@@ -23,8 +23,9 @@ export function lineWidths(rects: Pick<DOMRect, "left" | "right" | "top" | "bott
 
 /**
  * Narrow a wrapped caption to its widest line, as the engine sizes its box (src/captions.rs: the widest line, and
- * the padding around it, which the CSS draws outside this width). A shrink-to-fit block that wraps takes the whole wrap width; the lines' own rects don't. Narrowing
- * to the widest line never changes the wrap: every line still fits, and no word that didn't fit before does now.
+ * the padding around it, which the CSS draws outside this width). A shrink-to-fit block that wraps takes the whole
+ * wrap width; the lines' own rects don't. Narrowing to the widest line never changes the wrap: every line still
+ * fits, and no word that didn't fit before does now.
  */
 function fitToWidestLine(el: HTMLElement) {
   el.style.width = "";
@@ -55,7 +56,16 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
     // The frame box scales with the viewer, and the text with it: fit again when it does.
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fitToWidestLine(el));
     if (el.parentElement) ro?.observe(el.parentElement);
-    return () => ro?.disconnect();
+    // A face loads when it is first used (Bold, or another alphabet's file), after this measured its stand-in: fit
+    // again once the faces this text needs are in.
+    let live = true;
+    void document.fonts
+      ?.load(`${s?.weight} 72px "${s?.font}", "DM Sans"`, el.textContent ?? "")
+      .then(() => live && fitToWidestLine(el), () => {});
+    return () => {
+      live = false;
+      ro?.disconnect();
+    };
   }, [cue?.text, s?.font, s?.weight, s?.size, s?.background, seq.frame.width]);
 
   if (!track || !cue || !s) return null;
