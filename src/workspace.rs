@@ -3459,7 +3459,8 @@ impl Workspace {
             let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
             used.extend(state.timeline.into_iter().flat_map(|tl| tl.clips).map(|c| c.media));
         }
-        self.library(&conn)?;
+        // What `library` readies for `locate`, without reading any frame index.
+        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(&conn)?);
         let mut media = store::media_infos(&copy)?;
         media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
         let (mut found, mut left_out, mut lacking, mut paths, mut taken) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new(), HashSet::new());

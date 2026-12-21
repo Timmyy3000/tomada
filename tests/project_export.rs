@@ -241,16 +241,25 @@ fn nothing_is_replaced_and_a_cancel_leaves_nothing() {
 #[test]
 fn media_from_another_folder_comes_along_without_its_old_path() {
     let (root, footage) = (Root::new("cards"), Root::new("private-card"));
-    clip(&footage.0.join("take.mp4"), "testsrc2");
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.add_root(&footage.0).unwrap();
     ws.project_create_timeline("film.toma", 160, 90, Time::int(30), Some(48000)).unwrap();
-    let hash = ws.media_import("film.toma", footage.0.join("take.mp4").to_str().unwrap()).unwrap().hash;
-    ws.edit_apply("film.toma", 0, &[add("one", &hash, 0)], None, None).unwrap();
+    // Several records to a page, with paths long enough to leave gaps when they are rewritten.
+    let sources = ["testsrc2", "testsrc", "smptebars", "smptehdbars", "pal75bars", "yuvtestsrc"];
+    let mut hashes = Vec::new();
+    for (n, source) in sources.iter().enumerate() {
+        let file = footage.0.join(format!("a rather long folder name for day {n}")).join(format!("take{n}.mp4"));
+        clip(&file, source);
+        hashes.push(ws.media_import("film.toma", file.to_str().unwrap()).unwrap().hash);
+    }
+    ws.edit_apply("film.toma", 0, &[add("one", &hashes[0], 0)], None, None).unwrap();
     let made = ws.project_export("film.toma", "Copy").unwrap();
-    let bytes = std::fs::read(made.project).unwrap();
-    assert!(!bytes.windows(12).any(|w| w == b"private-card"), "the copy does not name the folder the media came from");
-    // The only root is the new one, so nothing can come from the old place.
+    assert_eq!(made.media, sources.len());
+    let holds = |file: &Path, text: &str| std::fs::read(file).unwrap().windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(holds(&root.0.join("film.toma"), "private-card"), "the project itself keeps its paths");
+    for text in ["private-card", "a rather long folder name"] {
+        assert!(!holds(Path::new(&made.project), text), "the copy still holds {text:?}, if only in free space");
+    }
     let mut alone = Workspace::without_cache(&root.0).unwrap();
     alone.render_frame_pixels("Copy/Copy.toma", None, 0).unwrap();
 }

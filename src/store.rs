@@ -908,6 +908,8 @@ pub fn copy_to(conn: &Connection, file: &Path) -> Result<()> {
 /// are elsewhere now.
 pub fn move_media(conn: &mut Connection, paths: &HashMap<String, String>) -> Result<()> {
     let infos = media_infos(conn)?;
+    // The old paths are overwritten, not only let go: the file goes to someone else.
+    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(())).map_err(db)?;
     let tx = conn.transaction().map_err(db)?;
     tx.execute_batch(STAMPS).map_err(db)?;
     tx.execute("DELETE FROM media_stamps", []).map_err(db)?;
