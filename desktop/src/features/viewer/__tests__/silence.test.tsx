@@ -1,3 +1,4 @@
+import { seekTime } from "../playback";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -162,7 +163,7 @@ describe("viewer silence", () => {
     act(() => store.getState().setPlaying(true));
     const standby = document.querySelector<HTMLAudioElement>("audio[data-standby]")!;
     expect(standby.getAttribute("src")).toContain("interview");
-    expect(standby.currentTime).toBe(10); // the clip's first frame, 10 s into the file
+    expect(standby.currentTime).toBe(seekTime(10)); // the clip's first frame, 10 s into the file
     expect(standby.paused).toBe(true);
     expect(standby.muted).toBe(true);
     const loads = media.count(standby, "load");

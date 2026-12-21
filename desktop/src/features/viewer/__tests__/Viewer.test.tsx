@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { assignElements, assignSlots, isCut, MAX_LAYERS, nextPictures, nextVoices, pictureAt, picturesAt, shouldSeek, sourceRange, STANDBY_VOICES } from "../playback";
+import { assignElements, assignSlots, isCut, MAX_LAYERS, nextPictures, nextVoices, pictureAt, picturesAt, seekTime, shouldSeek, sourceRange, STANDBY_VOICES } from "../playback";
 import { mixAt } from "../../../domain/mix";
 import { Viewer } from "../Viewer";
 
@@ -409,7 +409,7 @@ describe("review fix: playback across cuts", () => {
 
   it("seeks past a removed stretch shorter than the drift tolerance", async () => {
     const r = await playAcross(3);
-    expect(r.seeks).toEqual([13.1]);
+    expect(r.seeks).toEqual([seekTime(13.1)]);
     expect(r.fromStandby).toBe(true); // seeked before the cut, so the cut shows a ready element
   });
 
@@ -417,7 +417,7 @@ describe("review fix: playback across cuts", () => {
     const { seeks, fromStandby } = await playAcross(1);
     expect(fromStandby).toBe(true);
     expect(seeks).toHaveLength(1);
-    expect(seeks[0]).toBeCloseTo(391 / 30, 5);
+    expect(seeks[0]).toBeCloseTo(seekTime(391 / 30), 5);
   });
 
   it("never restarts a seek that is still decoding, then corrects drift once it lands", async () => {
@@ -448,11 +448,29 @@ describe("review fix: playback across cuts", () => {
     seeking = false;
     act(() => store.setState({ frame: 262 }));
     expect(seeks).toHaveLength(1);
-    expect(seeks[0]).toBeCloseTo((262 - 180 + 300) / 30, 5);
+    expect(seeks[0]).toBeCloseTo(seekTime((262 - 180 + 300) / 30), 5);
     // Within the tolerance afterwards: left to play.
     now = seeks[0]! - 0.3;
     act(() => store.setState({ frame: 263 }));
     expect(seeks).toHaveLength(1);
     vi.restoreAllMocks();
+  });
+});
+
+describe("where a seek puts the element", () => {
+  // Chromium keeps a seek in whole microseconds rounded down, a frame's start rounded to nearest.
+  const landed = (t: number) => Math.floor(t * 1e6);
+  const frameStart = (n: number) => Math.round((n / 30) * 1e6);
+
+  it("lands inside the asked frame where its start ends in .67 us (176/30, 179/30), and every other frame", () => {
+    expect(landed(176 / 30)).toBeLessThan(frameStart(176)); // the bug: exactly 176/30 shows frame 175
+    for (let n = 0; n < 300; n++) {
+      expect(landed(seekTime(n / 30))).toBeGreaterThanOrEqual(frameStart(n));
+      expect(landed(seekTime(n / 30))).toBeLessThan(frameStart(n + 1));
+    }
+  });
+
+  it("still reads as there when paused, so a paused standby isn't seeked again", () => {
+    expect(shouldSeek(false, false, seekTime(179 / 30), 179 / 30)).toBe(false);
   });
 });

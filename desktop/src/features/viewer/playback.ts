@@ -204,6 +204,15 @@ export function shouldSeek(cut: boolean, playing: boolean, current: number, targ
   return !seeking && Math.abs(current - target) > DRIFT_TOLERANCE;
 }
 const DRIFT_TOLERANCE = 0.75;
+
+/**
+ * Where to put the element for media time `t`: half a millisecond past it. Chromium keeps a seek in whole
+ * microseconds rounded down but a frame's start rounded to nearest, so a seek to exactly 176/30 s (5 866 666.67 us)
+ * lands at ...666, before frame 176's ...667, and shows frame 175 (every frame whose start ends in .67 us). Half a
+ * millisecond is inside the frame at any rate and under SAME_TIME, so a paused element there reads as already there.
+ */
+export const seekTime = (t: number): number => t + SEEK_NUDGE;
+const SEEK_NUDGE = 0.0005;
 /** Closer than this (seconds) is the same time: far under a frame, over float noise. */
 const SAME_TIME = 0.001;
 

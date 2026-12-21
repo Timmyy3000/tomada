@@ -13,7 +13,7 @@ import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -265,7 +265,7 @@ function useMediaSync(
     try {
       if (shouldSeek(cut, playing, el.currentTime, time, el.seeking)) {
         trace("seek", el, { from: el.currentTime, to: time, cut });
-        el.currentTime = time;
+        el.currentTime = seekTime(time);
       }
     } catch {
       /* not seekable yet */
@@ -280,7 +280,7 @@ function useMediaSync(
       try {
         if (Math.abs(el.currentTime - target.current) > SEEK_EPSILON) {
           trace("seek", el, { from: el.currentTime, to: target.current, metadata: true });
-          el.currentTime = target.current;
+          el.currentTime = seekTime(target.current);
         }
       } catch {
         /* not seekable */
