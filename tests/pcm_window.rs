@@ -147,9 +147,11 @@ fn over_mcp_the_samples_travel_once() {
 
 /// With decoded sound kept, a window is put together from cached pieces of
 /// 65,536 source samples. The clip starts at source sample 0, so timeline
-/// sample 65536 is the edge between the first two pieces: windows end one
-/// before it, at it and one after it, cold and then warm, and still join to
-/// exactly what render_audio writes from the sources.
+/// sample 65536 is the edge between the first two pieces. One window spans
+/// the edge and is asked for first, so both pieces are decoded and stored in
+/// that one call; then windows end one before the edge, at it and one after
+/// it. Cold and then warm, each is exactly what render_audio writes from the
+/// sources.
 #[test]
 fn cached_windows_join_across_decoded_pieces() {
     let root = Root::new("cached");
@@ -163,8 +165,10 @@ fn cached_windows_join_across_decoded_pieces() {
     assert_eq!(whole.len(), 120000 * 8);
     let cuts = [0i64, 30000, 65535, 65536, 65537, 96000, 120000];
     for pass in ["cold", "warm"] {
+        let across = ws.render_pcm_window(P, revision, 65000, 1000, None, None, false).unwrap();
+        assert_eq!(decode(&across.pcm), whole[65000 * 8..66000 * 8], "{pass}: a window across the edge");
+        let mut reused = across.sources.reused;
         let mut joined = Vec::new();
-        let mut reused = 0;
         for pair in cuts.windows(2) {
             let w = ws.render_pcm_window(P, revision, pair[0], pair[1] - pair[0], None, None, false).unwrap();
             reused += w.sources.reused;
@@ -172,7 +176,9 @@ fn cached_windows_join_across_decoded_pieces() {
         }
         assert_eq!(joined, whole, "{pass}: joined windows are the clean mix");
         if pass == "warm" {
-            assert_eq!(reused, cuts.len() as i64 - 1, "every warm window comes from kept sound");
+            assert_eq!(reused, cuts.len() as i64, "every warm window comes from kept sound");
+        } else {
+            assert_eq!(across.sources.decoded, 1, "the first window decoded both pieces in one go");
         }
     }
 }
