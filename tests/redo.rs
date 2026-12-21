@@ -324,6 +324,10 @@ fn a_file_from_a_newer_engine_is_not_called_corrupt() {
     db.execute("UPDATE revisions SET ops = '[{\"op\":\"teleport_clip\",\"id\":\"x\"}]' WHERE id = 2", []).unwrap();
     let e = ws.history_list(P).unwrap_err();
     assert!(e.code == Code::NewerFormat && e.message.contains("revision 2"), "{}", e.message);
+    // And an operation it reads but refuses, as an older engine refuses a cut a newer one allows.
+    db.execute("UPDATE revisions SET ops = '[{\"op\":\"remove_clip\",\"id\":\"nobody\"}]' WHERE id = 2", []).unwrap();
+    let e = ws.project_status(P, None).unwrap_err();
+    assert!(e.code == Code::NewerFormat && e.message.contains("revision 2 does not replay"), "{:?}: {}", e.code, e.message);
     drop(db);
 
     // A newer project format number is the same story.

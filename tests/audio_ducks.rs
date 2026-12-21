@@ -207,7 +207,7 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
         )
         .unwrap();
     let fade = audio::Fades { first: 0, end: 288_000, fade_in: 4800, fade_out: 0 };
-    let lift = audio::Shape { first: 57600, end: 96000, factor: audio::amplitude(3.0), ramp: 480 };
+    let lift = audio::Shape { first: 57600, end: 96000, factor: audio::amplitude(3.0), ramp: 480, whole: None };
     let together = under(&raw[1], |n| fade.at(n) * lift.at(n) * down(n, &spans, -12.0, attack, recovery));
     assert!(same(&track(&mut ws, MUSIC), &together));
     let before_shape = ws.edit_undo(P, shaped.revision).unwrap();

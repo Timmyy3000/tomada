@@ -97,7 +97,7 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     // What a clip covering `start .. end` must sound like.
     let expected = |start: Time, end: Time| -> Vec<f32> {
         let fade = audio::Fades { first: at(start), end: at(end), fade_in: 4800, fade_out: 9600 };
-        let level = audio::Shape { first: 72000, end: 96000, factor: audio::amplitude(-6.0), ramp: 480 };
+        let level = audio::Shape { first: 72000, end: 96000, factor: audio::amplitude(-6.0), ramp: 480, whole: None };
         bare.chunks_exact(2)
             .enumerate()
             .flat_map(|(n, frame)| {

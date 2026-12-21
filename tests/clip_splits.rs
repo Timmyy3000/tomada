@@ -131,7 +131,7 @@ fn a_split_changes_nothing_that_is_heard() {
     assert_eq!(cut.ops[0], split("a", at, "a2"));
     let (first, second) = (clip(&mut ws, "a"), clip(&mut ws, "a2"));
     let by = at.minus(t(1, 2)).unwrap();
-    let word = |offset: Time, duration: Time| Gain { id: "word".into(), offset, duration, gain_db: -6.0, ramp: Time::ZERO };
+    let word = |offset: Time, duration: Time| Gain { id: "word".into(), offset, duration, gain_db: -6.0, ramp: Time::ZERO, cut_before: Time::ZERO, cut_after: Time::ZERO };
     assert_eq!(first, Clip { duration: by, fade_out: Time::ZERO, gains: vec![word(Time::int(1), by.minus(Time::int(1)).unwrap())], ..whole.clone() }, "the first keeps the id, the fade in and its part of the level change");
     assert_eq!(
         second,
@@ -199,15 +199,13 @@ fn a_split_changes_nothing_that_is_heard() {
     refused(&mut ws, &[split("music", Time::int(9), "x")], "is not inside it");
     refused(&mut ws, &[split("a", t(11, 20), "x")], "inside the fade in");
     refused(&mut ws, &[split("fade-out", t(17, 5), "x")], "inside the fade out");
-    refused(&mut ws, &[split("after-word", Time::int(3), "x")], "crosses level change \"swell\"");
-    refused(&mut ws, &[split("after-word", t(14, 5), "x")], "crosses level change \"swell\"");
     refused(&mut ws, &[split("music", Time::int(2), "a")], "already exists");
     refused(&mut ws, &[split("music", Time::int(2), "not an id")], "new_id must be");
     refused(&mut ws, &[split("nobody", Time::int(2), "x")], "no clip");
     refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: None, frame: None, new_id: None }], "exactly one of at and frame");
     refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: Some(Time::int(2)), frame: Some(60), new_id: None }], "exactly one of at and frame");
     // A good cut before a bad one in a batch is not kept.
-    let e = ws.edit_apply(P, head.revision, &[split("music", Time::int(2), "music2"), split("after-word", Time::int(3), "x")], None, None).unwrap_err();
+    let e = ws.edit_apply(P, head.revision, &[split("music", Time::int(2), "music2"), split("a", t(11, 20), "x")], None, None).unwrap_err();
     assert!(e.message.starts_with("ops[1]") && e.message.contains("Nothing was committed"), "{}", e.message);
     assert_eq!(state(&mut ws), (head.revision, more.state_hash.clone()));
 
@@ -224,7 +222,7 @@ fn a_split_changes_nothing_that_is_heard() {
 
     // Every cut healed, in one batch: the one clip again, and the state it had.
     let healed = ws.edit_apply(P, head.revision, &[join("a", "after-fade-in"), join("a", &generated), join("a", "after-word"), join("a", "after-swell"), join("a", "fade-out")], None, None).unwrap();
-    assert_eq!((healed.state_hash.as_str(), clip(&mut ws, "a")), (made.state_hash.as_str(), whole));
+    assert_eq!((healed.state_hash.as_str(), clip(&mut ws, "a")), (made.state_hash.as_str(), whole.clone()));
     unchanged(&mut ws, "after healing every cut");
 
     // A new process replays every cut and join.
@@ -232,6 +230,52 @@ fn a_split_changes_nothing_that_is_heard() {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     assert_eq!(ws.project_replay(P).unwrap().head_revision, healed.revision);
     assert_eq!(ws.project_status(P, Some(more.revision)).unwrap().state_hash, more.state_hash);
+
+    // Cuts across the ramped "swell" (27/10 .. 16/5 s, ramps of 1/10 s): inside
+    // its ramp in, between samples, in its middle and inside its ramp out. Each
+    // part keeps the whole shape, so every sample keeps its level.
+    let swell = whole.gains.iter().find(|g| g.id == "swell").unwrap().clone();
+    let cuts = [split("a", t(2_750_001, 1_000_000), "s1"), split("s1", Time::int(3), "s2"), split("s2", t(63, 20), "s3")];
+    let parts = ws.edit_apply(P, healed.revision, &cuts, None, None).unwrap();
+    let part = |ws: &mut Workspace, id: &str| clip(ws, id).gains.into_iter().find(|g| g.id == "swell").unwrap();
+    let (first, last) = (part(&mut ws, "a"), part(&mut ws, "s3"));
+    assert_eq!((first.offset, first.duration, first.cut_before, first.cut_after), (swell.offset, t(50_001, 1_000_000), Time::ZERO, t(449_999, 1_000_000)));
+    assert_eq!((last.offset, last.duration, last.cut_before, last.cut_after), (Time::ZERO, t(1, 20), t(9, 20), Time::ZERO));
+    let middle = part(&mut ws, "s2");
+    assert_eq!((middle.cut_before, middle.duration, middle.cut_after), (t(3, 10), t(3, 20), t(1, 20)));
+    unchanged(&mut ws, "after cutting across a ramp three times");
+    // Whole timings say where the whole change lies; a whole change leaves them out.
+    let inspect = serde_json::to_value(ws.timeline_inspect(P, Some(parts.revision), None, None).unwrap()).unwrap();
+    let swells: Vec<&Value> = inspect["gains"].as_array().unwrap().iter().filter(|g| g["id"] == "swell").collect();
+    assert_eq!(swells.len(), 4);
+    assert!(swells.iter().all(|g| g["whole_first_sample"] == json!(129_600) && g["whole_end_sample"] == json!(153_600)), "{swells:?}");
+    assert!(inspect["gains"].as_array().unwrap().iter().filter(|g| g["id"] == "word").all(|g| g.get("whole_first_sample").is_none()));
+
+    // set_gain on a part makes it a whole change there; undo puts the part back.
+    let set = ws.edit_apply(P, parts.revision, &[Op::SetGain { clip: "s2".into(), id: Some("swell".into()), start: None, end: None, offset: Some(Time::ZERO), duration: Some(t(3, 20)), gain_db: -6.0, ramp: Time::ZERO }], None, None).unwrap();
+    assert_eq!(part(&mut ws, "s2").cut_before, Time::ZERO);
+    let undone = ws.edit_undo(P, set.revision).unwrap();
+    assert_eq!(part(&mut ws, "s2"), middle);
+    let removed = ws.edit_apply(P, undone.revision, &[Op::RemoveGain { clip: "s2".into(), id: "swell".into() }], None, None).unwrap();
+    let undone = ws.edit_undo(P, removed.revision).unwrap();
+    assert_eq!(part(&mut ws, "s2"), middle);
+    assert!(matches!(ws.history_list(P).unwrap().iter().rev().nth(1).unwrap().ops[..], [Op::RemoveGain { .. }]));
+    let e = ws.edit_apply(P, undone.revision, &[Op::RestoreGain { clip: "s2".into(), gain: middle.clone() }], None, None).unwrap_err();
+    assert!(e.code == Code::InvalidOp && e.message.contains("restore_gain"), "{}", e.message);
+    let e = ws.edit_apply(P, undone.revision, &[Op::RemoveGain { clip: "s2".into(), id: "swell".into() }, Op::SetGain { clip: "s2".into(), id: Some("swell".into()), start: None, end: None, offset: Some(Time::ZERO), duration: Some(t(3, 20)), gain_db: -6.0, ramp: t(1, 10) }], None, None).unwrap_err();
+    assert!(e.message.contains("must fit inside"), "{}", e.message);
+
+    // A trim into a part shortens it to a whole change over what is left, with a note.
+    let shortened = ws.edit_apply(P, undone.revision, &[Op::TrimClip { id: "s3".into(), edge: tomada::Edge::Start, to: Some(t(127, 40)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let now = part(&mut ws, "s3");
+    assert_eq!((now.offset, now.duration, now.ramp, now.cut_before, now.cut_after), (Time::ZERO, t(1, 40), t(1, 80), Time::ZERO, Time::ZERO));
+    assert_eq!(shortened.notes.len(), 1, "{:?}", shortened.notes);
+    let back = ws.edit_undo(P, shortened.revision).unwrap();
+    assert_eq!(part(&mut ws, "s3"), last);
+
+    // Joined in order, the parts are the one change again, and so is the state.
+    let joined = ws.edit_apply(P, back.revision, &[join("a", "s1"), join("a", "s2"), join("a", "s3")], None, None).unwrap();
+    assert_eq!(joined.state_hash, healed.state_hash);
 }
 
 #[test]

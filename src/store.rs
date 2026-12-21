@@ -378,6 +378,12 @@ pub fn steps() -> u64 {
     STEPS.with(|s| s.get())
 }
 
+/// A revision that does not replay in a file a newer engine has written was
+/// most likely made by what that engine can do and this one cannot.
+fn replay_failed(conn: &Connection, e: Error) -> Error {
+    if e.code == Code::Corrupt { newer(conn, e.message) } else { e }
+}
+
 fn step(state: &mut State, rev: &Revision) -> Result<()> {
     STEPS.with(|s| s.set(s.get() + 1));
     for (k, op) in rev.ops.iter().enumerate() {
@@ -580,7 +586,7 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
         }
     }
     for id in &chain[from..] {
-        step(&mut state, &all[*id as usize])?;
+        step(&mut state, &all[*id as usize]).map_err(|e| replay_failed(conn, e))?;
     }
     let hash = state_hash(&state);
     let sum = *sums.last().expect("a chain holds its target");
@@ -615,7 +621,7 @@ pub fn verify(conn: &Connection) -> Result<i64> {
             Some(parent) => states[parent as usize].clone(),
             None => initial(conn)?,
         };
-        step(&mut state, rev)?;
+        step(&mut state, rev).map_err(|e| replay_failed(conn, e))?;
         states.push(state);
     }
     for (name, tip, origin) in branch_tips(conn)? {

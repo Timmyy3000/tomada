@@ -17,13 +17,16 @@ pub fn decibels(amplitude: f64) -> Option<f64> {
 }
 
 /// A level change resolved to output samples: `first .. end` at `factor`,
-/// reached and left over `ramp` samples.
+/// reached and left over `ramp` samples. For part of a change a cut divided,
+/// `whole` is the samples the whole change covers, which the ramps are
+/// measured from; only `first .. end` changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub first: i64,
     pub end: i64,
     pub factor: f64,
     pub ramp: i64,
+    pub whole: Option<(i64, i64)>,
 }
 
 impl Shape {
@@ -36,8 +39,9 @@ impl Shape {
         if n < self.first || n >= self.end {
             return 1.0;
         }
+        let (first, end) = self.whole.unwrap_or((self.first, self.end));
         let steps = (self.ramp + 1) as f64;
-        let weight = (((n - self.first + 1).min(self.end - n)) as f64 / steps).min(1.0);
+        let weight = (((n - first + 1).min(end - n)) as f64 / steps).min(1.0);
         1.0 + (self.factor - 1.0) * weight
     }
 }
@@ -462,9 +466,9 @@ mod tests {
 
     #[test]
     fn a_gain_shape_is_one_outside_and_ramps_inside() {
-        let step = Shape { first: 10, end: 20, factor: 0.5, ramp: 0 };
+        let step = Shape { first: 10, end: 20, factor: 0.5, ramp: 0, whole: None };
         assert_eq!([9, 10, 19, 20].map(|n| step.at(n)), [1.0, 0.5, 0.5, 1.0]);
-        let ramped = Shape { first: 10, end: 20, factor: 0.5, ramp: 3 };
+        let ramped = Shape { first: 10, end: 20, factor: 0.5, ramp: 3, whole: None };
         assert_eq!([9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20].map(|n| ramped.at(n)), [1.0, 0.875, 0.75, 0.625, 0.5, 0.5, 0.5, 0.625, 0.75, 0.875, 1.0]);
         assert_eq!(scaled(0.3, 1.0).to_bits(), 0.3f32.to_bits());
         assert_eq!(ramp_samples(Time::new(1, 100).unwrap(), 48000), 480);

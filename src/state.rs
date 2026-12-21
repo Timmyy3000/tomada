@@ -57,7 +57,7 @@ pub fn trim_notes(before: &State, after: &State, id: &str) -> Vec<String> {
     for g in &was.gains {
         match now.gains.iter().find(|n| n.id == g.id) {
             None => out.push(format!("level change {:?} of clip {id:?} was removed: nothing of it is left in the clip", g.id)),
-            Some(n) if (n.offset, n.duration, n.ramp) != (g.offset, g.duration, g.ramp) || was.start != now.start => {
+            Some(n) if (n.offset, n.duration, n.ramp, n.cut_before, n.cut_after) != (g.offset, g.duration, g.ramp, g.cut_before, g.cut_after) || was.start != now.start => {
                 let (a, b) = (span(&was, g).unwrap_or_default(), span(&now, n).unwrap_or_default());
                 if a != b || n.ramp != g.ramp {
                     let ramp = if n.ramp != g.ramp { format!(", its ramps {} s instead of {} s", n.ramp, g.ramp) } else { String::new() };
@@ -485,8 +485,15 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
     if end > clip.duration {
         return Err(invalid(format!("gain {:?} would cover {} .. {} s of clip {:?}, which is {} s long", g.id, g.offset, end, clip.id, clip.duration)));
     }
-    if g.ramp.is_negative() || g.ramp.plus(g.ramp)? > g.duration {
-        return Err(invalid(format!("the two ramps of gain {:?} ({} s each) must fit inside its {} s", g.id, g.ramp, g.duration)));
+    if g.cut_before.is_negative() || g.cut_after.is_negative() {
+        return Err(invalid(format!("cut_before and cut_after of gain {:?} cannot be negative", g.id)));
+    }
+    if g.ramp.is_zero() && !(g.cut_before.is_zero() && g.cut_after.is_zero()) {
+        return Err(invalid(format!("gain {:?} has no ramp, so it has no cut_before or cut_after: a level change without a ramp is the same in every part", g.id)));
+    }
+    let whole = g.cut_before.plus(g.duration)?.plus(g.cut_after)?;
+    if g.ramp.is_negative() || g.ramp.plus(g.ramp)? > whole {
+        return Err(invalid(format!("the two ramps of gain {:?} ({} s each) must fit inside its {} s", g.id, g.ramp, whole)));
     }
     Ok(())
 }
@@ -695,6 +702,16 @@ fn valid_fades(clip: &Clip) -> Result<()> {
 }
 
 /// Validates every level change of a clip and puts them in order.
+/// The op that puts level change `g` back on `clip` as it is: set_gain for
+/// a whole change, restore_gain for part of a divided one.
+fn set_gain_op(clip: &str, g: Gain) -> Op {
+    if g.cut_before.is_zero() && g.cut_after.is_zero() {
+        Op::SetGain { clip: clip.to_string(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp }
+    } else {
+        Op::RestoreGain { clip: clip.to_string(), gain: g }
+    }
+}
+
 fn place_gains(clip: &mut Clip) -> Result<()> {
     if clip.gains.len() > MAX_GAINS {
         return Err(invalid(format!("a clip holds at most {MAX_GAINS} level changes")));
@@ -1382,9 +1399,14 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 if until <= from {
                     continue;
                 }
+                if (from, until) == (g.offset, g.offset.plus(g.duration)?) {
+                    kept.push(g.clone());
+                    continue;
+                }
+                // Shortened: a whole change over what is left, its ramps at its new ends.
                 let duration = until.minus(from)?;
                 let half = duration.over(Time::int(2))?;
-                kept.push(Gain { offset: from, duration, ramp: if g.ramp > half { half } else { g.ramp }, ..g.clone() });
+                kept.push(Gain { offset: from, duration, ramp: if g.ramp > half { half } else { g.ramp }, cut_before: Time::ZERO, cut_after: Time::ZERO, ..g.clone() });
             }
             clip.gains = kept;
             if clip.fade_in.plus(clip.fade_out)? > clip.duration {
@@ -1456,13 +1478,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     first.gains.push(Gain { duration: by.minus(g.offset)?, ..g.clone() });
                     second.gains.push(Gain { offset: Time::ZERO, duration: until.minus(by)?, ..g.clone() });
                 } else {
-                    return Err(invalid(format!(
-                        "a cut at {at} s crosses level change {:?} of clip {id:?}, which covers {} .. {} s with a ramp of {} s; a ramp cannot be divided without changing samples. Cut at one of its ends, or change it with set_gain or remove_gain first",
-                        g.id,
-                        was.start.plus(g.offset)?,
-                        was.start.plus(until)?,
-                        g.ramp
-                    )));
+                    // A ramped change: each part keeps the whole shape, so every sample keeps its level.
+                    first.gains.push(Gain { duration: by.minus(g.offset)?, cut_after: g.cut_after.plus(until.minus(by)?)?, ..g.clone() });
+                    second.gains.push(Gain { offset: Time::ZERO, duration: until.minus(by)?, cut_before: g.cut_before.plus(by.minus(g.offset)?)?, ..g.clone() });
                 }
             }
             place_gains(&mut first)?;
@@ -1525,6 +1543,18 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     // One level change that a cut divided: the two parts meet at the cut at one level.
                     Some(held) if held.ramp.is_zero() && g.ramp.is_zero() && held.gain_db == g.gain_db && held.offset.plus(held.duration)? == a.duration && g.offset.is_zero() => {
                         held.duration = held.duration.plus(g.duration)?;
+                    }
+                    // Two parts of one ramped change: the first's cut after is the second, and the reverse.
+                    Some(held)
+                        if !held.ramp.is_zero()
+                            && (held.ramp, held.gain_db) == (g.ramp, g.gain_db)
+                            && held.offset.plus(held.duration)? == a.duration
+                            && g.offset.is_zero()
+                            && held.cut_after == g.duration.plus(g.cut_after)?
+                            && g.cut_before == held.cut_before.plus(held.duration)? =>
+                    {
+                        held.duration = held.duration.plus(g.duration)?;
+                        held.cut_after = g.cut_after;
                     }
                     Some(_) => return Err(apart(format!("both have a level change with id {:?}, and the two are not one level change divided at the cut; remove or rename one with set_gain and remove_gain first", g.id))),
                 }
@@ -2053,7 +2083,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 _ => return Err(invalid("set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them")),
             };
             let id = id.clone().unwrap_or_else(|| format!("gain-{rev}-{index_in_batch}"));
-            let new = Gain { id: id.clone(), offset, duration, gain_db: *gain_db, ramp: *ramp };
+            let new = Gain { id: id.clone(), offset, duration, gain_db: *gain_db, ramp: *ramp, cut_before: Time::ZERO, cut_after: Time::ZERO };
             let before = c.gains.iter().position(|g| g.id == id).map(|i| c.gains.remove(i));
             if before.as_ref() == Some(&new) {
                 return Err(invalid("set_gain changes nothing"));
@@ -2062,10 +2092,26 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             place_gains(c)?;
             let stored = Op::SetGain { clip: clip.clone(), id: Some(id.clone()), start: None, end: None, offset: Some(offset), duration: Some(duration), gain_db: *gain_db, ramp: *ramp };
             let inverse = match before {
-                Some(g) => Op::SetGain { clip: clip.clone(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp },
+                Some(g) => set_gain_op(clip, g),
                 None => Op::RemoveGain { clip: clip.clone(), id },
             };
             Ok((stored, inverse))
+        }
+        Op::RestoreGain { clip, gain } => {
+            if check.is_some() {
+                return Err(invalid("restore_gain is what the engine stores to undo an edit; use set_gain"));
+            }
+            let tl = timeline(state)?;
+            let at = find_clip(tl, clip)?;
+            let c = &mut tl.clips[at];
+            let before = c.gains.iter().position(|g| g.id == gain.id).map(|i| c.gains.remove(i));
+            c.gains.push(gain.clone());
+            place_gains(c)?;
+            let inverse = match before {
+                Some(g) => set_gain_op(clip, g),
+                None => Op::RemoveGain { clip: clip.clone(), id: gain.id.clone() },
+            };
+            Ok((op.clone(), inverse))
         }
         Op::RemoveGain { clip, id } => {
             let tl = timeline(state)?;
@@ -2073,8 +2119,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let c = &mut tl.clips[at];
             let i = c.gains.iter().position(|g| &g.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no gain with id {id:?}")))?;
             let g = c.gains.remove(i);
-            let inverse = Op::SetGain { clip: clip.clone(), id: Some(g.id), start: None, end: None, offset: Some(g.offset), duration: Some(g.duration), gain_db: g.gain_db, ramp: g.ramp };
-            Ok((op.clone(), inverse))
+            Ok((op.clone(), set_gain_op(clip, g)))
         }
     }
 }

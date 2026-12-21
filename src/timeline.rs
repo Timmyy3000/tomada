@@ -339,7 +339,10 @@ pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
         for g in &c.gains {
             let start = c.start.plus(g.offset)?;
             let end = start.plus(g.duration)?;
+            let cut = !(g.cut_before.is_zero() && g.cut_after.is_zero());
             out.push(GainTiming {
+                whole_first_sample: cut.then(|| grid(start.minus(g.cut_before)?, rate)).transpose()?,
+                whole_end_sample: cut.then(|| grid(end.plus(g.cut_after)?, rate)).transpose()?,
                 clip: c.id.clone(),
                 id: g.id.clone(),
                 track: c.track,

@@ -2381,7 +2381,7 @@ impl Workspace {
             // level times its track's level, and of its track's duck. Where
             // that is 1 the sample is not touched.
             let shapes: Vec<audio::Shape> =
-                gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples }).collect();
+                gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples, whole: g.whole_first_sample.zip(g.whole_end_sample) }).collect();
             let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
             let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
             // The clip's own level and its track's reach every sample of it.

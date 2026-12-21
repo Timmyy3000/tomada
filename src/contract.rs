@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.31.0";
+pub const CONTRACT_VERSION: &str = "0.32.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -721,6 +721,15 @@ pub struct Gain {
     pub gain_db: f64,
     #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
     pub ramp: Time,
+    /// Seconds of the level change that lie before `offset` and after the
+    /// end of the interval, outside this clip: a `split_clip` across a ramped
+    /// change leaves one part in each clip, and each part keeps the shape of
+    /// the whole, its ramps measured from the whole change's ends. 0 for a
+    /// change that is whole. Only a change with a ramp has them.
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub cut_before: Time,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub cut_after: Time,
 }
 
 /// Most level changes one clip holds.
@@ -1012,6 +1021,13 @@ pub enum Op {
     RemoveGain {
         clip: String,
         id: String,
+    },
+    /// Puts a level change back on a clip exactly as it was, in place of the
+    /// one with its id if there is one. What the engine stores to undo an edit
+    /// of part of a divided ramped change; leave it to the engine.
+    RestoreGain {
+        clip: String,
+        gain: Gain,
     },
     /// Sets the level of a whole audio clip, between [`GAIN_DB`]. 0 puts it
     /// back to its source level.
@@ -2408,6 +2424,13 @@ pub struct GainTiming {
     pub gain_db: f64,
     /// Samples each ramp takes. 0 is a step.
     pub ramp_samples: i64,
+    /// For part of a level change a cut divided: the output samples
+    /// `whole_first_sample .. whole_end_sample` the whole change would
+    /// cover, which its ramps are measured from. Left out for a whole change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_first_sample: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_end_sample: Option<i64>,
 }
 
 /// An audio track that has a clip or a setting, and whether it is heard.
