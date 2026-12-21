@@ -41,6 +41,8 @@ describe.skipIf(!BIN)("project settings against the engine (TOMADA_MCP)", { time
     const r = await client.applyEdit(id, { type: "settings", patch: { title: "Teaser cut", rate: "30000/1001", target: null } }, "Change project settings");
     expect(r.sequence).toMatchObject({ rate: "30000/1001", title: "Teaser cut" });
     expect(r.sequence.target).toBeUndefined();
+    // Asset durations are frames: a new rate sends every asset again (none imported here, so an empty list).
+    expect(r.media).toEqual([]);
 
     const again = new EngineClient(await engine(), root, { mediaPresent: async () => true, now: () => 1 });
     await again.connect();

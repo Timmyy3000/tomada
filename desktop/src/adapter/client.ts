@@ -22,6 +22,8 @@ export interface EditResult {
   undoLabel?: string;
   /** False when the edit changed nothing, so no undo step was recorded. */
   changed?: boolean;
+  /** Every asset again, when the frame rate moved: durations are in frames of the sequence's rate. */
+  media?: MediaAsset[];
 }
 
 /**

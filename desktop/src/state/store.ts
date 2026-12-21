@@ -374,7 +374,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
         return {
-          project: s.project ? { ...s.project, sequence: r.sequence, name: name! } : s.project,
+          project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
           frame: Math.min(frame, end),
           canUndo: r.canUndo,
@@ -832,6 +832,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             throw new Error(settingsRefusal(p, err.message ?? "") ?? plainError(e).text);
           }
           if (!sameSession(mine, p.id)) return;
+          // Nothing changed (a trailing space, 1:30 for 01:30): no step, so no toast whose Undo would take back another edit.
+          if (r.changed === false) return;
           applyResult(r, {
             saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
             toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },

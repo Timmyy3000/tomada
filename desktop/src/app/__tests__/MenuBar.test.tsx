@@ -175,6 +175,8 @@ describe("editor menu bar (24H–L)", () => {
     const save = within(dialog).getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
     const name = within(dialog).getByLabelText("Name");
+    await user.type(name, " ");
+    expect(save).toBeDisabled(); // a trailing space changes nothing
     await user.clear(name);
     await user.type(name, "Renamed cut");
     await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));

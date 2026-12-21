@@ -134,8 +134,7 @@ export class FixtureClient implements TomadaClient {
     const h = this.historyOf(projectId);
     h.past.push(project.sequence);
     h.future = [];
-    project.sequence = next;
-    return this.result(projectId, project.sequence);
+    return this.show(projectId, next);
   }
 
   async historyState(projectId: Id) {
@@ -148,14 +147,25 @@ export class FixtureClient implements TomadaClient {
     return { sequence: structuredClone(sequence), canUndo: h.past.length > 0, canRedo: h.future.length > 0 };
   }
 
+  /** Show `next`: asset durations are frames, so a new rate recounts them and the result carries every asset. */
+  private show(projectId: Id, next: Project["sequence"]): EditResult {
+    const project = this.require(projectId);
+    const from = project.sequence.fps;
+    project.sequence = next;
+    const r = this.result(projectId, next);
+    if (next.fps === from) return r;
+    // ponytail: rounds at each change, so odd lengths can drift a frame over many back-and-forth changes (demo only).
+    project.media = project.media.map((m) => ({ ...m, duration: Math.round((m.duration * next.fps) / from) }));
+    return { ...r, media: structuredClone(project.media) };
+  }
+
   async undo(projectId: Id) {
     const project = this.require(projectId);
     const h = this.historyOf(projectId);
     const prev = h.past.pop();
     if (!prev) return null;
     h.future.push(project.sequence);
-    project.sequence = prev;
-    return this.result(projectId, prev);
+    return this.show(projectId, prev);
   }
 
   async redo(projectId: Id) {
@@ -164,8 +174,7 @@ export class FixtureClient implements TomadaClient {
     const next = h.future.pop();
     if (!next) return null;
     h.past.push(project.sequence);
-    project.sequence = next;
-    return this.result(projectId, next);
+    return this.show(projectId, next);
   }
 
   private historyOf(id: Id) {

@@ -408,8 +408,16 @@ export class EngineClient implements TomadaClient {
       ...(label ? { label } : {}),
     });
     this.setLocal(projectId, plan.local);
+    const fps = p.seq.fps;
     await this.refresh(projectId, p);
-    return { sequence: structuredClone(p.seq), ...p.history };
+    return this.result(p, fps);
+  }
+
+  /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */
+  private async result(p: Open, fpsBefore: number): Promise<EditResult> {
+    const r: EditResult = { sequence: structuredClone(p.seq), ...p.history };
+    if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p.fps)));
+    return r;
   }
 
   /** Undoes the newest edit not yet undone, whoever made it, as a new revision. */
@@ -429,8 +437,9 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
+    const fps = p.seq.fps;
     await this.refresh(projectId, p);
-    return { sequence: structuredClone(p.seq), ...p.history };
+    return this.result(p, fps);
   }
 
   /** Makes again the edit the newest undo took back, as a new revision (contract 0.12.0). */
@@ -449,8 +458,9 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
+    const fps = p.seq.fps;
     await this.refresh(projectId, p);
-    return { sequence: structuredClone(p.seq), ...p.history };
+    return this.result(p, fps);
   }
 
   /**

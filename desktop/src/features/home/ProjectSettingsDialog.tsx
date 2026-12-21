@@ -9,6 +9,7 @@ import {
   CANVAS_PRESETS,
   FRAME_RATES,
   parseTarget,
+  patchOf,
   rateLabel,
   validate,
   type Field,
@@ -50,7 +51,8 @@ export function ProjectSettingsDialog({
   const fields = useRef<Partial<Record<Field, HTMLInputElement | null>>>({});
   const id = useId();
   const errors = validate(d);
-  const dirty = JSON.stringify(d) !== JSON.stringify(initial);
+  // What Save would send, not the text: a trailing space or 1:30 for 01:30 changes nothing.
+  const dirty = Object.keys(patchOf(initial, d)).length > 0;
   const w = Number(d.width);
   const h = Number(d.height);
   const validSize = !errors.width && !errors.height;
@@ -242,6 +244,8 @@ export function ProjectSettingsDialog({
                       onClick={() => {
                         set({ width: d.height, height: d.width });
                         setTurn((t) => t + 1);
+                        // 2160 × 3840 isn't a preset: show it as a custom size rather than a select with nothing chosen.
+                        if (!CANVAS_PRESETS.some(([pw, ph]) => String(pw) === d.height && String(ph) === d.width)) setCustom(true);
                       }}
                     >
                       <ArrowLeftRight size={16} />

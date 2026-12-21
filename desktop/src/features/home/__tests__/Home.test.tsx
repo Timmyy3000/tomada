@@ -155,6 +155,19 @@ describe("Home", () => {
       expect(input).toHaveValue("First walkthrough");
     });
 
+    it("swapping a preset with no portrait twin shows it as a custom size", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      await user.click(screen.getByRole("button", { name: /^Canvas size:/ }));
+      await user.click(screen.getByRole("option", { name: "3840 × 2160" }));
+      await user.click(screen.getByRole("button", { name: "Swap width and height" }));
+      expect(screen.getByLabelText("Width in pixels")).toHaveValue("2160");
+      expect(screen.getByLabelText("Height in pixels")).toHaveValue("3840");
+      expect(screen.getByText("9:16 · Portrait")).toBeInTheDocument();
+    });
+
     it("checks a custom size and a target before creating", async () => {
       const user = userEvent.setup();
       renderHome();

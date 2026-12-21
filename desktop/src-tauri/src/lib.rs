@@ -31,17 +31,26 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "wav", "m4a", "mp3", "aac", "flac", "ogg", "opus", "png", "jpg", "jpeg", "gif", "webp",
 ];
 
-/// Whether `path` is an existing regular media file, by extension. Returns its canonical form.
+fn has_media_extension(p: &Path) -> bool {
+    let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    MEDIA_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Whether `path` is an existing regular media file, by extension, both as named and where it really is (a link
+/// named clip.mp4 that points at a key file is refused). Returns its canonical form.
+/// ponytail: a hard link keeps its own name, so one named clip.mp4 still passes; sniff the content if that matters.
 fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
     let p = Path::new(path);
     if !p.is_absolute() {
         return Err("not an absolute path".into());
     }
-    let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    if !MEDIA_EXTENSIONS.contains(&ext.as_str()) {
+    if !has_media_extension(p) {
         return Err("not a media file".into());
     }
     let canonical = p.canonicalize().map_err(|e| e.to_string())?;
+    if !has_media_extension(&canonical) {
+        return Err("not a media file".into());
+    }
     if !canonical.is_file() {
         return Err("not a file".into());
     }
@@ -122,6 +131,28 @@ mod tests {
         assert!(media_file(dir.join("missing.mp4").to_str().unwrap()).is_err());
         assert!(media_file(dir.join("folder.mp4").to_str().unwrap()).is_err());
         assert!(media_file("clip.mp4").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link named like media is judged by its target: link.mp4 -> notes.txt is refused, link.mp4 -> clip.mp4 allowed.
+    #[test]
+    fn judges_a_link_by_its_target() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as link;
+        let dir = std::env::temp_dir().join(format!("tomada-allow-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
+        // Windows needs Developer Mode or admin rights for a symlink; without them there is nothing to check.
+        if link(dir.join("notes.txt"), dir.join("bad.mp4")).is_ok() {
+            assert!(media_file(dir.join("bad.mp4").to_str().unwrap()).is_err());
+            link(dir.join("clip.mp4"), dir.join("good.mp4")).unwrap();
+            assert!(media_file(dir.join("good.mp4").to_str().unwrap()).is_ok());
+        } else {
+            assert!(cfg!(windows), "symlinks always work on unix");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

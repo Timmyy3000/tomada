@@ -473,6 +473,28 @@ describe("project settings (23)", () => {
     expect(store.getState().frame).toBe(120);
   });
 
+  it("recounts asset durations in frames of the new rate, and back on undo and redo", async () => {
+    const store = await opened();
+    const before = new Map(store.getState().project!.media.map((m) => [m.id, m.duration]));
+    const doubled = new Map([...before].map(([id, d]) => [id, d * 2]));
+    const durations = () => new Map(store.getState().project!.media.map((m) => [m.id, m.duration]));
+    await store.getState().saveSettings({ rate: "60" });
+    expect(durations()).toEqual(doubled);
+    await store.getState().undo();
+    expect(durations()).toEqual(before);
+    await store.getState().redo();
+    expect(durations()).toEqual(doubled);
+  });
+
+  it("a save that changes nothing adds no step and no undoable toast", async () => {
+    const store = await opened();
+    store.getState().selectClips([store.getState().project!.sequence.clips[0]!.id]);
+    const { canUndo, toast } = store.getState();
+    await store.getState().saveSettings({});
+    expect(store.getState().canUndo).toBe(canUndo);
+    expect(store.getState().toast).toBe(toast);
+  });
+
   it("names a clip too short for a new rate", async () => {
     const store = await opened();
     const p = store.getState().project!;
