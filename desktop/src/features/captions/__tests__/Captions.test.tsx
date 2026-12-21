@@ -28,7 +28,7 @@ const pick = async (user: ReturnType<typeof userEvent.setup>, field: string, opt
 /** Through setup to a finished transcription of A1. */
 const generate = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-  await pick(user, "Audio source", "A1 · Audio");
+  await pick(user, "Audio source", "A1 · Audio");
   await user.click(screen.getByRole("button", { name: "Generate captions" }));
 };
 
@@ -69,6 +69,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     );
     await user.click(screen.getByRole("button", { name: /Auto captions/ }));
     expect(screen.getByRole("button", { name: /^Audio source/ })).toHaveTextContent("A1 · Audio");
+    expect(screen.getByRole("button", { name: /^Audio source/ }).textContent).toContain("A1\u2002·\u2002Audio");
     expect(screen.getByRole("button", { name: "Generate captions" })).toBeEnabled();
   });
 
@@ -129,7 +130,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     await act(() => store.getState().edit({ type: "setCaptions", captions: old }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));
     await user.click(screen.getByRole("menuitem", { name: "Generate captions again" }));
-    await pick(user, "Audio source", "A1 · Audio");
+    await pick(user, "Audio source", "A1 · Audio");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
     await user.click(screen.getByRole("button", { name: "Replace" }));
     expect(store.getState().captionJob?.status).toBe("running");
@@ -151,7 +152,7 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
   it("says no speech was detected, and offers another audio source or an SRT", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-    await pick(user, "Audio source", "A2 · Music");
+    await pick(user, "Audio source", "A2 · Music");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
     expect(await screen.findByRole("heading", { name: "No speech detected" })).toBeInTheDocument();
     expect(screen.getByText("Try another audio source or import an SRT file.")).toBeInTheDocument();
@@ -179,7 +180,7 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
     await act(() => store.getState().edit({ type: "setCaptions", captions: captionTrack([{ id: "k", start: 0, end: 30, text: "Corrected" }]) }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));
     await user.click(screen.getByRole("menuitem", { name: "Generate captions again" }));
-    await pick(user, "Audio source", "A1 · Audio");
+    await pick(user, "Audio source", "A1 · Audio");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
     expect(screen.getByRole("heading", { name: "Replace existing captions?" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));

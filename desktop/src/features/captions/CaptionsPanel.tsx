@@ -6,13 +6,14 @@ import { Select } from "../../components/Select";
 import { audioChanged, captionTrack, cuesOf, parseSrt } from "../../domain/captions";
 import type { Id, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { SEP } from "../../domain/time";
 import { isAudioTrack, ROLE_LABEL } from "../timeline/trackStyle";
 import { Transcript } from "./Transcript";
 import styles from "./TextPanel.module.css";
 
 /** Audio tracks with sound on them: what Auto captions can transcribe. */
 export const eligibleTracks = (seq: Sequence): Track[] => seq.tracks.filter((t) => isAudioTrack(t) && seq.clips.some((c) => c.trackId === t.id && !c.text));
-export const trackLabel = (t: Track) => `${t.ref} · ${ROLE_LABEL[t.role]}`;
+export const trackLabel = (t: Track) => `${t.ref}${SEP}${ROLE_LABEL[t.role]}`;
 
 /** Seconds as m:ss, for audio time (18H). */
 const clock = (s: number) => {
@@ -353,7 +354,7 @@ function Progress() {
         {stage}
       </p>
       <div className={styles.progressHead}>
-        <span>{track ? `${track.ref} · ${ROLE_LABEL[track.role]}` : "Audio"}</span>
+        <span>{track ? trackLabel(track) : "Audio"}</span>
         {percent !== null && <span className={styles.percent}>{percent}%</span>}
       </div>
       <div

@@ -45,6 +45,8 @@ describe("Export: a video (20)", () => {
     expect(dialog()).toHaveTextContent("Tomada / exports");
     expect(screen.getByRole("button", { name: /^Preset/ })).toHaveTextContent("Match project");
     expect(dialog()).toHaveTextContent("MP4 · H.264 · AAC");
+    // The frames' wider spacing around the dot: an en space each side (toHaveTextContent folds it to one space).
+    expect(dialog().textContent).toContain("MP4\u2002·\u2002H.264\u2002·\u2002AAC");
     // 10 Mbps for 32 s.
     expect(dialog()).toHaveTextContent("Estimated size · 40 MB");
   });
@@ -90,6 +92,20 @@ describe("Export: a video (20)", () => {
     expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
   });
 
+  it("keeps counting time left from the first progress after Keep editing and reopening (20 review)", async () => {
+    const { store, user } = await setup(new FixtureClient({ exportTick: 400 }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await waitFor(() => expect(store.getState().exportStartedAt).not.toBeNull());
+    const started = store.getState().exportStartedAt;
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    // A minute has passed since the export started; reopening must not restart the clock.
+    act(() => store.setState({ exportStartedAt: started! - 60_000 }));
+    act(() => store.getState().openExport());
+    expect(dialog()).toHaveTextContent(/About \d+ minutes? left/);
+    await user.click(screen.getByRole("button", { name: "Cancel export" }));
+    await waitFor(() => expect(store.getState().exportStartedAt).toBeNull());
+  });
+
   it("cancels an export: nothing is saved and the form comes back", async () => {
     const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
     await user.click(screen.getByRole("button", { name: "Export video" }));
@@ -131,6 +147,11 @@ describe("Export: a video (20)", () => {
 
   it("can't change settings where the engine exports at the project's own, and says so", async () => {
     const { user } = await setup(new EngineLike({ exportTick: 30 }));
+    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
+    await user.click(screen.getByRole("button", { name: /^Preset/ }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Match project"]);
+    await user.keyboard("{Escape}");
+    expect(dialog()).toHaveTextContent("Estimated size · 40 MB");
     expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
     await user.click(screen.getByRole("button", { name: /Settings/ }));
     expect(screen.getByRole("button", { name: /^Bitrate/ })).toBeDisabled();

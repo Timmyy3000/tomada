@@ -434,4 +434,22 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(render).toHaveBeenCalledWith("cuts/Cut.toma", { output: "exports/Cut-1.mp4" });
     render.mockRestore();
   });
+
+  it("exports under the typed name, made safe, and falls back to the project's (20 review)", async () => {
+    const os = fakeHost();
+    const render = vi.spyOn(EngineClient.prototype, "exportVideo").mockResolvedValue({} as ExportResult);
+    const client = new DesktopEngineClient(engine(), ROOT, os);
+    await client.exportVideo("cuts/Cut.toma", { name: "Cut one.mp4" });
+    expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "Cut one.mp4");
+    expect(render).toHaveBeenLastCalledWith("cuts/Cut.toma", { output: "exports/Cut one.mp4" });
+    await client.exportVideo("cuts/Cut.toma", { name: "..\\..\\evil" });
+    expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "evil.mp4");
+    await client.exportVideo("cuts/Cut.toma", { name: "CON" });
+    expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "_CON.mp4");
+    await client.exportVideo("cuts/Cut.toma", { name: "a:b?.mp4" });
+    expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "a_b_.mp4");
+    await client.exportVideo("cuts/Cut.toma", { name: "..\\" });
+    expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "Cut.mp4");
+    render.mockRestore();
+  });
 });

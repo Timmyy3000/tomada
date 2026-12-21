@@ -4,7 +4,7 @@ import type { ExportSettings, ProjectCopyResult } from "../../adapter/client";
 import { Button, IconButton } from "../../components/Button";
 import { Select, type Option } from "../../components/Select";
 import { sequenceDuration } from "../../domain/edits";
-import { formatCompact } from "../../domain/time";
+import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
@@ -37,6 +37,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const progress = useEditor((s) => s.exportProgress);
   const done = useEditor((s) => s.lastExport);
   const toast = useEditor((s) => s.toast);
+  const startedAt = useEditor((s) => s.exportStartedAt);
   const [returnTo] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   const [tab, setTab] = useState<"video" | "project">("video");
   const [view, setView] = useState<View>("form");
@@ -46,7 +47,6 @@ export function ExportDialog({ project }: { project: Project }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [copy, setCopy] = useState<Copy>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
-  const started = useRef<number | null>(null);
   const copyAbort = useRef<AbortController | null>(null);
   const cancelled = useRef(false);
 
@@ -82,8 +82,6 @@ export function ExportDialog({ project }: { project: Project }) {
     };
   }, [tab, copySize, projectBlocked, client, project.id]);
   // Time left counts from the first progress, never from the press (preparing isn't rendering).
-  if (exporting && progress && started.current === null) started.current = Date.now();
-  if (!exporting) started.current = null;
   // Back on the form once a located original is found again.
   useEffect(() => {
     if (view === "missing" && missing.length === 0) setView("form");
@@ -144,7 +142,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const showVideoDone = !exporting && done && tab === "video";
   if (exporting) {
     const percent = Math.floor(progress?.percent ?? 0);
-    const left = progress && started.current !== null ? timeLeft(progress.percent, Date.now() - started.current) : null;
+    const left = progress && startedAt !== null ? timeLeft(progress.percent, Date.now() - startedAt) : null;
     body = (
       <div className={styles.status}>
         <h3 className={styles.statusTitle} aria-live="polite">
@@ -192,7 +190,7 @@ export function ExportDialog({ project }: { project: Project }) {
         </div>
         <FileLine name={done.fileName} folders={folders.video} />
         <p className={styles.facts}>
-          {formatCompact(Math.round(done.seconds * seq.fps), seq.fps)} · MP4 · {done.width} × {done.height}
+          {[formatCompact(Math.round(done.seconds * seq.fps), seq.fps), "MP4", `${done.width} × ${done.height}`].join(SEP)}
         </p>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
         <div className={styles.inline}>
@@ -227,7 +225,7 @@ export function ExportDialog({ project }: { project: Project }) {
         <p className={styles.fileName}>{m.name}</p>
         <p className={styles.note}>The original file isn’t where the project expects it. Locate it to export the video.</p>
         <p className={styles.used}>
-          <strong>Used at</strong> {m.ranges.join("  ·  ")}
+          <strong>Used at</strong> {m.ranges.join(SEP)}
         </p>
         {missing.length > 1 && <p className={styles.note}>{missing.length - 1} more missing after this one.</p>}
         <div className={styles.stack}>
@@ -267,9 +265,9 @@ export function ExportDialog({ project }: { project: Project }) {
             set({ width: w!, height: h! });
           })}
           {field("Frame rate", String(settings.fps), rates, (v) => set({ fps: Number(v) }))}
-          {field("Format", settings.format, [{ value: "mp4-h264", label: "MP4 · H.264" }], (v) => set({ format: v }))}
+          {field("Format", settings.format, [{ value: "mp4-h264", label: `MP4${SEP}H.264` }], (v) => set({ format: v }))}
           {field("Bitrate", String(settings.bitrateMbps), ["4", "8", "10", "20", "40"].map((v) => ({ value: v, label: `${v} Mbps` })), (v) => set({ bitrateMbps: Number(v) }))}
-          {field("Audio", settings.audio, [{ value: "aac-stereo", label: "AAC · Stereo" }, { value: "none", label: "No audio" }], (v) => set({ audio: v }))}
+          {field("Audio", settings.audio, [{ value: "aac-stereo", label: `AAC${SEP}Stereo` }, { value: "none", label: "No audio" }], (v) => set({ audio: v }))}
           {field("Captions", settings.captions, [{ value: "off", label: "Off" }, { value: "burn", label: "Burned in" }], (v) => set({ captions: v }))}
         </fieldset>
         {settingsBlocked && <p className={styles.note}>{settingsBlocked}</p>}
@@ -286,7 +284,10 @@ export function ExportDialog({ project }: { project: Project }) {
       </>
     );
   } else if (tab === "video") {
-    const presetOptions: Option<PresetId>[] = [...presets(project).map((p) => ({ value: p.id, label: p.label })), ...(preset === "custom" ? [{ value: "custom" as const, label: "Custom" }] : [])];
+    // Where the client exports only at the project's own settings, Match project is the one preset there is.
+    const presetOptions: Option<PresetId>[] = settingsBlocked
+      ? [{ value: "match", label: "Match project" }]
+      : [...presets(project).map((p) => ({ value: p.id, label: p.label })), ...(preset === "custom" ? [{ value: "custom" as const, label: "Custom" }] : [])];
     body = (
       <div className={styles.form}>
         <Label text="Name" htmlFor={`${titleId}-name`} />
@@ -309,15 +310,15 @@ export function ExportDialog({ project }: { project: Project }) {
           className={styles.wide ?? ""}
           value={preset}
           options={presetOptions}
-          onChange={(v) => v !== "custom" && setSettings(presets(project).find((p) => p.id === v)!.settings)}
+          onChange={(v) => !settingsBlocked && v !== "custom" && setSettings(presets(project).find((p) => p.id === v)!.settings)}
         />
         <div className={styles.formatLine}>
-          <span>MP4 · H.264 · {settings.audio === "none" ? "No audio" : "AAC"}</span>
+          <span>{["MP4", "H.264", settings.audio === "none" ? "No audio" : "AAC"].join(SEP)}</span>
           <button type="button" className={styles.link} onClick={() => setView("settings")}>
             Settings <ChevronRight size={16} aria-hidden />
           </button>
         </div>
-        {settingsBlocked && preset === "match" && <p className={styles.note}>{settingsBlocked}</p>}
+        {settingsBlocked && <p className={styles.note}>{settingsBlocked}</p>}
         {failed && (
           <p className={styles.problem} role="alert">
             {failed}
@@ -426,10 +427,10 @@ export function ExportDialog({ project }: { project: Project }) {
           <aside className={styles.summary} aria-label="What is exported">
             <div className={styles.poster}>{poster ? <img src={poster} alt="" /> : null}</div>
             <h3 className={styles.projectName}>{project.name}</h3>
-            <p className={styles.meta}>Entire timeline · {formatCompact(sequenceDuration(seq), seq.fps)}</p>
+            <p className={styles.meta}>Entire timeline{SEP}{formatCompact(sequenceDuration(seq), seq.fps)}</p>
             {tab === "video" && (
               <p className={styles.meta}>
-                {seq.frame.width} × {seq.frame.height} · {Number(seq.fps.toFixed(3))} fps · Stereo
+                {[`${seq.frame.width} × ${seq.frame.height}`, `${Number(seq.fps.toFixed(3))} fps`, "Stereo"].join(SEP)}
               </p>
             )}
           </aside>
@@ -487,7 +488,7 @@ function FileLine({ name, folders }: { name: string; folders: string[] }) {
 }
 
 function Estimate({ bytes }: { bytes: number | null }) {
-  return <span className={styles.estimate}>{bytes === null ? "" : `Estimated size · ${formatBytes(bytes)}`}</span>;
+  return <span className={styles.estimate}>{bytes === null ? "" : `Estimated size${SEP}${formatBytes(bytes)}`}</span>;
 }
 
 /** The first picture on the timeline, as the summary's still. */

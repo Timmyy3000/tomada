@@ -21,13 +21,24 @@ export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
 /** Exports go in this folder of the workspace. */
 export const EXPORTS_DIR = "exports";
 
+/** A file name stem safe on every desktop OS: no folders, no illegal characters, no reserved Windows name. "" if none is left. */
+function safeStem(name: string): string {
+  const stem = basename(name)
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/[. ]+$/, "")
+    .trim();
+  return stem && /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? `_${stem}` : stem;
+}
+
 /** "cuts/First cut.toma" -> "First cut.mp4", safe on every desktop OS. */
 export function exportFileName(projectId: Id): string {
-  const stem = basename(projectId)
-    .replace(/\.toma$/i, "")
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
-    .replace(/[. ]+$/, "");
-  return `${/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? "_" : ""}${stem || "Export"}.mp4`;
+  return `${safeStem(basename(projectId).replace(/\.toma$/i, "")) || "Export"}.mp4`;
+}
+
+/** The file an export is written as (20): the typed name made safe, or the project's when nothing usable is typed. */
+export function exportFileNameFor(projectId: Id, name?: string): string {
+  const stem = name ? safeStem(name.trim().replace(/\.mp4$/i, "")) : "";
+  return stem ? `${stem}.mp4` : exportFileName(projectId);
 }
 
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
@@ -568,7 +579,7 @@ export class EngineClient implements TomadaClient {
     projectId: Id,
     {
       name,
-      output = name ? `${EXPORTS_DIR}/${exportFileName(name.replace(/\.mp4$/i, ""))}` : this.exportPath(projectId),
+      output = `${EXPORTS_DIR}/${exportFileNameFor(projectId, name)}`,
       signal,
       onProgress,
     }: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},

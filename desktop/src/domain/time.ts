@@ -58,3 +58,6 @@ export function tickStepSeconds(pxPerSecond: number, minPx = 56): number {
 
 /** "1 frame", "12 frames". */
 export const framesText = (n: number): string => `${n} ${n === 1 ? "frame" : "frames"}`;
+
+/** The dot between facts in a line ("MP4 · H.264"), with the frames' wider spacing: an en space each side. */
+export const SEP = "\u2002·\u2002";

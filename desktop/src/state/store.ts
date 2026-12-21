@@ -135,6 +135,8 @@ export interface EditorState {
   exportOpen: boolean;
   /** The last export that finished in this project, for the dialog's done view (20). */
   lastExport: ExportResult | null;
+  /** When the running export first said how far it had got: time left counts from here, across reopenings (20). */
+  exportStartedAt: number | null;
 
   /* Project */
   project: Project | null;
@@ -700,6 +702,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       exportProgress: null,
       exportOpen: false,
       lastExport: null,
+      exportStartedAt: null,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
@@ -1008,9 +1011,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         exportToast = apart
           ? { id: ++toastId, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true }
           : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
-        set({ exporting: true, exportProgress: null, lastExport: null, toast: exportToast });
+        set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
-          const onProgress = (progress: ExportProgress) => mine === session && set({ exportProgress: progress });
+          const onProgress = (progress: ExportProgress) =>
+            mine === session && set((st) => ({ exportProgress: progress, ...(st.exportStartedAt === null ? { exportStartedAt: Date.now() } : {}) }));
           const r = await client.exportVideo!(p.id, { onProgress, ...(abort ? { signal: abort.signal } : {}), ...options });
           if (mine !== session) return r;
           set({ lastExport: r });
@@ -1039,7 +1043,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } finally {
           if (exportAbort === abort) exportAbort = null;
           exportToast = null;
-          set({ exporting: false, exportProgress: null });
+          set({ exporting: false, exportProgress: null, exportStartedAt: null });
         }
       },
       cancelExport: () => exportAbort?.abort(),
