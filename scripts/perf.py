@@ -58,9 +58,9 @@ What it measures:
             scattered places once the decoded sound is kept (hits); in a new
             server, audio_prewarm of three seconds and the first window
             after it; in a ten-minute AAC source, a window nine minutes in
-            (decoded from the start, as AAC must be), the next piece read
-            on from the decoder left there, and an edit_apply on a second
-            server while the first decodes a deep window
+            (started from a seek), the next piece read on from the decoder
+            left there, and an edit_apply on a second server while the first
+            starts a deep window
 """
 import argparse, hashlib, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 

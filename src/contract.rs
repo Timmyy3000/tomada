@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.21.0";
+pub const CONTRACT_VERSION: &str = "0.22.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2035,6 +2035,12 @@ pub struct PcmWindow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
+    /// True when every sample is exactly what `render_audio` writes. False
+    /// when sound deep in a source was started from a seek to keep playback
+    /// quick (decision 0047): for AAC it can then differ in the bands where
+    /// the encoder substituted noise, by noise of the same level. Windows of
+    /// one play run still join with no seam.
+    pub exact: bool,
 }
 
 /// What [`Request::AudioPrewarm`] did: the range it covered and how many
@@ -2050,6 +2056,8 @@ pub struct Prewarm {
     /// the call only leaves decoders waiting where the range ended.
     pub cached: bool,
     pub sources: AudioReuse,
+    /// As for [`PcmWindow::exact`]: false when deep sound was started from a seek.
+    pub exact: bool,
 }
 
 /// Loudness and peaks of a stretch of the mix. Each is absent for silence.

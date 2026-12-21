@@ -182,7 +182,12 @@ Decodes the sound of a range of a pinned revision into the cache, so the windows
 
 **Decoding reads on.** The engine leaves a decoder waiting where the last range of a source ended, for about a second, and a request for sound further on in that source reads on from it rather than starting again. The samples are the same either way: both count every sample the decoder gives from the start of the stream. So playing forward, or warming the range after the last, decodes only what is new.
 
-**A deep start costs a decode from the start of the file, once.** A compressed stream cannot be entered part-way and give the same samples: AAC's noise substitution, for one, draws on a generator whose state depends on everything decoded before. So the first sound from nine minutes into a long AAC file decodes the nine minutes before it, which takes seconds; reading on from there is fast again, and what was decoded stays in the cache. Warm a deep position as soon as the seek settles.
+**A player's deep start begins from a seek.** When a window or a prewarm needs sound more than 8 seconds into a source and no decoder is already going there, the engine seeks to a second before it, lets the decoder settle and drops that second, instead of decoding everything before it (decision 0047). Every later window of that play run reads on from the same decoder, so the windows join with no seam. The reply's `exact` says how the samples were made:
+
+- `true`: exactly the samples `render_audio` writes. Always so for sound within 8 seconds of a source's start, for sound read on from a decoder that started at the start, and for PCM, FLAC and MP3 sources however deep, where a seek gives the same samples.
+- `false`: an AAC source was entered from a seek. Where the encoder substituted noise for a band, the noise drawn there is different noise of the same level, since its generator depends on everything decoded before; everywhere else the samples are the same. Levels, fades, ducking, mutes and timing are identical.
+
+`render_audio`, `audio_measure`, `render_range` and every export always decode from the start of each source and are exact. Sound started from a seek is never kept in the cache.
 
 ### Decoded sound is kept
 

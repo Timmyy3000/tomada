@@ -30,6 +30,18 @@ const MAX_RANGE_SAMPLES: i64 = 172_800_000;
 const DECODER_NOTE: &str = "decoder.id";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
+/// A player's first sound from deeper than this into a source, in seconds,
+/// starts from a seek rather than a decode from the start of the file,
+/// unless a decoder already going reaches it (decision 0047).
+const EXACT_DEPTH_SECONDS: i64 = 8;
+/// Seconds decoded and dropped before a seek-started range, for the decoder to settle.
+const PREROLL_SECONDS: f64 = 1.0;
+/// Seek-started sound a play run keeps, in seconds of source.
+const RUN_SECONDS: i64 = 40;
+/// How far past a play run a window may start and still read on from its decoder.
+const READ_ON_SECONDS: i64 = 10;
+/// Play runs kept: one per source.
+const RUNS: usize = 8;
 /// Longest range one prewarm decodes, in seconds.
 const PREWARM_SECONDS: i64 = 30;
 /// Picture decoders kept waiting between requests.
@@ -184,6 +196,56 @@ struct SoundJob {
     reader: Option<SoundReader>,
     /// Whether decoding had to start a decoder.
     started: bool,
+    /// For a player's sound deep in a source: the play run it reads from or
+    /// starts. Then nothing is cached, and the samples are exact only if the
+    /// run is.
+    run: Option<Run>,
+    /// Where the stream's samples sit in its timestamps, its rate and its
+    /// length: what a seek needs.
+    seek: Option<(i64, u32, i64)>,
+    /// Whether decoding read anything new, rather than only kept samples.
+    read_new: bool,
+    /// Whether the samples are those of a decode from the start.
+    exact: bool,
+}
+
+/// Sound of one source decoded for a player from a seek, rather than from
+/// the start of the file (decision 0047), and kept as it is read on: the
+/// windows of one play run all come from it, so they join with no seam.
+struct Run {
+    media: String,
+    /// The source sample `buf` starts at.
+    first: i64,
+    /// Interleaved stereo at the source's rate.
+    buf: Vec<f32>,
+    /// True for codecs where a seek gives the samples of a decode from the
+    /// start: PCM, FLAC and MP3. AAC differs where it substituted noise.
+    exact: bool,
+}
+
+impl Run {
+    fn end(&self) -> i64 {
+        self.first + (self.buf.len() / 2) as i64
+    }
+}
+
+/// What a seek into a source's sound needs: where its first sample sits in
+/// the stream's timestamps, counted in samples, its rate and its length.
+/// None when the first sample does not fall on a whole sample.
+fn seek_of(info: &MediaInfo) -> Option<(i64, u32, i64)> {
+    let audio = info.audio.as_ref()?;
+    let offset = audio.start.times(Time::int(audio.sample_rate as i64)).ok()?;
+    offset.is_integer().then(|| (offset.num() / offset.den(), audio.sample_rate, audio.samples as i64))
+}
+
+/// Codecs where a seek with preroll gives the samples of a decode from the start.
+fn seek_exact(info: &MediaInfo) -> bool {
+    info.audio.as_ref().is_some_and(|a| a.codec.starts_with("pcm_") || a.codec == "flac" || a.codec == "mp3")
+}
+
+/// The key a play run's decoder waits under, apart from exact ones.
+fn seek_key(media: &str) -> String {
+    format!("{media}#seek")
 }
 
 impl SoundJob {
@@ -198,11 +260,77 @@ impl SoundJob {
     /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
     fn decode(&mut self) -> Result<Vec<f32>> {
         let (a, b) = self.source_range();
-        let raw = read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?;
+        let raw = match self.run.is_some() {
+            true => match self.read_run(a, b) {
+                Ok(raw) => raw,
+                // A seek that did not arrive: decode from the start instead.
+                Err(_) => {
+                    self.run = None;
+                    self.reader = None;
+                    self.exact = true;
+                    self.read_new = true;
+                    read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+                }
+            },
+            false => {
+                self.read_new = true;
+                read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+            }
+        };
         Ok(match self.resampled {
             Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
             None => raw,
         })
+    }
+
+    /// Source samples `a .. b` from the play run: what it holds, then
+    /// read on from its decoder. If the run cannot reach `a` with the one
+    /// decoder it was read with, it starts again from a seek at `a`, so a
+    /// range never joins samples of two seeks.
+    fn read_run(&mut self, a: i64, b: i64) -> Result<Vec<f32>> {
+        let (offset, rate, samples) = self.seek.expect("a play run has what a seek needs");
+        let run = self.run.as_mut().expect("a play run");
+        let reader_at_end = self.reader.as_ref().is_some_and(|r| r.at() == run.end());
+        // A start a little past the run reads on from its decoder rather than seeking again.
+        let near = a <= run.end() || (reader_at_end && a - run.end() <= READ_ON_SECONDS * rate as i64);
+        let held = a >= run.first && near && (b <= run.end() || reader_at_end);
+        if !held {
+            let first = a.max(0);
+            run.first = first;
+            run.buf.clear();
+            self.reader = Some(SoundReader::open_seek(&self.file, self.channels, first, offset, rate, samples, PREROLL_SECONDS)?);
+            self.started = true;
+        }
+        if b > run.end() {
+            let reader = self.reader.as_mut().expect("a decoder at the end of the run");
+            let (more, going) = reader.read(run.end(), b)?;
+            run.buf.extend_from_slice(&more);
+            self.read_new = true;
+            if !going {
+                self.reader = None;
+            }
+        }
+        let mut out = Vec::with_capacity(((b - a).max(0) * 2) as usize);
+        // Before the first sample is silence.
+        if a < run.first {
+            out.resize(((run.first - a).min(b - a) * 2) as usize, 0.0);
+        }
+        let from = a.max(run.first);
+        let upto = b.min(run.end());
+        if from < upto {
+            out.extend_from_slice(&run.buf[((from - run.first) * 2) as usize..((upto - run.first) * 2) as usize]);
+        }
+        // A decode that ended early leaves the rest silent.
+        out.resize(((b - a).max(0) * 2) as usize, 0.0);
+        // Keep the newest stretch.
+        let keep = (RUN_SECONDS * rate as i64 * 2) as usize;
+        if run.buf.len() > keep {
+            let drop = (run.buf.len() - keep) / 2 * 2;
+            run.buf.drain(..drop);
+            run.first += (drop / 2) as i64;
+        }
+        self.exact = run.exact;
+        Ok(out)
     }
 
     /// The range asked for, from the pieces.
@@ -257,6 +385,9 @@ struct Mixed {
     /// Tracks with a clip in the run that mute left out.
     silent_tracks: Vec<u32>,
     sources: AudioReuse,
+    /// False when some source's samples were started from a seek and may
+    /// differ from a decode from the start (decision 0047).
+    exact: bool,
 }
 
 /// How a long call is followed and stopped: a flag another thread sets to
@@ -342,6 +473,12 @@ pub struct Workspace {
     warm: Warm,
     /// Sound decoders started, for tests.
     sound_starts: u64,
+    /// Set while mixing for a player, which may start deep sound from a seek.
+    seeking: bool,
+    /// A player's play runs started from a seek, one per source.
+    runs: Vec<Run>,
+    /// From how many seconds into a source a player's sound may start from a seek.
+    seek_depth: i64,
     /// Composited frames kept for reuse. `None`: every render is clean.
     cache: Option<FrameCache>,
     /// Why there is no cache, when there is none.
@@ -735,7 +872,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), sound_starts: 0, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -989,6 +1126,19 @@ impl Workspace {
     #[doc(hidden)]
     pub fn kept_decoders(&self) -> usize {
         self.warm.len().0
+    }
+
+    /// How many play runs started from a seek this workspace holds. For tests.
+    #[doc(hidden)]
+    pub fn play_runs(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// Start a player's sound from a seek from `seconds` into a source
+    /// rather than the default. For tests that need a seek near the start.
+    #[doc(hidden)]
+    pub fn set_seek_depth(&mut self, seconds: i64) {
+        self.seek_depth = seconds;
     }
 
     /// How many sound decoders this workspace has started, rather than read
@@ -1500,9 +1650,9 @@ impl Workspace {
     /// missing or fails its check is decoded again, together with any between
     /// it and the next missing one. The media file is only opened, and only
     /// then verified, when something has to be decoded.
-    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool)> {
+    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
         match self.sound_begin(info, rate, from, length, clean)? {
-            Begun::Ready(pcm) => Ok((pcm, false)),
+            Begun::Ready(pcm) => Ok((pcm, false, true)),
             Begun::Decode(mut job) => {
                 let decoded = job.decode();
                 self.sound_finish(job, decoded)
@@ -1512,12 +1662,12 @@ impl Workspace {
 
     /// [`Workspace::sound`] for several ranges at once, keyed by the first
     /// of each: whatever has to be decoded is decoded side by side.
-    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool))>> {
+    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
         let mut out = Vec::new();
         let mut jobs = Vec::new();
         for (key, info, from, length) in wanted {
             match self.sound_begin(info, rate, *from, *length, clean)? {
-                Begun::Ready(pcm) => out.push((*key, (pcm, false))),
+                Begun::Ready(pcm) => out.push((*key, (pcm, false, true))),
                 Begun::Decode(job) => jobs.push((*key, job)),
             }
         }
@@ -1562,7 +1712,18 @@ impl Workspace {
     fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
         let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
-        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false };
+        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
+        // A player's play run that reaches this range goes on, so its windows join.
+        let seeking = self.seeking && !clean;
+        if seeking {
+            let (a, _) = job.source_range();
+            // Or starts a little past it: the run's decoder reads on over the gap.
+            let gap = READ_ON_SECONDS * info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
+            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a >= r.first && a <= r.end() + gap) {
+                let run = self.runs.remove(i);
+                return self.run_job(info, job, run);
+            }
+        }
         if !(clean || self.cache.is_none()) {
             let (first_piece, last_piece) = (from.div_euclid(SOUND_PIECE), (from + length - 1).div_euclid(SOUND_PIECE));
             let floats = SOUND_PIECE as usize * 2;
@@ -1592,21 +1753,54 @@ impl Workspace {
             job.pieces = pieces;
         }
         job.file = self.locate(info)?;
-        job.reader = self.warm.take_sound(&job.media, &job.file, job.source_range().0.max(0));
+        let start = job.source_range().0.max(0);
+        job.reader = self.warm.take_sound(&job.media, &job.file, start);
+        // Deep in a source with no decoder going there, a player's sound starts from a seek.
+        let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
+        if seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
+            let a = match resampled {
+                Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(from, from + length).0,
+                None => from,
+            };
+            let run = Run { media: info.hash.clone(), first: a, buf: Vec::new(), exact: seek_exact(info) };
+            return self.run_job(info, job, run);
+        }
+        Ok(Begun::Decode(job))
+    }
+
+    /// A job that reads `run`: the range asked for exactly, nothing cached.
+    fn run_job(&mut self, info: &MediaInfo, mut job: SoundJob, run: Run) -> Result<Begun> {
+        job.first = job.from;
+        job.end = job.from + job.length;
+        job.pieces.clear();
+        if job.file.as_os_str().is_empty() {
+            job.file = self.locate(info)?;
+        }
+        job.seek = seek_of(info);
+        job.reader = self.warm.take_sound(&seek_key(&info.hash), &job.file, run.end());
+        job.run = Some(run);
         Ok(Begun::Decode(job))
     }
 
     /// The second half of [`Workspace::sound`]: the decoded pieces go into
     /// the cache, the decoder is kept if it has more to give, and the range
     /// asked for comes back, with true for decoded.
-    fn sound_finish(&mut self, mut job: SoundJob, decoded: Result<Vec<f32>>) -> Result<(Vec<f32>, bool)> {
+    fn sound_finish(&mut self, mut job: SoundJob, decoded: Result<Vec<f32>>) -> Result<(Vec<f32>, bool, bool)> {
         self.sound_starts += u64::from(job.started);
+        let key = if job.run.is_some() { seek_key(&job.media) } else { job.media.clone() };
         if let Some(reader) = job.reader.take() {
-            self.warm.keep_sound(job.media.clone(), reader);
+            self.warm.keep_sound(key, reader);
+        }
+        if let Some(run) = job.run.take() {
+            self.runs.push(run);
+            let extra = self.runs.len().saturating_sub(RUNS);
+            self.runs.drain(..extra);
+            let decoded = decoded?;
+            return Ok((decoded, job.read_new, job.exact));
         }
         let decoded = decoded?;
         if job.pieces.is_empty() {
-            return Ok((decoded, true));
+            return Ok((decoded, true, true));
         }
         let floats = SOUND_PIECE as usize * 2;
         let a = (job.first / SOUND_PIECE - job.first_piece) as usize;
@@ -1619,7 +1813,7 @@ impl Workspace {
                 *piece = Some(p);
             }
         }
-        Ok((job.assemble(), true))
+        Ok((job.assemble(), true, true))
     }
 
     /// Mix output samples `first .. end` to interleaved stereo floats. Each
@@ -1661,7 +1855,8 @@ impl Workspace {
             (skip, span.end_sample - span.first_sample - skip)
         };
         // The sound of the spans ahead, decoded together.
-        let mut ahead: HashMap<usize, (Vec<f32>, bool)> = HashMap::new();
+        let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
+        let mut exact = true;
         for (done, span) in spans.iter().enumerate() {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
@@ -1677,10 +1872,11 @@ impl Workspace {
                     ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
                 }
             }
-            let (mut pcm, fresh) = match ahead.remove(&done) {
+            let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
                 Some(got) => got,
                 None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
             };
+            exact &= from_start;
             if fresh {
                 decoded += 1;
             } else {
@@ -1746,7 +1942,7 @@ impl Workspace {
             out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources })
+        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, exact })
     }
 
     /// The revision a render reads: the one given, or the tip of the branch
@@ -1967,7 +2163,11 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
         }
         let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
-        let mixed = self.mix_fixed(tl, &library, start_sample, end, tracks, master_gain_db, clean)?;
+        // A player's window: deep sound may start from a seek (decision 0047).
+        self.seeking = true;
+        let mixed = self.mix_fixed(tl, &library, start_sample, end, tracks, master_gain_db, clean);
+        self.seeking = false;
+        let mixed = mixed?;
         let bytes = audio::pcm_bytes(&mixed.pcm);
         Ok(PcmWindow {
             revision,
@@ -1979,6 +2179,7 @@ impl Workspace {
             pcm: audio::base64(&bytes),
             silent_tracks: mixed.silent_tracks,
             sources: mixed.sources,
+            exact: mixed.exact,
         })
     }
 
@@ -2004,8 +2205,11 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
         }
         let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
-        let mixed = self.mix(tl, &library, start_sample, end, tracks, false)?;
-        Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: end, cached: self.cache.is_some(), sources: mixed.sources })
+        self.seeking = true;
+        let mixed = self.mix(tl, &library, start_sample, end, tracks, false);
+        self.seeking = false;
+        let mixed = mixed?;
+        Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: end, cached: self.cache.is_some(), sources: mixed.sources, exact: mixed.exact })
     }
 
     /// Resolve a revision's timeline without rendering: where every clip

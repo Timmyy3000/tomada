@@ -264,6 +264,9 @@ pub struct SoundReader {
     at: i64,
     /// Interleaved stereo of the samples just before `at`, at most [`SOUND_TAIL`].
     tail: Vec<f32>,
+    /// For a decoder started by a seek: how many samples the stream has, so
+    /// a seek that lands past the end is an error and not silence.
+    samples: Option<i64>,
 }
 
 impl SoundReader {
@@ -273,7 +276,7 @@ impl SoundReader {
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first.max(0), tail: Vec::new() })
+        Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first.max(0), tail: Vec::new(), samples: None })
     }
 
     /// The file it decodes.
@@ -284,6 +287,32 @@ impl SoundReader {
     /// The next sample it gives.
     pub fn at(&self) -> i64 {
         self.at
+    }
+
+    /// A decoder whose first sample is `first`, started by seeking to
+    /// `preroll` seconds before it rather than decoding from the start of
+    /// the file. `offset` is the stream's first sample in its own timestamps
+    /// (its start time times the sample rate), so sample `n` is the one
+    /// stamped `offset + n`. The decoder settles during the preroll, which
+    /// is dropped.
+    ///
+    /// For PCM, FLAC and MP3 the samples are those of a decode from the
+    /// start. For AAC they are too, except where the encoder substituted
+    /// noise for a band: the noise drawn there differs, because its
+    /// generator depends on everything decoded before.
+    pub fn open_seek(file: &Path, channels: u32, first: i64, offset: i64, rate: u32, samples: i64, preroll: f64) -> Result<SoundReader> {
+        let at = (offset + first) as f64 / rate as f64 - preroll;
+        if at <= 0.0 {
+            return SoundReader::open(file, channels, first);
+        }
+        let mut c = ffmpeg();
+        // Timestamps as the file has them, so the trim below counts from the stream's own first sample.
+        c.args(["-ss", &format!("{at:.6}"), "-copyts"]).arg("-i").arg(file);
+        c.args(["-map", "0:a:0", "-af", &format!("atrim=start_pts={}", offset + first), "-f", "f32le", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c)?;
+        let stdout = child.stdout.take().unwrap();
+        Ok(SoundReader { child, stdout, file: file.to_path_buf(), channels, at: first, tail: Vec::new(), samples: Some(samples) })
     }
 
     /// True when samples from `first` on can be read from here: they lie
@@ -324,6 +353,9 @@ impl SoundReader {
                     }
                     more = false;
                     let got = n / per;
+                    if let Some(samples) = self.samples.filter(|s| self.at + (got as i64) < *s) {
+                        return Err(err(format!("a decode started by a seek ended at sample {} of {samples}", self.at + got as i64)));
+                    }
                     let stereo = to_stereo(&bytes[..got * per], self.channels);
                     if skip > 0 {
                         self.remember(&stereo);
