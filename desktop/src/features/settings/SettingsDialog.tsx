@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CircleCheck, Keyboard, Palette as PaletteIcon, Plug, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
-import { PROVIDER_LABEL, useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
+import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
+import { PROVIDER_LABEL } from "../../adapter/agent";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES } from "./palettes";

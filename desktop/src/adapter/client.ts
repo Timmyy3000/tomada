@@ -2,7 +2,7 @@ import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { ProviderEvent } from "../../agent-host/events";
-import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
+import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
 export interface ImportResult {
   imported: MediaAsset[];
@@ -219,6 +219,8 @@ export interface TomadaClient {
 
   /** The agent the editor can use for a project: the providers installed, as models. */
   agentConnection(projectId?: Id): Promise<AgentConnection>;
+  /** The models a provider offers this user (its own list); null when it couldn't say. */
+  agentModels?(projectId: Id, provider: "claude" | "codex"): Promise<AgentModel[] | null>;
   /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult>;
   /** Answers an agent's `approval.needed`. */

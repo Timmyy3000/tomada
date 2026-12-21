@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { CodexProvider, codexVersion, LOCKED_FEATURES, type CodexProcess } from "../codex";
+import { codexModels, CodexProvider, codexVersion, LOCKED_FEATURES, type CodexProcess } from "../codex";
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
-function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)", config: Record<string, unknown> = {}) {
+function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)", config: Record<string, unknown> = {}, pages: Record<string, unknown> = {}) {
   const sent: { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown }[] = [];
   let onLine: (l: string) => void = () => {};
   let onClose: (r: string) => void = () => {};
@@ -21,6 +21,7 @@ function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: fa
     write: (line) => {
       const msg = JSON.parse(line);
       sent.push(msg);
+      if (msg.method === "model/list") return void Promise.resolve().then(() => onLine(JSON.stringify({ id: msg.id, result: pages[msg.params.cursor ?? ""] })));
       if (msg.method && msg.id !== undefined && msg.method in results) void Promise.resolve().then(() => onLine(JSON.stringify({ id: msg.id, result: results[msg.method] })));
     },
     onLine: (f) => (onLine = f),
@@ -220,5 +221,36 @@ describe("Codex through codex app-server", () => {
     expect(events.at(-1)).toMatchObject({ type: "turn.done", status: "failed", error: "codex app-server exited." });
     session.close();
     expect(codex.killed()).toBe(true);
+  });
+});
+
+describe("Codex's models", () => {
+  const row = (model: string, more: object = {}) => ({ model, displayName: model.toUpperCase(), hidden: false, isDefault: false, supportedReasoningEfforts: ["low", "max"].map((reasoningEffort) => ({ reasoningEffort })), defaultReasoningEffort: "low", ...more });
+
+  it("follows every page, leaves out hidden models, and takes the default from the user's config", async () => {
+    const codex = fakeCodex(undefined, undefined, { model: "gpt-b", model_reasoning_effort: "max" }, {
+      "": { data: [row("gpt-a", { isDefault: true }), row("secret", { hidden: true })], nextCursor: "p2" },
+      p2: { data: [row("gpt-b")], nextCursor: null },
+    });
+    expect(await new CodexProvider(() => codex.proc).models("C:/work")).toEqual([
+      { model: "gpt-a", name: "GPT-A", efforts: ["low", "max"], defaultEffort: "low" },
+      { model: "gpt-b", name: "GPT-B", efforts: ["low", "max"], defaultEffort: "max", isDefault: true },
+    ]);
+    expect(codex.sent.filter((m) => m.method === "model/list").map((m) => m.params)).toEqual([{ cursor: null, includeHidden: false }, { cursor: "p2", includeHidden: false }]);
+    expect(codex.sent.some((m) => m.method === "thread/start")).toBe(false);
+    expect(codex.killed()).toBe(true);
+  });
+
+  it("stops at a page that comes round again, and refuses a version it wasn't checked with", async () => {
+    const loop = fakeCodex(undefined, undefined, {}, { "": { data: [row("gpt-a", { isDefault: true })], nextCursor: "p2" }, p2: { data: [], nextCursor: "p2" } });
+    expect(await new CodexProvider(() => loop.proc).models("C:/work")).toHaveLength(1);
+    const old = fakeCodex(undefined, "codex/0.99.0 (Windows)");
+    await expect(new CodexProvider(() => old.proc).models("C:/work")).rejects.toThrow("isn't supported yet");
+    expect(old.killed()).toBe(true);
+  });
+
+  it("keeps a configured model the list doesn't have as Codex's default, named by its own id", () => {
+    expect(codexModels([row("gpt-a", { isDefault: true })], { model: "house-model" })[0]).toEqual({ model: null, name: "Codex default", detail: "house-model", efforts: [], isDefault: true });
+    expect(codexModels([row("gpt-a", { isDefault: true })], {})).toEqual([{ model: "gpt-a", name: "GPT-A", efforts: ["low", "max"], defaultEffort: "low", isDefault: true }]);
   });
 });

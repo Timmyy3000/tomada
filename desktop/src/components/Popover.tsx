@@ -52,9 +52,13 @@ export function Popover({
     // Fixed to the window: follow the trigger when anything scrolls or the window resizes.
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
+    // Its content can grow while it is open (a list that loads): keep it off its trigger and inside the window.
+    const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    grown?.observe(el);
     return () => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
+      grown?.disconnect();
     };
   }, [open, placement, align]);
   useEffect(() => {

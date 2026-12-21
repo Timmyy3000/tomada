@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, SessionOptions } from "./events";
+import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderModel, SessionOptions } from "./events";
 
 /*
  * A provider that plays a script: for tests of everything above the provider layer, and the panel without a
@@ -19,7 +19,13 @@ export class FakeProvider implements AgentProvider {
     readonly id: ProviderId,
     private readonly turns: FakeStep[][],
     readonly installed = true,
+    private readonly list: ProviderModel[] | null = null,
   ) {}
+
+  async models(): Promise<ProviderModel[]> {
+    if (!this.list) throw new Error("No list.");
+    return this.list;
+  }
 
   async open(options: SessionOptions): Promise<AgentSession> {
     this.opened.push(options);

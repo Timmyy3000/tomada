@@ -15,6 +15,7 @@ import { sequenceDuration, withLinked, type EditOp, type SettingsPatch } from ".
 import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
+  AgentModel,
   Chat,
   ChatMessage,
   ContextReference,
@@ -53,7 +54,6 @@ const save = (key: string, value: string) => {
 };
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
-export const PROVIDER_LABEL: Record<AgentProviderId, string> = { claude: "Claude Code", codex: "Codex" };
 export const PROVIDERS_KEY = "tomada.providers";
 export type AgentProviders = Record<AgentProviderId, { connected: boolean; signedOut: boolean }>;
 function savedProviders(): AgentProviders {
@@ -67,12 +67,36 @@ function savedProviders(): AgentProviders {
 }
 /** The provider a model id belongs to ("claude:opus", "codex:default"). */
 export const providerOf = (modelId: string | null): AgentProviderId | null => (modelId?.startsWith("claude") ? "claude" : modelId?.startsWith("codex") ? "codex" : null);
-/** The models the composer offers: those of connected providers. A catalog not from the agent host (demo) is shown as it is. */
-export function agentView(all: AgentConnection, providers: AgentProviders): AgentConnection {
+/** The model and effort the user chose, kept across launches. `label` names it until its provider's list has come. */
+export const MODEL_KEY = "tomada.agentModel";
+interface ModelChoice {
+  id: string;
+  label: string;
+  effort: string | null;
+}
+function savedModel(): ModelChoice | null {
+  try {
+    const m = JSON.parse(saved(MODEL_KEY) ?? "null") as Partial<ModelChoice> | null;
+    return m && typeof m.id === "string" && typeof m.label === "string" && providerOf(m.id) ? { id: m.id, label: m.label, effort: typeof m.effort === "string" ? m.effort : null } : null;
+  } catch {
+    return null;
+  }
+}
+/** Each provider's own list, once it has come. */
+type ModelCatalog = Partial<Record<AgentProviderId, AgentModel[]>>;
+/**
+ * The models the composer offers: those of connected providers, by provider. Without its list a provider offers its
+ * own default, and the model the user had chosen, which only a list can say is gone. A catalog not from the agent
+ * host (demo) is shown as it is.
+ */
+export function agentView(all: AgentConnection, providers: AgentProviders, catalog: ModelCatalog = {}, choice: ModelChoice | null = null): AgentConnection {
   if (!all.installed) return all;
-  const models = all.models.filter((m) => {
-    const p = providerOf(m.id);
-    return !p || providers[p].connected;
+  const models = all.models.flatMap((own) => {
+    const p = providerOf(own.id);
+    if (!p) return [own];
+    if (!providers[p].connected) return [];
+    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [] }] : [];
+    return catalog[p] ?? [own, ...kept];
   });
   return { ...all, status: models.length ? "connected" : "disconnected", models };
 }
@@ -218,6 +242,8 @@ export interface EditorState {
   connection: AgentConnection | null;
   /** Connected in Settings, and whether its last turn found it signed out (a turn that completes clears it). */
   agentProviders: AgentProviders;
+  /** Whether each provider's own model list has come. */
+  modelLists: Partial<Record<AgentProviderId, "loading" | "ready" | "failed">>;
   chats: Chat[];
   activeChatId: Id | null;
   modelId: string | null;
@@ -372,7 +398,10 @@ export interface EditorActions {
   addReference(ref: ContextReference): void;
   removeReference(refId: Id): void;
   setModel(id: string): void;
-  setEffort(effort: string): void;
+  /** Ask again for any model list that couldn't be had (the picker opened). */
+  loadModels(): void;
+  /** Null: whatever the provider runs the model at. */
+  setEffort(effort: string | null): void;
   send(): Promise<void>;
   /** Answers the active chat's agent question. */
   answerAgent(approvalId: string, allow: boolean): void;
@@ -653,20 +682,61 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       get().selectClips(added);
       return added;
     };
-    /** Every model the agent host offers for the open project, before Settings' connections filter it. */
+    /** The installed providers of the open project's agent host, before Settings' connections filter them. */
     let allAgents: AgentConnection | null = null;
+    const catalog: ModelCatalog = {};
+    const saveModel = (model: AgentModel, effort: string | null) => save(MODEL_KEY, JSON.stringify({ id: model.id, label: model.label, effort } satisfies ModelChoice));
+    const effortFor = (model: AgentModel, wanted: string | null) => (wanted && model.efforts.includes(wanted) ? wanted : (model.defaultEffort ?? null));
     /**
-     * Applies the providers' state: saved, and the composer's models follow it. A chosen model that went leaves none
-     * chosen: the user picks the next one, never a silent switch to another provider.
+     * Applies the providers' state: saved, and the composer's models follow it. `choose`: nothing is chosen yet, so
+     * take the user's saved model, or a default (of the provider just connected, else the first). Otherwise the
+     * chosen model stays; one whose provider went leaves none chosen, never a silent switch to another provider.
      */
-    const showAgents = (providers: AgentProviders) => {
+    const showAgents = (providers: AgentProviders, choose?: AgentProviderId | "any") => {
       save(PROVIDERS_KEY, JSON.stringify({ claude: providers.claude.connected, codex: providers.codex.connected }));
       if (!allAgents) return set({ agentProviders: providers });
-      const connection = agentView(allAgents, providers);
+      const choice = savedModel();
+      const connection = agentView(allAgents, providers, catalog, choice);
+      const { models } = connection;
       const chosen = get().modelId;
-      const keep = connection.models.some((m) => m.id === chosen);
-      const model = chosen ? undefined : connection.models[0];
-      set({ agentProviders: providers, connection, ...(keep ? {} : { modelId: model?.id ?? null, effort: model?.defaultEffort ?? null }) });
+      const owner = providerOf(chosen);
+      let model = models.find((m) => m.id === chosen);
+      let effort = get().effort;
+      if (model) {
+        // Its list has come: an effort it doesn't have goes back to its default.
+        if (model.efforts.length) effort = effortFor(model, effort);
+      } else if (chosen) {
+        model = models.find((m) => m.isDefault && providerOf(m.id) === owner);
+        effort = model ? effortFor(model, null) : null;
+        // The provider's default before its list came is the same model, now by name. Any other has gone: say so.
+        if (model && chosen !== `${owner}:default`) {
+          saveModel(model, effort);
+          get().notify(`${choice?.id === chosen ? choice.label : "The chosen model"} is no longer offered by ${model.provider}. Now using its default, ${model.label}.`);
+        }
+      } else if (choose) {
+        const saved = choice && models.find((m) => m.id === choice.id);
+        // A saved model whose provider isn't connected waits for it, unless another was just connected instead.
+        model = saved ?? (choice && choose === "any" && allAgents.installed ? undefined : models.find((m) => m.isDefault && (choose === "any" || providerOf(m.id) === choose)) ?? (allAgents.installed ? undefined : models[0]));
+        effort = saved && !saved.efforts.length ? choice.effort : model ? effortFor(model, saved ? choice.effort : null) : null;
+      }
+      set({ agentProviders: providers, connection, modelId: model?.id ?? null, effort: model ? effort : null });
+    };
+    /** Asks each connected provider for its models, once, in the background: opening a project never waits for it. */
+    const loadModels = () => {
+      const project = get().project;
+      const installed = allAgents?.installed;
+      if (!project || !installed || !client.agentModels) return;
+      for (const p of ["claude", "codex"] as const) {
+        if (!installed[p] || !get().agentProviders[p].connected || catalog[p] || get().modelLists[p] === "loading") continue;
+        set((s) => ({ modelLists: { ...s.modelLists, [p]: "loading" } }));
+        void client.agentModels(project.id, p).then((list) => {
+          if (list?.length) catalog[p] = list;
+          set((s) => ({ modelLists: { ...s.modelLists, [p]: list?.length ? "ready" : "failed" } }));
+          showAgents(get().agentProviders);
+          // The project closed on the way, and its agent host with it: ask the new one's.
+          if (!list?.length && get().project?.id !== project.id) loadModels();
+        });
+      }
     };
     /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
     let queue: Promise<unknown> = Promise.resolve();
@@ -684,8 +754,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const [all, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
       if (mine !== session) return;
       allAgents = all;
-      const connection = agentView(all, get().agentProviders);
-      const model = connection.models[0];
       const chat = blankChat(1);
       set({
         screen: "editor",
@@ -715,11 +783,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         source: null,
         expanded: false,
         zoom: 1,
-        connection,
         chats: [chat],
         activeChatId: chat.id,
-        modelId: model?.id ?? null,
-        effort: model?.defaultEffort ?? null,
+        modelId: null,
+        effort: null,
         homeError: null,
         picking: null,
         // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
@@ -727,6 +794,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
+      showAgents(get().agentProviders, "any");
+      loadModels();
       if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
     };
 
@@ -778,6 +847,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       keyLanes: [],
       connection: null,
       agentProviders: savedProviders(),
+      modelLists: {},
       chats: [],
       activeChatId: null,
       modelId: null,
@@ -795,7 +865,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         save(PALETTE_KEY, palette);
       },
       openSettings: (page = "general") => set({ settings: page }),
-      setProviderConnected: (provider, connected) => showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }),
+      setProviderConnected: (provider, connected) => {
+        // Connected again: its list may have changed since.
+        if (connected) delete catalog[provider];
+        showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
+        loadModels();
+      },
+      loadModels,
       closeSettings: () => set({ settings: null }),
       openShortcuts: () => set({ shortcuts: true }),
       closeShortcuts: () => set({ shortcuts: false }),
@@ -1229,10 +1305,18 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setModel: (id) => {
         const model = get().connection?.models.find((m) => m.id === id);
         if (!model) return;
-        const effort = get().effort;
-        set({ modelId: id, effort: model.efforts.length ? (effort && model.efforts.includes(effort) ? effort : (model.defaultEffort ?? model.efforts[0] ?? null)) : null });
+        const before = get().connection?.models.find((m) => m.id === get().modelId);
+        // An effort the user picked carries over; one that was only the last model's default doesn't.
+        const picked = get().effort !== (before?.defaultEffort ?? null) ? get().effort : null;
+        const effort = effortFor(model, picked);
+        set({ modelId: id, effort });
+        saveModel(model, effort);
       },
-      setEffort: (effort) => set({ effort }),
+      setEffort: (effort) => {
+        set({ effort });
+        const model = get().connection?.models.find((m) => m.id === get().modelId);
+        if (model) saveModel(model, effort);
+      },
       startPick: () => {
         if (!get().activeChatId) return;
         set((s) => ({ picking: { chatId: s.activeChatId! }, playing: false }));

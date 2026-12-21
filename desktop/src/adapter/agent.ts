@@ -1,4 +1,4 @@
-import type { ProviderEvent, ProviderId } from "../../agent-host/events";
+import type { ProviderEvent, ProviderId, ProviderModel } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
@@ -22,18 +22,29 @@ const sameProject = (a: string, b: string) => {
 
 export type { ProviderEvent };
 
-/** The models each installed provider offers. "codex:default" runs the model the user's Codex is set to. */
-const CATALOG: Record<ProviderId, AgentModel[]> = {
-  claude: [
-    { id: "claude:opus", label: "Claude Opus", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
-    { id: "claude:sonnet", label: "Claude Sonnet", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
-  ],
-  codex: [{ id: "codex:default", label: "Codex", provider: "Codex", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" }],
-};
+/** The providers as Tomada names them (founder, 2026-12-21). */
+export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code", codex: "Codex" };
 
-/** "claude:opus" → provider claude, model opus; "codex:default" has no model of its own. */
+/** A model's id in the app: the provider, then the exact model, which may hold colons itself. "default" names none. */
+const modelId = (provider: ProviderId, model: string | null) => `${provider}:${model ?? "default"}`;
+
+/** What a provider offers before its list has come, or without one: whatever the user's own install is set to. */
+const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
+
+const offered = (provider: ProviderId, m: ProviderModel): AgentModel => ({
+  id: modelId(provider, m.model),
+  label: m.name,
+  provider: PROVIDER_LABEL[provider],
+  efforts: m.efforts,
+  ...(m.detail ? { detail: m.detail } : {}),
+  ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+  ...(m.isDefault ? { isDefault: true as const } : {}),
+});
+
+/** "claude:claude-opus-5-6" → provider claude and that model; "codex:default" has no model of its own. */
 function parseModel(id: string): { provider: ProviderId; model?: string } | null {
-  const [provider, model] = id.split(":");
+  const at = id.indexOf(":");
+  const [provider, model] = [id.slice(0, at), id.slice(at + 1)];
   if (provider !== "claude" && provider !== "codex") return null;
   return model && model !== "default" ? { provider, model } : { provider };
 }
@@ -59,6 +70,7 @@ export class AgentLink {
   /** Who hears each chat's output: the open or the turn waiting on it. */
   private readonly listeners = new Map<string, (o: HostOutput) => void>();
   private statusWaiters: ((installed: Record<ProviderId, boolean>) => void)[] = [];
+  private modelWaiters: { provider: ProviderId; done: (models: ProviderModel[] | null) => void }[] = [];
   /** The session each chat has open, as provider|model|effort, and the provider session to resume. */
   private readonly opened = new Map<string, string>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
@@ -74,7 +86,7 @@ export class AgentLink {
     private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
   ) {}
 
-  /** Which providers are installed, as models the composer can offer. `project` is the open project's file. */
+  /** Which providers are installed, each with its own default to run; `models` asks for the rest. `project` is the open project's file. */
   async connection(project: string): Promise<AgentConnection> {
     let installed: Record<ProviderId, boolean>;
     try {
@@ -86,8 +98,22 @@ export class AgentLink {
     } catch {
       return { status: "disconnected", models: [] };
     }
-    const models = [...(installed.claude ? CATALOG.claude : []), ...(installed.codex ? CATALOG.codex : [])];
+    const models = (["claude", "codex"] as const).filter((p) => installed[p]).map(ownDefault);
     return { status: models.length ? "connected" : "disconnected", models, installed };
+  }
+
+  /** The models a provider offers this user, or null when it couldn't say. */
+  async models(project: string, provider: ProviderId): Promise<AgentModel[] | null> {
+    try {
+      const t = await this.start(project);
+      const list = await new Promise<ProviderModel[] | null>((done) => {
+        this.modelWaiters.push({ provider, done });
+        this.write(t, { cmd: "models", provider });
+      });
+      return list && list.map((m) => offered(provider, m));
+    } catch {
+      return null;
+    }
   }
 
   /** One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended. */
@@ -123,7 +149,7 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
       (o) => {
-        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error";
+        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error";
         const { chatId: _, ...event } = o;
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
@@ -156,6 +182,7 @@ export class AgentLink {
 
   close(): void {
     this.stopCalls();
+    this.answerModels(null);
     void this.transport?.then((t) => t.close());
     this.transport = null;
   }
@@ -211,9 +238,17 @@ export class AgentLink {
       for (const w of this.statusWaiters.splice(0)) w(o.installed);
       return;
     }
+    if (o.type === "models") return this.answerModels(o.models, o.provider);
     if (o.type === "mcp.call") return void this.runTool(o);
     if (o.type === "mcp.cancel") return this.calls.get(o.callId)?.stop.abort();
     this.listeners.get(o.chatId)?.(o);
+  }
+
+  /** Answers whoever waits for a provider's models, or for any. */
+  private answerModels(models: ProviderModel[] | null, provider?: ProviderId): void {
+    const all = this.modelWaiters;
+    this.modelWaiters = all.filter((w) => provider !== undefined && w.provider !== provider);
+    for (const w of all) if (!this.modelWaiters.includes(w)) w.done(models);
   }
 
   /** Stops the chat's Tomada calls, or every one: a queued call is never sent, a running one is cancelled. */
@@ -251,6 +286,7 @@ export class AgentLink {
     this.stopCalls();
     this.opened.clear();
     for (const w of this.statusWaiters.splice(0)) w({ claude: false, codex: false });
+    this.answerModels(null);
     for (const [chatId, listener] of [...this.listeners]) listener({ type: "error", chatId, message: STOPPED });
   }
 }

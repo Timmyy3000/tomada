@@ -1,4 +1,4 @@
-import type { AgentConnection, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
+import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
@@ -56,6 +56,10 @@ export class DesktopEngineClient extends EngineClient {
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
   override agentConnection(projectId?: string): Promise<AgentConnection> {
     return projectId ? this.agent.connection(this.projectFile(projectId)) : Promise.resolve({ status: "disconnected", models: [] });
+  }
+
+  agentModels(projectId: string, provider: "claude" | "codex"): Promise<AgentModel[] | null> {
+    return this.agent.models(this.projectFile(projectId), provider);
   }
 
   /** The project's file: the native side starts the agent host in its folder. */
