@@ -12,8 +12,8 @@ export const NAME_ROW = 14;
 const NAME_INSET = 6;
 /** Lanes lower than this have no name row: the waveform takes the full height, the name shows on hover and focus. */
 export const NAME_ROW_MIN_HEIGHT = 36;
-/** Gap between the wave band and the loudest peak, top and bottom. */
-const BAND_PAD = 1.5;
+/** Gap between the wave band and the loudest peak, top and bottom (10D frames: 2 px). */
+const BAND_PAD = 2;
 
 /**
  * Where a sound clip's name and waveform go (10D full-width sound). The waveform always spans the whole clip, left

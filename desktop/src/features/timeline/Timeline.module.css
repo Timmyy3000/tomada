@@ -414,7 +414,8 @@
 .clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; position: relative; }
 .clip[data-audio] > .name[data-hidden] { visibility: hidden; position: absolute; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
-.wave path { fill: var(--color-text-muted); fill-opacity: 0.6; }
+/* Solid, in the clip's own colour; the clip's rounded corners clip it. */
+.wave path { fill: color-mix(in oklab, var(--clip-tint) var(--wave-tint), var(--color-text)); }
 .keyframe {
   position: absolute !important;
   width: 8px;

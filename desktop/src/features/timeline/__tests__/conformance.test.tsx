@@ -81,9 +81,9 @@ describe("timeline matches 10D", () => {
     const pts = [...path.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
     expect(pts[0]![0]).toBe(0); // A1 is 36 high: the band from 14 to 36, its middle at 25
     expect(Math.max(...pts.map(([x]) => x))).toBe(parseFloat(music.querySelector("svg.wave")!.getAttribute("width")!));
-    // Below the 14 px name row, with 1.5 px to spare top and bottom.
-    expect(Math.min(...pts.map(([, y]) => y))).toBeGreaterThanOrEqual(15.5);
-    expect(Math.max(...pts.map(([, y]) => y))).toBeLessThanOrEqual(36 - 1.5);
+    // Below the 14 px name row, with 2 px to spare top and bottom.
+    expect(Math.min(...pts.map(([, y]) => y))).toBeGreaterThanOrEqual(16);
+    expect(Math.max(...pts.map(([, y]) => y))).toBeLessThanOrEqual(36 - 2);
     expect(music.querySelector(".name")).not.toHaveAttribute("data-hidden");
     // whoosh.wav is 1.4 s (about 39 px): with the 6 px insets, "who…" just fits on its row, above a waveform that
     // still spans the clip edge to edge.

@@ -101,6 +101,8 @@
   --tint-audio: #5fa873;
   --tint-title: #a86fc4;
   --tint-opacity: 0.24;
+  /* Waveform fill: the clip's colour mixed toward the text colour (10D frames: #42745d on green). */
+  --wave-tint: 66%;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -125,6 +127,7 @@
     --color-error: #ff9b9b;
     --color-playhead: #ff918a;
     --link-rest-opacity: 0.34;
+    --wave-tint: 52%;
   }
 }
 
@@ -149,4 +152,5 @@
   --color-error: #ff9b9b;
   --color-playhead: #ff918a;
   --link-rest-opacity: 0.34;
+  --wave-tint: 52%;
 }

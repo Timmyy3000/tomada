@@ -97,9 +97,9 @@ describe("peaks", () => {
     const all = points(container);
     const top = all.slice(0, all.length / 2);
     // Sound that starts at the cut shows at the cut: no forced zero, no side gap.
-    expect(top[0]).toEqual([0, 17.5]);
+    expect(top[0]).toEqual([0, 18]);
     expect(top.at(-1)).toEqual([600, 30]);
-    expect(top.filter(([x]) => x < 299).every(([, y]) => y === 17.5)).toBe(true);
+    expect(top.filter(([x]) => x < 299).every(([, y]) => y === 18)).toBe(true);
     expect(top.filter(([x]) => x > 301).every(([, y]) => y === 30)).toBe(true);
     vi.restoreAllMocks();
   });
