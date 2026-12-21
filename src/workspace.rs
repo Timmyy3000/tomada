@@ -417,6 +417,9 @@ struct Mixed {
 
 /// How a long call is followed and stopped: a flag another thread sets to
 /// cancel it, and a function told how far it has got. Cloning shares both.
+/// Longest stretch of a timeline one transcription takes, in seconds.
+const MAX_TRANSCRIBE_SECONDS: i64 = 2 * 3600;
+
 /// A workspace runs every call under its job; see [`Workspace::set_job`].
 #[derive(Clone)]
 pub struct Job {
@@ -3059,6 +3062,7 @@ impl Workspace {
             ducks: timeline::duck_timings(tl)?,
             tracks: timeline::tracks(tl),
             cues,
+            captions_stale: tl.captions.as_ref().and_then(|c| c.source.as_ref()).map(|src| timeline::track_stamp(tl, src.track) != src.stamp),
         })
     }
 
@@ -3390,6 +3394,129 @@ impl Workspace {
             report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
         }
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format, file_sha256: sha256_hex(text.as_bytes()), report })
+    }
+
+    /// The speech models, the folder they are kept in, and which one this
+    /// machine uses when a call names none.
+    pub fn speech_models(&mut self) -> Result<SpeechModels> {
+        crate::speech::list()
+    }
+
+    /// Download a speech model, the voice detector and the runtime, each
+    /// checked by SHA-256. Reports progress; a cancel keeps nothing.
+    pub fn speech_model_install(&mut self, model: &str) -> Result<SpeechModelInstall> {
+        let job = self.job.clone();
+        let done = crate::speech::install(model, &|f, doing| job.progress(f, doing), &|| job.is_cancelled())?;
+        Ok(SpeechModelInstall { model: model.into(), folder: done.folder.to_string_lossy().into_owned(), downloaded_bytes: done.downloaded_bytes })
+    }
+
+    /// Delete a speech model's files. Refused while a call uses it.
+    pub fn speech_model_remove(&mut self, model: &str) -> Result<SpeechModelRemove> {
+        let folder = crate::speech::remove(model)?;
+        Ok(SpeechModelRemove { model: model.into(), folder: folder.to_string_lossy().into_owned() })
+    }
+
+    /// Recognise the words of audio track `track` as the timeline plays it,
+    /// over `start .. end` (the whole timeline by default), with a local
+    /// model. Word times are timeline seconds, snapped to the sound. The
+    /// project is not changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transcribe_track(&mut self, project: &str, track: u32, revision: Option<i64>, start: Option<Time>, end: Option<Time>, language: Option<&str>, model: Option<&str>) -> Result<Transcript> {
+        let out = self.transcribe_staged(project, track, revision, start, end, language, model);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transcribe_staged(&mut self, project: &str, track: u32, revision: Option<i64>, start: Option<Time>, end: Option<Time>, language: Option<&str>, model: Option<&str>) -> Result<Transcript> {
+        use crate::speech;
+        let conn = self.open(project)?;
+        let (revision, state, _) = store::replay(&conn, revision)?;
+        let tl = timeline::of(&state)?;
+        if !tl.clips.iter().any(|c| c.stream == Stream::Audio && c.track == track) {
+            return Err(Error::new(Code::InvalidRequest, format!("audio track {track} has no clip to transcribe")));
+        }
+        let (id, device) = match model {
+            Some(m) => (m, speech::Device::Cpu),
+            None => speech::default_model(language).ok_or_else(|| {
+                let lang = language.map_or(String::new(), |l| format!(" for the language {l:?}"));
+                Error::new(Code::Unsupported, format!("no speech model can run on this machine{lang}: Parakeet needs {} GB of free memory on the CPU and speaks {}", speech::PARAKEET_CPU_MEMORY / 1_000_000_000, speech::PARAKEET_LANGUAGES.join(", ")))
+            })?,
+        };
+        if language.is_some_and(|l| id == speech::PARAKEET && !speech::PARAKEET_LANGUAGES.contains(&l)) {
+            return Err(Error::new(Code::InvalidRequest, format!("{id} does not speak {:?}; it speaks {}", language.unwrap_or_default(), speech::PARAKEET_LANGUAGES.join(", "))));
+        }
+        let (dir, files) = speech::files(id)?;
+        let _using = speech::Using::take(id);
+        let stamp = timeline::track_stamp(tl, track);
+        let rate = tl.audio_rate as i64;
+        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        let at = |t: Option<Time>, or: i64| -> Result<i64> { t.map_or(Ok(or), |t| Ok(t.times(Time::int(rate))?.floor().clamp(0, total))) };
+        let (first, last) = (at(start, 0)?, at(end, total)?);
+        if last <= first {
+            return Err(Error::new(Code::InvalidRequest, "the range to transcribe is empty: end must be after start, within the timeline"));
+        }
+        if last - first > MAX_TRANSCRIBE_SECONDS * rate {
+            return Err(Error::new(Code::InvalidRequest, format!("a transcription is limited to {} hours; choose a shorter range", MAX_TRANSCRIBE_SECONDS / 3600)));
+        }
+        let library = self.library(&conn)?;
+        drop(conn);
+        let job = self.job.clone();
+        let cancelled = || job.is_cancelled();
+
+        // Preparing: the track as the timeline plays it, as 16 kHz mono.
+        self.job.stage(0.0, 0.1);
+        self.job.progress(0.0, "preparing");
+        let mixed = self.mix(tl, &library, first, last, Some(&[track]), false)?;
+        self.job.check()?;
+        let n = ((last - first) * speech::RATE as i64 + rate - 1) / rate;
+        let stereo = if rate == speech::RATE as i64 { mixed.pcm } else { crate::resample::Resampler::new(rate as u32, speech::RATE).run(&mixed.pcm, 0, 0, n) };
+        let audio: Vec<f32> = stereo.chunks(2).map(|f| (f[0] + f.get(1).copied().unwrap_or(f[0])) / 2.0).collect();
+        self.job.check()?;
+
+        // Loading: the runtime, the voice detector and the model, for this call only.
+        self.job.stage(0.1, 0.2);
+        self.job.progress(0.0, "loading");
+        let clock = crate::timing::start();
+        speech::runtime(&dir)?;
+        let vad = speech::path(&dir, &speech::sources::SILERO_VAD[0]);
+        let probs = speech::vad::probabilities(&vad, &audio, &cancelled)?;
+        let clock = crate::timing::add("speech vad", clock);
+        let rules = speech::vad::Rules::default();
+        let stretches = speech::vad::windows(&speech::vad::stretches(&probs, audio.len(), &rules), rules.max_speech_ms * speech::RATE as usize / 1000);
+        let model_dir = speech::path(&dir, &files[0]).parent().expect("a model file has a folder").to_path_buf();
+        let mut words: Vec<speech::words::Word> = Vec::new();
+        if !stretches.is_empty() {
+            let mut parakeet = speech::parakeet::Parakeet::load(&model_dir)?;
+            crate::timing::add("speech model load", clock);
+            self.job.stage(0.2, 0.95);
+            let spoken: usize = stretches.iter().map(|(a, b)| b - a).sum();
+            let mut heard = 0;
+            for (a, b) in &stretches {
+                self.job.progress(heard as f64 / spoken as f64, "transcribing");
+                self.job.check()?;
+                let tokens = parakeet.tokens(&audio[*a..*b], &cancelled)?;
+                let per = speech::parakeet::FRAME_SECONDS * speech::RATE as f64;
+                for (text, f, e) in speech::parakeet::words(&tokens) {
+                    let s = (a + (f as f64 * per) as usize).min(*b);
+                    words.push(speech::words::Word { text, start: s, end: (a + (e as f64 * per) as usize).min(*b).max(s + 1) });
+                }
+                heard += b - a;
+            }
+        }
+
+        // Finalizing: edges snapped to the sound, then timeline seconds.
+        self.job.stage(0.95, 1.0);
+        self.job.progress(0.0, "finalizing");
+        speech::words::snap(&mut words, &audio, speech::RATE as usize);
+        crate::timing::report("transcribe", 0);
+        let exact = |n: i64, d: i64| Time::new(n, d).ok_or_else(|| Error::new(Code::InvalidRequest, "a word time is out of range"));
+        let origin = exact(first, rate)?;
+        let time = |s: usize| -> Result<Time> { origin.plus(exact(s as i64, speech::RATE as i64)?) };
+        let words = words.into_iter().map(|w| Ok(TranscribedWord { start: time(w.start)?, end: time(w.end)?, text: w.text })).collect::<Result<Vec<_>>>()?;
+        self.job.progress(1.0, "done");
+        let attribution = speech::list()?.models.into_iter().find(|m| m.id == id).map(|m| m.attribution).unwrap_or_default();
+        Ok(Transcript { revision, no_speech: words.is_empty(), words, model: id.into(), device: device.name().into(), language: language.map(Into::into), source: CaptionSource { track, stamp }, attribution })
     }
 
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
@@ -3736,6 +3863,10 @@ impl Workspace {
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
+            Request::SpeechModels {} => out(self.speech_models()?),
+            Request::SpeechModelInstall { model } => out(self.speech_model_install(&model)?),
+            Request::SpeechModelRemove { model } => out(self.speech_model_remove(&model)?),
+            Request::TranscribeTrack { project, track, revision, start, end, language, model } => out(self.transcribe_track(&project, track, revision, start, end, language.as_deref(), model.as_deref())?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),

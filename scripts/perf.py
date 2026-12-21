@@ -64,6 +64,11 @@ What it measures:
             left there, the 99th percentile of twenty windows of kept sound
             each sent while a prewarm of fresh sound runs, and an edit_apply
             on a second server while the first starts a deep window
+  speech    (opt-in) transcribe_track of a recorded speech clip given with
+            --speech-clip (the bench uses a 114.9 s talking head), with the
+            model named so it runs whatever memory is free; the speech
+            models must be installed in TOMADA_MODELS (speech_model_install).
+            The row is the whole call: loading the model and recognising.
   peaks     (opt-in) on an hour of 48 kHz stereo AAC speech-like sound
             with a pause every minute: the first media_peaks, which decodes
             it all; then, in a new server, a 2000-column outline of the hour
@@ -690,6 +695,25 @@ def peaks(server, work, media):
     return out
 
 
+def speech(server, work, clip):
+    """transcribe_track of a recorded clip on the CPU, the model loaded for the call."""
+    root = fresh(work, "speech")
+    shutil.copyfile(clip, root / clip.name)
+    P = "speech.toma"
+    out = {}
+    with Engine(server, root) as engine:
+        engine.call("project_create", project=P, width=320, height=180, frame_rate=30)
+        sound = engine.call("media_import", project=P, path=clip.name)
+        audio = sound["audio"]
+        engine.call("edit_apply", project=P, expected_revision=0, ops=[dict(op="add_clip", id="voice", media=sound["hash"], stream="audio", track=0, start=0, source_in=0, duration=audio["end"])])
+        out["transcribe_clip_cpu_ms"], got = engine.timed("transcribe_track", project=P, track=0, model="parakeet-tdt-0.6b-v3")
+        if got["no_speech"] or got["device"] != "cpu":
+            sys.exit(f"transcribe_clip_cpu_ms: no words, or not on the CPU: {got.get('device')}")
+        seconds = audio["samples"] / audio["sample_rate"]
+        print(f"speech: {len(got['words'])} words from {seconds:.1f} s, real-time factor {out['transcribe_clip_cpu_ms'] / 1000 / seconds:.3f}", flush=True)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", required=True)
@@ -702,6 +726,7 @@ def main():
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--reason", default=None, help="with --update: why the numbers changed")
     ap.add_argument("--json", default=None, help="also write the numbers to this file")
+    ap.add_argument("--speech-clip", type=pathlib.Path, help="with --only speech: a recording of speech to transcribe")
     ap.add_argument("--timing-log", type=pathlib.Path, help="append TOMADA_TIMING stderr to this file")
     args = ap.parse_args()
     Engine.timing_log = args.timing_log
@@ -747,7 +772,10 @@ def main():
         "render": lambda: render(server, work, media),
         "live": lambda: live(server, work, media),
         "peaks": lambda: peaks(server, work, media),
+        "speech": lambda: speech(server, work, args.speech_clip.resolve()),
     }
+    if "speech" in selected and not (args.speech_clip and args.speech_clip.is_file()):
+        sys.exit("--only speech needs --speech-clip, a recording of speech")
     probe = Engine(server, fresh(work, "probe"), cache=False)
     engine_info = probe.info
     probe.close()

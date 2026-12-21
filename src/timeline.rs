@@ -583,3 +583,14 @@ mod tests {
         assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap()).is_empty());
     }
 }
+
+/// A stamp of what audio track `track` plays: its clips, with their media,
+/// timing, levels and fades, and the track's own settings. It changes when
+/// what the track plays changes, and not for edits elsewhere.
+pub fn track_stamp(tl: &Timeline, track: u32) -> String {
+    use sha2::{Digest, Sha256};
+    let clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.track == track).collect();
+    let settings = tl.audio_tracks.iter().find(|t| t.track == track);
+    let json = serde_json::to_vec(&(clips, settings, tl.audio_rate)).expect("clips serialise");
+    crate::state::hex(&Sha256::digest(&json)[..16])
+}

@@ -185,30 +185,44 @@ frames again.
 
 ```jsonc
 { "tool": "transcribe_track", "project": "film.toma", "track": 0, "language": "en" }
-// → { "words": [ { "text": "Welcome", "start": "1/2", "end": "9/10" }, … ],
-//     "model": "parakeet-tdt-0.6b-v3", "language": "en", "no_speech": false,
-//     "source": { "track": 0, "stamp": "…" } }
+// → { "revision": 12, "words": [ { "text": "Welcome", "start": "1/2", "end": "9/10" }, … ],
+//     "model": "parakeet-tdt-0.6b-v3", "device": "cpu", "language": "en",
+//     "no_speech": false, "source": { "track": 0, "stamp": "…" },
+//     "attribution": "Speech recognition by NVIDIA Parakeet TDT 0.6B v3, …" }
 ```
 
 - It reads one audio track as the timeline plays it, with trims, gaps and
   levels resolved, and runs a local model. Nothing leaves the machine.
-  `start`/`end` (optional) limit it to a range of the timeline.
-- `language` is optional. Absent, Parakeet detects it; a language Parakeet
-  lacks takes Whisper. `model` (optional) forces one of `speech_models`.
+  `start`/`end` (optional) limit it to a range of the timeline, at most two
+  hours long. A muted track plays silence, so it gives no words.
 - Speech is found first with a voice detector (Silero VAD), and only those
   stretches are recognised, so silence never turns into text.
+  `no_speech` is true when nothing was heard.
 - Word times are timeline seconds. Each start and end is snapped to the
-  nearest energy edge of the sound within 300 ms, because neither model is
-  cut-accurate on its own (Parakeet's starts run about 150 ms early and it
-  gives no ends). Words never overlap.
+  nearest energy edge of the sound, because the model is not cut-accurate
+  on its own: Parakeet's starts run about 150 ms early and it gives no ends.
+  A start moves at most 300 ms and never past the word's own end or the
+  next word's start; an end is the falling edge before the next word.
+  Words never overlap.
+- `language` is optional and is not detected: the answer gives back the
+  one asked for, or none. Parakeet recognises the 25 languages it lists in
+  `speech_models` whatever is asked; a language it does not list is
+  refused with `invalid_request`.
+- `model` (optional) forces one of `speech_models`. Without it the engine
+  takes the model marked `default`: Parakeet on the CPU when the machine has
+  8 GB of memory free. With less, and no model forced, the call is refused
+  with `unsupported` until the smaller fallback model ships.
+- `device` says where it ran. This slice runs on the CPU only.
 - `source` is the track and a stamp of what it played when the job started,
-  for the app to pass on in `set_captions`.
+  for the app to pass on in `set_captions`. `timeline_inspect` then reports
+  `captions_stale`.
 - It edits nothing. An app or agent turns words into cues and sends
   `set_captions`.
 - `notifications/progress` reports `preparing`, `loading`, `transcribing`
   and `finalizing`, and `notifications/cancelled` stops it.
-- The model loads on demand and unloads after, and never runs alongside an
-  export's or preview's GPU work: those wait, or it waits for them.
+- The model loads for the call and unloads after. Loading Parakeet takes
+  tens of seconds and about 3 GB of memory.
+- An app shows `attribution` wherever it shows the transcript.
 
 **Models**
 
@@ -231,22 +245,34 @@ without a call that asks for it.
 
 ```jsonc
 { "tool": "speech_models" }
-// → { "folder": "…", "models": [ {
-//       "id": "parakeet-tdt-0.6b-v3", "languages": ["en", "de", …],
-//       "bytes": 2550000000, "installed": false, "default": true,
-//       "runs_on": ["cuda", "cpu"], "memory_bytes": 6000000000,
-//       "licence": "CC-BY-4.0", "attribution": "Parakeet TDT 0.6B v3 by NVIDIA, CC BY 4.0" },
-//     { "id": "whisper-large-v3-turbo", … } ] }
+// → { "folder": "…", "free_memory_bytes": 9100000000, "free_disk_bytes": 80000000000,
+//     "models": [ {
+//       "id": "parakeet-tdt-0.6b-v3", "languages": ["bg", "cs", …],
+//       "bytes": 2500000000, "installed": false, "default": true,
+//       "runs_on": ["cpu"], "memory_bytes": 6000000000,
+//       "licence": "CC-BY-4.0", "attribution": "Speech recognition by NVIDIA …" } ] }
 { "tool": "speech_model_install", "model": "parakeet-tdt-0.6b-v3" }
-// → progress as it downloads; every file checked by SHA-256; cancel keeps nothing.
+// → { "model": "…", "folder": "…", "downloaded_bytes": 2510000000 }
 { "tool": "speech_model_remove", "model": "parakeet-tdt-0.6b-v3" }
+// → { "model": "…", "folder": "…" }
 ```
 
+- Install downloads the model, the voice detector (2 MB) and the ONNX
+  Runtime library (about 8 MB) the engine loads to run them. Files already
+  in place are not downloaded again.
+- Every file is pinned by URL, size and SHA-256: the model and the voice
+  detector from Hugging Face at a fixed commit, the runtime from its GitHub
+  release. Files download to a staging folder and move into place only
+  when all of them pass, so a failed or cancelled install keeps nothing.
+- Install is refused with `no_space` when the disk has less free than the
+  download plus 10%. Install and remove are refused with `busy` while a
+  transcription uses the model.
+- Remove deletes the model. The voice detector and runtime stay, since
+  other models use them.
 - `transcribe_track` with a model that is not installed is refused with
   `not_found`, naming `speech_model_install`.
-- The voice detector (2 MB) is installed with the first model.
-- An app shows `attribution` wherever it shows the transcript.
+- Parakeet runs in full precision (fp32).
 
-*Open*: the files' download location (Hugging Face mirrors of the
-published ONNX exports, pinned by commit and checksum) and whether
-Parakeet runs fp16 or int8 once one is shown to work.
+*Next*: a smaller multilingual fallback (Whisper large-v3 turbo, int8) for
+machines without 8 GB free and for languages Parakeet lacks, and Parakeet
+on NVIDIA GPUs.

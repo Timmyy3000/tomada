@@ -43,6 +43,12 @@ pub enum Code {
     /// The call was cancelled before it finished. Any file it had started
     /// was removed; nothing else changed.
     Cancelled,
+    /// The disk has too little free space for what the call would write.
+    /// The message says how much it needs. Nothing was written.
+    NoSpace,
+    /// What the call needs is in use, such as a speech model a
+    /// transcription is running. Try again when it is done.
+    Busy,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -870,6 +876,78 @@ pub struct CaptionSource {
     /// An audio track.
     pub track: u32,
     pub stamp: String,
+}
+
+/// The speech models and the folder they are kept in, as `speech_models`
+/// gives them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechModels {
+    pub folder: String,
+    pub models: Vec<SpeechModel>,
+    /// Memory free now, which decides whether Parakeet runs on the CPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_disk_bytes: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechModel {
+    pub id: String,
+    /// ISO 639-1 codes.
+    pub languages: Vec<String>,
+    /// Bytes to download for the model itself.
+    pub bytes: u64,
+    pub installed: bool,
+    /// The model `transcribe_track` uses on this machine when none is named.
+    pub default: bool,
+    /// `cuda`, `cpu`.
+    pub runs_on: Vec<String>,
+    /// Memory it takes while it runs.
+    pub memory_bytes: u64,
+    pub licence: String,
+    /// Text an app shows wherever it shows a transcript from this model.
+    pub attribution: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechModelInstall {
+    pub model: String,
+    pub folder: String,
+    /// 0 when everything was already in place.
+    pub downloaded_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SpeechModelRemove {
+    pub model: String,
+    pub folder: String,
+}
+
+/// A recognised word, on timeline seconds `start .. end`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TranscribedWord {
+    pub text: String,
+    pub start: Time,
+    pub end: Time,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Transcript {
+    pub revision: i64,
+    pub words: Vec<TranscribedWord>,
+    pub model: String,
+    /// `cpu` or `cuda`.
+    pub device: String,
+    /// The language asked for, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// True when no speech was found.
+    pub no_speech: bool,
+    /// The track and a stamp of what it played when the job started.
+    pub source: CaptionSource,
+    /// Text an app shows with the transcript.
+    pub attribution: String,
 }
 
 /// Most cues a caption track holds.
@@ -1988,6 +2066,31 @@ pub enum Request {
         #[serde(default)]
         overwrite: bool,
     },
+    /// The speech models, where they are kept, and which this machine uses.
+    SpeechModels {},
+    /// Download a speech model and what it needs, checked by SHA-256.
+    SpeechModelInstall {
+        model: String,
+    },
+    /// Delete a speech model's files.
+    SpeechModelRemove {
+        model: String,
+    },
+    /// Recognise the words of one audio track as the timeline plays it.
+    TranscribeTrack {
+        project: String,
+        track: u32,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        #[serde(default)]
+        language: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+    },
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`,
     /// cut at exact samples.
     RenderAudio {
@@ -2091,6 +2194,10 @@ pub const TOOLS: &[&str] = &[
     "render_compare",
     "timeline_export",
     "captions_export",
+    "speech_models",
+    "speech_model_install",
+    "speech_model_remove",
+    "transcribe_track",
     "render_verify",
     "cache_status",
     "cache_clear",
@@ -2995,6 +3102,10 @@ pub struct TimelineInspection {
     /// order, hidden track or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CueTiming>,
+    /// With a caption `source`: true when that audio track now plays
+    /// something other than what was transcribed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions_stale: Option<bool>,
     pub warnings: Vec<String>,
 }
 

@@ -27,7 +27,7 @@ To hear where a recording speaks and pauses without listening, media_silences li
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
 To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
 timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped. \
-Captions: add_cue puts a cue of text on timeline time, burned over everything in renders and previews; set_caption_style sets the font, weight, size, position and background of every cue or one; set_caption_track hides or locks the track; captions_export writes the cues as .srt or .vtt. \
+Speech: speech_models lists local models, speech_model_install downloads one on request, and transcribe_track gives the words of an audio track on timeline seconds, to turn into cues. Captions: add_cue puts a cue of text on timeline time, burned over everything in renders and previews; set_caption_style sets the font, weight, size, position and background of every cue or one; set_caption_track hides or locks the track; captions_export writes the cues as .srt or .vtt. \
 Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
 After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
 Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. \
@@ -510,6 +510,18 @@ pub fn tools() -> Value {
                     "revision": revision,
                     "overwrite": { "type": "boolean", "description": "Replace an existing subtitle file at that path. Default false." } }),
             &["project", "output"]),
+        tool("speech_models", "The local speech models: id, languages, download size, whether installed, which one transcribe_track uses on this machine when none is named (default), where it runs, the memory it takes, its licence and the attribution an app shows with its transcripts. Also the models folder and the free memory and disk. Reads only; downloads nothing.",
+            json!({}), &[]),
+        tool("speech_model_install", "Download a speech model into the models folder, with the voice detector and the speech runtime it needs. Every file is checked by SHA-256 and put in place only when all passed; a failure or a cancel keeps nothing. Refused with no_space when the disk has less free than the download plus 10%, and with busy while a call uses the model. Reports progress. Installed files are not downloaded again.",
+            json!({ "model": { "type": "string", "description": "An id from speech_models" } }), &["model"]),
+        tool("speech_model_remove", "Delete a speech model's files from the models folder. The voice detector and runtime stay. Refused with busy while a call uses the model.",
+            json!({ "model": { "type": "string" } }), &["model"]),
+        tool("transcribe_track", "Recognise the words of one audio track as the timeline plays it, with trims, gaps, levels and mute resolved, using a local model: nothing leaves the machine. Speech is found first with a voice detector, so silence gives no text. Word times are timeline seconds, each start and end snapped to the sound within 300 ms, in order and never overlapping. It edits nothing: turn the words into cues and send set_captions with the returned source. Reports progress (preparing, loading, transcribing, finalizing) and can be cancelled. Refused with not_found when the model is not installed (see speech_model_install).",
+            json!({ "project": project, "track": { "type": "integer", "minimum": 0, "description": "An audio track" },
+                    "revision": revision, "start": time("Start of the stretch to transcribe, timeline seconds. Default 0"), "end": time("End of the stretch (exclusive). Default the end of the timeline"),
+                    "language": { "type": "string", "description": "ISO 639-1 code, such as en. Optional; the model must speak it" },
+                    "model": { "type": "string", "description": "A model id from speech_models. Default: the model speech_models marks default" } }),
+            &["project", "track"]),
         tool("render_verify", "Check incremental rendering against a clean render. Renders the range once as render_range does, reusing cached frames, and once from the project alone, and compares every frame. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. reuse says what the incremental render reused and drew. Costs two renders and writes no file. Frame ranges are [first, end) pairs.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }),
             &["project"]),
