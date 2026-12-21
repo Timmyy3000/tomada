@@ -29,6 +29,8 @@ import {
   ZoomOut,
   Film,
   AudioLines,
+  Ban,
+  GripVertical,
 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
@@ -231,6 +233,22 @@ function TimelineBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const playTarget = useEditor((s) => s.playTarget);
   const picking = useEditor((s) => s.picking);
+  /** 22H: a track being dragged by its grip. `y` is the pointer in row coordinates; `gap` the insertion gap among its kind. */
+  const [reorder, setReorder] = useState<{ id: Id; y: number; gap: number | null; valid: boolean; origin: number } | null>(null);
+  /** The last track move, said to screen readers. */
+  const [moved, setMoved] = useState("");
+  const reordering = reorder !== null;
+  useEffect(() => {
+    if (!reordering) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setReorder(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [reordering]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -925,6 +943,40 @@ function TimelineBody({ project }: { project: Project }) {
     y += rowHeight(t) + ROW_GAP;
   }
   const lastRowBottom = y - ROW_GAP;
+
+  /*
+   * 22H track reorder: a track moves among the tracks of its own kind (pictures or sound), by its grip or by
+   * Alt+Up/Down on the focused grip. One edit per drop or key press; Escape cancels a drag.
+   */
+  const kindRows = (t: Track) => tracks.filter((x) => !isGhost(x) && isAudioTrack(x) === isAudioTrack(t));
+  const trackName = (t: Track) => `${ROLE_LABEL[t.role]} track`;
+  const moveTrackTo = async (t: Track, position: number) => {
+    const rows = kindRows(t);
+    const from = rows.findIndex((x) => x.id === t.id);
+    const target = rows[position];
+    if (from < 0 || !target || position === from) return false;
+    const where = `position ${position + 1} of ${rows.length}`;
+    const ok = await api.getState().edit({ type: "moveTrack", trackId: t.id, to: target.id }, `Moved ${trackName(t)} to ${where}`, `Move ${trackName(t)}`);
+    if (ok) setMoved(`${trackName(t)} moved to ${where}`);
+    return ok;
+  };
+  /** Where a grip drag at row y would land: the gap among its kind's rows, null for no change; invalid over the other kind. */
+  const reorderGap = (t: Track, at: number): { gap: number | null; valid: boolean } => {
+    const rows = kindRows(t);
+    const first = rows[0]!;
+    const last = rows[rows.length - 1]!;
+    const valid = isAudioTrack(t) ? at >= rowTop.get(first.id)! - ROW_GAP : at <= rowTop.get(last.id)! + rowHeight(last) + ROW_GAP;
+    if (!valid) return { gap: null, valid };
+    const gap = rows.filter((x) => rowTop.get(x.id)! + rowHeight(x) / 2 < at).length;
+    const from = rows.findIndex((x) => x.id === t.id);
+    return { gap: gap === from || gap === from + 1 ? null : gap, valid };
+  };
+  const reorderRuleY = (t: Track, gap: number) => {
+    const rows = kindRows(t);
+    const above = rows[gap - 1];
+    return above ? rowTop.get(above.id)! + rowHeight(above) + ROW_GAP / 2 : rowTop.get(rows[0]!.id)! - ROW_GAP / 2;
+  };
+  const reorderTrack = reorder ? tracks.find((t) => t.id === reorder.id) : undefined;
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
   const empty = seq.clips.length === 0 && !preview;
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
@@ -1241,6 +1293,14 @@ function TimelineBody({ project }: { project: Project }) {
             ))}
           </div>
 
+          {moved && (
+            <span className="visually-hidden" role="status">
+              {moved}
+            </span>
+          )}
+          {reorderTrack && reorder?.gap != null && (
+            <div className={styles.reorderRule} style={{ top: reorderRuleY(reorderTrack, reorder.gap) - 1, width: TRACK_AREA_LEFT + scale.contentWidth }} aria-hidden />
+          )}
           {/* Tracks */}
           {empty && (
             <EmptyBed
@@ -1311,7 +1371,59 @@ function TimelineBody({ project }: { project: Project }) {
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
               >
-                <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }}>
+                <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }} data-moving={reorder?.id === t.id || undefined}>
+                  {!picking && kindRows(t).length > 1 && (
+                    <button
+                      type="button"
+                      className={styles.grip}
+                      aria-label={`Move ${trackName(t)}, ${t.ref}`}
+                      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                      title="Drag to reorder. Alt+Up or Alt+Down moves one place."
+                      data-grip={isAudioTrack(t) ? "audio" : "video"}
+                      data-invalid={(reorder?.id === t.id && !reorder.valid) || undefined}
+                      onKeyDown={(e) => {
+                        if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rows = kindRows(t);
+                        const at = rows.findIndex((x) => x.id === t.id) + (e.key === "ArrowUp" ? -1 : 1);
+                        const kind = isAudioTrack(t) ? "audio" : "video";
+                        // Ids follow the place (V1, A2), so focus goes to the grip now at the new place.
+                        void moveTrackTo(t, at).then((ok) => ok && requestAnimationFrame(() => document.querySelectorAll<HTMLElement>(`[data-grip="${kind}"]`)[at]?.focus()));
+                      }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                        const origin = e.currentTarget.closest<HTMLElement>("[data-track-id]")!.getBoundingClientRect().top - top;
+                        setReorder({ id: t.id, y: e.clientY - origin, gap: null, valid: true, origin });
+                      }}
+                      onPointerMove={(e) => {
+                        if (reorder?.id !== t.id) return;
+                        const at = e.clientY - reorder.origin;
+                        setReorder({ ...reorder, y: at, ...reorderGap(t, at) });
+                      }}
+                      onPointerUp={() => {
+                        if (reorder?.id !== t.id) return;
+                        setReorder(null);
+                        if (reorder.gap === null) return;
+                        const from = kindRows(t).findIndex((x) => x.id === t.id);
+                        void moveTrackTo(t, reorder.gap > from ? reorder.gap - 1 : reorder.gap);
+                      }}
+                      onPointerCancel={() => setReorder(null)}
+                      onLostPointerCapture={() => setReorder((r) => (r?.id === t.id ? null : r))}
+                    >
+                      <GripVertical size={16} aria-hidden />
+                    </button>
+                  )}
+                  {reorder?.id === t.id && (
+                    <div className={styles.reorderGhost} style={{ top: reorder.y - top - 16 }} data-invalid={!reorder.valid || undefined} aria-hidden>
+                      <RoleIcon role={t.role} />
+                      <span>{ROLE_LABEL[t.role]}</span>
+                      {reorder.valid ? <GripVertical size={16} /> : <Ban size={16} className={styles.reorderBan} />}
+                    </div>
+                  )}
                   <button
                     type="button"
                     ref={(el) => {

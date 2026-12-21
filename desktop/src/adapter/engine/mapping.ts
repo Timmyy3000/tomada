@@ -503,6 +503,13 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "master":
       return (ctx.seq.masterGainDb ?? 0) === op.gainDb ? [] : [{ op: "set_master_gain", gain_db: op.gainDb }];
 
+    case "moveTrack": {
+      const from = trackRef(plan, op.trackId);
+      const to = trackRef(plan, op.to);
+      if (!from || !to || from.stream !== to.stream) throw invalid("A track moves only among tracks of its kind.");
+      return from.track === to.track ? [] : [{ op: "move_track", stream: from.stream, from: from.track, to: to.track }];
+    }
+
     case "removeTrack": {
       // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
       // Linked partners elsewhere keep their clips; links are derived (deriveLinks), so they unlink on their own.
@@ -551,4 +558,27 @@ function freshId(base: string, taken: Set<string>, picture: boolean): string {
   for (let n = 2; !free(id); n++) id = `${clean}-${n}`;
   taken.add(id);
   return id;
+}
+
+/**
+ * Tracks that swapped places between two timelines with the same clips (a move_track, its undo or redo, or one an
+ * agent made): old track id -> new, when every clip on each moved track went to one track and the moved tracks
+ * only traded places among themselves. Empty otherwise, or when nothing moved.
+ * ponytail: a move across an empty track isn't a closed swap, so held settings (hidden, lock, colour) stay put
+ * then; follow the undo history's ops if that matters.
+ */
+export function trackMoves(before: EngineClip[], after: EngineClip[]): Map<Id, Id> {
+  const was = new Map(before.map((c) => [c.id, trackId(c.stream, c.track)]));
+  if (was.size !== after.length) return new Map();
+  const moves = new Map<Id, Id>();
+  for (const c of after) {
+    const from = was.get(c.id);
+    const to = trackId(c.stream, c.track);
+    if (from === undefined || (moves.has(from) && moves.get(from) !== to)) return new Map();
+    moves.set(from, to);
+  }
+  for (const [from, to] of [...moves]) if (from === to) moves.delete(from);
+  const targets = new Set(moves.values());
+  if (targets.size !== moves.size || [...targets].some((t) => !moves.has(t))) return new Map();
+  return moves;
 }

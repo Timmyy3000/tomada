@@ -45,6 +45,12 @@ export type EditOp =
    * row, or the last picture or sound row, is left alone (see removeTrackBlocked).
    */
   | { type: "removeTrack"; trackId: Id }
+  /**
+   * Move a row among the rows of its kind (picture or sound), as a list is reordered (22H): it takes the place
+   * of `to`, and the rows between shift one toward where it was. Clips, links and timing go with their rows.
+   * Refs stay positional (V1 is the bottom picture row, A1 the top sound row), as the engine numbers them.
+   */
+  | { type: "moveTrack"; trackId: Id; to: Id }
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -203,6 +209,15 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
         });
       return { ...seq, tracks: seq.tracks.filter((t) => t.id !== op.trackId), clips };
     }
+    case "moveTrack": {
+      const from = seq.tracks.findIndex((t) => t.id === op.trackId);
+      const at = seq.tracks.findIndex((t) => t.id === op.to);
+      const kind = (i: number) => seq.tracks[i]!.ref[0];
+      if (from < 0 || at < 0 || from === at || kind(from) !== kind(at)) return seq;
+      const tracks = [...seq.tracks];
+      tracks.splice(at, 0, tracks.splice(from, 1)[0]!);
+      return { ...seq, tracks: renumberRefs(tracks) };
+    }
     case "batch":
       return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
     case "track":
@@ -293,4 +308,12 @@ export function clipsAt(seq: Sequence, frame: Frames): Clip[] {
   return seq.clips
     .filter((c) => frame >= c.start && frame < clipEnd(c))
     .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0) || (added.get(b.id) ?? 0) - (added.get(a.id) ?? 0));
+}
+
+/** Positional refs, as the engine numbers tracks: pictures V1 at the bottom upward, sound A1 at the top downward. */
+function renumberRefs(tracks: Track[]): Track[] {
+  const pictures = tracks.filter((t) => t.ref.startsWith("V")).length;
+  let v = 0;
+  let a = 0;
+  return tracks.map((t) => ({ ...t, ref: t.ref.startsWith("V") ? `V${pictures - v++}` : `A${++a}` }));
 }

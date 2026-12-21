@@ -196,6 +196,73 @@
 .ref { left: 48px; font-size: 12px; line-height: 14px; font-weight: 500; color: var(--color-text-muted); }
 .ref + .newTag { left: 70px; }
 .flex { flex: 1; }
+/* 22H: the grip takes the reserved leading slot on hover or focus; a track moves among those of its kind. */
+.grip {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tag);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: grab;
+  opacity: 0;
+  touch-action: none;
+}
+.header:hover > .grip, .grip:focus-visible, .header[data-moving] > .grip { opacity: 1; }
+/* :not(:disabled) to outweigh the shared header-button hover above. */
+.header > .grip:is(:hover, :focus-visible):not(:disabled), .header[data-moving] > .grip:not(:disabled) { background: var(--color-selected); color: var(--color-accent); }
+.header[data-moving] > .grip { cursor: grabbing; }
+.header[data-moving] > .grip[data-invalid] { cursor: not-allowed; }
+/* The dragged row stays, dimmed, until the drop; its compact ghost follows the pointer over the headers. */
+.header[data-moving] { z-index: 5; }
+.header[data-moving] > :not(.grip):not(.reorderGhost) { opacity: 0.4; }
+.reorderGhost {
+  position: absolute;
+  left: 28px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 32px;
+  padding: 0 var(--space-8);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.reorderGhost > span { min-width: 56px; }
+.reorderBan { color: var(--color-error); }
+/* 2 px insertion rule at a valid gap, from a dot in the header across the lanes. */
+.reorderRule {
+  position: absolute;
+  left: 0;
+  z-index: 4;
+  height: 2px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+.reorderRule::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
 .trackBtn { width: 24px; height: 24px; border-radius: var(--radius-tag); }
 .trackBtn[data-slot="state"] { left: 87px; }
 .trackBtn[data-slot="lock"] { left: 112px; }

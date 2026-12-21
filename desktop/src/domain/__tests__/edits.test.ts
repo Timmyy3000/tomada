@@ -36,6 +36,17 @@ describe("edits", () => {
     expect(parts[1]!.sourceIn).toBe(parts[0]!.sourceIn + parts[0]!.duration);
   });
 
+  it("moves a track among its kind with its clips, renumbering refs by place (22H)", () => {
+    const s = seq();
+    const t = applyEdit(s, { type: "moveTrack", trackId: "t-a2", to: "t-a1" }, dur);
+    expect(t.tracks.map((x) => `${x.id} ${x.ref}`)).toEqual(["t-v2 V2", "t-v1 V1", "t-a2 A1", "t-a1 A2"]);
+    expect(t.clips).toEqual(s.clips);
+    const v = applyEdit(s, { type: "moveTrack", trackId: "t-v1", to: "t-v2" }, dur);
+    expect(v.tracks.map((x) => `${x.id} ${x.ref}`).slice(0, 2)).toEqual(["t-v1 V2", "t-v2 V1"]);
+    // Never across kinds.
+    expect(applyEdit(s, { type: "moveTrack", trackId: "t-a1", to: "t-v1" }, dur)).toBe(s);
+  });
+
   it("skips locked tracks", () => {
     let s = applyEdit(seq(), { type: "track", trackId: "t-v1", patch: { locked: true } }, dur);
     s = applyEdit(s, { type: "delete", clipIds: ["c-street"] }, dur);

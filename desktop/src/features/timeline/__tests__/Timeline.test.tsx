@@ -732,7 +732,9 @@ describe("Timeline split", () => {
     const head = row.querySelector<HTMLElement>(".header")!;
     expect(head.style.width).toBe(`${TRACK_AREA_LEFT}px`);
     expect(TRACK_AREA_LEFT).toBe(144);
-    const kids = [...head.children];
+    // 22H: the grip takes the reserved leading slot (shown on hover or focus), then the role icon.
+    const [grip, ...kids] = [...head.children];
+    expect(grip).toHaveAttribute("aria-label", "Move Video track, V1");
     expect(kids[0]).toHaveAttribute("aria-label", "Track V1 role and colour");
     // The name shows on hover (title) and keyboard focus (data-name).
     expect(kids[0]).toHaveAttribute("data-name", "V1 · Video");
@@ -741,6 +743,7 @@ describe("Timeline split", () => {
     const sound = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
     // A1 also carries the link to V1 (decorative), then Mute and Lock: Solo moved to the track menu.
     expect([...sound.querySelector(".header")!.children].filter((k) => k.hasAttribute("aria-label")).map((k) => k.getAttribute("aria-label"))).toEqual([
+      "Move Audio track, A1",
       "Track A1 role and colour",
       "Mute A1",
       "Lock A1",

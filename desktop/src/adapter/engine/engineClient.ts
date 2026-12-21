@@ -3,7 +3,7 @@ import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
-import { exportOutsideRoot, mergeLocal, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { exportOutsideRoot, mergeLocal, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
@@ -634,12 +634,21 @@ export class EngineClient implements TomadaClient {
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.media = new Map(status.media.map((m) => [m.hash, m]));
+    this.followMoves(p, timeline);
     p.timeline = timeline;
     p.canvas = status.state.canvas;
     p.name = status.state.name;
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
     p.fps = parseTime(timeline.frame_rate);
     this.rebuild(p);
+  }
+
+  /** Tracks that traded places (22H move_track, its undo or redo, an agent's): the settings this client holds go with them. */
+  private followMoves(p: Open, next: EngineTimeline) {
+    const local = this.localTracks.get(p.rel);
+    if (!p.timeline || !local?.size) return;
+    const moves = trackMoves(p.timeline.clips, next.clips);
+    if (moves.size) this.localTracks.set(p.rel, new Map([...local].map(([id, v]) => [moves.get(id) ?? id, v])));
   }
 
   /** The UI's view of `p.timeline`. */
@@ -737,11 +746,13 @@ export class EngineClient implements TomadaClient {
       for (const t of d.audio_tracks.changed) tracks.set(t.track, t);
       const { audio_tracks: _old, ...rest } = p.timeline;
       const audio = [...tracks.values()].sort((a, b) => a.track - b.track);
-      p.timeline = {
+      const next: EngineTimeline = {
         ...rest,
         clips: [...p.timeline.clips.filter((c) => !removed.has(c.id)).map((c) => changed.get(c.id) ?? c), ...d.clips.added].sort(engineOrder),
         ...(audio.length ? { audio_tracks: audio } : {}),
       };
+      this.followMoves(p, next);
+      p.timeline = next;
       p.head = notice.revision;
       p.history = { canUndo: notice.can_undo, canRedo: notice.can_redo, ...(notice.undo_label ? { undoLabel: notice.undo_label } : {}) };
       this.rebuild(p);

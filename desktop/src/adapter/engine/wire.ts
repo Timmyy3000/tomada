@@ -134,6 +134,7 @@ export type EngineOp =
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
+  | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }
   | { op: "set_timeline_rates"; frame_rate?: Time; audio_rate?: number }
   | { op: "set_target_duration"; duration?: Time };
 

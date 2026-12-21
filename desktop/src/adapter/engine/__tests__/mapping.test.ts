@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, type EditContext } from "../mapping";
+import { deriveLinks, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -418,5 +418,28 @@ describe("project settings -> engine ops (23)", () => {
       { op: "set_timeline_rates", audio_rate: 96000 },
       { op: "set_target_duration" },
     ]);
+  });
+});
+
+describe("track reorder (22H)", () => {
+  it("moves a track among its kind as one move_track, and refuses across kinds", () => {
+    const c = ctx([clip("v", "video", 0, "0", "1"), clip("a", "audio", 0, "0", "1"), clip("b", "audio", 2, "0", "1")]);
+    expect(toEngineOps({ type: "moveTrack", trackId: "A3", to: "A1" }, c)).toEqual([{ op: "move_track", stream: "audio", from: 2, to: 0 }]);
+    expect(toEngineOps({ type: "moveTrack", trackId: "A1", to: "A1" }, c)).toEqual([]);
+    expect(() => toEngineOps({ type: "moveTrack", trackId: "A1", to: "V1" }, c)).toThrow("A track moves only among tracks of its kind.");
+  });
+
+  it("finds tracks that traded places, and nothing for an ordinary clip move", () => {
+    const before = [clip("a", "audio", 0, "0", "1"), clip("b", "audio", 1, "0", "1"), clip("c", "audio", 2, "0", "1"), clip("d", "audio", 2, "1", "1")];
+    const at = (moves: Record<string, number>) => before.map((c) => ({ ...c, track: moves[c.id] ?? c.track }));
+    // A3 to the top: A1 and A2 shift down.
+    expect(trackMoves(before, at({ c: 0, d: 0, a: 1, b: 2 }))).toEqual(new Map([["A3", "A1"], ["A1", "A2"], ["A2", "A3"]]));
+    expect(trackMoves(before, before)).toEqual(new Map());
+    // One clip of A3 dragged to A1: not a track move.
+    expect(trackMoves(before, at({ c: 0 }))).toEqual(new Map());
+    // A1's only clip to an empty A4: not a closed swap.
+    expect(trackMoves(before, at({ a: 3 }))).toEqual(new Map());
+    // A clip removed: not a reorder.
+    expect(trackMoves(before, before.slice(1))).toEqual(new Map());
   });
 });
