@@ -117,20 +117,8 @@ function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
 export const valueAt = (c: Clip, t: NumberTarget, frame: Frames) => keyValueAt(c, t, frame) as number;
 export const positionAt = (c: Clip, frame: Frames) => keyValueAt(c, POSITION, frame) as Point;
 
-/** Progress 0..1 along a segment ending at `b`, after its easing (and the part of the curve it uses). */
-function eased(b: AnyKey, t: number): number {
-  const ease = EASE[b.ease];
-  const [u0, u1] = b.span ?? [0, 1];
-  const e0 = ease(u0);
-  const e1 = ease(u1);
-  return e1 === e0 ? t : (ease(u0 + (u1 - u0) * t) - e0) / (e1 - e0);
-}
-
-/** Where an offset inside the segment ending at `b` falls on its easing curve. */
-function curvePos(a: AnyKey, b: AnyKey, at: Frames): number {
-  const [u0, u1] = b.span ?? [0, 1];
-  return u0 + ((u1 - u0) * (at - a.at)) / (b.at - a.at);
-}
+/** Progress 0..1 along a segment ending at `b`, after its incoming easing. */
+const eased = (b: AnyKey, t: number) => EASE[b.ease](t);
 
 export const keyframeAt = (c: Clip, t: KeyTarget, frame: Frames): AnyKey | undefined => keyframesOf(c, t).find((k) => k.at === frame - c.start);
 
@@ -226,35 +214,19 @@ export function resetSection(c: Clip, section: "transform" | "sound" | "text"): 
   return tracks.length ? { ...next, keyframes: tracks } : next;
 }
 
-const withoutSpan = ({ span: _span, ...k }: AnyKey): AnyKey => k;
-
 /** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. A new key eases linearly, as the contract's set_keyframe does. */
 export function setKeyframe(c: Clip, t: KeyTarget, at: Frames, value: KeyValue, ease?: Ease): Clip {
   const prev = keyframesOf(c, t).find((k) => k.at === at);
-  // A new key splits a segment, and a new easing replaces the curve: either way the following
-  // key's (or this key's) curve part no longer applies.
-  // Only the key ending the split segment changes; later segments are untouched.
-  const next = prev ? undefined : keyframesOf(c, t).find((k) => k.at > at);
-  const keys = keyframesOf(c, t)
-    .filter((k) => k.at !== at)
-    .map((k) => (k === next && k.span ? withoutSpan(k) : k));
-  const key: AnyKey = { at, value: clampValue(t, value), ease: ease ?? prev?.ease ?? "linear" };
-  if (prev?.span && (ease === undefined || ease === prev.ease)) key.span = prev.span;
-  keys.push(key);
+  const keys = keyframesOf(c, t).filter((k) => k.at !== at);
+  keys.push({ at, value: clampValue(t, value), ease: ease ?? prev?.ease ?? "linear" });
   keys.sort((a, b) => a.at - b.at);
   return withTrack(c, t, keys);
 }
 
-/** Remove a keyframe; removing the last one keeps its value as the stored value so nothing jumps. */
+/** Remove a keyframe (remove_keyframe). Removing the last one brings the static value back, as the contract has it. */
 export function removeKeyframe(c: Clip, t: KeyTarget, at: Frames): Clip {
   const all = keyframesOf(c, t);
-  const gone = all.find((k) => k.at === at);
-  if (!gone) return c;
-  // The key after the removed one now ends a longer segment: its remembered curve part no longer applies.
-  const after = all.find((k) => k.at > at);
-  const keys = all.filter((k) => k !== gone).map((k) => (k === after && k.span ? withoutSpan(k) : k));
-  const next = withTrack(c, t, keys);
-  return keys.length ? next : withBase(next, t, gone.value);
+  return all.some((k) => k.at === at) ? withTrack(c, t, all.filter((k) => k.at !== at)) : c;
 }
 
 /** Set a property's stored value. */
@@ -280,65 +252,26 @@ export function editValue(c: Clip, t: KeyTarget, value: number, frame: Frames, a
 }
 
 /**
- * Keep a clip's animation over the part [from, to) of it (frames from its start)
- * and count keyframes from `from`. Where a segment is cut by a new edge, a key
- * with the value there is added and the segment keeps its exact shape through
- * `span`, whatever its easing. No key is left outside the kept part. A negative
- * `from` (the start extended earlier) only shifts keys later.
+ * A clip's keys counted from `from` frames after its old start: a start trim or the right half of a split. Every key
+ * is kept, also one that ends up outside the clip, which still shapes the values inside it (the contract's timing).
  */
-export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframes"] {
-  if (!c.keyframes) return undefined;
-  const out: KeyTrack[] = [];
-  const last = to - from - 1;
-  for (const track of c.keyframes) {
-    const keys: AnyKey[] = track.keys;
-    if (!keys.length) continue;
-    const valueAtOffset = (at: Frames) => keyValueAt(c, track, c.start + at);
-    /** The segment strictly containing an offset, if any. */
-    const segment = (at: Frames) => {
-      const i = keys.findIndex((k) => k.at > at);
-      return i > 0 && keys[i - 1]!.at < at ? { a: keys[i - 1]!, b: keys[i]! } : null;
-    };
-    const head = segment(from);
-    const tail = segment(from + last);
-    const kept: AnyKey[] = keys
-      .filter((k) => k.at >= from && k.at <= from + last)
-      .map((k) => {
-        const moved: AnyKey = { ...k, at: k.at - from };
-        // The first kept key's incoming segment now starts at the new edge.
-        if (head && k === head.b) moved.span = [curvePos(head.a, head.b, from), head.b.span?.[1] ?? 1];
-        return moved;
-      });
-    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from)) kept.unshift({ at: 0, value: valueAtOffset(from), ease: "linear" });
-    if (!kept.some((k) => k.at === last) && keys.some((k) => k.at > from + last)) {
-      const end: AnyKey = { at: last, value: valueAtOffset(from + last), ease: tail?.b.ease ?? "linear" };
-      if (tail) {
-        const start = head && head.b === tail.b ? curvePos(head.a, head.b, from) : (tail.b.span?.[0] ?? 0);
-        end.span = [start, curvePos(tail.a, tail.b, from + last)];
-      }
-      kept.push(end);
-    }
-    out.push({ ...tagOf(track), keys: kept } as KeyTrack);
-  }
-  return out.length ? out : undefined;
-}
+export const shiftKeyframes = (c: Clip, from: Frames): Clip["keyframes"] =>
+  c.keyframes?.map((track) => ({ ...track, keys: (track.keys as AnyKey[]).map((k) => ({ ...k, at: k.at - from })) }) as KeyTrack);
 
 /** Linear amplitude for decibels. */
 export const dbToGain = (db: number) => Math.pow(10, db / 20);
 
 /**
  * Retime a key and keep its value and easing (the contract's move_keyframe). Nothing changes when there is no key
- * at `from`, `to` already has one, or `to` is outside the clip. The curves around both places start whole again.
+ * at `from`, `to` already has one, or `to` is outside the clip.
  */
 export function moveKeyframe(c: Clip, t: KeyTarget, from: Frames, to: Frames): Clip {
   const all = keyframesOf(c, t);
   const key = all.find((k) => k.at === from);
   if (!key || from === to || all.some((k) => k.at === to) || to < 0 || to >= c.duration) return c;
-  const near = new Set([all.find((k) => k.at > from), all.find((k) => k.at > to)]);
   const keys = all
     .filter((k) => k !== key)
-    .map((k) => (near.has(k) && k.span ? withoutSpan(k) : k))
-    .concat({ ...withoutSpan(key), at: to })
+    .concat({ ...key, at: to })
     .sort((a, b) => a.at - b.at);
   return withTrack(c, t, keys);
 }

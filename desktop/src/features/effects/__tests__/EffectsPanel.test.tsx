@@ -123,7 +123,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     const slider = screen.getByRole("slider", { name: "Blur radius" });
     fireEvent.change(slider, { target: { value: "18" } });
     fireEvent.change(slider, { target: { value: "24" } });
-    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", effects: [{ id: "fx1", effect: "blur", radius: 24 }] });
+    expect(store.getState().effectPreview).toEqual({ clipId: "c-product", dragged: "fx1", effects: [{ id: "fx1", effect: "blur", radius: 24 }] });
     expect(radius(store)).toBe(12);
     fireEvent.pointerUp(slider);
     await waitFor(() => expect(radius(store)).toBe(24));

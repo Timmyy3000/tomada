@@ -181,18 +181,12 @@ export type KeyTarget = { property: "position" } | { property: NumberProperty } 
 export type KeyValue = number | Point;
 
 export interface Keyframe<V extends KeyValue = number> {
-  /** Clip time: frames from the clip's start (the adapter writes seconds, as for every time). */
+  /** Clip time: frames from the clip's start (the adapter writes seconds, as for every time). May lie outside the clip. */
   at: Frames;
   /** In the app's units for the property's static form (scale and opacity in %, position in frame pixels). */
   value: V;
   /** Incoming easing; the first key's is kept and unused. */
   ease: Ease;
-  /**
-   * The part [u0, u1] of the easing curve the incoming segment follows. Set
-   * when a split or trim cuts through a segment, so what remains keeps its
-   * exact shape; absent means the whole curve.
-   */
-  span?: [number, number];
 }
 
 /** One animated property and its keys, in time order. */

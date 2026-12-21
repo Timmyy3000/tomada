@@ -48,11 +48,11 @@ describe("clip properties", () => {
     expect(transformOf(clip(s, "c-product")).rotation).toBe(12);
   });
 
-  it("removing the last keyframe keeps its value; reset clears values and keyframes", () => {
+  it("removing the last keyframe brings the static value back (the contract); reset clears values and keyframes", () => {
     let s = run(seq(), { type: "keyframe", clipId: "c-product", target: { property: "opacity" }, at: 10, set: { value: 40 } });
     s = run(s, { type: "keyframe", clipId: "c-product", target: { property: "opacity" }, at: 10, remove: true });
     expect(clip(s, "c-product").keyframes).toBeUndefined();
-    expect(transformOf(clip(s, "c-product")).opacity).toBe(40);
+    expect(transformOf(clip(s, "c-product")).opacity).toBe(100);
     s = run(s, { type: "keyframe", clipId: "c-product", target: { property: "scale" }, at: 0, set: { value: 30 } });
     s = run(s, { type: "reset", clipIds: ["c-product"], section: "transform" });
     expect(clip(s, "c-product").transform).toBeUndefined();
@@ -111,19 +111,23 @@ describe("keyframes follow split and trim", () => {
     });
   const frames = [360, 400, 419, 420, 421, 450, 480, 599];
 
-  it("a split mid-animation looks the same on both sides", () => {
+  it("a split mid-animation looks the same on both sides, each half keeping every key", () => {
     const before = values(animated(), frames);
     const s = run(animated(), { type: "split", clipIds: ["c-product"], at: 420 });
     expect(values(s, frames).map((v) => +v.toFixed(6))).toEqual(before.map((v) => +v.toFixed(6)));
-    for (const c of s.clips.filter((x) => x.assetId === "m-product"))
-      for (const k of keyframesOf(c, { property: "scale" })) expect(k.at >= 0 && k.at < c.duration).toBe(true);
+    const halves = s.clips.filter((x) => x.assetId === "m-product").map((c) => keyframesOf(c, { property: "scale" }).map((k) => k.at));
+    expect(halves).toEqual([
+      [0, 120],
+      [-60, 60],
+    ]);
   });
 
   it("trimming the start keeps keys on the same pictures", () => {
     const before = values(animated(), [420, 480, 599]);
     const s = run(animated(), { type: "trim", clipId: "c-product", edge: "start", delta: 60 });
     expect(values(s, [420, 480, 599])).toEqual(before);
-    expect(keyframesOf(clip(s, "c-product"), { property: "scale" })[0]).toMatchObject({ at: 0, value: 34 });
+    // The first key is kept outside the clip, on its picture.
+    expect(keyframesOf(clip(s, "c-product"), { property: "scale" })[0]).toMatchObject({ at: -60, value: 30 });
   });
 
   it("extending the start shifts keys later", () => {
@@ -133,11 +137,11 @@ describe("keyframes follow split and trim", () => {
     expect(keyframesOf(clip(s, "c-product"), { property: "scale" })[0]!.at).toBe(30);
   });
 
-  it("shortening the end drops keys past it but keeps the value at the new end", () => {
+  it("shortening the end keeps the keys past it, so the values up to the new end stay", () => {
     const before = values(animated(), [400, 419]);
     const s = run(animated(), { type: "trim", clipId: "c-product", edge: "end", delta: -180 });
     expect(values(s, [400, 419])).toEqual(before);
-    expect(keyframesOf(clip(s, "c-product"), { property: "scale" }).every((k) => k.at < 60)).toBe(true);
+    expect(keyframesOf(clip(s, "c-product"), { property: "scale" }).map((k) => k.at)).toEqual([0, 120]);
   });
 });
 

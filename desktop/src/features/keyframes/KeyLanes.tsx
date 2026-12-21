@@ -138,17 +138,20 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     if (!locked) void move(k.at, clampAt(k.at + (e.key === "ArrowLeft" ? -1 : 1)));
   };
 
-  const first = Math.min(...ats);
-  const last = Math.max(...ats);
+  // The line between keys stays on the clip; a key outside it (kept after a trim) shows dimmed where it is.
+  const first = Math.max(0, Math.min(...ats));
+  const last = Math.min(clip.duration - 1, Math.max(...ats));
   return (
     <>
       <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf }} aria-hidden />
-      <span className={styles.span} style={{ left: (clip.start + first) * ppf, width: (last - first) * ppf }} aria-hidden />
-      {keys.map((k) => {
+      {last > first && <span className={styles.span} style={{ left: (clip.start + first) * ppf, width: (last - first) * ppf }} aria-hidden />}
+      {keys.map((k, i) => {
         const at = where(k);
         const on = drag?.from === k.at || selectedAt === k.at;
+        // Keyed by place in time order, not by time, so an arrow-key retime keeps the same element and its focus: a step
+        // of one frame can't pass a neighbour (landing on one is refused). A drag may reorder; the pointer doesn't care.
         return (
-          <span key={k.at} className={styles.keyWrap} style={{ left: (clip.start + at) * ppf }}>
+          <span key={i} className={styles.keyWrap} style={{ left: (clip.start + at) * ppf }}>
             {on && (
               <span className={styles.tip} aria-hidden>
                 {when(at)} · {valueText(k)}
@@ -159,6 +162,7 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
               tabIndex={0}
               className={styles.key}
               data-selected={on || undefined}
+              data-outside={at < 0 || at >= clip.duration || undefined}
               aria-label={`${lane.label} keyframe at ${when(k.at)}`}
               aria-valuemin={0}
               aria-valuemax={clip.duration - 1}

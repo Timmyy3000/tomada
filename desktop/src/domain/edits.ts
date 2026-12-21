@@ -1,5 +1,5 @@
 import { applyEffectOp, effectsOf } from "./effects";
-import { clearKeyframes, cropKeyframes, editValue, effectOfTarget, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
+import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
@@ -175,10 +175,10 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
           if (op.edge === "start") {
             // Moving the in point: bounded by source start, timeline 0 and a 1-frame minimum.
             const d = Math.min(Math.max(op.delta, -c.sourceIn, -c.start), c.duration - 1);
-            return withKeys({ ...c, start: c.start + d, sourceIn: c.sourceIn + d, duration: c.duration - d }, cropKeyframes(c, d, c.duration));
+            return withKeys({ ...c, start: c.start + d, sourceIn: c.sourceIn + d, duration: c.duration - d }, shiftKeyframes(c, d));
           }
           const d = Math.min(Math.max(op.delta, 1 - c.duration), srcLen - c.sourceIn - c.duration);
-          return withKeys({ ...c, duration: c.duration + d }, d < 0 ? cropKeyframes(c, 0, c.duration + d) : c.keyframes);
+          return { ...c, duration: c.duration + d };
         }),
       };
     }
@@ -198,7 +198,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       for (const c of seq.clips) {
         if (op.clipIds.includes(c.id) && !isLocked(seq, c.trackId) && op.at > c.start && op.at < clipEnd(c)) {
           const left = op.at - c.start;
-          out.push(withKeys({ ...c, duration: left }, cropKeyframes(c, 0, left)));
+          out.push({ ...c, duration: left });
           let linkId: string | undefined;
           if (c.linkId) {
             linkId = newLinks.get(c.linkId);
@@ -214,7 +214,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
                 duration: c.duration - left,
                 ...(linkId ? { linkId } : {}),
               },
-              cropKeyframes(c, left, c.duration),
+              shiftKeyframes(c, left),
             ),
           );
         } else out.push(c);
@@ -297,7 +297,8 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       return mapClips(seq, [op.clipId], (c) => {
         if (op.target.property === "effect" && !effectOfTarget(c, op.target)) return c;
         if (op.remove) return removeKeyframe(c, op.target, op.at);
-        if (!op.set || op.at < 0 || op.at >= c.duration) return c;
+        // A new key goes inside the clip; one already there changes wherever it is (set_keyframe).
+        if (!op.set || ((op.at < 0 || op.at >= c.duration) && !keyframeAt(c, op.target, c.start + op.at))) return c;
         return setKeyframe(c, op.target, op.at, op.set.value, op.set.ease);
       });
     case "reset":

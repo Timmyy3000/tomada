@@ -58,6 +58,7 @@
 .key::before { content: ""; position: absolute; inset: -4px; }
 .key[data-selected] { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-panel); }
 .key[aria-disabled] { cursor: default; }
+.key[data-outside] { opacity: 0.5; }
 .key { --focus-ring-offset: 2px; }
 .tip {
   position: absolute;

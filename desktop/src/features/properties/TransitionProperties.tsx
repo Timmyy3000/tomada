@@ -29,7 +29,7 @@ function CutHeader({ project, from, to, at }: { project: Project; from: Clip; to
   );
 }
 
-function PairThumb({ project, clip }: { project: Project; clip: Clip }) {
+export function PairThumb({ project, clip }: { project: Project; clip: Clip }) {
   const poster = usePoster(project.media.find((m) => m.id === clip.assetId));
   return <span className={styles.pairThumb}>{poster.state === "ready" && <img src={poster.url} alt="" />}</span>;
 }

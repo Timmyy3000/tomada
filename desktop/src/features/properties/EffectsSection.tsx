@@ -67,6 +67,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
                   ? null
                   : {
                       clipId: clip.id,
+                      dragged: e.id,
                       effects: applyEffectOp(effects, {
                         type: "updateEffect",
                         clipId: clip.id,
