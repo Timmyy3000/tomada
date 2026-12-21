@@ -85,9 +85,9 @@ export function StackView({
   // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
   const hidden = useLayout((l) => l.layout.hidden);
   const strip = stripTabs(hidden, stack);
-  // Effects (17A) shows in Media's place while the wand is selected.
-  const effects = useEditor((s) => s.railTool === "effects");
-  const tabLabel = (panel: PanelId) => (panel === "media" && effects ? "Effects" : PANEL_LABEL[panel]);
+  // Effects (17A) and Text (18A) show in Media's place while the wand or the T is selected.
+  const takeover = useEditor((s) => (s.railTool === "effects" ? "Effects" : s.railTool === "text" ? "Text" : null));
+  const tabLabel = (panel: PanelId) => (panel === "media" && takeover ? takeover : PANEL_LABEL[panel]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;

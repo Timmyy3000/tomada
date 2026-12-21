@@ -2,7 +2,8 @@ import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
-import type { Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
+import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
+import { applyCaptionOp } from "./captions";
 
 /**
  * Manual edit operations a client can request. The engine is the authority;
@@ -52,6 +53,18 @@ export type EditOp =
   | { type: "updateTransition"; id: Id; patch: { before?: Frames; after?: Frames } }
   | { type: "removeTransition"; id: Id }
   | { type: "frame"; patch: Partial<FrameSettings> }
+  /** Captions (18): make or replace the CC track whole, or remove it with null. */
+  | { type: "setCaptions"; captions: CaptionTrack | null }
+  /** A caption's text; its times and the footage stay. */
+  | { type: "cueText"; cueId: Id; text: string }
+  /** A caption's edges, each optional. */
+  | { type: "cueTime"; cueId: Id; start?: Frames; end?: Frames }
+  /** Delete a caption: it leaves a gap. */
+  | { type: "removeCue"; cueId: Id }
+  /** All captions' style, or one caption's override with `cueId`. Null resets that scope. */
+  | { type: "captionStyle"; cueId?: Id; patch: Partial<CaptionStyle> | null }
+  /** The CC track's eye and lock. */
+  | { type: "captionTrack"; patch: { hidden?: boolean; locked?: boolean } }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
   /**
@@ -150,6 +163,13 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "updateTransition":
     case "removeTransition":
       return applyTransitionOp(seq, op);
+    case "setCaptions":
+    case "cueText":
+    case "cueTime":
+    case "removeCue":
+    case "captionStyle":
+    case "captionTrack":
+      return applyCaptionOp(seq, op);
     case "move": {
       const ids = new Set(op.clipIds);
       const moving = seq.clips.filter((c) => ids.has(c.id) && !isLocked(seq, c.trackId));

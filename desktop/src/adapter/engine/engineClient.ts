@@ -268,6 +268,8 @@ export class EngineClient implements TomadaClient {
       case "importPaths":
       case "redo":
         return null;
+      case "transcribe":
+        return "Auto captions need the engine's speech model, which isn't built yet.";
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }

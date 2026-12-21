@@ -209,6 +209,18 @@ describe("UI edits -> engine ops", () => {
     expect(() => toEngineOps({ type: "track", trackId: "V1", patch: { gainDb: -6 } }, plain)).toThrow(expect.objectContaining({ code: "unsupported" }));
   });
 
+  it("refuses caption edits until the engine has a caption track (18)", () => {
+    const ops: EditOp[] = [
+      { type: "setCaptions", captions: null },
+      { type: "cueText", cueId: "a", text: "x" },
+      { type: "cueTime", cueId: "a", end: 3 },
+      { type: "removeCue", cueId: "a" },
+      { type: "captionStyle", patch: null },
+      { type: "captionTrack", patch: { hidden: true } },
+    ];
+    for (const op of ops) expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported", message: "The engine has no captions yet." }));
+  });
+
   it("refuses property edits", () => {
     const ops: EditOp[] = [
       { type: "props", clipIds: ["x"], patch: {} },

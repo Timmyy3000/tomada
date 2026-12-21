@@ -4,7 +4,9 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject, TranscribeProgress } from "../adapter/client";
+import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
+import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
 import { cutOf, droppedTransitions, transitionsOf } from "../domain/transitions";
@@ -118,6 +120,13 @@ export interface EditorState {
   busy: string | null;
   /** An export is running. Only one at a time. */
   exporting: boolean;
+  /**
+   * Captions being made on this device (18H), or how the last attempt ended: no speech (18I) or a failure. It
+   * outlives the panel closing, so reopening Text shows it again. Null: none.
+   */
+  captionJob: { trackId: Id; language: string; status: "running" | "noSpeech" | "failed"; progress: TranscribeProgress | null; error?: string } | null;
+  /** The caption selected in the transcript, viewer and CC lane (18C). */
+  selectedCueId: Id | null;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
 
@@ -274,6 +283,13 @@ export interface EditorActions {
    * Resolves the result, or null when it was refused or failed.
    */
   exportVideo(): Promise<ExportResult | null>;
+  /** Transcribe an audio track on this device and make captions from it (18B/H), replacing any there are. */
+  generateCaptions(trackId: Id, language: string): Promise<void>;
+  /** Stop a running transcription; the captions there were stay. */
+  cancelCaptions(): void;
+  /** Put a no-speech or failed attempt away, back to setup. */
+  dismissCaptionJob(): void;
+  selectCue(id: Id | null): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
@@ -381,6 +397,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let session = 0;
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
+    let captionAbort: AbortController | null = null;
     /** The running export's status, put back when a status that replaced it is dismissed. */
     let exportToast: Toast | null = null;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
@@ -600,6 +617,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
     const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
       const mine = ++session;
+      // A transcription belongs to the project it was started in.
+      captionAbort?.abort();
+      captionAbort = null;
       const [connection, history] = await Promise.all([client.agentConnection(), client.historyState(project.id)]);
       if (mine !== session) return;
       const model = connection.models[0];
@@ -609,6 +629,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         project,
         // The last project's status (and its Undo) goes with it; a running export's stays.
         toast: get().exporting ? exportToast : null,
+        captionJob: null,
+        selectedCueId: null,
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
@@ -658,6 +680,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lastImport: null,
       busy: null,
       exporting: false,
+      captionJob: null,
+      selectedCueId: null,
       exportProgress: null,
       project: null,
       saveState: { kind: "unsaved" },
@@ -998,6 +1022,47 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       cancelExport: () => exportAbort?.abort(),
+      generateCaptions: async (trackId, language) => {
+        const s = get();
+        const p = s.project;
+        if (!p || s.captionJob?.status === "running") return;
+        const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can't make captions.");
+        if (why) return s.notify(why);
+        const mine = session;
+        const abort = new AbortController();
+        captionAbort = abort;
+        const current = () => mine === session && captionAbort === abort;
+        set({ captionJob: { trackId, language, status: "running", progress: null } });
+        try {
+          const onProgress = (progress: TranscribeProgress) => current() && set((st) => (st.captionJob ? { captionJob: { ...st.captionJob, progress } } : {}));
+          const r = await client.transcribe!(p.id, { trackId, language }, { onProgress, signal: abort.signal });
+          if (!current()) return;
+          const seq = get().project!.sequence;
+          const cues = "words" in r ? cuesFromWords(r.words, seq.fps) : [];
+          if (!cues.length) return set({ captionJob: { trackId, language, status: "noSpeech", progress: null } });
+          const track = seq.tracks.find((t) => t.id === trackId);
+          const made = captionTrack(cues, { trackId, stamp: audioStamp(seq, trackId) });
+          // Replacing keeps the look the captions had; the confirm before it is the panel's (18H).
+          const captions = seq.captions ? { ...made, style: seq.captions.style, ...(seq.captions.hidden ? { hidden: true } : {}) } : made;
+          const from = track ? `${track.ref} · ${ROLE_LABEL[track.role]}` : "the audio";
+          const ok = await get().edit({ type: "setCaptions", captions }, `Made ${cues.length} captions from ${from}`, "Make captions");
+          if (current()) set({ captionJob: ok ? null : { trackId, language, status: "failed", progress: null }, ...(ok ? { selectedCueId: null } : {}) });
+        } catch (e) {
+          if (!current()) return;
+          if (abort.signal.aborted) return set({ captionJob: null });
+          console.warn("Tomada: transcription failed", e);
+          set({ captionJob: { trackId, language, status: "failed", progress: null, error: plainError(e).text } });
+        } finally {
+          if (captionAbort === abort) captionAbort = null;
+        }
+      },
+      cancelCaptions: () => {
+        captionAbort?.abort();
+        captionAbort = null;
+        set({ captionJob: null });
+      },
+      dismissCaptionJob: () => set((s) => (s.captionJob?.status === "running" ? {} : { captionJob: null })),
+      selectCue: (selectedCueId) => set({ selectedCueId }),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;

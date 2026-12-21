@@ -2,9 +2,38 @@ import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
-import type { AgentSendResult, Capability, EditResult, ImportResult, NewProject, TomadaClient } from "./client";
+import type { AgentSendResult, Capability, CaptionSetup, EditResult, ImportResult, NewProject, TomadaClient, TranscribeProgress, TranscribeResult } from "./client";
+import { isAudioTrack } from "../features/timeline/trackStyle";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
+
+const DEMO_LANGUAGES = [
+  { code: "en", label: "English" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "pt", label: "Portuguese" },
+];
+const DEMO_MODEL_BYTES = 148_000_000;
+// 18C's transcript: "poor" is the mishearing 18D corrects.
+const DEMO_LINES = ["We started with a sketch.", "Then we made a sample.", "This is our first poor.", "Let it steep for a minute.", "Now taste the difference."];
+
+/** Wait `ms`, or reject with an AbortError when `signal` fires first. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      clearTimeout(t);
+      reject(new DOMException("Cancelled", "AbortError"));
+    };
+    if (signal?.aborted) return stop();
+    t = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
 
 let counter = 0;
 const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`;
@@ -26,7 +55,14 @@ export class FixtureClient implements TomadaClient {
   private projects = new Map<Id, Project>();
   private history = new Map<Id, { past: Project["sequence"][]; future: Project["sequence"][] }>();
 
-  constructor(options: { empty?: boolean } = {}) {
+  /** Demo transcription's step, in ms; tests make it short. */
+  private tick: number;
+  /** The demo speech model starts missing, so 18B's download shows; it stays once fetched. */
+  private modelInstalled = false;
+
+  constructor(options: { empty?: boolean; transcribeTick?: number; modelInstalled?: boolean } = {}) {
+    this.tick = options.transcribeTick ?? 150;
+    this.modelInstalled = options.modelInstalled ?? false;
     this.recents = options.empty ? [] : demoRecents();
     const demo = demoProject();
     this.projects.set(demo.id, demo);
@@ -187,6 +223,54 @@ export class FixtureClient implements TomadaClient {
     let h = this.history.get(id);
     if (!h) this.history.set(id, (h = { past: [], future: [] }));
     return h;
+  }
+
+  async captionSetup(): Promise<CaptionSetup> {
+    return { languages: DEMO_LANGUAGES, detect: true, model: { installed: this.modelInstalled, bytes: DEMO_MODEL_BYTES } };
+  }
+
+  async downloadCaptionModel({ onProgress, signal }: { onProgress?: (bytes: number) => void; signal?: AbortSignal }) {
+    for (let got = 0; got < DEMO_MODEL_BYTES; ) {
+      await pause(this.tick, signal);
+      got = Math.min(DEMO_MODEL_BYTES, got + DEMO_MODEL_BYTES / 6);
+      onProgress?.(Math.round(got));
+    }
+    this.modelInstalled = true;
+  }
+
+  /**
+   * Demo transcription: the stages and progress of a real one, on a timer. Spoken tracks hear the walkthrough's
+   * lines, spread over their clips as the timeline plays them; music hears no speech.
+   */
+  async transcribe(projectId: Id, { trackId }: { trackId: Id; language: string }, { onProgress, signal }: { onProgress?: (p: TranscribeProgress) => void; signal?: AbortSignal }): Promise<TranscribeResult> {
+    const seq = this.require(projectId).sequence;
+    const track = seq.tracks.find((t) => t.id === trackId);
+    const spans = seq.clips.filter((c) => c.trackId === trackId && !c.text).map((c) => [c.start / seq.fps, (c.start + c.duration) / seq.fps] as const);
+    if (!track || !isAudioTrack(track) || !spans.length) throw new Error("That track has no sound to transcribe.");
+    const total = spans.reduce((n, [a, b]) => n + b - a, 0);
+    onProgress?.({ phase: "preparing" });
+    await pause(this.tick, signal);
+    onProgress?.({ phase: "loading" });
+    await pause(this.tick, signal);
+    for (let done = 0; ; done = Math.min(total, done + total / 8)) {
+      onProgress?.({ phase: "transcribing", processed: done, total });
+      if (done >= total) break;
+      await pause(this.tick, signal);
+    }
+    onProgress?.({ phase: "finalizing" });
+    await pause(this.tick, signal);
+    if (track.role === "music") return { noSpeech: true };
+    // The lines share the spoken time evenly; each line's words share its time.
+    const [from, to] = [spans[0]![0], spans[spans.length - 1]![1]];
+    const step = (to - from) / DEMO_LINES.length;
+    return {
+      words: DEMO_LINES.flatMap((line, i) => {
+        const words = line.split(" ");
+        const start = from + i * step + 0.2;
+        const each = (step - 0.6) / words.length;
+        return words.map((text, j) => ({ text, start: start + j * each, end: start + (j + 1) * each }));
+      }),
+    };
   }
 
   async agentConnection() {

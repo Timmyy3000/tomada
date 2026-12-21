@@ -1,4 +1,5 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
+import type { TimedWord } from "../domain/captions";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
@@ -32,7 +33,25 @@ export interface EditResult {
  * Things a client may or may not do. Edit ops are named by their type. The UI
  * keeps unsupported ones visible but unavailable, with the client's reason.
  */
-export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export";
+export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe";
+
+/** What this device can transcribe with (18B): languages, whether it can detect one, and its local speech model. */
+export interface CaptionSetup {
+  languages: { code: string; label: string }[];
+  detect: boolean;
+  /** Absent: no model to install. `bytes` is the download size before it's installed. */
+  model?: { installed: boolean; bytes: number };
+}
+
+/** Where a transcription has got (18H). Times are seconds of audio; absent while the total isn't known. */
+export interface TranscribeProgress {
+  phase: "preparing" | "loading" | "transcribing" | "finalizing";
+  processed?: number;
+  total?: number;
+}
+
+/** Timed words in project seconds, in order, or no speech heard. Failure throws. */
+export type TranscribeResult = { words: TimedWord[] } | { noSpeech: true };
 
 /** A finished export. */
 /** How far an export has got: a percent, and the engine's words for what it's doing ("drawing frames"). */
@@ -156,6 +175,16 @@ export interface TomadaClient {
   exportVideo?(projectId: Id, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ExportResult>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;
+
+  /** Captions (18): what this device can transcribe with. Absent: no transcription here. */
+  captionSetup?(projectId: Id): Promise<CaptionSetup>;
+  /** Fetch the local speech model, reporting bytes received; `signal` cancels it. Audio never leaves the device. */
+  downloadCaptionModel?(options: { onProgress?: (bytes: number) => void; signal?: AbortSignal }): Promise<void>;
+  /**
+   * Transcribe one audio track, as the timeline plays it (trims, offsets and gaps resolved to project time), on this
+   * device. `signal` cancels it, rejecting with an AbortError.
+   */
+  transcribe?(projectId: Id, request: { trackId: Id; language: string }, options: { onProgress?: (p: TranscribeProgress) => void; signal?: AbortSignal }): Promise<TranscribeResult>;
 
   agentConnection(): Promise<AgentConnection>;
   sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;

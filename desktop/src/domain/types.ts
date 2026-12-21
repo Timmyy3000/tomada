@@ -221,6 +221,41 @@ export interface Sequence {
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */
   transitions?: Transition[];
+  /** The CC track (group 18): one per sequence, above the picture tracks. Absent until captions are made. */
+  captions?: CaptionTrack;
+}
+
+/** How captions look; the track's style, and a cue's overrides of it (18F). Sizes in project pixels. */
+export interface CaptionStyle {
+  font: string;
+  weight: 400 | 500 | 600 | 700;
+  size: number;
+  position: "bottom" | "middle" | "top";
+  /** None draws the text with a shadow; Box puts it on a contrast backing. */
+  background: "none" | "box";
+}
+
+/** One caption: start inclusive, end exclusive, in project frames. */
+export interface Cue {
+  id: Id;
+  start: Frames;
+  end: Frames;
+  text: string;
+  /** What recognition heard, kept apart from corrections. Absent for imported or typed cues. */
+  heard?: string;
+  /** This caption's own style, over the track's. Absent: the track's. */
+  style?: Partial<CaptionStyle>;
+}
+
+export interface CaptionTrack {
+  id: Id;
+  /** In time order, never overlapping. */
+  cues: Cue[];
+  style: CaptionStyle;
+  hidden?: boolean;
+  locked?: boolean;
+  /** The audio track transcribed, and what it was when transcribed, to tell when it changes (18H). */
+  source?: { trackId: Id; stamp: string };
 }
 
 /** A dissolve on the cut from `from` to `to`, with independent sides in frames (17C/D/I). */

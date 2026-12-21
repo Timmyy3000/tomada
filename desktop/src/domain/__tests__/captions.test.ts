@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { applyCaptionOp, captionTrack, cueAt, cuesFromWords, cueTimeProblem, DEFAULT_CAPTION_STYLE, parseSrt, styleOf } from "../captions";
+import { applyEdit } from "../edits";
+import type { Cue, Sequence } from "../types";
+
+const seq = (cues: Cue[], locked = false): Sequence => ({
+  fps: 30,
+  frame: { width: 1920, height: 1080, backdrop: "#000000" },
+  tracks: [],
+  clips: [],
+  captions: { ...captionTrack(cues), ...(locked ? { locked } : {}) },
+});
+const cue = (id: string, start: number, end: number, text = id): Cue => ({ id, start, end, text });
+
+describe("captions from recognised words (18, core 3)", () => {
+  it("breaks lines at a sentence's end and maps each cue to frames once", () => {
+    const cues = cuesFromWords(
+      [
+        { text: "This", start: 12.01, end: 12.3 },
+        { text: "is", start: 12.3, end: 12.5 },
+        { text: "our", start: 12.5, end: 12.8 },
+        { text: "first", start: 12.8, end: 13.2 },
+        { text: "pour.", start: 13.2, end: 15.98 },
+        { text: "Let", start: 16.0, end: 16.2 },
+        { text: "it", start: 16.2, end: 16.3 },
+        { text: "steep.", start: 16.3, end: 17.0 },
+      ],
+      30,
+    );
+    expect(cues.map(({ start, end, text, heard }) => ({ start, end, text, heard }))).toEqual([
+      { start: 360, end: 479, text: "This is our first pour.", heard: "This is our first pour." },
+      { start: 480, end: 510, text: "Let it steep.", heard: "Let it steep." },
+    ]);
+  });
+
+  it("breaks at a pause and at a long line, and never lets a cue run into the next", () => {
+    const words = [
+      { text: "one", start: 0, end: 0.5 },
+      { text: "two", start: 1.5, end: 2.04 },
+      { text: "three", start: 2.02, end: 2.5 },
+    ];
+    // A second's pause after "one"; "two" ends after "three" starts, so its cue is cut back to the next start.
+    const cues = cuesFromWords(words, 30);
+    expect(cues.map((c) => [c.text, c.start, c.end])).toEqual([["one", 0, 15], ["two three", 45, 75]]);
+    const long = cuesFromWords("a fairly long sentence that keeps going without any stop at all here".split(" ").map((text, i) => ({ text, start: i / 4, end: i / 4 + 0.2 })), 30);
+    expect(long.length).toBeGreaterThan(1);
+    expect(long.every((c) => c.text.length <= 42)).toBe(true);
+  });
+});
+
+describe("SRT import (18, core 3)", () => {
+  it("reads times and multiline text, floors starts and rounds ends up to frames", () => {
+    const r = parseSrt("\uFEFF1\r\n00:00:04,000 --> 00:00:07,520\r\nWe started\r\nwith a sketch.\r\n\r\n2\r\n00:00:08,000 --> 00:00:10,010\r\nThen we made a sample.\r\n", 30);
+    expect("cues" in r && r.cues.map(({ start, end, text }) => ({ start, end, text }))).toEqual([
+      { start: 120, end: 226, text: "We started\nwith a sketch." },
+      { start: 240, end: 301, text: "Then we made a sample." },
+    ]);
+  });
+
+  it("refuses the whole file with the first affected cue and why", () => {
+    expect(parseSrt("", 30)).toEqual({ error: { cue: 1, reason: "The file has no captions." } });
+    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:01,500 --> 00:00:03,000\nB", 30)).toEqual({ error: { cue: 2, reason: "It overlaps the caption before it." } });
+    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n1:2 --> 3\nB", 30)).toEqual({ error: { cue: 2, reason: "Its times aren't in SRT form (00:00:01,000 --> 00:00:02,500)." } });
+    expect(parseSrt("1\n00:00:03,000 --> 00:00:02,000\nA", 30)).toEqual({ error: { cue: 1, reason: "It ends before it starts." } });
+    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\n", 30)).toEqual({ error: { cue: 1, reason: "It has no text." } });
+  });
+});
+
+describe("caption edits (18, core 5 and 6)", () => {
+  const three = () => seq([cue("a", 120, 240), cue("b", 360, 480, "This is our first poor."), cue("c", 480, 600)]);
+
+  it("corrects text only: times and recognition data stay", () => {
+    const s = applyCaptionOp(seq([{ ...cue("b", 360, 480, "poor"), heard: "poor" }]), { type: "cueText", cueId: "b", text: "pour" });
+    expect(s.captions!.cues[0]).toEqual({ id: "b", start: 360, end: 480, text: "pour", heard: "poor" });
+  });
+
+  it("moves one edge at least a frame long, never over a neighbour or on a locked track", () => {
+    expect(applyCaptionOp(three(), { type: "cueTime", cueId: "b", end: 465 }).captions!.cues[1]).toMatchObject({ start: 360, end: 465 });
+    expect(applyCaptionOp(three(), { type: "cueTime", cueId: "b", end: 481 }).captions!.cues[1]!.end).toBe(480);
+    expect(applyCaptionOp(three(), { type: "cueTime", cueId: "b", start: 480 }).captions!.cues[1]!.start).toBe(360);
+    expect(applyCaptionOp(three(), { type: "cueTime", cueId: "b", start: 230 }).captions!.cues[1]!.start).toBe(360);
+    expect(cueTimeProblem(three().captions!, "b", 360, 360)).toBe("A caption is at least a frame long.");
+    expect(cueTimeProblem(three().captions!, "b", 300, 480)).toBeNull();
+    expect(cueTimeProblem({ ...three().captions!, locked: true }, "b", 300, 480)).toBe("The captions track is locked.");
+  });
+
+  it("deletes a caption as a gap, and finds the cue showing at a frame", () => {
+    const s = applyCaptionOp(three(), { type: "removeCue", cueId: "b" });
+    expect(s.captions!.cues.map((c) => [c.id, c.start, c.end])).toEqual([["a", 120, 240], ["c", 480, 600]]);
+    expect(cueAt(three(), 479)?.id).toBe("b");
+    expect(cueAt(three(), 480)?.id).toBe("c");
+    expect(cueAt(s, 400)).toBeUndefined();
+  });
+
+  it("styles all captions or one, and resets each scope on its own", () => {
+    let s = applyCaptionOp(three(), { type: "captionStyle", patch: { size: 64 } });
+    s = applyCaptionOp(s, { type: "captionStyle", cueId: "b", patch: { position: "top", background: "box" } });
+    const track = s.captions!;
+    expect(styleOf(track, track.cues[1])).toEqual({ ...DEFAULT_CAPTION_STYLE, size: 64, position: "top", background: "box" });
+    expect(styleOf(track, track.cues[0])).toEqual({ ...DEFAULT_CAPTION_STYLE, size: 64 });
+    const cueReset = applyCaptionOp(s, { type: "captionStyle", cueId: "b", patch: null }).captions!;
+    expect(cueReset.cues[1]!.style).toBeUndefined();
+    expect(cueReset.style.size).toBe(64);
+    const allReset = applyCaptionOp(s, { type: "captionStyle", patch: null }).captions!;
+    expect(allReset.style).toEqual(DEFAULT_CAPTION_STYLE);
+    expect(allReset.cues[1]!.style).toEqual({ position: "top", background: "box" });
+  });
+
+  it("changes nothing on a locked track, and replaces or removes the track whole through applyEdit", () => {
+    const locked = seq([cue("a", 0, 30)], true);
+    expect(applyCaptionOp(locked, { type: "cueText", cueId: "a", text: "x" })).toBe(locked);
+    expect(applyCaptionOp(locked, { type: "removeCue", cueId: "a" })).toBe(locked);
+    const replaced = applyEdit(three(), { type: "setCaptions", captions: captionTrack([cue("z", 0, 30)]) }, () => 0);
+    expect(replaced.captions!.cues.map((c) => c.id)).toEqual(["z"]);
+    expect(applyEdit(three(), { type: "setCaptions", captions: null }, () => 0).captions).toBeUndefined();
+  });
+});

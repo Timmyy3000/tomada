@@ -373,6 +373,13 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
+  // Group 18: the UI works against the adapter until the engine has a caption track.
+  setCaptions: "The engine has no captions yet.",
+  cueText: "The engine has no captions yet.",
+  cueTime: "The engine has no captions yet.",
+  removeCue: "The engine has no captions yet.",
+  captionStyle: "The engine has no captions yet.",
+  captionTrack: "The engine has no captions yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -725,6 +732,12 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "props":
     case "frame":
+    case "setCaptions":
+    case "cueText":
+    case "cueTime":
+    case "removeCue":
+    case "captionStyle":
+    case "captionTrack":
       throw unsupported(reason ?? "Not supported by the engine.");
   }
 }

@@ -373,7 +373,7 @@ export function checkInvariants(layout: Layout): string[] {
  */
 export function shownStacks(column: Column, railTool: string): number[] {
   if (column.collapsed) return [];
-  return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" && railTool !== "effects" ? [] : [i]));
+  return column.stacks.flatMap((s, i) => (s.tabs.length === 1 && s.tabs[0] === "media" && railTool !== "media" && railTool !== "effects" && railTool !== "text" ? [] : [i]));
 }
 
 /** A stack's minimum height: the largest minimum of its tabs. */
