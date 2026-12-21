@@ -275,7 +275,7 @@ function MotionFooter({ project, clip, name, picked, onCancel }: { project: Proj
     onCancel();
     if (await api.getState().edit(zoomInEdit(clip, keys), `Applied Zoom in to ${name}`, `Apply Zoom in to ${name}`)) {
       // As 17F shows it: the second Scale key selected, its card open in Properties.
-      api.getState().selectKey({ clipId: clip.id, prop: "scale", at: keys.at(-1)!.at });
+      api.getState().selectKey({ clipId: clip.id, target: { property: "scale" }, at: keys.at(-1)!.at });
     }
   };
   return (

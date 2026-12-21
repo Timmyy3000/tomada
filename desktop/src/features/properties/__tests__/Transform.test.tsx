@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { keyframesOf } from "../../../domain/properties";
+import { keyframesOf, radiusTarget } from "../../../domain/properties";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../PropertiesPanel";
 
@@ -52,41 +52,40 @@ describe("Transform and keyframes in Properties (17F)", () => {
     const { store, user } = await setup();
     act(() => store.getState().seek(366));
     await user.click(screen.getByRole("button", { name: "Add a Scale keyframe at 0:12" }));
-    await waitFor(() => expect(keyframesOf(product(store), "scale")).toEqual([{ at: 6, value: 38, easing: "linear" }]));
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })).toEqual([{ at: 6, value: 38, ease: "linear" }]));
     expect(screen.getByRole("group", { name: "Scale keyframe at 0:12" })).toHaveTextContent("Keyframe 1 of 1");
     // 0:16: a second key, then a typed value lands on it.
     act(() => store.getState().seek(480));
     await user.click(screen.getByRole("button", { name: "Add a Scale keyframe at 0:16" }));
     await type(user, "Scale in percent", "45");
-    await waitFor(() => expect(keyframesOf(product(store), "scale").map((k) => k.value)).toEqual([38, 45]));
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" }).map((k) => k.value)).toEqual([38, 45]));
     expect(product(store).transform?.scale).toBe(38);
     const card = screen.getByRole("group", { name: "Scale keyframe at 0:16" });
     expect(card).toHaveTextContent("Keyframe 2 of 2");
     await user.click(within(card).getByRole("radio", { name: "Smooth" }));
-    await waitFor(() => expect(keyframesOf(product(store), "scale")[1]).toMatchObject({ at: 120, value: 45, easing: "smooth" }));
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })[1]).toMatchObject({ at: 120, value: 45, ease: "smooth" }));
     expect(store.getState().toast?.text).toBe("Set the Scale keyframe at 0:16 to Smooth");
     // Previous: the first key, and the playhead goes to it.
     await user.click(within(card).getByRole("button", { name: "Previous keyframe" }));
-    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", prop: "scale", at: 6 });
+    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", target: { property: "scale" }, at: 6 });
     expect(store.getState().frame).toBe(366);
     expect(field("Scale in percent")).toHaveValue("38");
     const first = screen.getByRole("group", { name: "Scale keyframe at 0:12" });
     expect(within(first).getByRole("radio", { name: "Linear" })).toHaveAttribute("aria-checked", "true");
     await user.click(within(first).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(keyframesOf(product(store), "scale")).toHaveLength(1));
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })).toHaveLength(1));
     expect(screen.queryByRole("group", { name: /Scale keyframe/ })).toBeNull();
   });
 
   it("keys Position's X and Y with one diamond, as one edit each way", async () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("button", { name: "Add a Position keyframe at 0:12" }));
-    await waitFor(() => expect(keyframesOf(product(store), "x")).toEqual([{ at: 0, value: 520, easing: "linear" }]));
-    expect(keyframesOf(product(store), "y")).toEqual([{ at: 0, value: 0, easing: "linear" }]);
+    // One Position key holds X and Y, as the contract's position property does.
+    await waitFor(() => expect(keyframesOf(product(store), { property: "position" })).toEqual([{ at: 0, value: { x: 520, y: 0 }, ease: "linear" }]));
     await user.click(screen.getByRole("button", { name: "Remove the Position keyframe at 0:12" }));
     await waitFor(() => expect(product(store).keyframes).toBeUndefined());
     await act(() => store.getState().undo());
-    expect(keyframesOf(product(store), "x")).toHaveLength(1);
-    expect(keyframesOf(product(store), "y")).toHaveLength(1);
+    expect(keyframesOf(product(store), { property: "position" })).toHaveLength(1);
   });
 
   it("keys a Blur radius, and a typed radius then sets the key at the playhead", async () => {
@@ -94,9 +93,9 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
     act(() => store.getState().seek(390));
     await user.click(screen.getByRole("button", { name: "Add a Blur radius keyframe at 0:13" }));
-    await waitFor(() => expect(keyframesOf(product(store), "fx:fx1")).toEqual([{ at: 30, value: 12, easing: "linear" }]));
+    await waitFor(() => expect(keyframesOf(product(store), radiusTarget("fx1"))).toEqual([{ at: 30, value: 12, ease: "linear" }]));
     await type(user, "Blur radius in pixels", "30");
-    await waitFor(() => expect(keyframesOf(product(store), "fx:fx1")[0]?.value).toBe(30));
+    await waitFor(() => expect(keyframesOf(product(store), radiusTarget("fx1"))[0]?.value).toBe(30));
     expect(product(store).effects?.[0]?.radius).toBe(12);
     expect(screen.getByRole("group", { name: "Blur radius keyframe at 0:13" })).toHaveTextContent("Keyframe 1 of 1");
   });

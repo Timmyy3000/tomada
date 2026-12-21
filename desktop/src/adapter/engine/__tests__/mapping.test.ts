@@ -213,7 +213,7 @@ describe("UI edits -> engine ops", () => {
     const ops: EditOp[] = [
       { type: "props", clipIds: ["x"], patch: {} },
       { type: "frame", patch: { width: 10 } },
-      { type: "keyframe", clipId: "x", prop: "x", at: 0 },
+      { type: "keyframe", clipId: "x", target: { property: "position" }, at: 0 },
       { type: "addEffect", clipId: "x", effect: { id: "fx1", effect: "blur", radius: 12 } },
       { type: "updateEffect", clipId: "x", id: "fx1", patch: { radius: 8 } },
       { type: "removeEffect", clipId: "x", id: "fx1" },

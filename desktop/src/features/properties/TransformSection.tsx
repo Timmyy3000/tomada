@@ -2,9 +2,9 @@ import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import type { EditOp } from "../../domain/edits";
-import { framedSize, framingOf, keyframesOf, valueAt } from "../../domain/properties";
+import { framedSize, framingOf, keyframesOf, positionAt, sameTarget, targetKey, valueAt, type NumberTarget } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
-import type { Clip, Easing, KeyProp, Project } from "../../domain/types";
+import type { Clip, Ease, KeyTarget, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
 
@@ -15,19 +15,24 @@ import styles from "./PropertiesPanel.module.css";
  * selected key (store.selectedKey). Every change is one undoable edit.
  */
 
-const EASINGS: { id: Easing; name: string }[] = [
+const EASES: { id: Ease; name: string }[] = [
   { id: "linear", name: "Linear" },
-  { id: "easeIn", name: "Ease in" },
-  { id: "easeOut", name: "Ease out" },
+  { id: "ease_in", name: "Ease in" },
+  { id: "ease_out", name: "Ease out" },
   { id: "smooth", name: "Smooth" },
 ];
 
-/** A row's keyed properties: Position keys X and Y together. */
+/** A row's keyed property, in the contract's tagged form (Position is one property, X and Y together). */
 export interface Animated {
-  props: KeyProp[];
+  target: KeyTarget;
   /** As it reads in labels: "Scale", "Position", "Blur radius". */
   label: string;
 }
+
+const POSITION = { property: "position" } as const;
+const SCALE = { property: "scale" } as const;
+const ROTATION = { property: "rotation" } as const;
+const OPACITY = { property: "opacity" } as const;
 
 const minus = (n: number) => String(n).replace("-", "\u2212");
 
@@ -35,20 +40,28 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
   const api = useEditorApi();
   const frame = useEditor((s) => s.frame);
   const blocked = api.getState().unsupported("value") ?? (locked ? `${name} is on a locked track.` : null);
-  const now = (prop: KeyProp) => Math.round(valueAt(clip, prop, frame));
-  const set = (prop: KeyProp, value: number, label: string, unit: string) =>
-    void api.getState().edit({ type: "value", clipIds: [clip.id], prop, value, frame }, `Set ${label} on ${name} to ${minus(value)}${unit}`, `Set ${label} on ${name}`);
+  type Field = NumberTarget | "x" | "y";
+  const position = positionAt(clip, frame);
+  const now = (f: Field) => Math.round(typeof f === "string" ? position[f] : valueAt(clip, f, frame));
+  const set = (f: Field, value: number, label: string, unit: string) =>
+    void api
+      .getState()
+      .edit(
+        { type: "value", clipIds: [clip.id], ...(typeof f === "string" ? { target: POSITION, axis: f } : { target: f }), value, frame },
+        `Set ${label} on ${name} to ${minus(value)}${unit}`,
+        `Set ${label} on ${name}`,
+      );
   const asset = project.media.find((m) => m.id === clip.assetId);
   const box = framedSize(project.sequence.frame, asset, framingOf(clip));
-  const scale = now("scale");
+  const scale = now(SCALE);
 
-  const field = (prop: KeyProp, label: string, unit: "px" | "%" | "°") => (
+  const field = (f: Field, label: string, unit: "px" | "%" | "°") => (
     <NumberField
       label={`${label} in ${{ px: "pixels", "%": "percent", "°": "degrees" }[unit]}`}
-      value={now(prop)}
+      value={now(f)}
       unit={unit}
       disabled={!!blocked}
-      onCommit={(v) => set(prop, v, label, unit === "px" ? " px" : unit)}
+      onCommit={(v) => set(f, v, label, unit === "px" ? " px" : unit)}
     />
   );
   const row = (a: Animated, children: React.ReactNode) => (
@@ -79,27 +92,27 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
         </Button>
       </div>
       {row(
-        { props: ["x", "y"], label: "Position" },
+        { target: POSITION, label: "Position" },
         <>
           <span className={styles.unitField}>X{field("x", "Position X", "px")}</span>
           <span className={styles.unitField}>Y{field("y", "Position Y", "px")}</span>
         </>,
       )}
       {row(
-        { props: ["scale"], label: "Scale" },
+        { target: SCALE, label: "Scale" },
         <>
-          <span className={styles.unitField}>{field("scale", "Scale", "%")}</span>
+          <span className={styles.unitField}>{field(SCALE, "Scale", "%")}</span>
           <span className={styles.derived} data-testid="scale-pixels">
             {Math.round((box.width * scale) / 100)} × {Math.round((box.height * scale) / 100)} px
           </span>
         </>,
       )}
-      {row({ props: ["rotation"], label: "Rotation" }, <span className={styles.unitField}>{field("rotation", "Rotation", "°")}</span>)}
+      {row({ target: ROTATION, label: "Rotation" }, <span className={styles.unitField}>{field(ROTATION, "Rotation", "°")}</span>)}
       {row(
-        { props: ["opacity"], label: "Opacity" },
+        { target: OPACITY, label: "Opacity" },
         <>
-          <OpacitySlider value={now("opacity")} disabled={!!blocked} onCommit={(v) => set("opacity", v, "Opacity", "%")} />
-          <span className={styles.unitField}>{field("opacity", "Opacity", "%")}</span>
+          <OpacitySlider value={now(OPACITY)} disabled={!!blocked} onCommit={(v) => set(OPACITY, v, "Opacity", "%")} />
+          <span className={styles.unitField}>{field(OPACITY, "Opacity", "%")}</span>
         </>,
       )}
       {blocked && <p className={styles.hint}>{blocked}</p>}
@@ -174,31 +187,17 @@ export function Diamond({ clip, animated, disabled }: { clip: Clip; animated: An
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
   const at = frame - clip.start;
   const inClip = at >= 0 && at < clip.duration;
-  const keys = keyframesOf(clip, animated.props[0]!);
+  const { label, target } = animated;
+  const keys = keyframesOf(clip, target);
   const here = keys.some((k) => k.at === at);
   const when = formatCompact(frame, fps);
-  const { label } = animated;
   const press = async () => {
-    const ops: EditOp[] = here
-      ? animated.props.map((prop) => ({
-          type: "keyframe",
-          clipId: clip.id,
-          prop,
-          at,
-          remove: true,
-        }))
-      : animated.props.map((prop) => ({
-          type: "keyframe",
-          clipId: clip.id,
-          prop,
-          at,
-          set: { value: valueAt(clip, prop, frame), easing: "linear" },
-        }));
-    const op: EditOp = ops.length === 1 ? ops[0]! : { type: "batch", ops };
+    const value = target.property === "position" ? positionAt(clip, frame) : valueAt(clip, target, frame);
+    const op: EditOp = here ? { type: "keyframe", clipId: clip.id, target, at, remove: true } : { type: "keyframe", clipId: clip.id, target, at, set: { value, ease: "linear" } };
     const done = here
       ? await api.getState().edit(op, `Removed the ${label} keyframe at ${when}`, `Remove ${label} keyframe`)
       : await api.getState().edit(op, `Added a ${label} keyframe at ${when}`, `Add ${label} keyframe`);
-    api.getState().selectKey(done && !here ? { clipId: clip.id, prop: animated.props[0]!, at } : null);
+    api.getState().selectKey(done && !here ? { clipId: clip.id, target, at } : null);
   };
   return (
     <IconButton
@@ -219,20 +218,19 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
   const api = useEditorApi();
   const selected = useEditor((s) => s.selectedKey);
   const frame = useEditor((s) => s.frame);
-  if (!selected || selected.clipId !== clip.id || !animated.props.includes(selected.prop)) return null;
-  const keys = keyframesOf(clip, animated.props[0]!);
+  const { label, target } = animated;
+  if (!selected || selected.clipId !== clip.id || !sameTarget(selected.target, target)) return null;
+  const keys = keyframesOf(clip, target);
   const i = keys.findIndex((k) => k.at === selected.at);
   const key = keys[i];
   if (!key) return null;
-  const { label, props } = animated;
   const when = keyTime(clip, key.at, fps);
   const pos = (at: number) => `${(at / Math.max(1, clip.duration - 1)) * 100}%`;
   const go = (at: number) => {
-    api.getState().selectKey({ clipId: clip.id, prop: props[0]!, at });
+    api.getState().selectKey({ clipId: clip.id, target, at });
     api.getState().seek(clip.start + at);
   };
   const edit = (op: EditOp, text: string, undo: string) => void api.getState().edit(op, text, undo);
-  const batch = (ops: EditOp[]): EditOp => (ops.length === 1 ? ops[0]! : { type: "batch", ops });
   const playhead = frame - clip.start;
   return (
     <div className={styles.keyCard} role="group" aria-label={`${label} keyframe at ${when}`}>
@@ -274,15 +272,7 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
           onClick={() => {
             api.getState().selectKey(null);
             edit(
-              batch(
-                props.map((prop) => ({
-                  type: "keyframe",
-                  clipId: clip.id,
-                  prop,
-                  at: key.at,
-                  remove: true,
-                })),
-              ),
+              { type: "keyframe", clipId: clip.id, target, at: key.at, remove: true },
               `Removed the ${label} keyframe at ${when}`,
               `Remove ${label} keyframe`,
             );
@@ -291,33 +281,22 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
           Remove
         </Button>
       </div>
-      <span className={styles.hint} id={`ease-${clip.id}-${props[0]}`}>
+      <span className={styles.hint} id={`ease-${clip.id}-${targetKey(target)}`}>
         Incoming easing
       </span>
-      <div className={styles.segments} role="radiogroup" aria-labelledby={`ease-${clip.id}-${props[0]}`}>
-        {EASINGS.map((e) => (
+      <div className={styles.segments} role="radiogroup" aria-labelledby={`ease-${clip.id}-${targetKey(target)}`}>
+        {EASES.map((e) => (
           <button
             key={e.id}
             type="button"
             role="radio"
-            aria-checked={key.easing === e.id}
+            aria-checked={key.ease === e.id}
             className={styles.segment}
             disabled={!!disabled}
             onClick={() =>
-              key.easing !== e.id &&
+              key.ease !== e.id &&
               edit(
-                batch(
-                  props.map((prop) => ({
-                    type: "keyframe",
-                    clipId: clip.id,
-                    prop,
-                    at: key.at,
-                    set: {
-                      value: keyframesOf(clip, prop).find((k) => k.at === key.at)?.value ?? key.value,
-                      easing: e.id,
-                    },
-                  })),
-                ),
+                { type: "keyframe", clipId: clip.id, target, at: key.at, set: { value: key.value, ease: e.id } },
                 `Set the ${label} keyframe at ${when} to ${e.name}`,
                 `Set ${label} easing`,
               )

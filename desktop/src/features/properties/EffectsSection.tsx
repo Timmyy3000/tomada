@@ -4,7 +4,7 @@ import { Button, IconButton } from "../../components/Button";
 import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
-import { keyframesOf, valueAt } from "../../domain/properties";
+import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Diamond, KeyCard } from "./TransformSection";
 import styles from "./PropertiesPanel.module.css";
@@ -34,13 +34,13 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
       {effects.length === 0 && <p className={styles.hint}>No effects. Add one with +, or from the wand in the tool rail.</p>}
       {effects.map((e) => {
         // A keyed radius (17F) shows its value at the playhead, and a typed one sets the key there.
-        const prop = `fx:${e.id}` as const;
-        const keyed = keyframesOf(clip, prop).length > 0;
-        const animated = { props: [prop], label: "Blur radius" };
+        const target = radiusTarget(e.id);
+        const keyed = keyframesOf(clip, target).length > 0;
+        const animated = { target, label: "Blur radius" };
         return (
           <BlurRows
             key={e.id}
-            effect={keyed ? { ...e, radius: Math.round(valueAt(clip, prop, frame)) } : e}
+            effect={keyed ? { ...e, radius: Math.round(valueAt(clip, target, frame)) } : e}
             max={maxRadius(effects, e.id)}
             disabled={blocked}
             diamond={<Diamond clip={clip} animated={animated} disabled={blocked} />}
@@ -51,7 +51,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
                   ? {
                       type: "value",
                       clipIds: [clip.id],
-                      prop,
+                      target,
                       value: patch.radius,
                       frame,
                     }

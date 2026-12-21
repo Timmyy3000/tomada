@@ -111,7 +111,8 @@ export interface Clip {
   levels?: ClipLevels;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
-  keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
+  /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */
+  keyframes?: KeyTrack[];
   /** Filters on the picture, in the order they apply (group 17). Absent: none. */
   effects?: Effect[];
 }
@@ -164,16 +165,28 @@ export interface TextStyle {
 }
 
 export type AnimatedProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "size";
-/** What keyframes animate: a clip property, or an effect's parameter as `fx:<effect id>` (Blur's radius, 17F). */
-export type KeyProp = AnimatedProp | `fx:${string}`;
-/** Incoming easing: how the value travels from the previous keyframe to this one. */
-export type Easing = "linear" | "easeIn" | "easeOut" | "smooth";
+/** Incoming easing, named as the contract names it: how the value travels from the previous key to this one. */
+export type Ease = "linear" | "ease_in" | "ease_out" | "smooth";
+export interface Point {
+  x: number;
+  y: number;
+}
+/** A property keys hold a number for. Volume and size are demo-only (the contract has neither). */
+export type NumberProperty = "scale" | "rotation" | "opacity" | "volume" | "size";
+/**
+ * What keys animate, in the contract's tagged form: a transform property (position is one {x, y} property),
+ * or an effect's parameter as `{ property: "effect", effect: <id>, param: "radius" }`.
+ */
+export type KeyTarget = { property: "position" } | { property: NumberProperty } | { property: "effect"; effect: Id; param: "radius" };
+export type KeyValue = number | Point;
 
-export interface Keyframe {
-  /** Frames from the clip's start. */
+export interface Keyframe<V extends KeyValue = number> {
+  /** Clip time: frames from the clip's start (the adapter writes seconds, as for every time). */
   at: Frames;
-  value: number;
-  easing: Easing;
+  /** In the app's units for the property's static form (scale and opacity in %, position in frame pixels). */
+  value: V;
+  /** Incoming easing; the first key's is kept and unused. */
+  ease: Ease;
   /**
    * The part [u0, u1] of the easing curve the incoming segment follows. Set
    * when a split or trim cuts through a segment, so what remains keeps its
@@ -181,6 +194,12 @@ export interface Keyframe {
    */
   span?: [number, number];
 }
+
+/** One animated property and its keys, in time order. */
+export type KeyTrack =
+  | { property: "position"; keys: Keyframe<Point>[] }
+  | { property: NumberProperty; keys: Keyframe[] }
+  | { property: "effect"; effect: Id; param: "radius"; keys: Keyframe[] };
 
 /** Project frame. Demo-only fields where the engine differs: its backdrop is an image, not a colour. */
 export interface FrameSettings {
