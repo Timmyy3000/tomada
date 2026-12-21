@@ -200,13 +200,15 @@ def main():
     check("a cancelled render answers cancelled and leaves no file", stopped["isError"] and stopped["structuredContent"]["error"]["code"] == "cancelled" and not (root / "cancelled.mp4").exists(), stopped["structuredContent"])
     sound = engine.call("render_audio", project=P, output="preview.wav", start=0, end="1/2")
     check("half a second of sound renders to a WAV", pathlib.Path(sound["path"]).read_bytes()[:4] == b"RIFF" and sound["end_sample"] - sound["first_sample"] == 24000, sound.get("path"))
-    # A player's sound: decoded ahead, then a window of it read, the same samples as the WAV.
+    # A player's sound: the second half second, which nothing has decoded yet, decoded ahead;
+    # then a window of it is read, not decoded, and is the samples a clean render writes.
     pinned = engine.call("project_status", project=P)["revision"]
-    warmed = engine.call("audio_prewarm", project=P, revision=pinned, start_sample=0, n_samples=48000)
-    played = engine.call("render_pcm_window", project=P, revision=pinned, start_sample=0, n_samples=24000)
-    wav_samples = pathlib.Path(sound["path"]).read_bytes()[-24000 * 8:]
-    check("audio_prewarm decodes ahead, and the window after it is read and is the WAV's samples",
-          (warmed["end_sample"], played["sources"]["decoded"]) == (48000, 0) and base64.b64decode(played["pcm"]) == wav_samples, (warmed, played["sources"]))
+    warmed = engine.call("audio_prewarm", project=P, revision=pinned, start_sample=48000, n_samples=48000)
+    played = engine.call("render_pcm_window", project=P, revision=pinned, start_sample=48000, n_samples=24000)
+    clean = engine.call("render_audio", project=P, output="window-reference.wav", start=1, end="3/2", clean=True)
+    check("audio_prewarm decodes what is not yet decoded, and the window after it is read and is the clean render's samples",
+          warmed["sources"]["decoded"] >= 1 and played["sources"]["decoded"] == 0 and base64.b64decode(played["pcm"]) == pathlib.Path(clean["path"]).read_bytes()[-24000 * 8:],
+          (warmed["sources"], played["sources"]))
     # Faders: a track level and the master level, one edit; the peak falls by both; one undo restores it all.
     track = clips(engine.call("project_status", project=P))["shot-sound"]["track"]
     faded = engine.call("edit_apply", project=P, expected_revision=1, ops=[{"op": "set_track", "track": track, "gain_db": -6}, {"op": "set_master_gain", "gain_db": -4}], label="Faders down")

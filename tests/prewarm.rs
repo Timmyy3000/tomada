@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tomada::media::{decode_audio, SoundReader};
 use tomada::{audio, Code, Job, MixOptions, Op, Stream, Time, Workspace};
 
 const P: &str = "warm.toma";
@@ -94,10 +95,16 @@ fn reading_on_gives_the_samples_of_a_decode_from_the_start() {
         // Then back, which starts again, and a jump forward past what was read.
         let starts = [24_000i64, 48_000, 65_530, 131_072, 200_001, 400_000, 30_000, 500_000];
         for (i, first) in starts.iter().copied().enumerate() {
+            let before = ws.sound_decoders_started();
             let (got, decoded) = window(&mut ws, revision, first, 24_000);
             assert_eq!(got, whole[first as usize * 8..(first + 24_000) as usize * 8], "cache {cached}, window {i} at {first}");
-            if i == 0 {
-                assert_eq!(decoded, 2, "the first window decodes both sources");
+            let started = ws.sound_decoders_started() - before;
+            match (i, first) {
+                (0, _) => assert_eq!((decoded, started), (2, 2), "the first window starts a decoder for each source"),
+                // Going back to a range not kept starts again.
+                (_, 30_000) => assert!(cached || started == 2, "back without the cache starts again: {started}"),
+                // Every window ahead reads on from the decoders already going.
+                _ => assert_eq!(started, 0, "cache {cached}, window {i} at {first} read on"),
             }
         }
         assert!(ws.kept_sound_decoders() >= 2, "decoders wait where the windows ended: {}", ws.kept_sound_decoders());
@@ -147,4 +154,25 @@ fn audio_prewarm_decodes_ahead_so_windows_are_read() {
     assert!(!w.cached);
     let (got, _) = window(&mut bare, revision, 9 * R, 24_000);
     assert_eq!(got, whole[9 * R as usize * 8..(9 * R + 24_000) as usize * 8]);
+}
+
+#[test]
+fn a_sound_reader_reads_on_with_the_samples_of_a_fresh_decode() {
+    let root = Root::new("reader");
+    for (file, channels) in [("talk.m4a", 2u32), ("music.m4a", 1)] {
+        let path = root.0.join(file);
+        // How many samples the decoder gives in all: AAC may give a little more than the 12 s encoded.
+        let all = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-i"]).arg(&path).args(["-map", "0:a:0", "-f", "f32le", "-"]).output().unwrap();
+        let samples = all.stdout.len() as i64 / (4 * channels as i64);
+        assert!(samples >= 12 * 44_100, "{file}: {samples}");
+        let mut reader = SoundReader::open(&path, channels, 1_000).unwrap();
+        // On from the start, on again, back into the tail, a skip forward, and past the end.
+        for (first, end) in [(1_000, 30_000), (30_000, 70_000), (60_000, 80_000), (200_000, 200_100), (samples - 50, samples + 70)] {
+            assert!(reader.serves(first), "{file}: {first}");
+            let (got, more) = reader.read(first, end).unwrap();
+            assert_eq!(got, decode_audio(&path, channels, first, end).unwrap(), "{file}: {first}..{end}");
+            assert_eq!(more, end <= samples, "{file}: more after {end}");
+        }
+        assert!(!reader.serves(0), "far behind, it does not serve");
+    }
 }

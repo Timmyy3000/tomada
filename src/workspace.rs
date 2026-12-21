@@ -182,6 +182,8 @@ struct SoundJob {
     pieces: Vec<(Key, Option<Vec<f32>>)>,
     /// A decoder to read on from; after decoding, the one worth keeping.
     reader: Option<SoundReader>,
+    /// Whether decoding had to start a decoder.
+    started: bool,
 }
 
 impl SoundJob {
@@ -196,7 +198,7 @@ impl SoundJob {
     /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
     fn decode(&mut self) -> Result<Vec<f32>> {
         let (a, b) = self.source_range();
-        let raw = read_source(&mut self.reader, &self.file, self.channels, a, b)?;
+        let raw = read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?;
         Ok(match self.resampled {
             Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
             None => raw,
@@ -219,18 +221,22 @@ impl SoundJob {
 /// Source samples `first .. end` of a file as interleaved stereo, the same
 /// as [`media::decode_audio`] gives, read on from `reader` when it serves.
 /// Leaves in `reader` the decoder worth keeping, if any.
-fn read_source(reader: &mut Option<SoundReader>, file: &Path, channels: u32, first: i64, end: i64) -> Result<Vec<f32>> {
+/// Sets `started` when it had to start a decoder rather than read on.
+fn read_source(reader: &mut Option<SoundReader>, started: &mut bool, file: &Path, channels: u32, first: i64, end: i64) -> Result<Vec<f32>> {
     if first < 0 {
         // Before the first sample is silence.
         let mut out = vec![0.0; (end.min(0) - first).max(0) as usize * 2];
         if end > 0 {
-            out.extend(read_source(reader, file, channels, 0, end)?);
+            out.extend(read_source(reader, started, file, channels, 0, end)?);
         }
         return Ok(out);
     }
     let mut from = match reader.take() {
         Some(r) if r.serves(first) => r,
-        _ => SoundReader::open(file, channels, first)?,
+        _ => {
+            *started = true;
+            SoundReader::open(file, channels, first)?
+        }
     };
     let (out, more) = from.read(first, end)?;
     if more {
@@ -334,6 +340,8 @@ pub struct Workspace {
     /// A decoder nobody has asked for within [`WARM`] is let go, so
     /// the engine does not hold a source file open while it sits idle.
     warm: Warm,
+    /// Sound decoders started, for tests.
+    sound_starts: u64,
     /// Composited frames kept for reuse. `None`: every render is clean.
     cache: Option<FrameCache>,
     /// Why there is no cache, when there is none.
@@ -727,7 +735,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), warm: Warm::default(), sound_starts: 0, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -981,6 +989,13 @@ impl Workspace {
     #[doc(hidden)]
     pub fn kept_decoders(&self) -> usize {
         self.warm.len().0
+    }
+
+    /// How many sound decoders this workspace has started, rather than read
+    /// on from one already going. For tests.
+    #[doc(hidden)]
+    pub fn sound_decoders_started(&self) -> u64 {
+        self.sound_starts
     }
 
     /// How many sound decoders are waiting for a request that reads on. For tests.
@@ -1547,7 +1562,7 @@ impl Workspace {
     fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
         let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
-        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None };
+        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false };
         if !(clean || self.cache.is_none()) {
             let (first_piece, last_piece) = (from.div_euclid(SOUND_PIECE), (from + length - 1).div_euclid(SOUND_PIECE));
             let floats = SOUND_PIECE as usize * 2;
@@ -1585,6 +1600,7 @@ impl Workspace {
     /// the cache, the decoder is kept if it has more to give, and the range
     /// asked for comes back, with true for decoded.
     fn sound_finish(&mut self, mut job: SoundJob, decoded: Result<Vec<f32>>) -> Result<(Vec<f32>, bool)> {
+        self.sound_starts += u64::from(job.started);
         if let Some(reader) = job.reader.take() {
             self.warm.keep_sound(job.media.clone(), reader);
         }
