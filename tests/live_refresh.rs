@@ -395,5 +395,25 @@ fn an_edit_racing_a_new_watch_is_never_lost() {
         tip = committed;
         app.stop();
     }
+    // The wake reaches the server's watcher: on a fresh, parked server the
+    // first notice after project_watch takes one look, not the old quarter
+    // second of idle sleep. The pause before watching steps through that
+    // quarter second, so one trial lands where an idle sleep had just begun.
+    // Worst of five, with room for a busy machine.
+    let mut worst = Duration::ZERO;
+    for trial in 0..5i64 {
+        let mut app = Mcp::start(&root.0, "Tomada desktop");
+        std::thread::sleep(Duration::from_millis(100 + 50 * trial as u64));
+        app.call("project_watch", json!({ "project": P }));
+        let made = agent.call("edit_apply", json!({ "project": P, "expected_revision": tip,
+            "ops": [{ "op": "add_clip", "id": format!("d{trial}"), "media": media, "stream": "audio", "track": 1, "start": trial, "duration": 1 }] }));
+        let sent = Instant::now();
+        let told = app.note();
+        worst = worst.max(sent.elapsed());
+        tip = made["revision"].as_i64().unwrap();
+        assert_eq!(told["params"]["revision"].as_i64(), Some(tip));
+        app.stop();
+    }
+    assert!(worst < Duration::from_millis(150), "first notice after {worst:?}");
     agent.stop();
 }
