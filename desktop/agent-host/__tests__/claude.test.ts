@@ -1,0 +1,143 @@
+import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { describe, expect, it } from "vitest";
+import { ClaudeProvider, splitToolName, type QueryFn } from "../claude";
+import type { ProviderEvent } from "../events";
+
+/**
+ * A scripted query: for each user message, `turn` yields the SDK messages Claude would. It can call the permission
+ * callback the session gave, as Claude does before a tool that isn't allowed.
+ */
+function fakeQuery(turn: (text: string, options: Options) => AsyncGenerator<SDKMessage>) {
+  const seen: { options?: Options; prompts: string[]; interrupted: number } = { prompts: [], interrupted: 0 };
+  const run: QueryFn = ({ prompt, options }) => {
+    seen.options = options;
+    async function* messages(): AsyncGenerator<SDKMessage, void> {
+      yield { type: "system", subtype: "init", session_id: "s-1" } as SDKMessage;
+      for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
+        const text = m.message.content as string;
+        seen.prompts.push(text);
+        yield* turn(text, options);
+      }
+    }
+    const q = messages() as Query;
+    q.interrupt = async () => {
+      seen.interrupted++;
+      return undefined;
+    };
+    return q;
+  };
+  return { run, seen };
+}
+
+const text = (t: string) => ({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: t } } }) as unknown as SDKMessage;
+const toolUse = (id: string, name: string, input: unknown) => ({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input }] } }) as unknown as SDKMessage;
+const toolResult = (id: string, content: string, isError = false) => ({ type: "user", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } }) as unknown as SDKMessage;
+const result = (subtype = "success") => ({ type: "result", subtype, ...(subtype === "success" ? {} : { errors: ["It stopped."] }) }) as unknown as SDKMessage;
+
+describe("Claude through the Agent SDK", () => {
+  it("runs the installed Claude with only reading tools, no user settings, and Tomada's MCP", async () => {
+    const { run, seen } = fakeQuery(async function* () {
+      yield result();
+    });
+    const session = await new ClaudeProvider(run, "C:/Users/me/.local/bin/claude.exe").open({ cwd: "C:/work", model: "opus", resume: "s-0", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
+    await session.send("hi", () => {});
+    expect(seen.options).toMatchObject({
+      cwd: "C:/work",
+      model: "opus",
+      resume: "s-0",
+      pathToClaudeCodeExecutable: "C:/Users/me/.local/bin/claude.exe",
+      includePartialMessages: true,
+      tools: ["Read", "Glob", "Grep"],
+      allowedTools: ["mcp__tomada"],
+      settingSources: [],
+      strictMcpConfig: true,
+      mcpServers: { tomada: { type: "stdio", command: "tomada-mcp", args: ["--root", "C:/work"] } },
+    });
+    // Shell and file writes aren't there to be asked for.
+    expect(seen.options!.tools).not.toContain("Bash");
+    expect(seen.options!.tools).not.toContain("Write");
+    expect(seen.options!.tools).not.toContain("Edit");
+  });
+
+  it("maps a turn to the event stream: text, a Tomada edit that landed, the end", async () => {
+    const { run } = fakeQuery(async function* () {
+      yield text("Cutting ");
+      yield toolUse("tu1", "mcp__tomada__edit_apply", { ops: [] });
+      yield toolResult("tu1", '{"revision":5,"ops":[]}');
+      yield text("done.");
+      yield result();
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("Cut the pause", (e) => events.push(e));
+    expect(events).toEqual([
+      { type: "turn.started", turnId: "t1" },
+      { type: "session", sessionId: "s-1" },
+      { type: "text.delta", turnId: "t1", text: "Cutting " },
+      { type: "tool.started", turnId: "t1", toolId: "tu1", server: "tomada", name: "edit_apply", input: { ops: [] } },
+      { type: "tool.finished", turnId: "t1", toolId: "tu1", ok: true },
+      { type: "edit.landed", turnId: "t1", toolId: "tu1", tool: "edit_apply", revision: 5 },
+      { type: "text.delta", turnId: "t1", text: "done." },
+      { type: "turn.done", turnId: "t1", status: "completed" },
+    ]);
+  });
+
+  it("asks the user through the permission callback, and a failed tool or turn says so", async () => {
+    let answer: PermissionResult | null | undefined;
+    const { run } = fakeQuery(async function* (_t, options) {
+      answer = await options.canUseTool!("Read", { file_path: "C:/Windows/win.ini" }, { signal: new AbortController().signal, title: "Claude wants to read win.ini", toolUseID: "r1" } as never);
+      yield toolUse("tu2", "mcp__tomada__edit_apply", {});
+      yield toolResult("tu2", "stale_revision", true);
+      yield result("error_during_execution");
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Read win.ini", (e) => {
+      events.push(e);
+      if (e.type === "approval.needed") session.approve(e.approvalId, false);
+    });
+    await done;
+    expect(events.find((e) => e.type === "approval.needed")).toMatchObject({ title: "Claude wants to read win.ini", detail: "C:/Windows/win.ini" });
+    expect(answer).toEqual({ behavior: "deny", message: "The user declined." });
+    expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ ok: false, error: "stale_revision" });
+    expect(events.some((e) => e.type === "edit.landed")).toBe(false);
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "It stopped." });
+  });
+
+  it("interrupts: what waits is declined and the turn ends interrupted", async () => {
+    let answer: PermissionResult | null | undefined;
+    const { run, seen } = fakeQuery(async function* (_t, options) {
+      answer = await options.canUseTool!("Bash", { command: "rm -rf /" }, { signal: new AbortController().signal } as never);
+      yield result("error_during_execution");
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("go", (e) => {
+      events.push(e);
+      if (e.type === "approval.needed") void session.interrupt();
+    });
+    await done;
+    expect(seen.interrupted).toBe(1);
+    expect(answer).toMatchObject({ behavior: "deny" });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "interrupted" });
+  });
+
+  it("keeps one conversation across turns", async () => {
+    const { run, seen } = fakeQuery(async function* (t) {
+      yield text(`re: ${t}`);
+      yield result();
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("one", (e) => events.push(e));
+    await session.send("two", (e) => events.push(e));
+    expect(seen.prompts).toEqual(["one", "two"]);
+    expect(events.filter((e) => e.type === "session")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "turn.done").map((e) => e.turnId)).toEqual(["t1", "t2"]);
+  });
+
+  it("names tools by server", () => {
+    expect(splitToolName("mcp__tomada__edit_apply")).toEqual({ server: "tomada", name: "edit_apply" });
+    expect(splitToolName("Read")).toEqual({ name: "Read" });
+  });
+});

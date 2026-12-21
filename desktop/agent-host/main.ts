@@ -1,0 +1,75 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { createInterface } from "node:readline";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeProvider } from "./claude";
+import { CodexProvider, type CodexProcess } from "./codex";
+import { AgentHost, type HostCommand } from "./host";
+
+/*
+ * The agent host process: commands in on stdin, the event stream out on stdout, one JSON object per line. The app
+ * starts it once; it starts the user's installed Claude and Codex as chats need them.
+ */
+
+/** The first of `names` on PATH, as Windows or a shell would find it. */
+export function onPath(names: string[], path = process.env.PATH ?? ""): string | null {
+  for (const dir of path.split(delimiter)) {
+    for (const name of names) {
+      const p = join(dir, name);
+      if (dir && existsSync(p)) return p;
+    }
+  }
+  return null;
+}
+
+const windows = process.platform === "win32";
+
+/** The installed Claude: TOMADA_CLAUDE, or claude on PATH. Never the SDK's own copy. */
+const claudeExe = process.env.TOMADA_CLAUDE ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+
+function startCodex(): CodexProcess {
+  const exe = process.env.TOMADA_CODEX ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]) ?? "codex";
+  // An npm install is a .cmd shim, which only a shell runs; the arguments are fixed.
+  const child = spawn(exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: windows && exe.endsWith(".cmd"), windowsHide: true });
+  const closers: ((reason: string) => void)[] = [];
+  let closed = false;
+  const close = (reason: string) => {
+    if (closed) return;
+    closed = true;
+    closers.forEach((f) => f(reason));
+  };
+  child.on("error", (e) => close(`Codex couldn't start: ${e.message}`));
+  child.on("exit", (code) => close(`Codex stopped (exit ${code ?? "signal"}).`));
+  child.stderr.resume();
+  const lines = createInterface({ input: child.stdout });
+  return {
+    write: (line) => {
+      if (!closed) child.stdin.write(`${line}\n`);
+    },
+    onLine: (f) => lines.on("line", f),
+    onClose: (f) => closers.push(f),
+    kill: () => child.kill(),
+  };
+}
+
+const host = new AgentHost(
+  { claude: new ClaudeProvider(query, claudeExe ?? undefined), codex: new CodexProvider(startCodex) },
+  (o) => process.stdout.write(`${JSON.stringify(o)}\n`),
+);
+
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    let c: HostCommand;
+    try {
+      c = JSON.parse(line);
+    } catch {
+      return;
+    }
+    // Not awaited: an approval or an interrupt must reach a turn that is still running.
+    void host.handle(c);
+  })
+  .on("close", () => {
+    host.closeAll();
+    process.exit(0);
+  });

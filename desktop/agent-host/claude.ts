@@ -1,0 +1,219 @@
+import type { CanUseTool, McpServerConfig, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+
+/*
+ * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
+ * query per session, so turns share a conversation and a turn can be interrupted. Built-in tools are only Read, Glob
+ * and Grep; edits go through Tomada's MCP; the user's own settings, hooks and MCP servers stay out.
+ */
+
+export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => Query;
+
+/** Built-in tools the agent has: reading the workspace. No shell, no file writes. */
+const BUILT_IN = ["Read", "Glob", "Grep"];
+
+const INSTRUCTIONS =
+  "You are the editing agent inside Tomada, a video editor. Change the project only through the tomada MCP tools " +
+  "(edit_apply, edit_undo and the rest); the user's open timeline shows each edit as it lands. Read files only inside the workspace.";
+
+function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
+  if (!mcp) return {};
+  return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}) } : { type: "stdio", command: mcp.command, args: mcp.args } };
+}
+
+/** "mcp__tomada__edit_apply" → server "tomada", tool "edit_apply"; a built-in tool has no server. */
+export function splitToolName(name: string): { server?: string; name: string } {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? { server: m[1]!, name: m[2]! } : { name };
+}
+
+/** User messages for a streaming query, pushed one per turn. */
+class Inbox implements AsyncIterable<SDKUserMessage> {
+  private queue: SDKUserMessage[] = [];
+  private wake: (() => void) | null = null;
+  private ended = false;
+  push(text: string): void {
+    this.queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null } as SDKUserMessage);
+    this.wake?.();
+  }
+  end(): void {
+    this.ended = true;
+    this.wake?.();
+  }
+  async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    for (;;) {
+      const next = this.queue.shift();
+      if (next) yield next;
+      else if (this.ended) return;
+      else await new Promise<void>((r) => (this.wake = r));
+    }
+  }
+}
+
+interface Turn {
+  id: string;
+  emit: (e: ProviderEvent) => void;
+  done: () => void;
+  interrupted: boolean;
+}
+
+class ClaudeSession implements AgentSession {
+  private readonly inbox = new Inbox();
+  private readonly query: Query;
+  private turn: Turn | null = null;
+  private turns = 0;
+  private sessionId: string | null = null;
+  private sessionSent = false;
+  /** Tool calls in flight, by tool_use id: what started, for the result. */
+  private readonly tools = new Map<string, { server?: string; name: string }>();
+  private readonly approvals = new Map<string, (allow: boolean) => void>();
+  private nextApproval = 1;
+
+  constructor(run: QueryFn, options: SessionOptions, executable: string | undefined) {
+    const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
+      new Promise((resolve) => {
+        const turn = this.turn;
+        if (!turn) return resolve({ behavior: "deny", message: "No turn is running." });
+        const approvalId = `a${this.nextApproval++}`;
+        const answer = (allow: boolean) => {
+          this.approvals.delete(approvalId);
+          resolve(allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The user declined." });
+        };
+        this.approvals.set(approvalId, answer);
+        signal.addEventListener("abort", () => answer(false), { once: true });
+        const detail = typeof input.file_path === "string" ? input.file_path : typeof input.command === "string" ? input.command : undefined;
+        turn.emit({ type: "approval.needed", turnId: turn.id, approvalId, title: title ?? displayName ?? splitToolName(toolName).name, ...(detail ? { detail } : {}) });
+      });
+    this.query = run({
+      prompt: this.inbox,
+      options: {
+        cwd: options.cwd,
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.resume ? { resume: options.resume } : {}),
+        ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+        includePartialMessages: true,
+        permissionMode: "default",
+        tools: BUILT_IN,
+        // Only Tomada's tools skip the question. Reads are left to Claude's own rule, which lets the workspace through
+        // and asks (through canUseTool) for anything outside it.
+        allowedTools: [`mcp__${TOMADA_SERVER}`],
+        settingSources: [],
+        strictMcpConfig: true,
+        mcpServers: mcpServers(options.mcp),
+        canUseTool,
+        systemPrompt: { type: "preset", preset: "claude_code", append: INSTRUCTIONS },
+      },
+    });
+    void this.pump();
+  }
+
+  send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const turn: Turn = { id: `t${++this.turns}`, emit, done: resolve, interrupted: false };
+      this.turn = turn;
+      if (this.sessionId && !this.sessionSent) this.sendSession(turn);
+      emit({ type: "turn.started", turnId: turn.id });
+      this.inbox.push(text);
+    });
+  }
+
+  approve(approvalId: string, allow: boolean): void {
+    this.approvals.get(approvalId)?.(allow);
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.turn) return;
+    this.turn.interrupted = true;
+    for (const answer of [...this.approvals.values()]) answer(false);
+    await this.query.interrupt().catch(() => {});
+  }
+
+  close(): void {
+    for (const answer of [...this.approvals.values()]) answer(false);
+    if (this.turn) this.finish(this.turn, "interrupted");
+    this.inbox.end();
+    this.query.close?.();
+  }
+
+  private sendSession(turn: Turn): void {
+    this.sessionSent = true;
+    turn.emit({ type: "session", sessionId: this.sessionId! });
+  }
+
+  private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string): void {
+    if (this.turn !== turn) return;
+    this.turn = null;
+    this.tools.clear();
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? { error } : {}) });
+    turn.done();
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      for await (const m of this.query) this.receive(m);
+      if (this.turn) this.finish(this.turn, "failed", "Claude stopped.");
+    } catch (e) {
+      if (this.turn?.interrupted) this.finish(this.turn, "interrupted");
+      else if (this.turn) this.finish(this.turn, "failed", e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  private receive(m: SDKMessage): void {
+    if (m.type === "system" && m.subtype === "init") {
+      this.sessionId = m.session_id;
+      if (this.turn && !this.sessionSent) this.sendSession(this.turn);
+      return;
+    }
+    const turn = this.turn;
+    if (!turn) return;
+    switch (m.type) {
+      case "stream_event": {
+        // The main agent's text only: a subagent's stream is its own.
+        const ev = m.event;
+        if (m.parent_tool_use_id === null && ev.type === "content_block_delta" && ev.delta.type === "text_delta") turn.emit({ type: "text.delta", turnId: turn.id, text: ev.delta.text });
+        return;
+      }
+      case "assistant":
+        for (const block of m.message.content) {
+          if (block.type !== "tool_use" && block.type !== "mcp_tool_use") continue;
+          const tool = block.type === "mcp_tool_use" ? { server: block.server_name, name: block.name } : splitToolName(block.name);
+          this.tools.set(block.id, tool);
+          turn.emit({ type: "tool.started", turnId: turn.id, toolId: block.id, ...tool, input: block.input });
+        }
+        return;
+      case "user": {
+        const content = m.message.content;
+        if (typeof content === "string") return;
+        for (const block of content) {
+          if (block.type !== "tool_result") continue;
+          const tool = this.tools.get(block.tool_use_id);
+          this.tools.delete(block.tool_use_id);
+          const text = resultText(block.content);
+          const ok = !block.is_error;
+          turn.emit({ type: "tool.finished", turnId: turn.id, toolId: block.tool_use_id, ok, ...(ok ? {} : { error: text }) });
+          const landed = ok && tool ? landedRevision(tool.server, tool.name, text) : null;
+          if (landed && tool) turn.emit({ type: "edit.landed", turnId: turn.id, toolId: block.tool_use_id, tool: tool.name, ...landed });
+        }
+        return;
+      }
+      case "result":
+        if (m.subtype === "success") this.finish(turn, turn.interrupted ? "interrupted" : "completed");
+        else if (turn.interrupted) this.finish(turn, "interrupted");
+        else this.finish(turn, "failed", m.errors?.join("\n") || m.subtype);
+        return;
+    }
+  }
+}
+
+export class ClaudeProvider implements AgentProvider {
+  readonly id = "claude" as const;
+  constructor(
+    private readonly run: QueryFn,
+    /** The installed Claude to run; absent, the SDK's own lookup. */
+    private readonly executable?: string,
+  ) {}
+
+  async open(options: SessionOptions): Promise<AgentSession> {
+    return new ClaudeSession(this.run, options, this.executable);
+  }
+}

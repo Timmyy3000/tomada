@@ -84,6 +84,7 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bunx tsc -p tsconfig.json --noEmit
+      - run: bunx tsc -p agent-host --noEmit
       - name: vitest (with the engine integration tests)
         run: TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" bunx vitest run
       - run: bunx vite build

@@ -1,0 +1,209 @@
+import { landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import { RpcPeer, type LineIO } from "./jsonRpc";
+
+/*
+ * Codex through the installed `codex app-server` (JSON-RPC over stdio), signed in as the user already is. One
+ * app-server per session. Read-only sandbox: Codex reads the workspace, edits only through Tomada's MCP, and any
+ * command or file change it wants beyond that comes to the user as an approval.
+ */
+
+/** A started `codex app-server`: its stdio as lines, and a way to stop it. */
+export type CodexProcess = LineIO & { kill(): void };
+
+const VERSION = "0.1.0";
+
+/** Codex's `mcp_servers.<name>` config for Tomada's MCP. */
+function mcpConfig(mcp: McpEndpoint | null): Record<string, unknown> {
+  if (!mcp) return {};
+  return { [`mcp_servers.${TOMADA_SERVER}`]: "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}) } : { command: mcp.command, args: mcp.args } };
+}
+
+interface Turn {
+  id: string | null;
+  emit: (e: ProviderEvent) => void;
+  done: () => void;
+}
+
+type Item = { type: string; id: string; server?: string; tool?: string; arguments?: unknown; command?: string; status?: string; result?: { content: unknown[] } | null; error?: { message: string } | null; exitCode?: number | null };
+
+/** A tool-like item: what started, and whether it ended well. Null for messages, reasoning and the like. */
+function toolOf(item: Item): { name: string; server?: string; input?: unknown } | null {
+  if (item.type === "mcpToolCall") return { name: item.tool ?? "tool", ...(item.server ? { server: item.server } : {}), input: item.arguments };
+  if (item.type === "commandExecution") return { name: "shell", input: item.command };
+  if (item.type === "fileChange") return { name: "file change" };
+  if (item.type === "dynamicToolCall") return { name: item.tool ?? "tool", input: item.arguments };
+  if (item.type === "webSearch") return { name: "web search" };
+  return null;
+}
+
+class CodexSession implements AgentSession {
+  private turn: Turn | null = null;
+  /** Approvals waiting for the user, by the id the panel answers. */
+  private readonly approvals = new Map<string, (allow: boolean) => void>();
+  private nextApproval = 1;
+  private sessionSent = false;
+
+  constructor(
+    readonly peer: RpcPeer,
+    private readonly proc: CodexProcess,
+    readonly threadId: string,
+    private readonly options: SessionOptions,
+  ) {}
+
+  send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
+    if (!this.sessionSent) {
+      this.sessionSent = true;
+      emit({ type: "session", sessionId: this.threadId });
+    }
+    return new Promise<void>((resolve) => {
+      const turn: Turn = { id: null, emit, done: resolve };
+      this.turn = turn;
+      const params = {
+        threadId: this.threadId,
+        input: [{ type: "text", text, text_elements: [] }],
+        ...(this.options.effort ? { effort: this.options.effort } : {}),
+      };
+      this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
+        (r) => {
+          if (turn.id === null) {
+            turn.id = r.turn.id;
+            emit({ type: "turn.started", turnId: r.turn.id });
+          }
+        },
+        (e: Error) => this.finish(turn, "failed", e.message),
+      );
+    });
+  }
+
+  approve(approvalId: string, allow: boolean): void {
+    const answer = this.approvals.get(approvalId);
+    if (!answer) return;
+    this.approvals.delete(approvalId);
+    answer(allow);
+  }
+
+  async interrupt(): Promise<void> {
+    const turn = this.turn;
+    if (!turn?.id) return;
+    // Waiting approvals are declined: the turn is going.
+    for (const id of [...this.approvals.keys()]) this.approve(id, false);
+    await this.peer.request("turn/interrupt", { threadId: this.threadId, turnId: turn.id }).catch(() => {});
+  }
+
+  close(): void {
+    for (const id of [...this.approvals.keys()]) this.approve(id, false);
+    if (this.turn) this.finish(this.turn, "interrupted");
+    this.proc.kill();
+  }
+
+  /** The other side went away mid-turn. */
+  lost(reason: string): void {
+    if (this.turn) this.finish(this.turn, "failed", reason);
+  }
+
+  private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string): void {
+    if (this.turn !== turn) return;
+    this.turn = null;
+    turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? { error } : {}) });
+    turn.done();
+  }
+
+  notification(method: string, params: Record<string, unknown>): void {
+    const turn = this.turn;
+    if (!turn || params.threadId !== this.threadId) return;
+    const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id ?? turn.id ?? "";
+    if (turn.id === null && turnId) {
+      turn.id = turnId;
+      turn.emit({ type: "turn.started", turnId });
+    }
+    switch (method) {
+      case "item/agentMessage/delta":
+        turn.emit({ type: "text.delta", turnId, text: String(params.delta ?? "") });
+        return;
+      case "item/started": {
+        const item = params.item as Item;
+        const tool = toolOf(item);
+        if (tool) turn.emit({ type: "tool.started", turnId, toolId: item.id, ...tool });
+        return;
+      }
+      case "item/completed": {
+        const item = params.item as Item;
+        const tool = toolOf(item);
+        if (!tool) return;
+        const ok = item.status === "completed" && !item.error && (item.exitCode ?? 0) === 0;
+        const error = item.error?.message ?? (ok ? undefined : `The ${tool.name} didn't finish.`);
+        turn.emit({ type: "tool.finished", turnId, toolId: item.id, ok, ...(error ? { error } : {}) });
+        const landed = ok ? landedRevision(item.server, item.tool ?? "", resultText(item.result?.content)) : null;
+        if (landed) turn.emit({ type: "edit.landed", turnId, toolId: item.id, tool: item.tool ?? "", ...landed });
+        return;
+      }
+      case "turn/completed": {
+        const t = params.turn as { status: string; error: { message: string } | null };
+        const status = t.status === "completed" ? "completed" : t.status === "interrupted" ? "interrupted" : "failed";
+        this.finish(turn, status, t.error?.message);
+        return;
+      }
+    }
+  }
+
+  /** Codex asks before something: the panel shows it, and the reply goes back in Codex's shape. */
+  request(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const turn = this.turn;
+    const turnId = (params.turnId as string | undefined) ?? turn?.id ?? "";
+    const ask = (title: string, detail: string | undefined, reply: (allow: boolean) => unknown) =>
+      new Promise<unknown>((resolve) => {
+        if (!turn) return resolve(reply(false));
+        const approvalId = `a${this.nextApproval++}`;
+        this.approvals.set(approvalId, (allow) => resolve(reply(allow)));
+        turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}) });
+      });
+    switch (method) {
+      case "item/commandExecution/requestApproval":
+        return ask("Run a command", (params.command as string | undefined) ?? (params.reason as string | undefined), (allow) => ({ decision: allow ? "accept" : "decline" }));
+      case "item/fileChange/requestApproval":
+        return ask("Change files", (params.reason as string | undefined) ?? (params.grantRoot as string | undefined), (allow) => ({ decision: allow ? "accept" : "decline" }));
+      case "mcpServer/elicitation/request":
+        return ask(String(params.message ?? `${String(params.serverName)} asks to continue`), undefined, (allow) => ({ action: allow ? "accept" : "decline", content: allow ? {} : null, _meta: null }));
+      // The older approval requests: declined, as this client never turns them on.
+      case "execCommandApproval":
+      case "applyPatchApproval":
+        return Promise.resolve({ decision: { denied: { rejection: "Tomada answers approvals through the v2 requests." } } });
+      default:
+        return Promise.reject(new Error(`Tomada doesn't handle ${method}.`));
+    }
+  }
+}
+
+export class CodexProvider implements AgentProvider {
+  readonly id = "codex" as const;
+  constructor(private readonly start: () => CodexProcess) {}
+
+  async open(options: SessionOptions): Promise<AgentSession> {
+    const proc = this.start();
+    let session: CodexSession | null = null;
+    const peer = new RpcPeer(proc, {
+      notification: (method, params) => session?.notification(method, (params ?? {}) as Record<string, unknown>),
+      request: (method, params) => (session ? session.request(method, (params ?? {}) as Record<string, unknown>) : Promise.reject(new Error("No session yet."))),
+    });
+    proc.onClose((reason) => session?.lost(reason));
+    try {
+      await peer.request("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
+      peer.notify("initialized");
+      const thread = {
+        cwd: options.cwd,
+        approvalPolicy: "on-request",
+        sandbox: "read-only",
+        ...(options.model ? { model: options.model } : {}),
+        config: mcpConfig(options.mcp),
+      };
+      const r = options.resume
+        ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })
+        : await peer.request<{ thread: { id: string } }>("thread/start", thread);
+      session = new CodexSession(peer, proc, r.thread.id, options);
+      return session;
+    } catch (e) {
+      proc.kill();
+      throw e;
+    }
+  }
+}
