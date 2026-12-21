@@ -24,7 +24,7 @@ async function setup() {
 }
 
 const openView = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(screen.getByRole("button", { name: "View" }));
+  await user.click(screen.getByRole("menuitem", { name: "View" }));
   return screen.getByRole("menu", { name: "View" });
 };
 
@@ -65,7 +65,7 @@ describe("View menu", () => {
       useLayout.getState().movePanel("properties", { kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
       useLayout.getState().setCollapsed("right", true);
     });
-    screen.getByRole("button", { name: "View" }).focus();
+    screen.getByRole("menuitem", { name: "View" }).focus();
     await user.keyboard("{Enter}");
     // Focus lands in the menu; End jumps to Reset layout.
     await user.keyboard("{End}");
@@ -81,7 +81,7 @@ describe("View menu", () => {
     await openView(user);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu", { name: "View" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "View" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "View" })).toHaveFocus();
   });
 });
 

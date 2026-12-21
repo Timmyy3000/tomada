@@ -4,24 +4,29 @@ import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
-import { ShortcutsButton } from "../ShortcutsSheet";
+import { ShortcutsHost } from "../ShortcutsSheet";
 import { SHORTCUT_GROUPS } from "../shortcuts";
 import { isPlaySpace } from "../../../app/spaceKey";
 
 vi.setConfig({ testTimeout: 20_000 });
 
+/** The host, with a stand-in for what opens it (Help → Keyboard shortcuts runs openShortcuts). */
 function renderButton() {
+  const store = createEditorStore(new FixtureClient());
   render(
-    <div>
+    <StoreContext.Provider value={store}>
       <input aria-label="Search" />
-      <ShortcutsButton />
-    </div>,
+      <button type="button" onClick={() => store.getState().openShortcuts()}>
+        Keyboard shortcuts
+      </button>
+      <ShortcutsHost />
+    </StoreContext.Provider>,
   );
   return userEvent.setup({ delay: null });
 }
 
 describe("Keyboard shortcuts sheet", () => {
-  it("opens from the ? button and returns focus to it on Escape", async () => {
+  it("opens from the store and returns focus to the opener on Escape", async () => {
     const user = renderButton();
     const button = screen.getByRole("button", { name: /Keyboard shortcuts/ });
     await user.click(button);

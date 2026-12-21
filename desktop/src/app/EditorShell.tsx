@@ -11,7 +11,7 @@ import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
 import { MixerPanel } from "../features/mixer/MixerPanel";
-import { ShortcutsButton } from "../features/shortcuts/ShortcutsSheet";
+import { ShortcutsHost } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
 import { useLayout } from "./layout/store";
@@ -27,7 +27,7 @@ import { watchExternalChanges } from "./externalChanges";
 
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
-import { ViewMenu } from "./layout/ViewMenu";
+import { MenuBar } from "./MenuBar";
 
 function useWindowSize() {
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -207,9 +207,10 @@ export function EditorShell() {
     <PanelHosts>
       <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
         <header className={styles.top} data-tauri-drag-region>
-          <IconButton label="Back to projects" onClick={s.goHome} style={{ width: 40, height: 40 }}>
+          <IconButton label="Back to projects" onClick={() => s.goHome()} style={{ width: 40, height: 40 }}>
             <ArrowLeft size={20} />
           </IconButton>
+          <MenuBar />
           <h1 className={styles.title} style={{ margin: 0 }} title={project.path}>
             {project.name}
           </h1>
@@ -237,8 +238,7 @@ export function EditorShell() {
           {mode === "demo" && (
             <DemoBadge />
           )}
-          <ShortcutsButton />
-          <ViewMenu />
+          <ShortcutsHost />
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </IconButton>

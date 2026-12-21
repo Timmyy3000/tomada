@@ -1,4 +1,5 @@
 import { clipName } from "../../domain/clips";
+import { timelineCommands, type TimelineCommand } from "./commands";
 import {
   useCallback,
   useEffect,
@@ -476,6 +477,13 @@ function TimelineBody({ project }: { project: Project }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [api, split, splitAll, remove, nudge, ripple, range]);
+
+  useEffect(() => {
+    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete") });
+    return () => {
+      for (const k of Object.keys(timelineCommands)) delete timelineCommands[k as TimelineCommand];
+    };
+  }, [split, splitAll, ripple]);
 
   /** I / O on the timeline: set the marked range's start or end at the playhead, keeping the other end. */
   const mark = (edge: "in" | "out", at: Frames) =>

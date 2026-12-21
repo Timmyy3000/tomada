@@ -99,6 +99,10 @@ export interface EditorState {
   palette: Palette;
   /** The open Settings page; null when Settings is closed. */
   settings: SettingsPage | null;
+  /** The keyboard shortcuts sheet is open (? key, Help menu). */
+  shortcuts: boolean;
+  /** What Home does once it shows: "open" asks for a project file (File → Open project… in the editor). */
+  homeIntent: "open" | null;
   /** The app's own engine: running, stopped on its own (the app says so at once), or starting again. */
   engine: { state: "up" } | { state: "down"; error?: string } | { state: "restarting" };
   /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
@@ -166,8 +170,10 @@ export interface EditorActions {
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
+  openShortcuts(): void;
+  closeShortcuts(): void;
   loadHome(): Promise<void>;
-  goHome(): void;
+  goHome(intent?: "open"): void;
   openProject(id: Id): Promise<void>;
   createProject(name: string, folder: string): Promise<void>;
   createFromFiles(files: File[]): Promise<void>;
@@ -566,6 +572,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       theme: savedTheme(),
       palette: savedPalette(),
       settings: null,
+      shortcuts: false,
+      homeIntent: null,
       engine: { state: "up" },
       engineEpoch: 0,
       recents: [],
@@ -610,6 +618,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       openSettings: (page = "general") => set({ settings: page }),
       closeSettings: () => set({ settings: null }),
+      openShortcuts: () => set({ shortcuts: true }),
+      closeShortcuts: () => set({ shortcuts: false }),
       restartEngine: async () => {
         const restart = client.restartEngine;
         if (!restart || get().engine.state === "restarting") return;
@@ -633,8 +643,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
 
       loadHome: async () => set({ recents: await client.listRecents() }),
-      goHome: () => {
-        set({ screen: "home", playing: false, toast: get().exporting ? exportToast : null });
+      goHome: (intent) => {
+        set({ screen: "home", playing: false, toast: get().exporting ? exportToast : null, homeIntent: intent ?? null });
         void get().loadHome();
       },
       // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.

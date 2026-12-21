@@ -173,6 +173,13 @@ export function Home() {
     };
   }, [startFromPaths]);
 
+  // File → Open project… (or Ctrl+O) in the editor comes here and asks for the file.
+  useEffect(() => {
+    if (api.getState().homeIntent !== "open") return;
+    api.setState({ homeIntent: null });
+    projectInput.current?.click();
+  }, [api]);
+
   // Ctrl/Cmd+N new project, Ctrl/Cmd+O open project.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -132,14 +132,14 @@ describe("panel menu", () => {
   it("offers only destinations that change something, and Hide", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Media panel options" }));
-    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
+    const items = screen.getAllByRole("menuitem").filter((b) => !b.closest("[role=menubar]")).map((b) => b.textContent);
     expect(items).toEqual(["Move to right", "Group with Agent and Properties", "Split above Agent and Properties", "Split below Agent and Properties", "Hide Media"]);
   });
 
   it("does not offer a move to the column the panel is already in", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Agent panel options" }));
-    const items = screen.getAllByRole("menuitem").map((b) => b.textContent);
+    const items = screen.getAllByRole("menuitem").filter((b) => !b.closest("[role=menubar]")).map((b) => b.textContent);
     expect(items).toContain("Move to left");
     expect(items).not.toContain("Move to right");
     expect(items).toContain("Split below Properties");
@@ -209,7 +209,7 @@ describe("keeping panels mounted", () => {
     const props = scrolled("properties");
     await menuMove(user, "Agent", "Move to left");
     expect(agent.scrollTop).toBe(80);
-    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: "View" }));
     await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
     expect(agent.scrollTop).toBe(0);
     expect(props.scrollTop).toBe(0);
@@ -226,7 +226,7 @@ describe("keeping panels mounted", () => {
     Object.defineProperty(thread, "scrollHeight", { configurable: true, value: 900 });
     thread.scrollTop = 40;
     fireEvent.scroll(thread);
-    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("menuitem", { name: "View" }));
     await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
     expect(thread.scrollTop).toBe(900);
   });

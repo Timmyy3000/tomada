@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { isEditable } from "../../app/spaceKey";
+import { useEditor, useEditorApi } from "../../state/store";
 import { SHORTCUT_GROUPS } from "./shortcuts";
 import styles from "./ShortcutsSheet.module.css";
 
@@ -10,39 +11,28 @@ export function isShortcutsKey(e: Pick<globalThis.KeyboardEvent, "key" | "ctrlKe
   return e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(e.target);
 }
 
-/** The "?" button for a top bar, and the `?` key. Owns the sheet's open state. */
-export function ShortcutsButton() {
-  const [open, setOpen] = useState(false);
+/** Shows the sheet while the store says so (? key, Help → Keyboard shortcuts), and gives focus back on close. */
+export function ShortcutsHost() {
+  const open = useEditor((s) => s.shortcuts);
+  const api = useEditorApi();
   const returnTo = useRef<HTMLElement | null>(null);
-  const show = useCallback(() => {
-    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setOpen(true);
-  }, []);
+  if (open && returnTo.current === null && document.activeElement instanceof HTMLElement) returnTo.current = document.activeElement;
   const close = useCallback(() => {
-    setOpen(false);
+    api.getState().closeShortcuts();
     returnTo.current?.focus();
     returnTo.current = null;
-  }, []);
+  }, [api]);
   useEffect(() => {
     if (open) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (!isShortcutsKey(e) || e.defaultPrevented) return;
       e.preventDefault();
-      show();
+      api.getState().openShortcuts();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, show]);
-  return (
-    <>
-      <IconButton label="Keyboard shortcuts  ?" aria-keyshortcuts="?" aria-haspopup="dialog" aria-expanded={open} onClick={show}>
-        <span className={styles.glyph} aria-hidden>
-          ?
-        </span>
-      </IconButton>
-      {open && <ShortcutsSheet onClose={close} />}
-    </>
-  );
+  }, [api, open]);
+  return open ? <ShortcutsSheet onClose={close} /> : null;
 }
 
 /** A modal sheet that lists every shortcut and gesture. Escape closes it. */
