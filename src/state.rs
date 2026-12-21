@@ -1021,7 +1021,7 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
         _ => unreachable!("caption_op is called for caption ops"),
     };
     if let Some(c) = tl.captions.as_mut() {
-        crate::captions::valid(c, valid_id)?;
+        crate::captions::valid(c, valid_id, check.is_some())?;
         if let Some(check) = check {
             crate::captions::check_glyphs(c, |q| checked.as_ref().is_none_or(|ids| ids.contains(&q.id)), check)?;
         }
