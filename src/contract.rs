@@ -1626,6 +1626,8 @@ pub enum Request {
     },
     AssetImport { project: String, path: String, kind: AssetKind },
     MediaImport { project: String, path: String },
+    /// Import many files in one call, several read at once.
+    MediaImportMany { project: String, paths: Vec<String> },
     /// Read the whole of each media file and check it is the content
     /// imported (decision 0044): what an ordinary use checks only by size,
     /// modified time and a sampled fingerprint.
@@ -1899,6 +1901,7 @@ pub const TOOLS: &[&str] = &[
     "layer_inspect",
     "project_replay",
     "media_import",
+    "media_import_many",
     "media_verify",
     "media_peaks",
     "media_silences",
@@ -2531,6 +2534,26 @@ pub struct PcmWindow {
 pub enum StatusDetail {
     /// The whole state, every branch, asset and media.
     Full,
+}
+
+/// What [`Request::MediaImportMany`] did, one entry per path in the order given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaImports {
+    pub imported: usize,
+    pub failed: usize,
+    /// How many files were read at once.
+    pub jobs: u32,
+    pub results: Vec<MediaImport>,
+}
+
+/// One path of a [`MediaImports`]: the media as `media_import` returns it, or why not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaImport {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
 }
 
 /// What [`Request::MediaVerify`] found, one entry per media checked.

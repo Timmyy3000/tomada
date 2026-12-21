@@ -138,6 +138,7 @@ Anything running as the user can write these records, so they can widen what a s
 | --- | --- |
 | Make or open a project | `project_create`, then `project_status` with `detail: "full"` for the state at any time |
 | Bring in a file | `media_import` with a path inside the root; clips refer to the returned `hash` |
+| Bring in many files | `media_import_many` with every path in one call: several are read at once |
 | Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips). Sound at another rate than the timeline's is resampled by the engine; sound with more than two channels is refused |
 | Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |
 | Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |

@@ -915,6 +915,53 @@ fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
     pcm.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// Most files one `media_import_many` takes.
+const MAX_IMPORT_BATCH: usize = 500;
+
+/// How many files a batch import reads at once: half the processor's
+/// threads, from 1 to 4. Each file runs up to three programs side by side
+/// (its hash, its video index and the decode that counts its sound), so
+/// more would only queue on the processor and the disk.
+/// `TOMADA_IMPORT_JOBS` sets it, from 1 to 16.
+fn import_jobs() -> usize {
+    if let Some(n) = std::env::var("TOMADA_IMPORT_JOBS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return n.clamp(1, 16);
+    }
+    (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(1, 4)
+}
+
+/// A file to import, checked against the workspace.
+struct ImportTarget {
+    path: String,
+    file: PathBuf,
+    relative: String,
+    name: String,
+    bytes: u64,
+    /// Its hash, when this workspace has read the unchanged file whole before.
+    known: Option<String>,
+    /// Its size and modified time before it was read.
+    stamp: (u64, SystemTime),
+}
+
+/// What reading a file to import found.
+struct ImportRead {
+    probed: Result<(MediaInfo, media::Index)>,
+    /// Its SHA-256, unless it was known already.
+    hashed: Option<std::io::Result<String>>,
+}
+
+/// Read a file to import: its whole content for its hash, while FFmpeg
+/// indexes it, so it takes as long as the slower of the two, not both.
+fn read_import(target: &ImportTarget) -> ImportRead {
+    let hashing = target.known.is_none().then(|| {
+        let file = target.file.clone();
+        std::thread::spawn(move || file_sha256(&file))
+    });
+    let probed = media::probe(&target.file, "", &target.name, &target.relative, target.bytes);
+    let hashed = hashing.map(|h| h.join().unwrap_or_else(|_| Err(std::io::Error::other("the hashing thread failed"))));
+    ImportRead { probed, hashed }
+}
+
 impl Workspace {
     /// All project, asset and output paths must stay inside `root`.
     /// Composited frames are kept for reuse in `.tomada-cache` inside the
@@ -1200,39 +1247,105 @@ impl Workspace {
     /// its frame times. Importing the same bytes from a new place relinks it.
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
         let mut conn = self.open(project)?;
+        let target = self.import_target(path)?;
+        let read = read_import(&target);
+        self.finish_import(&mut conn, &target, read)
+    }
+
+    /// Import many files at once, reading up to [`import_jobs`] of them side
+    /// by side. Each path is imported or refused on its own, and the reply
+    /// lists every path in the order given. Nothing is stored until every
+    /// file has been read, so a cancel keeps nothing; it takes effect once
+    /// the files being read are done, and no new one is started.
+    pub fn media_import_many(&mut self, project: &str, paths: &[String]) -> Result<MediaImports> {
+        if paths.is_empty() || paths.len() > MAX_IMPORT_BATCH {
+            return Err(Error::new(Code::InvalidRequest, format!("paths must list 1 to {MAX_IMPORT_BATCH} files")));
+        }
+        let mut conn = self.open(project)?;
+        let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
+        let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok()).collect();
+        let jobs = import_jobs().min(todo.len()).max(1);
+        let mut reads: Vec<Option<ImportRead>> = (0..targets.len()).map(|_| None).collect();
+        let job = self.job.clone();
+        job.progress(0.0, "reading media");
+        let stop = AtomicBool::new(false);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            for _ in 0..jobs {
+                let (send, targets, todo, stop, next) = (send.clone(), &targets, &todo, &stop, &next);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        let Ok(target) = &targets[i] else { continue };
+                        if send.send((i, read_import(target))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(send);
+            let mut done = 0;
+            for (i, read) in receive {
+                reads[i] = Some(read);
+                done += 1;
+                if job.is_cancelled() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                job.progress(done as f64 / todo.len().max(1) as f64, "reading media");
+            }
+        });
+        job.check()?;
+        let mut out = Vec::with_capacity(paths.len());
+        for ((path, target), read) in paths.iter().zip(targets).zip(reads) {
+            let outcome = target.and_then(|target| {
+                let read = read.ok_or_else(|| Error::new(Code::Media, format!("{path:?} was not read")))?;
+                self.finish_import(&mut conn, &target, read)
+            });
+            out.push(match outcome {
+                Ok(info) => MediaImport { path: path.clone(), media: Some(info), error: None },
+                Err(e) => MediaImport { path: path.clone(), media: None, error: Some(e) },
+            });
+        }
+        let imported = out.iter().filter(|r| r.media.is_some()).count();
+        Ok(MediaImports { imported, failed: out.len() - imported, jobs: jobs as u32, results: out })
+    }
+
+    /// What importing `path` needs before the file is read: checked here,
+    /// on the workspace, so the reading can run on another thread.
+    fn import_target(&self, path: &str) -> Result<ImportTarget> {
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if !media::EXTENSIONS.contains(&extension.as_str()) {
             return Err(Error::new(Code::InvalidRequest, format!("media must be one of {:?}", media::EXTENSIONS)));
         }
         let file = self.root.existing(path, &extension)?;
-        let relative = self.root.short(&file);
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        // Read the whole file for its hash while FFmpeg indexes it: the import
-        // takes as long as the slower of the two, not both.
-        let known = self.known_hash(&file)?;
-        let stamp = Self::size_and_time(&file)?;
-        let hashing = known.is_none().then(|| {
-            let file = file.clone();
-            std::thread::spawn(move || file_sha256(&file))
-        });
-        let probed = media::probe(&file, "", &name, &relative, bytes);
-        let hash = match (known, hashing) {
-            (Some(hash), _) => hash,
-            (None, Some(hashing)) => {
-                let hashed = hashing.join().map_err(|_| Error::new(Code::Io, format!("hashing {path:?} failed")))?;
-                self.hashed_now(&file, stamp, hashed)?
-            }
-            (None, None) => unreachable!(),
+        Ok(ImportTarget {
+            path: path.to_string(),
+            relative: self.root.short(&file),
+            name: file.file_name().unwrap().to_string_lossy().into_owned(),
+            bytes: std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
+            known: self.known_hash(&file)?,
+            stamp: Self::size_and_time(&file)?,
+            file,
+        })
+    }
+
+    /// Store what [`read_import`] found: the hash, the media and its stamp.
+    fn finish_import(&mut self, conn: &mut Connection, target: &ImportTarget, read: ImportRead) -> Result<MediaInfo> {
+        let file = &target.file;
+        let hash = match (&target.known, read.hashed) {
+            (Some(hash), _) => hash.clone(),
+            (None, Some(hashed)) => self.hashed_now(file, target.stamp, hashed)?,
+            (None, None) => return Err(Error::new(Code::Io, format!("hashing {:?} failed", target.path))),
         };
-        let (mut info, index) = probed?;
+        let (mut info, index) = read.probed?;
         info.hash = hash;
-        store::import_media(&mut conn, &info, &index)?;
+        store::import_media(conn, &info, &index)?;
         // What the file looks like now, so a later process need not read it all.
-        if let Ok(meta) = std::fs::metadata(&file) {
-            if let (Ok(modified), Ok(sample)) = (meta.modified(), media::sampled_fingerprint(&file, meta.len())) {
+        if let Ok(meta) = std::fs::metadata(file) {
+            if let (Ok(modified), Ok(sample)) = (meta.modified(), media::sampled_fingerprint(file, meta.len())) {
                 let stamp = store::Stamp { size: meta.len(), modified_ns: nanos(modified), sample };
-                store::set_media_stamp(&conn, &info.hash, &stamp)?;
+                store::set_media_stamp(conn, &info.hash, &stamp)?;
             }
         }
         Ok(info)
@@ -3383,6 +3496,7 @@ impl Workspace {
             Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
+            Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),

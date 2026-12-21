@@ -34,7 +34,8 @@ every number.
 What it measures:
 
   imports   media_import of one 10 s 1080p clip, of the long file, and of
-            twenty 2 s clips one after another and all sent at once
+            twenty 2 s clips one after another and all sent at once; and
+            the twenty in one media_import_many
   seek      render_png of a frame at the start, middle and end of the long
             file from a server that has decoded nothing, the next frame
             after each, a jump across the file in a running server, the
@@ -226,6 +227,13 @@ def imports(server, work, media, long_name, tag):
     out["import_batch20_serial_ms"] = (time.perf_counter() - start) * 1000
     engine.call("project_create", project="burst.toma", width=1920, height=1080, frame_rate=30)
     out["import_batch20_burst_ms"] = engine.burst([("media_import", {"project": "burst.toma", "path": name}) for name in batch])
+    engine.close()
+    # The same twenty in one media_import_many, in a new server so every file is hashed again.
+    engine = Engine(server, root, cache=False)
+    engine.call("project_create", project="many.toma", width=1920, height=1080, frame_rate=30)
+    out["import_batch20_many_ms"], many = engine.timed("media_import_many", project="many.toma", paths=batch)
+    if many["imported"] != 20:
+        sys.exit(f"media_import_many: {many['failed']} failed")
     engine.close()
     return out
 

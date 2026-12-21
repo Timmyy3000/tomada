@@ -1,0 +1,150 @@
+//! `media_import_many`: many files in one call, several read at once, each
+//! imported or refused on its own, the same media as one `media_import`
+//! each; progress per file, and a cancel that keeps nothing. Needs ffmpeg.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
+use tomada::{Code, Job, Time, Workspace};
+
+struct Root(PathBuf);
+
+impl Root {
+    fn new(name: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!("tomada-many-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Root(dir.canonicalize().unwrap());
+        for i in 0..6 {
+            let status = Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=size=160x90:rate=30:duration={}", 1 + i % 3)])
+                .args(["-f", "lavfi", "-i", &format!("sine=frequency={}:sample_rate=48000:duration=3", 300 + 50 * i)])
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+                .arg(root.0.join(format!("clip{i}.mp4")))
+                .status()
+                .expect("run ffmpeg");
+            assert!(status.success());
+        }
+        std::fs::copy(root.0.join("clip0.mp4"), root.0.join("same.mp4")).unwrap();
+        std::fs::write(root.0.join("notes.txt"), "not media").unwrap();
+        std::fs::write(root.0.join("broken.mp4"), "not an mp4 either").unwrap();
+        root
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn paths() -> Vec<String> {
+    let mut paths: Vec<String> = (0..6).map(|i| format!("clip{i}.mp4")).collect();
+    paths.splice(2..2, ["missing.mp4".to_string(), "notes.txt".to_string(), "broken.mp4".to_string(), "same.mp4".to_string()]);
+    paths
+}
+
+#[test]
+fn each_path_is_imported_or_refused_on_its_own() {
+    let root = Root::new("sdk");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("many.toma", 320, 180, Time::int(30), None).unwrap();
+    ws.project_create_timeline("one.toma", 320, 180, Time::int(30), None).unwrap();
+
+    let paths = paths();
+    let done = ws.media_import_many("many.toma", &paths).unwrap();
+    assert_eq!((done.imported, done.failed, done.results.len()), (7, 3, 10));
+    assert!(done.jobs >= 1);
+    for (path, result) in paths.iter().zip(&done.results) {
+        assert_eq!(&result.path, path, "in the order given");
+        match path.as_str() {
+            "missing.mp4" => assert_eq!(result.error.as_ref().unwrap().code, Code::NotFound),
+            "notes.txt" => assert_eq!(result.error.as_ref().unwrap().code, Code::InvalidRequest),
+            "broken.mp4" => assert_eq!(result.error.as_ref().unwrap().code, Code::Media),
+            _ => {
+                // The same media one media_import gives.
+                let one = ws.media_import("one.toma", path).unwrap();
+                assert_eq!(result.media.as_ref(), Some(&one), "{path}");
+                assert!(result.error.is_none());
+            }
+        }
+    }
+    assert_eq!(done.results[5].media.as_ref().unwrap().hash, done.results[0].media.as_ref().unwrap().hash, "a copy is the same content");
+    let status = ws.project_status("many.toma", None).unwrap();
+    assert_eq!(status.media.len(), 6);
+    assert_eq!(status.revision, 0, "not an edit");
+
+    // Too many or none.
+    assert_eq!(ws.media_import_many("many.toma", &[]).unwrap_err().code, Code::InvalidRequest);
+    assert_eq!(ws.media_import_many("many.toma", &vec!["clip0.mp4".to_string(); 501]).unwrap_err().code, Code::InvalidRequest);
+}
+
+#[test]
+fn a_cancel_keeps_nothing() {
+    let root = Root::new("cancel");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("c.toma", 320, 180, Time::int(30), None).unwrap();
+    let job = Job::new();
+    let handle = job.clone();
+    ws.set_job(job.on_progress(move |f, doing| {
+        assert_eq!(doing, "reading media");
+        if f > 0.0 {
+            handle.cancel();
+        }
+    }));
+    let paths: Vec<String> = (0..6).map(|i| format!("clip{i}.mp4")).collect();
+    assert_eq!(ws.media_import_many("c.toma", &paths).unwrap_err().code, Code::Cancelled);
+    ws.set_job(Job::new());
+    assert!(ws.project_status("c.toma", None).unwrap().media.is_empty(), "nothing stored");
+    assert_eq!(ws.media_import_many("c.toma", &paths).unwrap().imported, 6);
+}
+
+fn line(out: &mut BufReader<std::process::ChildStdout>) -> Value {
+    let mut line = String::new();
+    assert!(out.read_line(&mut line).unwrap() > 0, "the server closed its output");
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn over_mcp_with_progress_and_a_set_number_of_jobs() {
+    let root = Root::new("mcp");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+        .arg("--root")
+        .arg(&root.0)
+        .args(["--no-cache", "--no-app"])
+        .env("TOMADA_IMPORT_JOBS", "3")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |msg: Value| {
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+    };
+    send(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }));
+    line(&mut out);
+    send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "project_create", "arguments": { "project": "m.toma", "width": 320, "height": 180, "frame_rate": 30 } } }));
+    line(&mut out);
+    send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "media_import_many", "arguments": { "project": "m.toma", "paths": paths() }, "_meta": { "progressToken": "imp" } } }));
+    let mut progress = Vec::new();
+    let reply = loop {
+        let m = line(&mut out);
+        if m.get("id").is_some() {
+            break m;
+        }
+        assert_eq!(m["params"]["message"], "reading media", "{m}");
+        progress.push(m["params"]["progress"].as_f64().unwrap());
+    };
+    assert!(progress.windows(2).all(|w| w[0] < w[1]) && progress.last() == Some(&100.0), "{progress:?}");
+    let got = &reply["result"]["structuredContent"];
+    assert_eq!((got["imported"].as_u64(), got["failed"].as_u64(), got["jobs"].as_u64()), (Some(7), Some(3), Some(3)), "{got}");
+    assert_eq!(got["results"][3]["error"]["code"], "invalid_request");
+    drop(send);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
