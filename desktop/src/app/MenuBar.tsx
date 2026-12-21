@@ -251,9 +251,16 @@ export function MenuBar() {
         } else restore();
         return;
       case "Tab":
-        // Tab leaves the bar as it would from its title: on to the next control, nothing given back. Only File is in
-        // the tab order, so Shift+Tab starts from it, or it would land on File.
-        triggers.current[e.shiftKey ? 0 : current]?.focus();
+        // Shift+Tab from a later title, or its menu, goes back along the bar to the title before it (L17).
+        if (e.shiftKey && current > 0) {
+          e.preventDefault();
+          close();
+          triggers.current[current - 1]?.focus();
+          return;
+        }
+        // Otherwise Tab leaves the bar as it would from its title: on to the next control, or from File back to the
+        // control before the bar, nothing given back.
+        triggers.current[current]?.focus();
         close();
         returnTo.current = null;
         return;
