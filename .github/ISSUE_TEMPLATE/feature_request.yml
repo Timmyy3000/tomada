@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to an editing workflow.
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to edit or build?
+      description: Describe your current workflow and where it falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What should Tomada do?
+      description: A small example of the input and desired result is helpful.
+    validations:
+      required: true

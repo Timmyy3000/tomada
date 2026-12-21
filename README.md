@@ -5,7 +5,8 @@
   <a href="https://tomada.video/#demo">Watch the demo</a> ·
   <a href="docs/examples.md">Examples</a> ·
   <a href="docs/reference.md">Engine reference</a> ·
-  <a href="https://tomada.video/changelog/">Changelog</a>
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 # Video editing for AI agents
@@ -78,3 +79,11 @@ The server communicates over standard input and output. On Windows, use `tomada-
 A `.toma` file is a SQLite database containing the timeline, edit history and embedded assets. Video and audio stay in their original files. **Keep linked media with the project when moving it.** Tomada checks file contents so it can flag missing or changed footage.
 
 For integration work, start with the [MCP tools and Rust SDK](docs/reference.md#operations). For development, see the [test guide](docs/development.md), [rendering and caching](docs/incremental-rendering.md) and [fixture credits and licences](docs/development.md#fixtures-and-licences).
+
+## Community
+
+See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit or send a pull request. Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [security policy](SECURITY.md).
+
+## License
+
+Tomada is available under the [MIT License](LICENSE). The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
