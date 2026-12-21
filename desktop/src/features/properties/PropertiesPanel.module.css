@@ -87,7 +87,7 @@
   cursor: pointer;
 }
 .keyDot[data-selected] { border-color: var(--color-accent); background: var(--color-accent); }
-.keyDot:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.keyDot { --focus-ring-offset: 2px; }
 .keyTime { position: absolute; top: 24px; transform: translateX(-50%); color: var(--color-text-muted); font-size: var(--type-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .keyTime[data-selected] { color: var(--color-text); font-weight: var(--weight-semibold); }
 .keyNav { display: flex; align-items: center; gap: var(--space-4); }

@@ -17,7 +17,7 @@
   cursor: pointer;
 }
 .toggle:hover { background: var(--color-pressed); color: var(--color-text); }
-.toggle:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.toggle { --focus-ring-offset: 1px; }
 
 .lanes { position: absolute; left: 0; right: 0; }
 .lane { position: relative; height: 36px; }
@@ -58,7 +58,7 @@
 .key::before { content: ""; position: absolute; inset: -4px; }
 .key[data-selected] { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-panel); }
 .key[aria-disabled] { cursor: default; }
-.key:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.key { --focus-ring-offset: 2px; }
 .tip {
   position: absolute;
   bottom: 14px;
