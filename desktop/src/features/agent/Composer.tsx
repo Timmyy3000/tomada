@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, X } from "lucide-react";
+import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, Square, X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { useDropZone } from "../../app/dnd/itemDrag";
 import type { ReferenceTarget } from "../../domain/types";
+import { agentWorking } from "../../domain/agent";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { focusMenu, onMenuKeyDown, RoleIcon, TargetIcon } from "./shared";
@@ -155,7 +156,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
   // Sending while picking cancels the pick first, so a late pick can't land in the next draft.
   const send = () => {
     const c = selectActiveChat(api.getState());
-    if (!c || (!c.draft.trim() && c.draftReferences.length === 0)) return;
+    if (!c || (!c.draft.trim() && c.draftReferences.length === 0) || agentWorking(c.messages)) return;
     if (picking) api.getState().cancelPick();
     setDismissed(null);
     void api.getState().send();
@@ -245,6 +246,8 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
   }, [project, selectedClipIds, refs]);
 
   const empty = !draft.trim() && refs.length === 0;
+  // One turn at a time: while the agent works, the draft can be written and Send becomes Stop.
+  const working = useEditor((s) => agentWorking(selectActiveChat(s)?.messages ?? []));
 
   return (
     <div className={styles.composerWrap}>
@@ -331,9 +334,15 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
           </IconButton>
           <ModelPicker />
           <EffortPicker />
-          <button type="button" className={styles.send} aria-label="Send" title="Send" disabled={empty} onClick={send}>
-            <ArrowUp size={16} aria-hidden />
-          </button>
+          {working ? (
+            <button type="button" className={styles.send} aria-label="Stop" title="Stop" onClick={() => api.getState().stopAgent()}>
+              <Square size={12} fill="currentColor" aria-hidden />
+            </button>
+          ) : (
+            <button type="button" className={styles.send} aria-label="Send" title="Send" disabled={empty} onClick={send}>
+              <ArrowUp size={16} aria-hidden />
+            </button>
+          )}
         </div>
       </div>
       <div role="status" aria-live="polite" className="visually-hidden" data-testid="pick-status">

@@ -5,6 +5,7 @@ import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject, TranscribeProgress } from "../adapter/client";
+import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
@@ -15,6 +16,7 @@ import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
   Chat,
+  ChatMessage,
   ContextReference,
   Effect,
   Keyframe,
@@ -332,6 +334,10 @@ export interface EditorActions {
   setModel(id: string): void;
   setEffort(effort: string): void;
   send(): Promise<void>;
+  /** Answers the active chat's agent question. */
+  answerAgent(approvalId: string, allow: boolean): void;
+  /** Stops the active chat's agent turn. */
+  stopAgent(): void;
   startPick(): void;
   /** Esc: leaves selection, transport and the draft untouched. */
   cancelPick(): void;
@@ -1183,7 +1189,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       send: async () => {
         const s = get();
         const chat = s.chats.find((c) => c.id === s.activeChatId);
-        if (!s.project || !chat || (!chat.draft.trim() && chat.draftReferences.length === 0) || !s.modelId) return;
+        if (!s.project || !chat || (!chat.draft.trim() && chat.draftReferences.length === 0) || !s.modelId || agentWorking(chat.messages)) return;
         // References are frozen at send time so later selection changes can't retarget the request.
         const message = {
           id: uid("msg"),
@@ -1193,28 +1199,40 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           at: Date.now(),
           references: structuredClone(chat.draftReferences),
         };
+        // The reply shows working at once, so the turn can be stopped before its first event.
+        const reply = agentReply(uid("msg"), Date.now());
         updateChat((c) => ({
           ...c,
           title: c.messages.length === 0 && message.text ? message.text.slice(0, 48) : c.title,
-          messages: [...c.messages, message],
+          messages: [...c.messages, message, reply],
           draft: "",
           draftReferences: [],
         }));
-        const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) });
-        set((st) => ({
-          chats: st.chats.map((c) =>
-            c.id !== chat.id
-              ? c
-              : {
-                  ...c,
-                  messages: [
-                    ...c.messages.map((m) => (m.id === message.id ? { ...m, delivery: result.delivered ? ("sent" as const) : ("not-sent" as const) } : m)),
-                    ...(result.reply ? [result.reply] : []),
-                    ...(!result.delivered && result.reason ? [{ id: uid("msg"), role: "system" as const, text: result.reason, at: Date.now(), references: [] }] : []),
-                  ],
-                },
+        const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)) }));
+        const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) =>
+          inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m))),
+        );
+        if (result.delivered) return;
+        // Not sent: the reply goes, and the reason takes its place.
+        inChat((ms) => [
+          ...ms.filter((m) => m.id !== reply.id).map((m) => (m.id === message.id ? { ...m, delivery: "not-sent" as const } : m)),
+          ...(result.reason ? [{ id: uid("msg"), role: "system" as const, text: result.reason, at: Date.now(), references: [] }] : []),
+        ]);
+      },
+      answerAgent: (approvalId, allow) => {
+        const chatId = get().activeChatId;
+        if (!chatId) return;
+        client.approveAgent?.(chatId, approvalId, allow);
+        updateChat((c) => ({
+          ...c,
+          messages: c.messages.map((m) =>
+            m.activity?.asks.some((q) => q.id === approvalId) ? { ...m, activity: { ...m.activity, asks: m.activity.asks.map((q) => (q.id === approvalId ? { ...q, answer: allow ? ("allowed" as const) : ("declined" as const) } : q)) } } : m,
           ),
         }));
+      },
+      stopAgent: () => {
+        const chatId = get().activeChatId;
+        if (chatId) client.stopAgent?.(chatId);
       },
     };
   });

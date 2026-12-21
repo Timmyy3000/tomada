@@ -1,4 +1,5 @@
 import { DEFAULT_FRAME, DEFAULT_TEXT } from "../domain/properties";
+import type { ProviderEvent } from "../../agent-host/events";
 import type { AgentConnection, MediaAsset, Project, RecentProject } from "../domain/types";
 
 /**
@@ -149,14 +150,31 @@ export function demoRecents(): RecentProject[] {
   ];
 }
 
+/** A scripted agent turn for the Agent panel's screenshots and tests: a read, a question, an edit that lands. */
+export function demoAgentTurn(): ProviderEvent[] {
+  const turnId = "demo-turn";
+  return [
+    { type: "turn.started", turnId },
+    { type: "text.delta", turnId, text: "Moving the screen recording to 00:12." },
+    { type: "tool.started", turnId, toolId: "s1", name: "timeline_read", server: "tomada" },
+    { type: "tool.finished", turnId, toolId: "s1", ok: true },
+    { type: "approval.needed", turnId, approvalId: "a1", title: "Read a file outside the workspace", detail: "C:/Users/me/Desktop/launch-script.txt" },
+    { type: "tool.started", turnId, toolId: "s2", name: "edit_apply", server: "tomada" },
+    { type: "tool.finished", turnId, toolId: "s2", ok: true },
+    { type: "edit.landed", turnId, toolId: "s2", tool: "edit_apply", revision: 2 },
+    { type: "text.delta", turnId, text: " Moved the demo 4 seconds earlier. Captions and music are unchanged." },
+    { type: "turn.done", turnId, status: "completed" },
+  ];
+}
+
 /** A local catalog so the picker can be explored. Nothing is sent to a model. */
 export function demoAgent(): AgentConnection {
   return {
     status: "demo",
     providerLabel: "Demo catalog",
     models: [
-      { id: "claude-opus", label: "Claude Opus", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
-      { id: "claude-sonnet", label: "Claude Sonnet", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
+      { id: "claude-opus", label: "Claude Opus", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
+      { id: "claude-sonnet", label: "Claude Sonnet", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
       { id: "codex", label: "GPT Codex", provider: "Codex", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
       { id: "fast", label: "Fast local model", provider: "Codex", efforts: [] },
     ],

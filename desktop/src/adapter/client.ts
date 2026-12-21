@@ -1,6 +1,7 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
+import type { ProviderEvent } from "../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
 export interface ImportResult {
@@ -82,7 +83,6 @@ export interface AgentSendResult {
   delivered: boolean;
   /** Shown to the user when not delivered. */
   reason?: string;
-  reply?: ChatMessage;
 }
 
 /**
@@ -187,5 +187,10 @@ export interface TomadaClient {
   transcribe?(projectId: Id, request: { trackId: Id; language: string }, options: { onProgress?: (p: TranscribeProgress) => void; signal?: AbortSignal }): Promise<TranscribeResult>;
 
   agentConnection(): Promise<AgentConnection>;
-  sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }): Promise<AgentSendResult>;
+  /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
+  sendAgentMessage(projectId: Id, chatId: Id, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult>;
+  /** Answers an agent's `approval.needed`. */
+  approveAgent?(chatId: Id, approvalId: string, allow: boolean): void;
+  /** Stops the chat's turn; it ends with `turn.done` interrupted. */
+  stopAgent?(chatId: Id): void;
 }

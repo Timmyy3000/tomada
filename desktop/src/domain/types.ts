@@ -322,6 +322,35 @@ export interface ChatMessage {
   references: ContextReference[];
   /** Delivery state for user messages. */
   delivery?: "sent" | "not-sent";
+  /** An agent turn: what it did and how it ended. Its text streams into `text`. */
+  activity?: AgentActivity;
+}
+
+/** One agent turn as the panel shows it, built only from the provider's real events. */
+export interface AgentActivity {
+  status: "working" | "done" | "failed" | "stopped";
+  steps: AgentStep[];
+  /** Questions the agent asked before acting, with the user's answer once given. */
+  asks: AgentAsk[];
+  /** Edits that landed on the timeline in this turn. */
+  edits: number;
+  error?: string;
+}
+
+export interface AgentStep {
+  id: string;
+  /** The tool as the provider names it, e.g. edit_apply or Read. */
+  tool: string;
+  server?: string;
+  state: "running" | "done" | "failed";
+  error?: string;
+}
+
+export interface AgentAsk {
+  id: string;
+  title: string;
+  detail?: string;
+  answer?: "allowed" | "declined";
 }
 
 export interface Chat {

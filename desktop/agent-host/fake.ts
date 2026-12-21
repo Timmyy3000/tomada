@@ -18,6 +18,7 @@ export class FakeProvider implements AgentProvider {
   constructor(
     readonly id: ProviderId,
     private readonly turns: FakeStep[][],
+    readonly installed = true,
   ) {}
 
   async open(options: SessionOptions): Promise<AgentSession> {

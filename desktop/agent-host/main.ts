@@ -28,8 +28,11 @@ const windows = process.platform === "win32";
 /** The installed Claude: TOMADA_CLAUDE, or claude on PATH. Never the SDK's own copy. */
 const claudeExe = process.env.TOMADA_CLAUDE || onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
 
+/** The installed Codex: TOMADA_CODEX, or codex on PATH. */
+const codexExe = process.env.TOMADA_CODEX || onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
+
 function startCodex(): CodexProcess {
-  const exe = process.env.TOMADA_CODEX || onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]) || "codex";
+  const exe = codexExe ?? "codex";
   // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
   const shim = windows && exe.toLowerCase().endsWith(".cmd");
   const child = spawn(shim ? `"${exe}"` : exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: shim, windowsHide: true });
@@ -59,7 +62,7 @@ function startCodex(): CodexProcess {
 }
 
 const host = new AgentHost(
-  { claude: new ClaudeProvider(query, process.env.TOMADA_CLAUDE_BUNDLED === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex) },
+  { claude: new ClaudeProvider(query, process.env.TOMADA_CLAUDE_BUNDLED === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
   (o) => process.stdout.write(`${JSON.stringify(o)}\n`),
 );
 

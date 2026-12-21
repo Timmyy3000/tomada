@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json && tsc -p agent-host",
+    "build:agent": "bun scripts/build-agent.mjs",
     "test": "vitest run",
     "fixtures:media": "bash scripts/make-demo-media.sh",
     "tauri": "tauri"
@@ -23,6 +24,7 @@
     "lucide-react": "1.94.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "thinking-orbs": "0.3.2",
     "zustand": "5.1.0"
   },
   "devDependencies": {

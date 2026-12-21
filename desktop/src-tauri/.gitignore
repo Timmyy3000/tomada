@@ -1,3 +1,4 @@
 /target/
 /gen/schemas
 /binaries/tomada-mcp-*
+/binaries/tomada-agent-*

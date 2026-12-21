@@ -15,12 +15,19 @@ function setup(turns: ConstructorParameters<typeof FakeProvider>[1]) {
 const types = (out: HostOutput[]) => out.map((o) => o.type);
 
 describe("agent host over a fake provider", () => {
+  it("says which providers are installed", async () => {
+    const out: HostOutput[] = [];
+    const host = new AgentHost({ claude: new FakeProvider("claude", []), codex: new FakeProvider("codex", [], false) }, (o) => out.push(o));
+    await host.handle({ cmd: "status" });
+    expect(out).toEqual([{ type: "status", installed: { claude: true, codex: false } }]);
+  });
+
   it("streams one turn as the one event stream, each event marked with its chat", async () => {
     const { host, out } = setup([[{ text: "Cutting " }, { tool: "edit_apply", server: "tomada", revision: 7 }, { text: "done." }]]);
     await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
     await host.handle({ cmd: "send", chatId: "c1", text: "Cut the pause" });
     expect(types(out)).toEqual(["opened", "session", "turn.started", "text.delta", "tool.started", "tool.finished", "edit.landed", "text.delta", "turn.done"]);
-    expect(out.every((o) => o.chatId === "c1")).toBe(true);
+    expect(out.every((o) => "chatId" in o && o.chatId === "c1")).toBe(true);
     expect(out.find((o) => o.type === "edit.landed")).toMatchObject({ tool: "edit_apply", revision: 7 });
     expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "completed" });
   });

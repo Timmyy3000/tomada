@@ -91,6 +91,7 @@ class ClaudeSession implements AgentSession {
       options: {
         cwd: options.cwd,
         ...(options.model ? { model: options.model } : {}),
+        ...(options.effort ? { effort: options.effort as NonNullable<Options["effort"]> } : {}),
         ...(options.resume ? { resume: options.resume } : {}),
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
         includePartialMessages: true,
@@ -215,6 +216,9 @@ class ClaudeSession implements AgentSession {
 
 export class ClaudeProvider implements AgentProvider {
   readonly id = "claude" as const;
+  get installed(): boolean {
+    return this.executable !== null;
+  }
   constructor(
     private readonly run: QueryFn,
     /** The installed Claude to run. Null when it isn't installed; undefined only in tests, for the SDK's own copy. */

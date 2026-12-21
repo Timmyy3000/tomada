@@ -322,3 +322,47 @@
 @media (prefers-reduced-motion: no-preference) {
   .textTool, .menuRow, .suggestion, .suggestionChip, .send { transition: background-color var(--motion-quick); }
 }
+
+/* Agent turn (assistant-activity): state with the orb while working, text as it streams, questions, what it did */
+.agentTurn { display: flex; flex-direction: column; gap: var(--space-8); }
+.turnState, .turnEnd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  margin: 0;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-leading);
+  color: var(--color-text-muted);
+}
+.turnState { font-weight: var(--weight-semibold); color: var(--color-text); }
+.turnState canvas { flex: none; }
+.turnEnd svg { flex: none; }
+.turnEnd[role="alert"] { color: var(--color-error); }
+.turnText { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border: var(--stroke-control) solid var(--color-rule);
+  border-radius: var(--radius-panel);
+}
+.askTitle { margin: 0; font-weight: var(--weight-semibold); }
+.askDetail {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.askActions { display: flex; gap: var(--space-8); }
+.askAnswer { font-size: var(--type-meta-size); color: var(--color-text-muted); }
+.activity { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
+.activity summary { cursor: pointer; width: fit-content; }
+.activity ul { margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+.step { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-4) 0; border-bottom: var(--stroke-control) solid var(--color-rule); }
+.step:last-child { border-bottom: 0; }
+.step svg, .stepDot { flex: none; }
+.step[data-state="failed"] svg { color: var(--color-error); }
+.stepDot { width: 6px; height: 6px; margin: 0 3px; border-radius: 50%; background: currentColor; }
+.stepError { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

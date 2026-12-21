@@ -43,7 +43,8 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/tomada-mcp"
+      "binaries/tomada-mcp",
+      "binaries/tomada-agent"
     ]
   }
 }

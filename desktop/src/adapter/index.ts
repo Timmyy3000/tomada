@@ -1,12 +1,15 @@
 import { createContext, useContext } from "react";
 import type { TomadaClient } from "./client";
 import { FixtureClient } from "./fixtureClient";
+import { demoAgentTurn } from "./fixtures";
 
 export type { TomadaClient } from "./client";
 
 /** The demo client: sample projects, nothing saved. Used in the browser build and in tests. */
 export function createClient(): TomadaClient {
-  return new FixtureClient();
+  // VITE_TOMADA_DEMO_AGENT=scripted plays a scripted agent turn for every request, for screenshots of the Agent panel.
+  const scripted = (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_DEMO_AGENT === "scripted";
+  return new FixtureClient(scripted ? { agentTurn: demoAgentTurn() } : {});
 }
 
 /**

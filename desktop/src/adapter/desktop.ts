@@ -1,9 +1,10 @@
-import type { MediaAsset, RecentProject } from "../domain/types";
-import type { ExportProgress, ExportResult, ImportResult } from "./client";
+import type { AgentConnection, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
+import { AgentLink, type ProviderEvent } from "./agent";
+import type { AgentSendResult, ExportProgress, ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
-import { spawnEngine } from "./host/tauriTransport";
+import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
 const launchWorkspace = (): string | null => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || null;
@@ -35,6 +36,8 @@ export class DesktopEngineClient extends EngineClient {
     private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
+    /** Starts the agent host, on the first agent request. */
+    agentHost: () => Promise<LineTransport> = spawnAgentHost,
   ) {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
@@ -45,6 +48,30 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
+    this.agent = new AgentLink(agentHost, workspace);
+  }
+
+  private readonly agent: AgentLink;
+
+  override agentConnection(): Promise<AgentConnection> {
+    return this.agent.connection();
+  }
+
+  override sendAgentMessage(_projectId: string, chatId: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+    return this.agent.send(chatId, message, model, onEvent);
+  }
+
+  approveAgent(chatId: string, approvalId: string, allow: boolean): void {
+    this.agent.approve(chatId, approvalId, allow);
+  }
+
+  stopAgent(chatId: string): void {
+    this.agent.interrupt(chatId);
+  }
+
+  override close(): void {
+    this.agent.close();
+    super.close();
   }
 
   readonly backgroundExport: boolean;

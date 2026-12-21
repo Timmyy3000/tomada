@@ -4,6 +4,7 @@ import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import type { ChatMessage } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { AgentTurn } from "./AgentTurn";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
 import { focusMenu, onMenuKeyDown } from "./shared";
@@ -150,13 +151,13 @@ function ConnectionBanner({ status }: { status: string | undefined }) {
       {status === "demo" && (
         <p className={styles.banner} role="note">
           <Info size={14} aria-hidden />
-          <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude Code or Codex in Settings.</span>
+          <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude or Codex in Settings.</span>
         </p>
       )}
       {status === "disconnected" && (
         <p className={styles.banner} role="note">
           <CircleAlert size={14} aria-hidden />
-          <span>No agent is connected. Connect Claude Code or Codex in Settings.</span>
+          <span>No agent is connected. Install Claude or Codex, then connect it in Settings.</span>
         </p>
       )}
     </>
@@ -246,7 +247,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
   useEffect(() => {
     const el = scrollRef.current;
     if (el && messages.length > 0) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+  }, [messages.length, messages.at(-1)?.text.length, messages.at(-1)?.activity]);
 
   if (messages.length === 0) {
     return (
@@ -308,6 +309,7 @@ function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRe
             </p>
           );
         }
+        if (m.activity) return <AgentTurn key={m.id} message={{ ...m, activity: m.activity }} />;
         return (
           <div key={m.id} className={styles.agentTurn}>
             {m.text}

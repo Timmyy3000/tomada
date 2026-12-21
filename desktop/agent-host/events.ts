@@ -61,6 +61,8 @@ export interface AgentSession {
 
 export interface AgentProvider {
   readonly id: ProviderId;
+  /** Whether the user's own install was found. Tomada never offers a provider that isn't installed. */
+  readonly installed: boolean;
   open(options: SessionOptions): Promise<AgentSession>;
 }
 

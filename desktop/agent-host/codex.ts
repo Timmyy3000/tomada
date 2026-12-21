@@ -183,7 +183,10 @@ class CodexSession implements AgentSession {
 
 export class CodexProvider implements AgentProvider {
   readonly id = "codex" as const;
-  constructor(private readonly start: () => CodexProcess) {}
+  constructor(
+    private readonly start: () => CodexProcess,
+    readonly installed = true,
+  ) {}
 
   async open(options: SessionOptions): Promise<AgentSession> {
     const proc = this.start();

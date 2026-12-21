@@ -39,11 +39,12 @@ describe("Claude through the Agent SDK", () => {
     const { run, seen } = fakeQuery(async function* () {
       yield result();
     });
-    const session = await new ClaudeProvider(run, "C:/Users/me/.local/bin/claude.exe").open({ cwd: "C:/work", model: "opus", resume: "s-0", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
+    const session = await new ClaudeProvider(run, "C:/Users/me/.local/bin/claude.exe").open({ cwd: "C:/work", model: "opus", effort: "high", resume: "s-0", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
     await session.send("hi", () => {});
     expect(seen.options).toMatchObject({
       cwd: "C:/work",
       model: "opus",
+      effort: "high",
       resume: "s-0",
       pathToClaudeCodeExecutable: "C:/Users/me/.local/bin/claude.exe",
       includePartialMessages: true,

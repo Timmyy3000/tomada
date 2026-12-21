@@ -1,0 +1,43 @@
+import type { ProviderEvent } from "../../agent-host/events";
+import type { AgentActivity, ChatMessage } from "./types";
+
+/** An agent reply before its first event: working, nothing done yet. */
+export function agentReply(id: string, at: number): ChatMessage {
+  return { id, role: "agent", text: "", at, references: [], activity: { status: "working", steps: [], asks: [], edits: 0 } };
+}
+
+const ENDED: Record<"completed" | "interrupted" | "failed", AgentActivity["status"]> = { completed: "done", interrupted: "stopped", failed: "failed" };
+
+/** One provider event applied to the reply it belongs to. */
+export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
+  const a = m.activity;
+  if (!a) return m;
+  const activity = (next: Partial<AgentActivity>): ChatMessage => ({ ...m, activity: { ...a, ...next } });
+  switch (e.type) {
+    case "text.delta":
+      return { ...m, text: m.text + e.text };
+    case "tool.started":
+      return activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), state: "running" }] });
+    case "tool.finished":
+      return activity({ steps: a.steps.map((s) => (s.id === e.toolId ? { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) } : s)) });
+    case "approval.needed":
+      return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}) }] });
+    case "edit.landed":
+      return activity({ edits: a.edits + 1 });
+    case "turn.done":
+      // Whatever was still running or unanswered ended with the turn.
+      return activity({
+        status: ENDED[e.status],
+        steps: a.steps.map((s) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
+        asks: a.asks.map((q) => (q.answer ? q : { ...q, answer: "declined" })),
+        ...(e.error ? { error: e.error } : {}),
+      });
+    default:
+      return m;
+  }
+}
+
+/** Whether a chat has a turn running: its last reply is still working. */
+export function agentWorking(messages: ChatMessage[]): boolean {
+  return messages.some((m) => m.activity?.status === "working");
+}

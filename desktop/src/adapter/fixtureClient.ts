@@ -2,6 +2,7 @@ import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
+import type { ProviderEvent } from "../../agent-host/events";
 import type { AgentSendResult, Capability, CaptionSetup, EditResult, ImportResult, NewProject, TomadaClient, TranscribeProgress, TranscribeResult } from "./client";
 import { isAudioTrack } from "../features/timeline/trackStyle";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
@@ -60,8 +61,14 @@ export class FixtureClient implements TomadaClient {
   /** The demo speech model starts missing, so 18B's download shows; it stays once fetched. */
   private modelInstalled = false;
 
-  constructor(options: { empty?: boolean; transcribeTick?: number; modelInstalled?: boolean } = {}) {
+  /** A scripted agent turn, played for every request: screenshots and tests of the Agent panel. None: demo mode sends nothing. */
+  private readonly agentTurn: ProviderEvent[] | null;
+  private readonly agentWaits = new Map<string, (allow: boolean) => void>();
+  private agentStopped: (() => void) | null = null;
+
+  constructor(options: { empty?: boolean; transcribeTick?: number; modelInstalled?: boolean; agentTurn?: ProviderEvent[] } = {}) {
     this.tick = options.transcribeTick ?? 150;
+    this.agentTurn = options.agentTurn ?? null;
     this.modelInstalled = options.modelInstalled ?? false;
     this.recents = options.empty ? [] : demoRecents();
     const demo = demoProject();
@@ -274,14 +281,40 @@ export class FixtureClient implements TomadaClient {
   }
 
   async agentConnection() {
-    return demoAgent();
+    return this.agentTurn ? { ...demoAgent(), status: "connected" as const } : demoAgent();
   }
 
-  async sendAgentMessage(): Promise<AgentSendResult> {
-    return {
-      delivered: false,
-      reason: "Not sent. Demo mode has no agent connected. Connect Claude Code or Codex in Settings to send requests.",
-    };
+  async sendAgentMessage(_p: Id, _c: Id, _m: unknown, _model: unknown, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+    if (!this.agentTurn) return { delivered: false, reason: "Not sent. Demo mode has no agent connected. Connect Claude or Codex in Settings to send requests." };
+    let stopped = false;
+    let ended = false;
+    const stop = new Promise<void>((resolve) => (this.agentStopped = () => ((stopped = true), resolve())));
+    const turnId = "demo-turn";
+    for (const e of this.agentTurn) {
+      await Promise.race([pause(this.tick), stop]);
+      if (stopped) break;
+      onEvent(e);
+      if (e.type === "turn.done") ended = true;
+      if (e.type === "approval.needed") {
+        const allowed = await Promise.race([new Promise<boolean>((resolve) => this.agentWaits.set(e.approvalId, resolve)), stop.then(() => false)]);
+        if (!allowed && !stopped) {
+          onEvent({ type: "text.delta", turnId, text: " Left it as it is." });
+          break;
+        }
+      }
+    }
+    if (!ended) onEvent({ type: "turn.done", turnId, status: stopped ? "interrupted" : "completed" });
+    this.agentStopped = null;
+    return { delivered: true };
+  }
+
+  approveAgent(_chatId: Id, approvalId: string, allow: boolean): void {
+    this.agentWaits.get(approvalId)?.(allow);
+    this.agentWaits.delete(approvalId);
+  }
+
+  stopAgent(): void {
+    this.agentStopped?.();
   }
 
   private blank(name: string, folder: string): Project {

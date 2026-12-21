@@ -21,6 +21,7 @@ export interface LineTransport {
 
 /** Must match `bundle.externalBin` in tauri.conf.json and the shell scope in capabilities/default.json. */
 export const ENGINE_SIDECAR = "binaries/tomada-mcp";
+export const AGENT_SIDECAR = "binaries/tomada-agent";
 
 export class EngineSpawnError extends Error {
   override readonly name = "EngineSpawnError";
@@ -39,9 +40,17 @@ function toBytes(chunk: RawChunk): Uint8Array | string {
  * the app's environment, so `PATH`, `TOMADA_FFMPEG`, `TOMADA_FFPROBE` and
  * `TOMADA_ADAPTER` reach the engine unchanged.
  */
-export async function spawnEngine(root: string): Promise<LineTransport> {
-  const cleanRoot = stripVerbatimPrefix(root);
-  const command = Command.sidecar(ENGINE_SIDECAR, ["--root", cleanRoot, "--no-app"], {
+export function spawnEngine(root: string): Promise<LineTransport> {
+  return spawnSidecar(ENGINE_SIDECAR, ["--root", stripVerbatimPrefix(root), "--no-app"], "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
+}
+
+/** Start the agent host (agent-host/, built by `bun run build:agent`): newline JSON on stdio, like the engine. */
+export function spawnAgentHost(): Promise<LineTransport> {
+  return spawnSidecar(AGENT_SIDECAR, [], "the agent host", "Build it with bun run build:agent, then restart the app.");
+}
+
+async function spawnSidecar(name: string, args: string[], what: string, fix: string): Promise<LineTransport> {
+  const command = Command.sidecar(name, args, {
     // Raw bytes: we do our own line splitting so a chunk boundary can't break a message.
     encoding: "raw",
     // Job object on Windows, process group elsewhere: kill also stops the engine's ffmpeg children.
@@ -78,9 +87,7 @@ export async function spawnEngine(root: string): Promise<LineTransport> {
   try {
     child = await command.spawn();
   } catch (err) {
-    throw new EngineSpawnError(
-      `Couldn't start the Tomada engine (${ENGINE_SIDECAR}). Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app. Details: ${String(err)}`,
-    );
+    throw new EngineSpawnError(`Couldn't start ${what} (${name}). ${fix} Details: ${String(err)}`);
   }
 
   let closing: Promise<void> | null = null;

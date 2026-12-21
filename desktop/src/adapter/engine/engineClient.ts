@@ -1,7 +1,8 @@
 import type { EditOp } from "../../domain/edits";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
-import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
+import type { ProviderEvent } from "../../../agent-host/events";
+import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
 import { exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
@@ -635,11 +636,9 @@ export class EngineClient implements TomadaClient {
     return { status: "disconnected", models: [] };
   }
 
-  async sendAgentMessage(): Promise<AgentSendResult> {
-    return {
-      delivered: false,
-      reason: "Not sent. The in-app agent isn't connected to the engine yet. Agents can edit this project over MCP; the app shows their changes.",
-    };
+  /** The desktop app runs the agent host (DesktopEngineClient); an engine on its own has none. */
+  async sendAgentMessage(_projectId: Id, _chatId: Id, _message: ChatMessage, _model: { id: string; effort?: string }, _onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+    return { delivered: false, reason: "Not sent. No agent runs here. Agents can edit this project over MCP; the app shows their changes." };
   }
 
   /* ----------------------------------------------------------- private */

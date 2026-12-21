@@ -6,13 +6,18 @@ import type { AgentEvent, AgentProvider, AgentSession, ProviderId, SessionOption
  */
 
 export type HostCommand =
+  | { cmd: "status" }
   | { cmd: "open"; chatId: string; provider: ProviderId; options: SessionOptions }
   | { cmd: "send"; chatId: string; text: string }
   | { cmd: "approve"; chatId: string; approvalId: string; allow: boolean }
   | { cmd: "interrupt"; chatId: string }
   | { cmd: "close"; chatId: string };
 
-export type HostOutput = AgentEvent | { type: "opened"; chatId: string } | { type: "error"; chatId: string; message: string };
+export type HostOutput =
+  | AgentEvent
+  | { type: "status"; installed: Record<ProviderId, boolean> }
+  | { type: "opened"; chatId: string }
+  | { type: "error"; chatId: string; message: string };
 
 export class AgentHost {
   private readonly sessions = new Map<string, { session: AgentSession; busy: boolean }>();
@@ -23,6 +28,7 @@ export class AgentHost {
   ) {}
 
   async handle(c: HostCommand): Promise<void> {
+    if (c.cmd === "status") return this.out({ type: "status", installed: { claude: this.providers.claude.installed, codex: this.providers.codex.installed } });
     const fail = (message: string) => this.out({ type: "error", chatId: c.chatId, message });
     const open = this.sessions.get(c.chatId);
     switch (c.cmd) {
