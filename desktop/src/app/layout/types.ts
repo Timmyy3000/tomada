@@ -33,6 +33,11 @@ export interface Layout {
   timelineHeight: number | null;
   /** The user has set a column width: the widths stay as set. Absent, they follow the window (21F). */
   userSized?: true;
+  /**
+   * Panels taken off their tab strip by View or Hide. Each keeps its place in its stack and comes
+   * back when shown again. A hidden panel's tab still shows while it is its stack's active tab.
+   */
+  hidden?: PanelId[];
 }
 
 export type ResizeTarget = "left" | "right" | "timeline";
