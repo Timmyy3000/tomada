@@ -480,7 +480,16 @@ function TimelineBody({ project }: { project: Project }) {
   const onGain = useCallback((op: EditOp, label: string) => void api.getState().edit(op, label), [api]);
   const remove = useCallback(async () => {
     const s = api.getState();
-    if (!s.project || s.selectedClipIds.length === 0) return;
+    if (!s.project) return;
+    // A selected caption (one selection at a time): Delete removes it and leaves a gap, unless its track is locked.
+    const track = s.project.sequence.captions;
+    const cue = s.selectedCueId ? track?.cues.find((c) => c.id === s.selectedCueId) : undefined;
+    if (cue && !track!.locked) {
+      const when = formatCompact(cue.start, s.project.sequence.fps);
+      if (await s.edit({ type: "removeCue", cueId: cue.id }, `Deleted the caption at ${when}`, "Delete caption")) s.selectCue(null);
+      return;
+    }
+    if (s.selectedClipIds.length === 0) return;
     const locked = new Set(s.project.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
     const ids = s.project.sequence.clips.filter((c) => s.selectedClipIds.includes(c.id) && !locked.has(c.trackId)).map((c) => c.id);
     if (ids.length === 0) return;

@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { CAPTION_FONT, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -209,16 +209,60 @@ describe("UI edits -> engine ops", () => {
     expect(() => toEngineOps({ type: "track", trackId: "V1", patch: { gainDb: -6 } }, plain)).toThrow(expect.objectContaining({ code: "unsupported" }));
   });
 
-  it("refuses caption edits until the engine has a caption track (18)", () => {
-    const ops: EditOp[] = [
-      { type: "setCaptions", captions: null },
-      { type: "cueText", cueId: "a", text: "x" },
-      { type: "cueTime", cueId: "a", end: 3 },
-      { type: "removeCue", cueId: "a" },
-      { type: "captionStyle", patch: null },
-      { type: "captionTrack", patch: { hidden: true } },
-    ];
-    for (const op of ops) expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported", message: "The engine has no captions yet." }));
+  it("maps caption edits to the 0.35.0 ops, frames as exact seconds, the bundled font left out (18)", () => {
+    const c = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi." }] } });
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    expect(
+      toEngineOps(
+        {
+          type: "setCaptions",
+          captions: { id: "cc", style: { ...style, background: "box" }, cues: [{ id: "q1", start: 30, end: 45, text: "Hi.", heard: "hi", style: { position: "top" } }], locked: true, source: { trackId: "A2", stamp: "s1" } },
+        },
+        c,
+      ),
+    ).toEqual([
+      {
+        op: "set_captions",
+        captions: { cues: [{ id: "q1", start: "1", end: "3/2", text: "Hi.", heard: "hi", style: { position: "top" } }], style: { weight: 600, size: 72, position: "bottom", background: "box" }, locked: true, source: { track: 1, stamp: "s1" } },
+      },
+    ]);
+    expect(toEngineOps({ type: "setCaptions", captions: null }, c)).toEqual([{ op: "set_captions", captions: null }]);
+    expect(toEngineOps({ type: "cueText", cueId: "q1", text: "Hello." }, c)).toEqual([{ op: "update_cue", id: "q1", text: "Hello." }]);
+    expect(toEngineOps({ type: "cueTime", cueId: "q1", end: 75 }, c)).toEqual([{ op: "update_cue", id: "q1", end: "5/2" }]);
+    expect(toEngineOps({ type: "removeCue", cueId: "q1" }, c)).toEqual([{ op: "remove_cue", id: "q1" }]);
+    expect(toEngineOps({ type: "captionStyle", patch: { size: 64, font: "DM Sans" } }, c)).toEqual([{ op: "set_caption_style", size: 64 }]);
+    expect(toEngineOps({ type: "captionStyle", cueId: "q1", patch: { position: "top" } }, c)).toEqual([{ op: "set_caption_style", cue: "q1", position: "top" }]);
+    expect(toEngineOps({ type: "captionStyle", cueId: "q1", patch: null }, c)).toEqual([{ op: "set_caption_style", cue: "q1", reset: true }]);
+    expect(toEngineOps({ type: "captionStyle", patch: null }, c)).toEqual([{ op: "set_caption_style", reset: true }]);
+    expect(toEngineOps({ type: "captionTrack", patch: { hidden: true } }, c)).toEqual([{ op: "set_caption_track", hidden: true }]);
+    // A font the engine can't draw is refused here; an imported one (a media hash) goes through.
+    expect(() => toEngineOps({ type: "captionStyle", patch: { font: "Manrope" } }, c)).toThrow(expect.objectContaining({ code: "unsupported", message: CAPTION_FONT }));
+    expect(toEngineOps({ type: "captionStyle", patch: { font: M } }, c)).toEqual([{ op: "set_caption_style", font: M }]);
+  });
+
+  it("reads the caption track in frames: a cue shows from the first frame starting in it, like the engine's first_frame", () => {
+    const seq = ctx([], {
+      captions: {
+        cues: [
+          { id: "q1", start: "1", end: "37/15", text: "Welcome back.", heard: "Welcome back" },
+          { id: "q2", start: "251/100", end: "4", text: "Two", style: { position: "top", font: M } },
+        ],
+        style: { size: 64, background: "box" },
+        hidden: true,
+        source: { track: 0, stamp: "s" },
+      },
+    }).seq;
+    expect(seq.captions).toEqual({
+      id: "cc",
+      cues: [
+        { id: "q1", start: 30, end: 74, text: "Welcome back.", heard: "Welcome back" },
+        { id: "q2", start: 76, end: 120, text: "Two", style: { position: "top", font: M } },
+      ],
+      style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box" },
+      hidden: true,
+      source: { trackId: "A1", stamp: "s" },
+    });
+    expect(ctx([]).seq.captions).toBeUndefined();
   });
 
   it("refuses property edits", () => {
@@ -612,8 +656,8 @@ describe("keyframes (contract 0.31.0)", () => {
     expect(() => toEngineOps({ type: "reset", clipIds: ["p"], section: "sound" }, ctx([plain]))).toThrow("The engine has no per-clip sound or text settings yet.");
   });
 
-  it("no longer refuses effects, transitions or keys", () => {
-    for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes", "reset"] as const) {
+  it("no longer refuses effects, transitions, keys or captions", () => {
+    for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes", "reset", "setCaptions", "cueText", "cueTime", "removeCue", "captionStyle", "captionTrack"] as const) {
       expect(UNSUPPORTED_EDITS[k]).toBeUndefined();
     }
   });

@@ -4,7 +4,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
-import { exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational } from "./time";
@@ -287,6 +287,8 @@ export class EngineClient implements TomadaClient {
         return "The engine exports at the project's own size, frame rate and format for now.";
       case "exportProject":
         return "Editable project copies need the engine's project package, which isn't built yet.";
+      case "captionFont":
+        return CAPTION_FONT;
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }

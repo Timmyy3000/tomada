@@ -9,7 +9,10 @@ export type PresetId = "match" | "web1080" | "small720" | "custom";
 export function presets(project: Project): { id: Exclude<PresetId, "custom">; label: string; settings: ExportSettings }[] {
   const { width, height } = project.sequence.frame;
   const fps = project.sequence.fps;
-  const base = { fps, format: "mp4-h264", audio: "aac-stereo", captions: "off" } as const;
+  // Captions shown in the viewer are burned in, as the engine does with a track that isn't hidden.
+  const cc = project.sequence.captions;
+  const captions = cc && !cc.hidden && cc.cues.length ? "burn" : "off";
+  const base = { fps, format: "mp4-h264", audio: "aac-stereo", captions } as const;
   return [
     { id: "match", label: "Match project", settings: { ...base, width, height, bitrateMbps: 10 } },
     { id: "web1080", label: "1080p for the web", settings: { ...base, width: 1920, height: 1080, bitrateMbps: 8 } },

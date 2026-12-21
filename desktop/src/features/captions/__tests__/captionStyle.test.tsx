@@ -1,13 +1,15 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import type { Capability } from "../../../adapter/client";
+import { CAPTION_FONT } from "../../../adapter/engine/mapping";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack, DEFAULT_CAPTION_STYLE } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../../properties/PropertiesPanel";
 
-async function setup(locked = false) {
-  const store = createEditorStore(new FixtureClient());
+async function setup(locked = false, client: FixtureClient = new FixtureClient()) {
+  const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   const track = captionTrack([
     { id: "q1", start: 240, end: 360, text: "Then we made a sample." },
@@ -58,6 +60,18 @@ describe("Properties → Caption style (18F)", () => {
     await user.click(screen.getByRole("radio", { name: "All captions" }));
     await user.click(screen.getByRole("button", { name: "Reset the style of all captions" }));
     expect(captions().style).toEqual(DEFAULT_CAPTION_STYLE);
+  });
+
+  it("offers only DM Sans where the engine can't draw another font, and says why (0.35)", async () => {
+    class EngineFonts extends FixtureClient {
+      override unsupported(cap: Capability) {
+        return cap === "captionFont" ? CAPTION_FONT : super.unsupported(cap);
+      }
+    }
+    const { user } = await setup(false, new EngineFonts());
+    await user.click(screen.getByRole("button", { name: /^Font/ }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["DM Sans"]);
+    expect(screen.getByRole("button", { name: /^Font/ }).closest("[title]")).toHaveAttribute("title", CAPTION_FONT);
   });
 
   it("can't change a locked track's style, and says why", async () => {

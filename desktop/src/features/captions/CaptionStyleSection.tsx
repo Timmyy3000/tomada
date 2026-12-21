@@ -38,8 +38,12 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const canReset = !blocked && (scope === "all" ? !same(track.style, DEFAULT_CAPTION_STYLE) : !!cue.style);
   const set = (patch: Partial<CaptionStyle>, what: string, to: string) =>
     void api.getState().edit({ type: "captionStyle", ...(scope === "this" ? { cueId: cue.id } : {}), patch }, `Set the ${what} of ${where} to ${to}`, `Set caption ${what}`);
-  const field = <T extends string>(label: string, value: T, options: Option<T>[], change: (v: T) => void) => (
-    <div className={styles.row}>
+  // Where only the bundled font can be drawn (the engine), it's the one choice; a font an agent imported stays shown.
+  const fontBlocked = api.getState().unsupported("captionFont");
+  const fonts = fontBlocked ? FONTS.filter((f) => f.value === DEFAULT_CAPTION_STYLE.font) : FONTS;
+  const fontOptions = fonts.some((f) => f.value === style.font) ? fonts : [...fonts, { value: style.font, label: "Imported font" }];
+  const field = <T extends string>(label: string, value: T, options: Option<T>[], change: (v: T) => void, title?: string) => (
+    <div className={styles.row} title={title}>
       <span className={styles.rowLabel}>{label}</span>
       <Select label={label} className={styles.styleSelect ?? ""} value={value} options={options} onChange={(v) => v !== value && change(v)} />
     </div>
@@ -77,7 +81,7 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
         ))}
       </div>
       <fieldset className={styles.plain} disabled={!!blocked}>
-        {field("Font", style.font, FONTS, (v) => set({ font: v }, "font", v))}
+        {field("Font", style.font, fontOptions, (v) => set({ font: v }, "font", name(fontOptions, v)), fontBlocked ?? undefined)}
         {field("Weight", String(style.weight), WEIGHTS, (v) => set({ weight: Number(v) as CaptionStyle["weight"] }, "weight", name(WEIGHTS, v)))}
         {field("Size", String(style.size), SIZES, (v) => set({ size: Number(v) }, "size", `${v} px`))}
         {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}

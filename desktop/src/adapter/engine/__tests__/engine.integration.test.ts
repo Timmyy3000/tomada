@@ -718,4 +718,58 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(after.clips.find((x) => x.id === id)!.keyframes).toBeUndefined();
     expect(after.transitions).toBeUndefined();
   });
+
+  it("saves captions and every caption edit, reads them back in frames, and keeps a locked track (0.35.0)", async () => {
+    await fresh();
+    const run = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const read = async () => (await a.openProject(project.id)).sequence.captions;
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    await run({
+      type: "setCaptions",
+      captions: {
+        id: "cc",
+        style,
+        cues: [
+          { id: "q1", start: 0, end: 30, text: "Welcome back.", heard: "Welcome back" },
+          { id: "q2", start: 45, end: 70, text: "Two\nlines.", style: { position: "top" } },
+        ],
+      },
+    });
+    expect(await read()).toEqual({
+      id: "cc",
+      style,
+      cues: [
+        { id: "q1", start: 0, end: 30, text: "Welcome back.", heard: "Welcome back" },
+        { id: "q2", start: 45, end: 70, text: "Two\nlines.", style: { position: "top" } },
+      ],
+    });
+
+    await run({ type: "cueText", cueId: "q1", text: "Welcome back!" });
+    await run({ type: "cueTime", cueId: "q2", start: 40 });
+    await run({ type: "captionStyle", patch: { size: 64, background: "box" } });
+    await run({ type: "captionStyle", cueId: "q2", patch: null });
+    let cc = (await read())!;
+    expect(cc.cues.map((c) => [c.id, c.start, c.end, c.text, c.style])).toEqual([
+      ["q1", 0, 30, "Welcome back!", undefined],
+      ["q2", 40, 70, "Two\nlines.", undefined],
+    ]);
+    expect(cc.style).toEqual({ ...style, size: 64, background: "box" });
+
+    // Locked: cue edits are refused, the lock and the eye still work.
+    await run({ type: "captionTrack", patch: { locked: true, hidden: true } });
+    await expect(a.applyEdit(project.id, { type: "removeCue", cueId: "q1" })).rejects.toMatchObject({ code: "invalid_op" });
+    await run({ type: "captionTrack", patch: { locked: false } });
+    await run({ type: "removeCue", cueId: "q1" });
+    cc = (await read())!;
+    expect(cc.hidden).toBe(true);
+    expect(cc.cues.map((c) => c.id)).toEqual(["q2"]);
+
+    // Only the bundled font can be drawn until fonts can be imported; the edit is refused before the engine.
+    await expect(a.applyEdit(project.id, { type: "captionStyle", patch: { font: "Manrope" } })).rejects.toMatchObject({ code: "unsupported" });
+    // Removing the cue is one undo step.
+    await a.undo(project.id);
+    expect((await read())!.cues.map((c) => c.id)).toEqual(["q1", "q2"]);
+    await run({ type: "setCaptions", captions: null });
+    expect(await read()).toBeUndefined();
+  });
 });

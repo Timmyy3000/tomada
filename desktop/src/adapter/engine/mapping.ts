@@ -1,12 +1,13 @@
 import type { EditOp } from "../../domain/edits";
-import type { Clip, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
+import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineClip, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -143,6 +144,69 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
           })),
         }
       : {}),
+    ...(timeline.captions ? { captions: captionsFromEngine(timeline.captions, fps) } : {}),
+  };
+}
+
+/* Captions (contract 0.35.0, docs/captions.md): cues are exact seconds there and frames here. */
+
+/** The font the engine draws captions in when a style names none. */
+const BUNDLED_FONT = DEFAULT_CAPTION_STYLE.font;
+
+/** An engine style as the app's fields; the bundled font is the app's "DM Sans", an imported one stays its hash. */
+function styleFromEngine(s: EngineCaptionStyle | undefined): Partial<CaptionStyle> {
+  return Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
+}
+
+/**
+ * The caption track as the app holds it. A cue shows on the frames whose start is in its `start .. end`, so both
+ * edges round up to frames, as the engine's first_frame and end_frame do.
+ */
+export function captionsFromEngine(c: EngineCaptions, fps: Rational): CaptionTrack {
+  return {
+    id: "cc",
+    cues: c.cues.map((q): Cue => ({
+      id: q.id ?? "",
+      start: frameAt(parseTime(q.start), fps),
+      end: frameAt(parseTime(q.end), fps),
+      text: q.text,
+      ...(q.heard !== undefined ? { heard: q.heard } : {}),
+      ...(q.style && Object.keys(q.style).length ? { style: styleFromEngine(q.style) } : {}),
+    })),
+    style: { ...DEFAULT_CAPTION_STYLE, ...styleFromEngine(c.style) },
+    ...(c.hidden ? { hidden: true } : {}),
+    ...(c.locked ? { locked: true } : {}),
+    ...(c.source ? { source: { trackId: trackId("audio", c.source.track), stamp: c.source.stamp } } : {}),
+  };
+}
+
+/**
+ * Style fields for the engine. The bundled font is the engine's default and is left out; another font must be one
+ * imported into the project (a media hash), as the engine draws nothing else.
+ */
+function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptionStyle {
+  const { font, ...rest } = s;
+  if (font !== undefined && font !== BUNDLED_FONT && !ctx.media.has(font)) throw unsupported(CAPTION_FONT);
+  return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
+}
+
+export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn't built yet.";
+
+function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
+  const source = t.source && parseTrackId(t.source.trackId);
+  return {
+    cues: t.cues.map((q): EngineCue => ({
+      id: q.id,
+      start: framesToTime(q.start, ctx.fps),
+      end: framesToTime(q.end, ctx.fps),
+      text: q.text,
+      ...(q.heard !== undefined ? { heard: q.heard } : {}),
+      ...(q.style ? { style: styleToEngine(q.style, ctx) } : {}),
+    })),
+    style: styleToEngine(t.style, ctx),
+    ...(t.hidden ? { hidden: true } : {}),
+    ...(t.locked ? { locked: true } : {}),
+    ...(source && source.stream === "audio" && t.source ? { source: { track: source.track, stamp: t.source.stamp } } : {}),
   };
 }
 
@@ -373,13 +437,6 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
-  // Group 18: the UI works against the adapter until the engine has a caption track.
-  setCaptions: "The engine has no captions yet.",
-  cueText: "The engine has no captions yet.",
-  cueTime: "The engine has no captions yet.",
-  removeCue: "The engine has no captions yet.",
-  captionStyle: "The engine has no captions yet.",
-  captionTrack: "The engine has no captions yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -730,14 +787,28 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "reset":
       return resetOps(op, ctx);
 
+    case "setCaptions":
+      return [{ op: "set_captions", captions: op.captions && captionsToEngine(op.captions, ctx) }];
+
+    case "cueText":
+      return [{ op: "update_cue", id: op.cueId, text: op.text }];
+
+    case "cueTime":
+      return [{ op: "update_cue", id: op.cueId, ...(op.start !== undefined ? { start: at(op.start) } : {}), ...(op.end !== undefined ? { end: at(op.end) } : {}) }];
+
+    case "removeCue":
+      return [{ op: "remove_cue", id: op.cueId }];
+
+    case "captionStyle": {
+      const cue = op.cueId ? { cue: op.cueId } : {};
+      return [op.patch ? { op: "set_caption_style", ...cue, ...styleToEngine(op.patch, ctx) } : { op: "set_caption_style", ...cue, reset: true }];
+    }
+
+    case "captionTrack":
+      return [{ op: "set_caption_track", ...op.patch }];
+
     case "props":
     case "frame":
-    case "setCaptions":
-    case "cueText":
-    case "cueTime":
-    case "removeCue":
-    case "captionStyle":
-    case "captionTrack":
       throw unsupported(reason ?? "Not supported by the engine.");
   }
 }

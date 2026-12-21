@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Capability } from "../../../adapter/client";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { ExportHost } from "../ExportDialog";
 import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
@@ -208,5 +209,16 @@ describe("export arithmetic (20)", () => {
     expect(presetOf(p, presets(p)[1]!.settings)).toBe("web1080");
     expect(presetOf(p, { ...presets(p)[0]!.settings, captions: "burn" })).toBe("custom");
     fireEvent.keyDown(document.body, { key: "x" });
+  });
+
+  it("burns captions in by default when the viewer shows them, as the engine does (18)", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const p = () => store.getState().project!;
+    expect(presets(p())[0]!.settings.captions).toBe("off");
+    await store.getState().edit({ type: "setCaptions", captions: captionTrack([{ id: "q1", start: 0, end: 30, text: "Hi." }]) }, "x");
+    expect(presets(p()).map((x) => x.settings.captions)).toEqual(["burn", "burn", "burn"]);
+    await store.getState().edit({ type: "captionTrack", patch: { hidden: true } }, "x");
+    expect(presets(p())[0]!.settings.captions).toBe("off");
   });
 });

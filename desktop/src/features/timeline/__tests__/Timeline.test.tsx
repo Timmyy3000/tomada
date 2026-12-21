@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { captionTrack } from "../../../domain/captions";
 import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
@@ -139,6 +140,28 @@ describe("Timeline", () => {
     fireEvent.pointerMove(window, { clientX: 70, clientY: 10 });
     fireEvent.pointerUp(window, { clientX: 70, clientY: 10 });
     await waitFor(() => expect(store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.start).toBeGreaterThan(before));
+  });
+
+  it("Delete removes a selected caption and leaves a gap; a locked track keeps it (18)", async () => {
+    const store = await setup();
+    const cues = [
+      { id: "q1", start: 0, end: 30, text: "One." },
+      { id: "q2", start: 30, end: 60, text: "Two." },
+    ];
+    await act(() => store.getState().edit({ type: "setCaptions", captions: captionTrack(cues) }, "x"));
+    act(() => store.getState().selectCue("q1"));
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "Delete" });
+    });
+    expect(store.getState().project!.sequence.captions!.cues).toEqual([cues[1]]);
+    expect(store.getState().selectedCueId).toBeNull();
+    expect(store.getState().toast?.text).toBe("Deleted the caption at 0:00");
+    await act(() => store.getState().edit({ type: "captionTrack", patch: { locked: true } }, "x"));
+    act(() => store.getState().selectCue("q2"));
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "Delete" });
+    });
+    expect(store.getState().project!.sequence.captions!.cues).toEqual([cues[1]]);
   });
 
   it("Delete removes the selection and Undo restores it", async () => {

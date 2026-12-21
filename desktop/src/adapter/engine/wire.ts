@@ -97,6 +97,36 @@ export interface EngineTimeline {
   target_duration?: Time;
   /** Group 17 contract preview: transitions on cuts. Absent when empty. */
   transitions?: EngineTransition[];
+  /** 0.35.0: the caption track, absent until something makes one (docs/captions.md). */
+  captions?: EngineCaptions;
+}
+
+/** A caption style's fields; on a cue, only the ones it overrides. `font` is an imported font's media hash. */
+export interface EngineCaptionStyle {
+  font?: string;
+  weight?: 400 | 500 | 600 | 700;
+  size?: number;
+  position?: "bottom" | "middle" | "top";
+  background?: "none" | "box";
+}
+
+/** One cue: exact timeline seconds, start inclusive, end exclusive. */
+export interface EngineCue {
+  id?: string;
+  start: Time;
+  end: Time;
+  text: string;
+  heard?: string;
+  style?: EngineCaptionStyle;
+}
+
+export interface EngineCaptions {
+  cues: EngineCue[];
+  style?: EngineCaptionStyle;
+  hidden?: boolean;
+  locked?: boolean;
+  /** The audio track transcribed and the engine's stamp of what it played then. */
+  source?: { track: number; stamp: string };
 }
 
 /** A dissolve over `cut − before … cut + after`, the cut being where `to` starts. */
@@ -206,7 +236,12 @@ export type EngineOp =
   | { op: "set_canvas"; width: number; height: number }
   | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }
   | { op: "set_timeline_rates"; frame_rate?: Time; audio_rate?: number }
-  | { op: "set_target_duration"; duration?: Time };
+  | { op: "set_target_duration"; duration?: Time }
+  | { op: "set_captions"; captions: EngineCaptions | null }
+  | { op: "update_cue"; id: string; start?: Time; end?: Time; text?: string }
+  | { op: "remove_cue"; id: string }
+  | ({ op: "set_caption_style"; cue?: string; reset?: true } & EngineCaptionStyle)
+  | { op: "set_caption_track"; hidden?: boolean; locked?: boolean };
 
 /** render_range's answer (the parts this client reads). */
 export interface EngineRangeRender {
