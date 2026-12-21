@@ -48,6 +48,12 @@ select {
   color: inherit;
 }
 
+/* Placeholders read at 4.5:1 or better on every surface and palette. */
+::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
 button {
   cursor: pointer;
 }
