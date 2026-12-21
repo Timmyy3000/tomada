@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
-import { newPlan, outsideRoot, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { mergeLocal, newPlan, outsideRoot, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
@@ -56,6 +56,7 @@ interface Open {
   seq: Sequence;
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
+  storedSolo: Set<Id>;
   /** main's undo and redo state, as the engine reports it. */
   history: History;
 }
@@ -264,7 +265,7 @@ export class EngineClient implements TomadaClient {
       if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...p.history, changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.
       this.setLocal(projectId, plan.local);
-      p.seq = withLocalTracks(p.seq, plan.local);
+      p.seq = withLocalTracks(p.seq, this.localTracks.get(projectId), p.storedSolo);
       return { sequence: structuredClone(p.seq), ...p.history };
     }
     // Never retried here: a stale head is thrown for the UI to reload.
@@ -477,7 +478,8 @@ export class EngineClient implements TomadaClient {
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.clips = new Map(timeline.clips.map((c) => [c.id, c]));
     p.media = new Map(status.media.map((m) => [m.hash, m]));
-    p.seq = withLocalTracks(toSequence(timeline, status.state.canvas, p.fps), this.localTracks.get(projectId));
+    p.storedSolo = storedSolos(timeline);
+    p.seq = withLocalTracks(toSequence(timeline, status.state.canvas, p.fps), this.localTracks.get(projectId), p.storedSolo);
   }
 
   private async load(rel: string, status: EngineStatus): Promise<Project> {
@@ -486,7 +488,7 @@ export class EngineClient implements TomadaClient {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
     }
     const fps = parseTime(timeline.frame_rate);
-    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), history: { canUndo: false, canRedo: false } };
+    const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), storedSolo: new Set(), history: { canUndo: false, canRedo: false } };
     this.apply(rel, p, status);
     this.open.set(rel, p);
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
@@ -521,7 +523,7 @@ export class EngineClient implements TomadaClient {
     if (patch.size === 0) return;
     let local = this.localTracks.get(projectId);
     if (!local) this.localTracks.set(projectId, (local = new Map()));
-    for (const [id, v] of patch) local.set(id, { ...local.get(id), ...v });
+    mergeLocal(local, patch);
   }
 
   private remember(project: Project) {

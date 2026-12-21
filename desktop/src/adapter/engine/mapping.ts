@@ -92,9 +92,9 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
   for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
   for (let k = 0; k <= maxAudio; k++) {
     const s = settings.get(k);
-    // A solo an older engine stored is ignored: solo is the app's, for listening only, and every track opens
-    // un-soloed. Engine 0.17 ignores stored solos in mixes and exports too; nothing writes to clear them.
-    const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, false);
+    // A solo an older client stored is shown: on engine 0.16 it still solos the export. Turning it off clears
+    // it in the engine (see "track" in toEngineOps); a new solo stays the app's (monitoring only).
+    const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
     if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
     tracks.push(t);
   }
@@ -245,10 +245,20 @@ export interface EditContext {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   fps: Rational;
+  /** Audio tracks the engine itself holds soloed (a legacy solo another client stored). */
+  storedSolo?: ReadonlySet<Id>;
 }
 
-/** Track settings the engine doesn't store: kept by the client for the session only. */
-export type LocalTrack = Partial<Pick<Track, "hidden" | "locked" | "soloed" | "color">>;
+/** The audio tracks an engine timeline stores as soloed. */
+export const storedSolos = (timeline: EngineTimeline): Set<Id> =>
+  new Set((timeline.audio_tracks ?? []).filter((t) => t.solo).map((t) => trackId("audio", t.track)));
+
+const LOCAL_KEYS = ["hidden", "locked", "soloed", "color"] as const;
+/**
+ * Track settings the engine doesn't store: kept by the client for the session only. `undefined` in a patch
+ * drops the setting, so the engine's value shows again.
+ */
+export type LocalTrack = { [K in (typeof LOCAL_KEYS)[number]]?: Track[K] | undefined };
 
 /** What one UI edit becomes: engine ops for one edit_apply, plus session-only track settings. */
 export interface EditPlan {
@@ -266,10 +276,31 @@ export const newPlan = (ctx: EditContext): EditPlan => ({ taken: new Set(ctx.cli
 /** A track id from the UI, resolving rows added earlier in the same edit. */
 const trackRef = (plan: EditPlan, id: Id): TrackRef | null => parseTrackId(plan.rows.get(id) ?? id);
 
-/** Overlay session-only track settings on a sequence read from the engine. */
-export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined): Sequence {
-  if (!local || local.size === 0) return seq;
-  return { ...seq, tracks: seq.tracks.map((t) => ({ ...t, ...local.get(t.id) })) };
+/**
+ * Resolve the session-held track settings over the engine's: a held value wins, otherwise the engine's
+ * (solo from `storedSolo`, the rest are never stored). Safe to call again on an already-resolved sequence.
+ */
+export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined, storedSolo: ReadonlySet<Id> = new Set()): Sequence {
+  return {
+    ...seq,
+    tracks: seq.tracks.map((t) => {
+      const l = local?.get(t.id) ?? {};
+      return { ...t, hidden: l.hidden ?? false, locked: l.locked ?? false, color: l.color ?? null, soloed: l.soloed ?? storedSolo.has(t.id) };
+    }),
+  };
+}
+
+const defined = (l: LocalTrack | undefined): LocalTrack =>
+  Object.fromEntries(Object.entries(l ?? {}).filter(([, v]) => v !== undefined)) as LocalTrack;
+
+/** Apply a plan's patch to the session's held settings; `undefined` drops a setting, and an empty entry goes. */
+export function mergeLocal(local: Map<Id, LocalTrack>, patch: Map<Id, LocalTrack>) {
+  for (const [id, v] of patch) {
+    const next = defined({ ...local.get(id), ...v });
+    for (const k of LOCAL_KEYS) if (k in v && v[k] === undefined) delete next[k];
+    if (Object.keys(next).length) local.set(id, next);
+    else local.delete(id);
+  }
 }
 
 const ENGINE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -416,10 +447,17 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const ref = parseTrackId(op.trackId);
       const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
       if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
-      const out: { muted?: boolean; role?: AudioRole } = {};
+      const out: { muted?: boolean; solo?: boolean; role?: AudioRole } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
         if (value === current[key]) continue; // already so; nothing to ask for
-        if (key === "hidden" || key === "locked" || key === "color" || key === "soloed") {
+        if (key === "soloed" && value === false && ctx.storedSolo?.has(op.trackId)) {
+          // A solo stored in the engine (0.16 still renders it): turning it off clears it there, as one undoable
+          // edit, and drops any held solo so an undo shows the engine's again. Never written on open.
+          out.solo = false;
+          plan.local.set(op.trackId, { ...plan.local.get(op.trackId), soloed: undefined });
+        } else if (key === "soloed" && value === false) {
+          plan.local.set(op.trackId, { ...plan.local.get(op.trackId), soloed: undefined });
+        } else if (key === "hidden" || key === "locked" || key === "color" || key === "soloed") {
           // Held by this client for the session; the engine doesn't store them. Solo is monitoring only: it never
           // reaches the engine, so it never changes an export.
           const local = plan.local.get(op.trackId) ?? {};
@@ -437,6 +475,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const why = removeTrackUnsupported(ctx.seq, op.trackId);
       if (why) throw unsupported(why);
       const ref = trackRef(plan, op.trackId)!;
+      // The row goes: so do its held settings, or a row re-added with the same id would inherit them.
+      plan.local.set(op.trackId, { hidden: undefined, locked: undefined, soloed: undefined, color: undefined });
       return [...ctx.clips.values()]
         .filter((c) => c.stream === ref.stream && c.track === ref.track)
         .map((c) => ({ op: "remove_clip" as const, id: c.id }));

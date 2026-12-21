@@ -36,8 +36,15 @@ function context(): AudioContext | null {
   if (ctx) {
     master = ctx.createGain();
     master.connect(ctx.destination);
+    // The splitter takes channels as they are ("discrete"): a mono source would reach L only. Up-mix to stereo
+    // first, as the speakers hear it, so mono shows on both meters.
+    const stereo = ctx.createGain();
+    stereo.channelCount = 2;
+    stereo.channelCountMode = "explicit";
+    stereo.channelInterpretation = "speakers";
+    master.connect(stereo);
     const split = ctx.createChannelSplitter(2);
-    master.connect(split);
+    stereo.connect(split);
     masterMeters = [0, 1].map((ch) => {
       const a = analyser(ctx!);
       split.connect(a, ch);
