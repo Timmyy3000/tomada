@@ -265,3 +265,21 @@ fn media_from_another_folder_comes_along_without_its_old_path() {
     let mut alone = Workspace::without_cache(&root.0).unwrap();
     alone.render_frame_pixels("Copy/Copy.toma", None, 0).unwrap();
 }
+
+#[test]
+fn a_cancel_while_media_are_hashed_is_answered_as_one() {
+    let root = Root::new("unstamped");
+    let (mut ws, _) = build(&root.0);
+    // As a project from before stamps: its media are read whole at their first use.
+    rusqlite::Connection::open(root.0.join(P)).unwrap().execute("DELETE FROM media_stamps", []).unwrap();
+    drop(ws);
+    ws = Workspace::without_cache(&root.0).unwrap();
+    let job = Job::new();
+    job.cancel();
+    ws.set_job(job);
+    assert_eq!(ws.timeline_export(P, "cut.otio", None, false, false).unwrap_err().code, Code::Cancelled);
+    assert_eq!(ws.project_export(P, "Copy").unwrap_err().code, Code::Cancelled);
+    assert_eq!(names(&root.0), ["a", "b", "c", "work"]);
+    ws.set_job(Job::new());
+    assert!(ws.timeline_export(P, "cut.otio", None, false, false).unwrap().report.dropped.iter().all(|n| !n.note.contains("will not resolve")));
+}

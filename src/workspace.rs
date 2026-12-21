@@ -3413,6 +3413,9 @@ impl Workspace {
         used.sort_by(|a, b| a.hash.cmp(&b.hash));
         for m in used {
             if let Err(e) = self.locate(m) {
+                if e.code == Code::Cancelled {
+                    return Err(e);
+                }
                 report.dropped.push(ExportNote { item: m.hash.clone(), note: format!("the link will not resolve: {}", e.message) });
             }
         }
