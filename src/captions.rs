@@ -41,6 +41,17 @@ pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
     }
 }
 
+/// The imported fonts a cue is drawn with, in fallback order: its own font,
+/// then the track's. The bundled fonts follow them.
+pub fn fonts_of(track: &CaptionStyle, cue: &Cue) -> Vec<String> {
+    let own = cue.style.as_ref().and_then(|s| s.font.clone());
+    let mut fonts: Vec<String> = own.into_iter().collect();
+    if let Some(f) = track.font.as_ref().filter(|f| !fonts.contains(f)) {
+        fonts.push(f.clone());
+    }
+    fonts
+}
+
 fn valid_weight(w: u16) -> Result<()> {
     if ![400, 500, 600, 700].contains(&w) {
         return Err(invalid(format!("a caption weight is 400, 500, 600 or 700; {w} is not")));
@@ -126,8 +137,7 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
         }
     }
     for cue in c.cues.iter().filter(|q| which(q)) {
-        let own = cue.style.as_ref().and_then(|s| s.font.clone());
-        let imported: Vec<String> = own.into_iter().chain(c.style.font.clone()).collect();
+        let imported = fonts_of(&c.style, cue);
         let weight = style_of(&c.style, cue).weight;
         match chains.iter_mut().find(|(f, w, _)| *f == imported && *w == weight) {
             Some((_, _, text)) => text.push_str(&cue.text),

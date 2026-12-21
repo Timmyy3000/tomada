@@ -2076,12 +2076,16 @@ impl Workspace {
                 continue;
             }
             let style = crate::captions::style_of(&track.style, cue);
-            if let Some(hash) = style.font.as_ref().filter(|h| !read.contains_key(*h)) {
-                read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+            let imported = crate::captions::fonts_of(&track.style, cue);
+            for hash in &imported {
+                if !read.contains_key(hash) {
+                    read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+                }
             }
-            let fonts: Vec<&[u8]> = style.font.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
+            let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
             let laid = crate::captions::lay(&fonts, cue, &style, canvas)?;
-            let stored = serde_json::to_vec(&(&cue.text, &style)).expect("a cue serialises");
+            // The text, the style and every font it may draw from.
+            let stored = serde_json::to_vec(&(&cue.text, &style, &imported)).expect("a cue serialises");
             out.push(CueDrawn { first: a, end: b, laid, stored });
         }
         Ok(out)
@@ -3280,14 +3284,15 @@ impl Workspace {
         };
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
-        let shown_cues = |tl: &Timeline| -> Result<Vec<(i64, i64, String, CaptionStyle)>> {
+        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
+        let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
             let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
-            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, c.text.clone(), crate::captions::style_of(&track.style, c)))).collect()
+            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), crate::captions::style_of(&track.style, c), crate::captions::fonts_of(&track.style, c))))).collect()
         };
         let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
-        fn cue_at(cues: &[(i64, i64, String, CaptionStyle)], k: i64) -> Option<(&String, &CaptionStyle)> {
+        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>)> {
             let i = cues.partition_point(|c| c.0 <= k);
-            i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| (&c.2, &c.3))
+            i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
         let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
 

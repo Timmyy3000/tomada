@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use tomada::{CacheConfig, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Code, Cue, CueStyle, Op, Stream, Time, Workspace};
+use tomada::{AssetKind, CacheConfig, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Code, Cue, CueStyle, Op, Stream, Time, Workspace};
 
 const P: &str = "captions.toma";
 const W: usize = 320;
@@ -24,6 +24,9 @@ impl Root {
             .status()
             .expect("run ffmpeg");
         assert!(status.success());
+        for font in ["Inter-Bold.otf", "NotoSansArabic-Bold.ttf"] {
+            std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/fonts").join(font), dir.join(font)).unwrap();
+        }
         Root(dir.canonicalize().unwrap())
     }
 
@@ -290,4 +293,29 @@ fn captions_export_writes_srt_and_vtt() {
     // A cuts-only export says the cues are dropped.
     let otio = serde_json::to_value(ws.timeline_export(P, "cut.otio", None, false, false).unwrap()).unwrap();
     assert!(otio["report"]["dropped"].as_array().unwrap().iter().any(|n| n["item"] == "captions"), "{otio}");
+}
+
+#[test]
+fn a_cue_draws_with_its_own_font_then_the_tracks_then_the_bundled_ones() {
+    let root = Root::new("fonts");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let inter = ws.asset_import(P, "Inter-Bold.otf", AssetKind::Font).unwrap().hash;
+    let arabic = ws.asset_import(P, "NotoSansArabic-Bold.ttf", AssetKind::Font).unwrap().hash;
+    let style = |cue: Option<&str>, font: &str| Op::SetCaptionStyle { cue: cue.map(Into::into), font: Some(font.into()), weight: None, size: Some(24.0), position: None, background: None, reset: false };
+    // The track font has the Arabic; the cue's own font, tried first, does not.
+    let imported = ws.project_status(P, None).unwrap().revision;
+    let rev = ws.edit_apply(P, imported, &[cue("a", Time::ZERO, Time::int(1), "Hello"), style(None, &arabic), style(Some("a"), &inter), Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Hello مرحبا".into()) }], None, None).unwrap().revision;
+    let bare = frame(&mut ws, head, 10);
+    let shown = frame(&mut ws, rev, 10);
+    assert!(white(&shown, H / 2, H) > 50);
+    // Without the track font nothing has the Arabic, so the edit is refused.
+    let msg = refused(&mut ws, rev, &[Op::SetCaptionStyle { cue: None, font: None, weight: None, size: None, position: None, background: None, reset: true }]);
+    assert!(msg.contains("U+0645"), "{msg}");
+    // Changing the track font changes the frames of a cue with its own font: they are drawn again.
+    let latin = ws.edit_apply(P, rev, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Hello".into()) }], None, None).unwrap().revision;
+    let swapped = ws.edit_apply(P, latin, &[style(None, &inter)], None, None).unwrap().revision;
+    let compared = serde_json::to_value(ws.render_compare(P, latin, swapped, None, None).unwrap()).unwrap();
+    assert_eq!(compared["unexpected_frames"], serde_json::json!([]), "{compared}");
+    assert_ne!(frame(&mut ws, swapped, 10), bare);
 }
