@@ -23,7 +23,7 @@
 .primary:hover:not(:disabled) { background: var(--color-accent-hover); }
 .primary:active:not(:disabled) { background: var(--color-accent-pressed); box-shadow: none; }
 
-.quiet { background: transparent; }
+.quiet, .quiet:disabled { background: transparent; }
 .quiet:hover:not(:disabled) { background: var(--color-hover); }
 
 .icon {
