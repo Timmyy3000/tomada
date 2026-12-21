@@ -756,9 +756,12 @@ type MotionPreview = EditorState["motionPreview"];
  * A preview (17A) or a slider being dragged shows instead of the stored stack, for its clip only.
  */
 export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview, frame = clip.start): string | undefined {
-  // A keyed radius (17F) reads its keys at the frame; the static radius is used only without keys.
-  const radiusOf = (e: Effect) => (keyframesOf(clip, radiusTarget(e.id)).length ? valueAt(clip, radiusTarget(e.id), frame) : e.radius);
-  const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip), radiusOf);
+  // A keyed radius (17F) reads its keys at the frame; the static radius is used only without keys. A radius slider
+  // being dragged shows its value even on a keyed blur, so the picture follows the drag and doesn't jump on release.
+  const previewing = preview?.clipId === clip.id ? preview : null;
+  const radiusOf = (e: Effect) =>
+    previewing?.dragged !== e.id && keyframesOf(clip, radiusTarget(e.id)).length ? valueAt(clip, radiusTarget(e.id), frame) : e.radius;
+  const radius = blurOf(previewing ? previewing.effects : effectsOf(clip), radiusOf);
   // The engine's kernel is a Gaussian with σ = radius / 3; CSS blur() takes σ.
   return radius > 0 ? `blur(calc(${radius / 3 / seq.frame.width} * 100cqw))` : undefined;
 }

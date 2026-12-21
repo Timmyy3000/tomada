@@ -91,11 +91,28 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await animate(store);
     act(() => store.getState().toggleKeyLanes("t-v2"));
     const k = screen.getByRole("slider", { name: "Scale keyframe at 0:12" });
+    k.focus();
     fireEvent.keyDown(k, { key: "ArrowRight" });
     await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })[0]?.at).toBe(7));
+    // The same element, still focused, takes the next step (review P1: it used to remount and lose focus).
+    expect(k).toBeInTheDocument();
+    expect(k).toHaveFocus();
+    fireEvent.keyDown(k, { key: "ArrowRight" });
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })[0]?.at).toBe(8));
+    await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 8, to: 7 }, "x"));
     await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 120, to: 8 }, "x"));
     fireEvent.keyDown(screen.getAllByRole("slider", { name: "Scale keyframe at 0:12" })[0]!, { key: "ArrowRight" });
     expect(store.getState().toast?.text).toBe("There's already a Scale keyframe at 0:12.");
+  });
+
+  it("keeps showing a key a trim left outside the clip, dimmed, so it can be moved back", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    // Trim 3 s off the 8 s clip: the Blur key at 0:17 (150 frames in) is now just past its end.
+    await act(() => store.getState().edit({ type: "trim", clipId: "c-product", edge: "end", delta: -90 }, "x"));
+    expect(screen.getByRole("slider", { name: "Blur · Radius keyframe at 0:17" })).toHaveAttribute("data-outside");
+    expect(screen.getByRole("slider", { name: "Scale keyframe at 0:16" })).not.toHaveAttribute("data-outside");
   });
 
   it("is memoised, so playback ticks don't redraw the lanes", () => {

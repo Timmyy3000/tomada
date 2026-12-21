@@ -225,7 +225,10 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
   const key = keys[i];
   if (!key) return null;
   const when = keyTime(clip, key.at, fps);
-  const pos = (at: number) => `${(at / Math.max(1, clip.duration - 1)) * 100}%`;
+  // The strip spans the clip, and reaches out to a key kept outside it (after a trim) so that one shows too.
+  const lo = Math.min(0, keys[0]!.at);
+  const hi = Math.max(clip.duration - 1, keys.at(-1)!.at);
+  const pos = (at: number) => `${((at - lo) / Math.max(1, hi - lo)) * 100}%`;
   const go = (at: number) => {
     api.getState().selectKey({ clipId: clip.id, target, at });
     api.getState().seek(clip.start + at);
@@ -235,7 +238,9 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
   return (
     <div className={styles.keyCard} role="group" aria-label={`${label} keyframe at ${when}`}>
       <div className={styles.keyStrip}>
-        {playhead >= 0 && playhead < clip.duration && <span className={styles.keyPlayhead} style={{ left: pos(playhead) }} aria-hidden />}
+        {/* Filled from the first key to the selected one, the playhead's flag above (60334). */}
+        <span className={styles.keyFill} style={{ left: pos(keys[0]!.at), width: `calc(${pos(key.at)} - ${pos(keys[0]!.at)})` }} aria-hidden />
+        {playhead >= lo && playhead <= hi && <span className={styles.keyPlayhead} style={{ left: pos(playhead) }} aria-hidden />}
         {keys.map((k, j) => (
           <button
             key={k.at}

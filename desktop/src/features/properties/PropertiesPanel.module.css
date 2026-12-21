@@ -11,6 +11,9 @@
 }
 .empty { margin: auto 0; text-align: center; color: var(--color-text-muted); }
 .header { display: flex; flex-direction: column; gap: var(--space-4); }
+/* Thumbnail beside the name and its line (60334). */
+.clipHead { display: flex; align-items: center; gap: var(--space-12); min-width: 0; }
+.clipHead > div { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .name {
   margin: 0;
   font-size: var(--type-title-size);
@@ -71,9 +74,12 @@
 .diamond[data-state="animated"] .diamondShape { border-color: var(--color-accent); }
 .diamond[data-state="on"] .diamondShape { border-color: var(--color-accent); background: var(--color-accent); }
 .keyCard { display: flex; flex-direction: column; gap: var(--space-8); padding: var(--space-12); border-radius: var(--radius-control); background: var(--color-hover); }
-.keyStrip { position: relative; height: 40px; margin: 0 var(--space-8); }
+.keyStrip { position: relative; height: 40px; margin: var(--space-8) var(--space-8) 0; }
 .keyStrip::before { content: ""; position: absolute; left: 0; right: 0; top: 11px; height: 2px; border-radius: 1px; background: var(--color-rule); }
-.keyPlayhead { position: absolute; top: 0; width: 2px; height: 24px; margin-left: -1px; border-radius: 1px; background: var(--color-playhead); }
+.keyFill { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: var(--color-text-muted); pointer-events: none; }
+/* The playhead: a flag above the strip and a stem down to it (60334). */
+.keyPlayhead { position: absolute; top: 0; width: 2px; height: 13px; margin-left: -1px; background: var(--color-playhead); pointer-events: none; }
+.keyPlayhead::before { content: ""; position: absolute; top: -6px; left: -4px; width: 10px; height: 7px; border-radius: 2px; background: var(--color-playhead); }
 .keyDot {
   position: absolute;
   top: 6px;

@@ -155,7 +155,8 @@ export interface EditorState {
    * What the viewer shows for one clip's filters instead of its stored ones, never saved (17A): a filter
    * picked in Effects before Apply (with `label`, "Preview · Blur"), or a radius while its slider is dragged.
    */
-  effectPreview: { clipId: Id; effects: Effect[]; label?: string } | null;
+  /** `dragged`: the effect whose radius slider is being dragged; the viewer shows that radius even where it is keyed. */
+  effectPreview: { clipId: Id; effects: Effect[]; label?: string; dragged?: Id } | null;
   /** A motion preset being tried (17E): the Scale keys it would make on its clip. Nothing is saved. */
   motionPreview: { clipId: Id; label: string; keys: Keyframe[] } | null;
   /** The cut a transition is being picked for, from its + on the timeline (17C). Clears the clip selection. */

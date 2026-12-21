@@ -49,11 +49,20 @@ describe("Motion: Zoom in (17E)", () => {
     act(() => store.getState().seek(486));
     expect(layer()!.style.transform).toContain("scale(0.38)");
     expect(screen.getByText("Zoom in · 38%")).toBeInTheDocument();
-    // Play preview runs the motion from its first key and stops on its last.
-    const setPlaying = vi.spyOn(store.getState(), "setPlaying").mockImplementation(() => {});
+    // Play preview runs the motion from its first key and stops on its last. jsdom's playback clock isn't the real
+    // one, so the test notes where Play started and then moves the frame a tick past the end itself.
+    let startedAt = -1;
+    const setPlaying = vi.spyOn(store.getState(), "setPlaying").mockImplementation((playing) => {
+      if (playing) startedAt = store.getState().frame;
+      store.setState({ playing });
+    });
     await user.click(screen.getByRole("button", { name: "Play preview" }));
-    expect(store.getState().frame).toBe(366);
-    expect(setPlaying).toHaveBeenCalledWith(true);
+    expect(startedAt).toBe(366);
+    expect(setPlaying).toHaveBeenLastCalledWith(true);
+    act(() => store.setState({ frame: 490 }));
+    expect(setPlaying).toHaveBeenLastCalledWith(false);
+    expect(store.getState().playing).toBe(false);
+    expect(store.getState().frame).toBe(486);
     setPlaying.mockRestore();
     act(() => store.getState().seek(486));
     expect(product(store).keyframes).toBeUndefined();

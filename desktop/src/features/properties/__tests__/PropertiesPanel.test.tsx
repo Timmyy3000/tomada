@@ -77,7 +77,10 @@ describe("Properties panel", () => {
     const { store } = await setup();
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
     expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
-    expect(screen.getByText(/V1 · linked to its sound/)).toBeInTheDocument();
+    // A picture says what it is and where it sits (60334); a sound clip keeps just its track.
+    expect(screen.getByText("Video · V1 · 0:06.0 – 0:24.0 · linked to its sound")).toBeInTheDocument();
+    act(() => store.getState().selectClips(["c-music"]));
+    expect(screen.getByText(/^A\d$/)).toBeInTheDocument();
   });
 
   it("trims a linked picture and sound together", async () => {

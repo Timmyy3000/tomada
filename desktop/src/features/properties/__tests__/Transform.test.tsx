@@ -62,6 +62,12 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(product(store).transform?.scale).toBe(38);
     const card = screen.getByRole("group", { name: "Scale keyframe at 0:16" });
     expect(card).toHaveTextContent("Keyframe 2 of 2");
+    // The strip fills from the first key to the selected one, with the playhead's flag above (60334).
+    const pct = (el: HTMLElement, side: "left" | "width") => parseFloat(el.style[side].replace("calc(", ""));
+    const fill = card.querySelector<HTMLElement>('[class*="keyFill"]')!;
+    expect(pct(fill, "left")).toBeCloseTo((6 / 239) * 100, 3);
+    expect(pct(fill, "width")).toBeCloseTo(((120 - 6) / 239) * 100, 3);
+    expect(pct(card.querySelector<HTMLElement>('[class*="keyPlayhead"]')!, "left")).toBeCloseTo((120 / 239) * 100, 3);
     await user.click(within(card).getByRole("radio", { name: "Smooth" }));
     await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })[1]).toMatchObject({ at: 120, value: 45, ease: "smooth" }));
     expect(store.getState().toast?.text).toBe("Set the Scale keyframe at 0:16 to Smooth");

@@ -11,7 +11,7 @@ import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
 import { isPictureClip } from "../effects/EffectsPanel";
 import { TransformSection } from "./TransformSection";
-import { CutProperties, TransitionProperties } from "./TransitionProperties";
+import { CutProperties, PairThumb, TransitionProperties } from "./TransitionProperties";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -55,6 +55,13 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** A time to a tenth of a second, as the header says it: 0:11.8. */
+function tenths(f: number, fps: number): string {
+  const s = Math.round((f / fps) * 10) / 10;
+  const m = Math.floor(s / 60);
+  return `${m}:${(s - m * 60).toFixed(1).padStart(4, "0")}`;
+}
+
 function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   const api = useEditorApi();
   const { fps } = project.sequence;
@@ -80,14 +87,22 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   return (
     <>
       <header className={styles.header}>
-        <h2 className={`${styles.name} selectable`} title={name}>
-          {name}
-        </h2>
-        <span className={styles.meta}>
-          {track?.ref ?? "?"}
-          {clip.linkId && " · linked to its sound"}
-          {locked && " · locked"}
-        </span>
+        <div className={styles.clipHead}>
+          {picture && <PairThumb project={project} clip={clip} />}
+          <div>
+            <h2 className={`${styles.name} selectable`} title={name}>
+              {name}
+            </h2>
+            <span className={styles.meta}>
+              {/* A picture says what it is and where it sits (60334): "Video · V2 · 0:11.8 – 0:17.8". */}
+              {picture && `${asset?.kind === "image" ? "Image" : "Video"} · `}
+              {track?.ref ?? "?"}
+              {picture && ` · ${tenths(clip.start, fps)} – ${tenths(clipEnd(clip), fps)}`}
+              {clip.linkId && " · linked to its sound"}
+              {locked && " · locked"}
+            </span>
+          </div>
+        </div>
       </header>
 
       {picture && <TransformSection project={project} clip={clip} name={name} locked={locked} />}

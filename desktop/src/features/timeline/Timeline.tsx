@@ -1801,7 +1801,8 @@ function ClipView({
   // 10D: a clip is its projected duration less a 2 px trailing gap.
   const width = Math.max(2, timeToX(dur, ppf) - 2);
   const edgeZone = trimZoneWidth(width);
-  const keyTimes = audio ? [] : keyframeTimes(clip);
+  // Diamonds on the body are the 10D title's; a media clip's keys show only in its track's lanes (17G, 60522).
+  const keyTimes = clip.text ? keyframeTimes(clip) : [];
   // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
   // The least a shown name takes: its first three characters and "…" (decision 04), measured where the browser can.
