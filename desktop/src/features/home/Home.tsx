@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { CircleAlert, Ellipsis, Search, Settings, TriangleAlert, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DemoBadge } from "../../components/DemoBadge";
@@ -17,6 +17,8 @@ import { OverlayScroll } from "../../components/OverlayScroll";
 
 const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
 
+const DEMO_OPEN = "Opening .toma files needs the Tomada engine. Demo mode can only open projects listed under Recent.";
+
 export function Home() {
   const api = useEditorApi();
   const recents = useEditor((s) => s.recents);
@@ -27,7 +29,7 @@ export function Home() {
 
   const [query, setQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   const [removed, setRemoved] = useState<RecentProject | null>(null);
   const [drag, setDrag] = useState<DragVerdict | null>(null);
   const mediaInput = useRef<HTMLInputElement>(null);
@@ -54,13 +56,9 @@ export function Home() {
         void api.getState().openProject(match.id);
         return;
       }
-      setNotice(
-        mode === "demo"
-          ? "Opening .toma files needs the Tomada engine. Demo mode can only open projects listed under Recent."
-          : "Opening a project by file isn't connected yet. Open it from Recent.",
-      );
+      setNotice(DEMO_OPEN);
     },
-    [api, mode],
+    [api],
   );
 
   const startFromFiles = useCallback(
@@ -127,6 +125,31 @@ export function Home() {
   }, [startFromFiles]);
 
   // Desktop app: Tauri takes OS file drags before the page (no HTML5 drop events) and gives real paths.
+  const openPath = useCallback(
+    (path: string) => {
+      const { client, recents } = api.getState();
+      setNotice(null);
+      api.setState({ homeError: null });
+      // The project's own card first: the same file, however its path is written.
+      const same = (x: string) => x.replace(/\\/g, "/").toLowerCase();
+      const known = recents.find((r) => same(r.path) === same(path) && !r.missing);
+      if (known) return void api.getState().openProject(known.id);
+      if (!client.projectAt) return setNotice(DEMO_OPEN);
+      const id = client.projectAt(path);
+      if (id !== null) return void api.getState().openProject(id);
+      const showFolder = () => void client.showWorkspace?.().catch(() => setNotice(`The folder didn't open. It's ${client.defaultFolder}.`));
+      setNotice(
+        <>
+          {path.split(/[\\/]/).pop()} is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into {client.defaultFolder}, then open it from there.{" "}
+          <Button compact onClick={showFolder}>
+            Show folder
+          </Button>
+        </>,
+      );
+    },
+    [api],
+  );
+
   const startFromPaths = useCallback(
     (paths: string[]) => {
       const named = paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() ?? path, type: "" }));
@@ -134,13 +157,44 @@ export function Home() {
       const verdict = classifyFiles(named);
       if (verdict.kind === "invalid") return setNotice(verdict.message);
       if (verdict.kind === "media") return void api.getState().createFromPaths(named.filter((f) => kindOf(f)).map((f) => f.path));
-      const same = (x: string) => x.replace(/\\/g, "/").toLowerCase();
-      const match = api.getState().recents.find((r) => same(r.path) === same(paths[0]!) && !r.missing);
-      if (match) void api.getState().openProject(match.id);
-      else setNotice("Opening a project by file isn't connected yet. Open it from Recent.");
+      openPath(paths[0]!);
+    },
+    [api, openPath],
+  );
+
+  /** One dialog at a time, and none while a project opens. Without a native picker (demo), the browser's input. */
+  const picking = useRef(false);
+  const pick = useCallback(
+    async (native: (() => Promise<void>) | null, input: HTMLInputElement | null) => {
+      if (!native) return input?.click();
+      if (picking.current || api.getState().busy) return;
+      picking.current = true;
+      try {
+        await native();
+      } catch (e) {
+        setNotice(`The file dialog didn't open. ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        picking.current = false;
+      }
     },
     [api],
   );
+  const chooseProject = useCallback(() => {
+    const { client } = api.getState();
+    const native = async () => {
+      const path = await client.pickProjectPath!();
+      if (path) openPath(path);
+    };
+    void pick(client.pickProjectPath ? native : null, projectInput.current);
+  }, [api, pick, openPath]);
+  const chooseMedia = useCallback(() => {
+    const { client } = api.getState();
+    const native = async () => {
+      const paths = await client.pickMediaPaths!();
+      if (paths.length) startFromPaths(paths);
+    };
+    void pick(client.pickMediaPaths ? native : null, mediaInput.current);
+  }, [api, pick, startFromPaths]);
   useEffect(() => {
     if ((globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ === undefined) return;
     let cancelled = false;
@@ -178,8 +232,8 @@ export function Home() {
   useEffect(() => {
     if (api.getState().homeIntent !== "open") return;
     api.setState({ homeIntent: null });
-    projectInput.current?.click();
-  }, [api]);
+    chooseProject();
+  }, [api, chooseProject]);
 
   // Ctrl/Cmd+N new project, Ctrl/Cmd+O open project.
   useEffect(() => {
@@ -191,12 +245,12 @@ export function Home() {
         setDialogOpen(true);
       } else if (k === "o") {
         e.preventDefault();
-        projectInput.current?.click();
+        chooseProject();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialogOpen]);
+  }, [dialogOpen, chooseProject]);
 
   useEffect(() => {
     if (!removed) return;
@@ -215,7 +269,7 @@ export function Home() {
   };
 
   const errorText = notice ?? homeError;
-  const remedy = notice ? null : homeError && /any more|couldn't be found/.test(homeError) ? "Use Locate… on its card, or remove it from Recent." : homeError ? "Try again, or choose different files." : null;
+  const remedy = notice ? null : homeError && /any more|couldn't be found/.test(homeError) ? "Use Locate… on its card, or remove it from Recent." : homeError && !/newer Tomada|can't read/.test(homeError) ? "Try again, or choose different files." : null;
 
   return (
     <div className={styles.page}>
@@ -275,7 +329,7 @@ export function Home() {
                     <Button id="home-new-project" variant="primary" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
                       New project
                     </Button>
-                    <Button onClick={() => projectInput.current?.click()} aria-keyshortcuts="Control+O">
+                    <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
                       Open project
                     </Button>
                   </div>
@@ -284,7 +338,7 @@ export function Home() {
                   <div className={styles.caption}>
                     <p className={styles.captionTitle}>Drop videos here</p>
                     <p className={styles.captionText}>Several files become one project.</p>
-                    <Button compact onClick={() => mediaInput.current?.click()}>
+                    <Button compact onClick={chooseMedia}>
                       Choose files…
                     </Button>
                   </div>
@@ -362,7 +416,7 @@ export function Home() {
                         onRemove={() => void remove(r)}
                         onLocate={() => {
                           if (mode === "demo") setNotice(`Locating ${r.name}.toma needs the Tomada engine. Not available in demo mode.`);
-                          else projectInput.current?.click();
+                          else chooseProject();
                         }}
                       />
                     ))}

@@ -107,7 +107,7 @@ describe("OS file drops on Home (desktop app)", () => {
     const client = new FixtureClient();
     const { store, drop } = await renderHome(client);
     drop(["C:\\nowhere\\Unknown.toma"]);
-    expect(await screen.findByText("Opening a project by file isn't connected yet. Open it from Recent.")).toBeInTheDocument();
+    expect(await screen.findByText(/^Opening \.toma files needs the Tomada engine\./)).toBeInTheDocument();
     drop(["C:\\notes.txt"]);
     expect(await screen.findByText(/None of these files can be imported/)).toBeInTheDocument();
     const recent = store.getState().recents[0]!;

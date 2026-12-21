@@ -930,7 +930,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           await enterProject(await client.openProject(id));
         } catch (e) {
-          set({ homeError: (e as Error).message });
+          // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
+          const unreadable = (e as { code?: unknown }).code === "corrupt";
+          set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
         }
