@@ -53,9 +53,13 @@ export function Viewer() {
 /** Paint is about one display frame after the rAF callback that draws it (ms). */
 const PAINT_AHEAD_MS = 1000 / 60;
 
-function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>) {
+/** Runs the playhead while playing. Returns whether the scheduled sound of this start has been heard yet. */
+function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>): boolean {
   const playing = useEditor((s) => s.playing);
   const target = useEditor((s) => s.playTarget);
+  // State, not a read at render: a seek, an edit or a live refresh during play starts the sound again on a tick
+  // that may not move the playhead, and the pictures must hold again until it is heard.
+  const [heard, setHeard] = useState(false);
   useEffect(() => {
     if (!playing) return;
     const read = () => {
@@ -96,6 +100,7 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
         driver.seek(cur.frame);
         last = cur.frame;
       }
+      setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
       if (driver?.ended(now + PAINT_AHEAD_MS)) {
         write(cur.max);
         api.getState().setPlaying(false);
@@ -119,8 +124,12 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      setHeard(false);
+    };
   }, [api, playing, target, direction, audio]);
+  return heard;
 }
 
 /**
@@ -333,12 +342,11 @@ function ViewerBody({ project }: { project: Project }) {
     });
   }, []);
   const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame);
-  usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
-  // Scheduled sound starts a little after Play (the picture's priming, the first window, the output latency) and the
-  // playhead holds its first frame until it is heard. Pictures start with it: started at Play, a picture on screen ran
-  // that far ahead for the whole clip, inside the drift tolerance (the skyline's steady +160 ms). The playhead's
-  // next frame renders this again.
-  const sounding = !scheduled || (audioDriver.current?.heard(performance.now() + PAINT_AHEAD_MS) ?? false);
+  const soundHeard = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
+  // Scheduled sound starts a little after Play, a seek or an edit (the picture's priming, the first window, the output
+  // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
+  // screen ran that far ahead for the whole clip, inside the drift tolerance (the skyline's steady +160 ms).
+  const sounding = !scheduled || soundHeard;
   // A file that failed is tried again on the next play: it may have been put back. Before the media sync
   // below, so its play() lands on the reloaded element.
   useEffect(() => {
