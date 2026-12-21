@@ -20,7 +20,7 @@ let masterMeters: AnalyserNode[] = [];
 /** Where the master meters listen (up-mixed to stereo); scheduled sound connects here too, after the master. */
 let meterIn: AudioNode | undefined;
 const buses = new Map<string, AnalyserNode>();
-const routes = new WeakMap<HTMLMediaElement, { node: GainNode; bus: string | undefined }>();
+let routes = new WeakMap<HTMLMediaElement, { node: GainNode; bus: string | undefined }>();
 
 /** Seconds a level takes to settle: short enough for a 1/50 s fade, long enough not to click. */
 const SMOOTHING = 0.005;
@@ -50,6 +50,7 @@ function context(rate?: number): AudioContext | null {
     ctx = null;
   }
   if (ctx) {
+    watchOutputs(ctx);
     master = ctx.createGain();
     master.gain.value = masterLevel;
     master.connect(ctx.destination);
@@ -100,8 +101,17 @@ export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
   }
   let route = routes.get(el);
   if (!route) {
+    let source: MediaElementAudioSourceNode;
+    try {
+      source = c.createMediaElementSource(el);
+    } catch {
+      // ponytail: an element already joined to a context closed by a device change can't join the new one; its sound
+      // stays with the old context until the project is opened again. Timeline sound on the scheduled route is unaffected.
+      el.volume = Math.max(0, Math.min(1, gain));
+      return;
+    }
     route = { node: c.createGain(), bus: undefined };
-    c.createMediaElementSource(el).connect(route.node);
+    source.connect(route.node);
     route.node.connect(master!);
     routes.set(el, route);
   }
@@ -199,4 +209,59 @@ export function readMeters(): MeterReading {
   const tracks = new Map<string, number>();
   for (const [id, a] of buses) tracks.set(id, read(a, scratch));
   return { tracks, master: masterMeters.map((a) => read(a, scratch!)) };
+}
+
+/*
+ * Output device changes (0046): a context can lose its device (headphones unplugged, another default) and go silent
+ * or stall. When the set of outputs really changes, or the context says it was interrupted, the context is closed
+ * and the next sound makes a new one on the current device; listeners (scheduled playback) restart from there.
+ */
+const outputListeners = new Set<() => void>();
+let outputsKey: string | undefined;
+let watching = false;
+
+/** Called after the context was replaced because the output device changed. Returns unsubscribe. */
+export function onOutputChange(f: () => void): () => void {
+  outputListeners.add(f);
+  return () => outputListeners.delete(f);
+}
+
+async function readOutputs(): Promise<string> {
+  const devices = await globalThis.navigator.mediaDevices.enumerateDevices();
+  return devices
+    .filter((d) => d.kind === "audiooutput")
+    .map((d) => `${d.deviceId}/${d.groupId}`)
+    .join("|");
+}
+
+function watchOutputs(c: AudioContext) {
+  c.addEventListener?.("statechange", () => {
+    if (c === ctx && (c.state as string) === "interrupted") reopen("interrupted");
+  });
+  const media = globalThis.navigator?.mediaDevices;
+  if (watching || !media?.addEventListener) return;
+  watching = true;
+  void readOutputs().then((k) => (outputsKey ??= k), () => {});
+  media.addEventListener("devicechange", () => {
+    void readOutputs().then((k) => {
+      if (k === outputsKey) return; // a camera or microphone, not where sound goes
+      outputsKey = k;
+      reopen("devicechange");
+    }, () => {});
+  });
+}
+
+/** Close the context and forget its graph; the next sound builds both again. */
+function reopen(_why: string) {
+  if (!ctx) return;
+  const old = ctx;
+  ctx = undefined;
+  master = undefined;
+  masterMeters = [];
+  meterIn = undefined;
+  buses.clear();
+  routes = new WeakMap();
+  route = null;
+  void old.close().catch(() => {});
+  for (const f of outputListeners) f();
 }

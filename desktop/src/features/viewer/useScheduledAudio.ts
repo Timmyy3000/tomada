@@ -3,7 +3,7 @@ import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { heard } from "../../domain/mix";
 import type { EditorStore } from "../../state/store";
-import { scheduledRoute, setTrackMetersUnavailable } from "./mixer";
+import { onOutputChange, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
 import { sampleOfFrame, Scheduler } from "./scheduler";
 
 /** Debug build for the 0046 gate: a one-shot PCM capture (capture/). Compiled out otherwise. */
@@ -111,7 +111,16 @@ export function useScheduledAudio(
       });
     };
     driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), fresh: true };
+    // The output device changed and the context was replaced: this scheduler's clock is gone. Stop (the playhead keeps
+    // the first sample not heard) and play again from there on the new context.
+    const offDevice = onOutputChange(() => {
+      trace("device", null, {});
+      scheduler.current = null;
+      api.getState().setPlaying(false);
+      setTimeout(() => api.getState().setPlaying(true), 0);
+    });
     return () => {
+      offDevice();
       driver.current = null;
       const ended = s.ended(performance.now());
       const run = s.firstRun;

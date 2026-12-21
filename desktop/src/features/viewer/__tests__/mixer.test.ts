@@ -34,6 +34,12 @@ class FakeContext {
   createAnalyser = () => this.node("analyser");
   createChannelSplitter = () => this.node("splitter");
   createMediaElementSource = () => this.node("source");
+  closed = false;
+  close() {
+    this.closed = true;
+    return Promise.resolve();
+  }
+  addEventListener() {}
 }
 
 /** The master: the gain that feeds the speakers. */
@@ -112,5 +118,35 @@ describe("scheduled preview sound's route (0046)", () => {
     expect(r.master).toHaveLength(2);
     mixer.setTrackMetersUnavailable(false);
     expect(mixer.readMeters().tracksUnavailable).toBeUndefined();
+  });
+});
+
+describe("output device change (0046)", () => {
+  it("replaces the context when the outputs change, not when a microphone comes and goes", async () => {
+    let outputs = [{ kind: "audiooutput", deviceId: "default", groupId: "speakers" }];
+    let fire = () => {};
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        enumerateDevices: async () => outputs,
+        addEventListener: (_: string, f: () => void) => (fire = f),
+      },
+    });
+    const mixer = await import("../mixer");
+    const changed = vi.fn();
+    mixer.onOutputChange(changed);
+    const first = mixer.scheduledRoute(48000)!;
+    await new Promise((r) => setTimeout(r, 0)); // the first device list is read
+    outputs = [...outputs, { kind: "audioinput", deviceId: "mic", groupId: "usb" }];
+    fire();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(changed).not.toHaveBeenCalled();
+    expect(mixer.scheduledRoute(48000)).toBe(first);
+
+    outputs = [{ kind: "audiooutput", deviceId: "default", groupId: "headphones" }];
+    fire();
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    expect((first.ctx as unknown as FakeContext).closed).toBe(true);
+    const next = mixer.scheduledRoute(48000)!;
+    expect(next.ctx).not.toBe(first.ctx);
   });
 });

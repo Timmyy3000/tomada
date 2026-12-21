@@ -18,7 +18,8 @@ export interface TraceEvent {
     | "pcmSchedule"
     | "pcmStop"
     | "underrun"
-    | "audioClock";
+    | "audioClock"
+    | "device";
   el?: string;
   [k: string]: unknown;
 }
