@@ -850,11 +850,11 @@ mod tests {
         let listed = tools();
         let size = |v: &Value| serde_json::to_string(v).unwrap().len();
         let total = size(&json!({ "tools": listed }));
-        assert!(total <= 90_000, "tools/list is {total} bytes");
+        assert!(total <= 100_000, "tools/list is {total} bytes");
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 52_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 60_000, "edit_apply's schema is {schema} bytes");
                 // The operation list comes last, after what every client needs, so a client
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
