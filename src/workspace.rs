@@ -50,6 +50,9 @@ const PNG_MEMO_BYTES: usize = 64 << 20;
 
 /// The file in the cache directory that notes the decoder's identity.
 const DECODER_NOTE: &str = "decoder.id";
+/// The file in the cache directory that notes the adapter frames were last
+/// drawn by, so cached frames are found without starting the GPU.
+const ADAPTER_NOTE: &str = "adapter.id";
 /// Samples in one cached piece of a media file's decoded sound.
 const SOUND_PIECE: i64 = 1 << 16;
 /// A player's first sound from deeper than this into a source, in seconds,
@@ -1100,21 +1103,66 @@ impl Workspace {
     ///
     /// A source frame that already is the picture is drawn by no adapter, so
     /// its key names none, and finding it starts no GPU.
-    fn key_base(&mut self, scene: &Scene, rate: Time, drawn: bool) -> Result<Sha256> {
+    fn key_base(&mut self, scene: &Scene, rate: Time, drawn: bool) -> Result<(Sha256, Option<Adapter>)> {
         let mut h = Sha256::new();
         field(&mut h, "tomada frame", &[1]);
         field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
+        let mut keyed = None;
         if drawn {
-            let adapter = self.renderer()?.adapter().clone();
+            let adapter = self.adapter_for_keys()?;
             for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
                 field(&mut h, name, value.as_bytes());
             }
+            keyed = Some(adapter);
         } else {
             field(&mut h, "source frame", b"as decoded");
         }
         field(&mut h, "canvas", &[scene.canvas.width.to_le_bytes(), scene.canvas.height.to_le_bytes()].concat());
         field(&mut h, "frame rate", rate.to_string().as_bytes());
-        Ok(h)
+        Ok((h, keyed))
+    }
+
+    /// The adapter that names composited frames in their keys, without
+    /// waiting for a GPU to start: the one drawing, or one started early that
+    /// is ready, or else the one an earlier process noted beside the cache
+    /// for the same `TOMADA_ADAPTER`. Only with none of those is the GPU
+    /// started here. A noted adapter is checked against the real one before
+    /// anything is drawn under its keys (see [`Workspace::frames_held`]).
+    fn adapter_for_keys(&mut self) -> Result<Adapter> {
+        if self.renderer.is_none() && self.gpu_starting.as_ref().is_some_and(|t| t.is_finished()) {
+            self.renderer()?;
+        }
+        if let Some(renderer) = &self.renderer {
+            return Ok(renderer.adapter().clone());
+        }
+        if let Some(noted) = self.adapter_noted() {
+            return Ok(noted);
+        }
+        Ok(self.renderer()?.adapter().clone())
+    }
+
+    /// The adapter named in a result: the one drawing when the GPU is up,
+    /// else the noted one the keys used, so naming it never waits for a GPU.
+    fn adapter_named(&mut self) -> Result<Adapter> {
+        self.adapter_for_keys()
+    }
+
+    /// The adapter an earlier process noted beside the cache, if it was
+    /// chosen under the same `TOMADA_ADAPTER` as now.
+    fn adapter_noted(&self) -> Option<Adapter> {
+        let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(ADAPTER_NOTE)).ok()?;
+        let (want, adapter) = note.split_once('\n')?;
+        (want == std::env::var("TOMADA_ADAPTER").unwrap_or_default()).then(|| serde_json::from_str(adapter).ok()).flatten()
+    }
+
+    /// Note the adapter drawing frames beside the cache, for the next process.
+    fn note_adapter(&self, adapter: &Adapter) {
+        if let Some(cache) = &self.cache {
+            if self.adapter_noted().as_ref() != Some(adapter) {
+                let note = format!("{}\n{}", std::env::var("TOMADA_ADAPTER").unwrap_or_default(), serde_json::to_string(adapter).expect("an adapter serialises"));
+                let _ = std::fs::write(cache.dir().join(ADAPTER_NOTE), note);
+            }
+        }
     }
 
     /// The identity of the decoder, asked of the decoder itself once per process.
@@ -2014,11 +2062,13 @@ impl Workspace {
     fn renderer(&mut self) -> Result<&mut Renderer> {
         if self.renderer.is_none() {
             let started = self.gpu_starting.take().map(|t| t.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "starting the GPU failed"))));
-            self.renderer = Some(match started {
+            let renderer = match started {
                 Some(Ok(renderer)) => renderer,
                 // Started early and failed: try once more here, for the error of this call.
                 _ => Renderer::new()?,
-            });
+            };
+            self.note_adapter(renderer.adapter());
+            self.renderer = Some(renderer);
         }
         Ok(self.renderer.as_mut().unwrap())
     }
@@ -2236,10 +2286,13 @@ impl Workspace {
         let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
         // The decoder named in the keys: the one an earlier process noted, until something decodes.
         let mut keyed_decoder = String::new();
+        // The adapter named in the keys: perhaps a noted one, until something is drawn.
+        let mut keyed_adapter: Option<Adapter> = None;
         if !clean && self.cache.is_some() && kept.contains(&true) {
             // Only a frame the compositor draws needs the adapter in its key.
             let drawn = kept.iter().zip(&direct).any(|(kept, direct)| *kept && !*direct);
-            let base = self.key_base(&scene, tl.frame_rate, drawn)?;
+            let (base, adapter) = self.key_base(&scene, tl.frame_rate, drawn)?;
+            keyed_adapter = adapter;
             let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_noted()? } else { String::new() };
             keyed_decoder = decoder.clone();
             for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
@@ -2260,6 +2313,15 @@ impl Workspace {
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
+            return self.frames_held(conn, state, library, first, end, clean, sink);
+        }
+        // About to draw with keys made from a noted adapter: start the GPU, and if it is not
+        // the adapter noted, make the keys again with the one that will draw the frames.
+        let draws = direct.iter().zip(&expected).any(|(direct, expected)| !direct && !expected);
+        if draws && keyed_adapter.as_ref().is_some_and(|noted| self.renderer.is_none() && self.renderer().map(|r| r.adapter() != noted).unwrap_or(false)) {
+            if let Some(cache) = self.cache.as_mut() {
+                cache.release();
+            }
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
 
@@ -3160,7 +3222,7 @@ impl Workspace {
             warnings: timeline::warnings(tl, &library, &clips, &video),
             video,
             audio,
-            adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
+            adapter: if composited { Some(self.adapter_named()?) } else { None },
             reuse: reuse_of(self.mode(clean), first_frame, &how),
         })
     }
@@ -3216,7 +3278,7 @@ impl Workspace {
             incremental_frames_sha256: hex(&all.finalize()),
             clean_frames_sha256: hex(&clean_all.finalize()),
             reuse: reuse_of(self.mode(false), first_frame, &incremental.how),
-            adapter: if incremental.composited { Some(self.renderer()?.adapter().clone()) } else { None },
+            adapter: if incremental.composited { Some(self.adapter_named()?) } else { None },
         })
     }
 
@@ -3470,7 +3532,7 @@ impl Workspace {
             self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
         }
         // Named only when the GPU drew the picture, now or when it was cached.
-        let adapter = if drawn { Some(self.renderer()?.adapter().clone()) } else { None };
+        let adapter = if drawn { Some(self.adapter_named()?) } else { None };
         timing::add("output: name the adapter", clock);
         timing::report("png", 1);
         Ok(Render {

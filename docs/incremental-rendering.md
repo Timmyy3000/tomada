@@ -79,6 +79,8 @@ A clean render neither reads nor fills the cache. Use it when the result has to 
 
 A change of engine build, adapter or driver changes every key. Old entries are then never read and leave by the size limit, or by `cache_clear`.
 
+Finding a cached frame does not start the GPU. The adapter in a key is the one drawing when the GPU is up, and otherwise the one noted in `adapter.id` beside the cache, which every process writes once its GPU starts, under the same `TOMADA_ADAPTER`. When a frame has to be drawn under keys made from that note, the GPU starts first and its adapter is compared with the note; if they differ, the keys are made again with the real adapter and the note is corrected. Until then a frame found under the note is the one the noted adapter drew.
+
 ## Blur
 
 `blur` is a motion channel on text and vector layers: a Gaussian blur of the whole layer, as it is posed at that frame, with the channel's value as the standard deviation in pixels.

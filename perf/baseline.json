@@ -60,6 +60,7 @@
     "export_frame_cache_only_10s_ms": 500,
     "pcm_deep_seek_ms": 200,
     "first_use_cached_ms": 100,
+    "first_use_cached_no_gpu_ms": 100,
     "long60_first_use_cached_ms": 100,
     "peaks_60min_cached_ms": 100,
     "silences_60min_cached_ms": 100

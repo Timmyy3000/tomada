@@ -92,15 +92,15 @@ class Engine:
     def __exit__(self, *exc):
         self.close()
 
-    def __init__(self, server, root, cache=True):
+    def __init__(self, server, root, cache=True, env=None):
         args = [str(server), "--root", str(root)] + ([] if cache else ["--no-cache"])
         stderr = subprocess.DEVNULL
         if self.timing_log:
             stderr = self.timing_log.open("ab", buffering=0)
             stderr.write(f"\n--- {root.name} {server} cache={cache} ---\n".encode())
         try:
-            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                                         env=dict(os.environ, TOMADA_TIMING="1") if self.timing_log else None)
+            environment = dict(os.environ, **(env or {}), **({"TOMADA_TIMING": "1"} if self.timing_log else {}))
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=environment)
         finally:
             if self.timing_log:
                 stderr.close()
@@ -270,6 +270,13 @@ def seek(server, work, media, long_name, frames, tag):
     out[f"{tag}first_use_cached_ms"], again = engine.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
     if again.get("reuse", {}).get("reused") != 1:
         sys.exit(f"the first use in a new process did not come from the frame cache: {again.get('reuse')}")
+    # The same with the GPU not started early: a cached composited frame needs no GPU,
+    # since its key names the adapter noted beside the cache, so this does not wait for one.
+    late = Engine(server, root, cache=True, env={"TOMADA_GPU_EARLY": "0"})
+    out[f"{tag}first_use_cached_no_gpu_ms"], again = late.timed("render_png", project="long.toma", output="seek.png", frame=frames // 2, overwrite=True)
+    if again.get("reuse", {}).get("reused") != 1:
+        sys.exit(f"the first use in a new process without an early GPU did not come from the frame cache: {again.get('reuse')}")
+    late.close()
     # A 29.97 fps file on a 30 fps timeline of the file's own size: the frame is the
     # source frame itself, with nothing drawn, and the same preview again must still be kept.
     link_media(root, media, ["ntsc.mp4"])
