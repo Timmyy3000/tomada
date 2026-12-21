@@ -7,6 +7,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
+import type { EngineStatus } from "../wire";
 import { levelAt } from "../../../domain/mix";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
@@ -377,6 +378,28 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     for (let i = 0; i < 3; i++) await a.undo(project.id);
     p = await a.openProject(project.id);
     expect(p.sequence.clips).toEqual(project.sequence.clips);
+  });
+
+  it("shows a solo another client stored, and turning it off clears it in the engine as one undoable edit", async () => {
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const stored = async () => (await mcp.callTool<EngineStatus>("project_status", { project: project.id })).state.timeline!.audio_tracks?.find((x) => x.track === 0)?.solo ?? false;
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, batch_id: "integration-solo", ops: [{ op: "set_track", track: 0, solo: true }] });
+    const a1 = (p: Project) => p.sequence.tracks.find((x) => x.id === "A1")!;
+    expect(a1(await a.openProject(project.id)).soloed).toBe(true);
+    const off = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { soloed: false } });
+    expect(off.sequence.tracks.find((x) => x.id === "A1")!.soloed).toBe(false);
+    // The export reads the engine's state: no solo left there.
+    expect(await stored()).toBe(false);
+    await a.undo(project.id);
+    expect(await stored()).toBe(true);
+    expect(a1(await a.openProject(project.id)).soloed).toBe(true);
+    await a.undo(project.id);
+    expect(await stored()).toBe(false);
+    mcp.close();
   });
 
   it("shows media as missing when its file is gone", async () => {
