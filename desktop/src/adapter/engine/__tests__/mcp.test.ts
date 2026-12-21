@@ -74,7 +74,7 @@ describe("McpClient", () => {
     await expect(b).resolves.toBe("B");
   });
 
-  it("times out a call and then carries on", async () => {
+  it("times out a call, tells the engine to stop it, and then carries on", async () => {
     vi.useFakeTimers();
     try {
       const t = new FakeTransport();
@@ -82,6 +82,8 @@ describe("McpClient", () => {
       const a = mcp.callTool("slow", {}).catch((e: unknown) => e);
       await vi.advanceTimersByTimeAsync(1001);
       expect(await a).toMatchObject({ code: "timeout" });
+      const slow = t.sent.find((m) => m.method === "tools/call")!;
+      expect(t.sent.at(-1)).toMatchObject({ method: "notifications/cancelled", params: { requestId: slow.id } });
       t.responder = (m) => toolResult(m.id!, "next");
       const b = mcp.callTool("next", {});
       await vi.advanceTimersByTimeAsync(0);

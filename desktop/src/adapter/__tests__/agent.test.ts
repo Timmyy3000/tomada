@@ -4,6 +4,8 @@ import { AgentHost, type HostCommand } from "../../../agent-host/host";
 import { AgentLink, promptOf, type ProviderEvent } from "../agent";
 import type { ChatMessage } from "../../domain/types";
 import type { LineTransport } from "../engine/transport";
+import { McpClient } from "../engine/mcp";
+import { FakeTransport, toolResult } from "../engine/__tests__/fakeTransport";
 
 /** The real agent host over fake providers, behind an in-memory line transport, as the sidecar would be. */
 function setup(turns: FakeStep[][], installed = { claude: true, codex: true }) {
@@ -148,13 +150,87 @@ describe("the app's link to the agent host", () => {
       },
     );
     await link.connection("C:/work/cut.toma");
-    emit(JSON.stringify({ type: "mcp.call", callId: "m1", method: "tools/call", params: { name: "edit_apply", arguments: { project: "cut.toma" } } }));
-    emit(JSON.stringify({ type: "mcp.call", callId: "m2", method: "tools/call", params: { name: "boom" } }));
+    emit(JSON.stringify({ type: "mcp.call", callId: "m1", chatId: "c1", method: "tools/call", params: { name: "edit_apply", arguments: {} } }));
+    emit(JSON.stringify({ type: "mcp.call", callId: "m2", chatId: "c1", method: "tools/call", params: { name: "boom" } }));
     await new Promise((r) => setTimeout(r, 0));
-    expect(ran[0]).toEqual(["tools/call", { name: "edit_apply", arguments: { project: "cut.toma" } }]);
+    expect(ran[0]).toEqual(["tools/call", { name: "edit_apply", arguments: {} }]);
     expect(sent.filter((c) => c.cmd === "mcp.result")).toEqual([
       { cmd: "mcp.result", callId: "m1", result: { structuredContent: { revision: 5 }, isError: false } },
       { cmd: "mcp.result", callId: "m2", error: "The engine stopped." },
     ]);
+  });
+
+  /** A host that opens at once and, on send, makes the Tomada calls `calls` lists, then ends the turn when they're answered. */
+  function hostMaking(calls: { name: string; arguments: Record<string, unknown> }[], thenCancel?: string) {
+    const sent: HostCommand[] = [];
+    let emit: (o: object) => void = () => {};
+    const transport: LineTransport = {
+      send: (line) => {
+        const c = JSON.parse(line) as HostCommand;
+        sent.push(c);
+        if (c.cmd === "open") emit({ type: "opened", chatId: c.chatId });
+        if (c.cmd === "send") {
+          emit({ type: "turn.started", turnId: "t1", chatId: c.chatId });
+          calls.forEach((params, i) => emit({ type: "mcp.call", callId: `m${i + 1}`, chatId: c.chatId, method: "tools/call", params }));
+          if (thenCancel) emit({ type: "mcp.cancel", callId: thenCancel });
+        }
+        if (c.cmd === "mcp.result" && sent.filter((x) => x.cmd === "mcp.result").length === calls.length) emit({ type: "turn.done", turnId: "t1", status: "completed", chatId: "c1" });
+      },
+      onLine: (cb) => (emit = (o) => cb(JSON.stringify(o))),
+      onExit: () => {},
+      close: () => {},
+    };
+    return { sent, transport };
+  }
+
+  it("refuses a Tomada call that names a project other than the chat's open one, without running it", async () => {
+    const { sent, transport } = hostMaking([
+      { name: "edit_apply", arguments: { project: "other/secret.toma", ops: [] } },
+      { name: "project_status", arguments: { project: ".\\intro\\cut.toma" } },
+    ]);
+    const ran: unknown[] = [];
+    const link = new AgentLink(async () => transport, async (_m, params) => (ran.push(params), { content: [], isError: false }));
+    await link.send("c1", "C:/work/intro/cut.toma", "intro/cut.toma", message("Cut it"), { id: "claude:opus" }, () => {});
+    const results = sent.filter((c) => c.cmd === "mcp.result");
+    expect(results[0]).toEqual({
+      cmd: "mcp.result",
+      callId: "m1",
+      result: { content: [{ type: "text", text: 'Tomada\'s tools work only on the open project, "intro/cut.toma". "other/secret.toma" isn\'t it.' }], isError: true },
+    });
+    expect(results[1]).toMatchObject({ callId: "m2", result: { isError: false } });
+    expect(ran).toEqual([{ name: "project_status", arguments: { project: ".\\intro\\cut.toma" } }]);
+  });
+
+  it("on Stop, never sends an edit queued behind a slow call, and cancels the slow one in the engine", async () => {
+    // The agent's engine: answers nothing until told, one call at a time, as the real one does.
+    const engine = new FakeTransport();
+    const mcp = new McpClient(engine);
+    const { sent, transport } = hostMaking([
+      { name: "render_png", arguments: { project: "cut.toma" } },
+      { name: "edit_apply", arguments: { project: "cut.toma", expected_revision: 3, ops: [] } },
+    ]);
+    const link = new AgentLink(async () => transport, (method, params, signal) => mcp.forward(method, params, signal));
+    const turn = link.send("c1", "C:/work/cut.toma", "cut.toma", message("Render, then cut"), { id: "claude:opus" }, () => {});
+    for (let i = 0; i < 50 && !engine.sent.some((m) => m.method === "tools/call"); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(engine.sent.filter((m) => m.method === "tools/call").map((m) => m.params?.name)).toEqual(["render_png"]);
+    link.interrupt("c1");
+    const slow = engine.sent.find((m) => m.method === "tools/call")!;
+    expect(engine.sent.at(-1)).toMatchObject({ method: "notifications/cancelled", params: { requestId: slow.id } });
+    // The engine answers the cancelled call; the queued edit was never sent.
+    engine.emit(toolResult(slow.id!, { error: { code: "cancelled", message: "Cancelled." } }, true));
+    await turn;
+    expect(engine.sent.filter((m) => m.method === "tools/call").map((m) => m.params?.name)).toEqual(["render_png"]);
+    expect(sent.filter((c) => c.cmd === "mcp.result").map((c) => (c as { callId: string }).callId).sort()).toEqual(["m1", "m2"]);
+    expect(sent.some((c) => c.cmd === "interrupt")).toBe(true);
+  });
+
+  it("aborts a running Tomada call when the host cancels it (the agent dropped the request)", async () => {
+    const { sent, transport } = hostMaking([{ name: "render_png", arguments: { project: "cut.toma" } }], "m1");
+    const link = new AgentLink(
+      async () => transport,
+      (_m, _p, signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("cancelled")))),
+    );
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("Render"), { id: "claude:opus" }, () => {});
+    expect(sent.find((c) => c.cmd === "mcp.result")).toMatchObject({ callId: "m1", error: "cancelled" });
   });
 });

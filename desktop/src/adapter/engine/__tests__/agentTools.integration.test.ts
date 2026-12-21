@@ -93,7 +93,8 @@ describe.skipIf(!BIN)("the agent edits through Tomada's MCP (TOMADA_MCP)", { tim
       const bridge = new McpBridge(out);
       bridges.push(bridge);
       const agent = scriptedAgent(project.id, project.media[0]!.id, log);
-      const host = new AgentHost({ claude: agent, codex: agent }, out, { cwd: root, mcp: await bridge.listen() }, bridge);
+      await bridge.listen();
+      const host = new AgentHost({ claude: agent, codex: agent }, out, { cwd: root, mcp: null }, bridge);
       return { send: (line) => void host.handle(JSON.parse(line) as HostCommand), onLine: (cb) => (onLine = cb), onExit: () => {}, close: () => bridge.close() };
     };
     const link = new AgentLink(hostSpawn, (method, params) => app.agentTools(method, params));

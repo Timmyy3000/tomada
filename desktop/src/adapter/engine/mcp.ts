@@ -168,8 +168,8 @@ export class McpClient {
    * A tools/list or tools/call passed on as it is, for an agent's MCP client (agent-host/bridge.ts): the engine's
    * result unchanged, a tool error included (isError), so the agent reads it as the engine wrote it.
    */
-  forward(method: "tools/list" | "tools/call", params: unknown, timeoutMs = AGENT_CALL_MS): Promise<unknown> {
-    return this.request(method, isObj(params) ? params : {}, { timeoutMs });
+  forward(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, timeoutMs = AGENT_CALL_MS): Promise<unknown> {
+    return this.request(method, isObj(params) ? params : {}, { timeoutMs, ...(signal ? { signal } : {}) });
   }
 
   close(): void {
@@ -204,6 +204,8 @@ export class McpClient {
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        // The engine stops it too: otherwise it runs on, and every later call waits behind it.
+        cancel();
         reject(new EngineError("timeout", `The engine didn't answer ${method === "tools/call" ? String(params.name) : method} within ${Math.round(ms / 1000)} s.`));
       }, ms);
       this.pending.set(id, { resolve, reject, timer });

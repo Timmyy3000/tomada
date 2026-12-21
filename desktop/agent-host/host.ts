@@ -1,4 +1,4 @@
-import type { BridgeCall, BridgeResult } from "./bridge";
+import type { BridgeCall, BridgeCancel, BridgeResult } from "./bridge";
 import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId } from "./events";
 
 /*
@@ -30,7 +30,8 @@ export type HostOutput =
   | { type: "status"; installed: Record<ProviderId, boolean> }
   | { type: "opened"; chatId: string }
   | { type: "error"; chatId: string; message: string }
-  | BridgeCall;
+  | BridgeCall
+  | BridgeCancel;
 
 export class AgentHost {
   private readonly sessions = new Map<string, { session: AgentSession; busy: boolean }>();
@@ -40,8 +41,8 @@ export class AgentHost {
     private readonly out: (o: HostOutput) => void,
     /** Fixed at start: the workspace every session works in, and Tomada's MCP. */
     private readonly fixed: { cwd: string; mcp: McpEndpoint | null },
-    /** Where the app's answers to Tomada tool calls go (bridge.ts). */
-    private readonly bridge?: { settle(r: BridgeResult): void },
+    /** Tomada's MCP (bridge.ts): each session's own endpoint, and the app's answers to its calls. */
+    private readonly bridge?: { settle(r: BridgeResult): void; endpoint(chatId: string): McpEndpoint; cancelChat(chatId: string, revoke?: boolean): void },
   ) {}
 
   async handle(c: HostCommand): Promise<void> {
@@ -53,13 +54,16 @@ export class AgentHost {
       case "open": {
         open?.session.close();
         this.sessions.delete(c.chatId);
+        // The old session's Tomada calls stop with it, and its token no longer works.
+        this.bridge?.cancelChat(c.chatId, true);
         try {
           const provider = c.provider === "claude" || c.provider === "codex" ? this.providers[c.provider] : null;
           if (!provider) return fail("Tomada doesn't know that provider.");
           // Only the chat's choices are read from the command; anything else in it is ignored.
           const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
           const { model, effort, resume } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume) };
-          const session = await provider.open({ ...this.fixed, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}) });
+          const mcp = this.bridge ? this.bridge.endpoint(c.chatId) : this.fixed.mcp;
+          const session = await provider.open({ ...this.fixed, mcp, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}) });
           this.sessions.set(c.chatId, { session, busy: false });
           this.out({ type: "opened", chatId: c.chatId });
         } catch (e) {
@@ -82,17 +86,23 @@ export class AgentHost {
         open?.session.approve(c.approvalId, c.allow);
         return;
       case "interrupt":
+        // A Tomada call in flight or queued stops too: an edit queued behind a slow call must not land after Stop.
+        this.bridge?.cancelChat(c.chatId);
         await open?.session.interrupt();
         return;
       case "close":
         open?.session.close();
         this.sessions.delete(c.chatId);
+        this.bridge?.cancelChat(c.chatId, true);
         return;
     }
   }
 
   closeAll(): void {
-    for (const { session } of this.sessions.values()) session.close();
+    for (const [chatId, { session }] of this.sessions) {
+      session.close();
+      this.bridge?.cancelChat(chatId, true);
+    }
     this.sessions.clear();
   }
 }
