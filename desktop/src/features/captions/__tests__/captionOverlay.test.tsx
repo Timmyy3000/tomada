@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captionTrack } from "../../../domain/captions";
 import type { Sequence } from "../../../domain/types";
-import { CaptionOverlay } from "../CaptionOverlay";
+import { CaptionOverlay, lineWidths } from "../CaptionOverlay";
 
 const seq = (captions: Sequence["captions"]) => ({ fps: 30, frame: { width: 1920, height: 1080 }, tracks: [], clips: [], captions }) as unknown as Sequence;
 const track = captionTrack([
@@ -37,7 +37,10 @@ describe("Viewer caption (18C, 18F)", () => {
   it("narrows a wrapped caption to its widest line, as the engine sizes its box (review)", () => {
     // Layout as a browser gives it: two lines, 300 and 512.4 px wide, inside a 90% wrap width.
     const lines = (rects: { top: number; width: number }[]) =>
-      vi.spyOn(document, "createRange").mockReturnValue({ selectNodeContents() {}, getClientRects: () => rects } as unknown as Range);
+      vi.spyOn(document, "createRange").mockReturnValue({
+        selectNodeContents() {},
+        getClientRects: () => rects.map((r) => ({ left: 0, right: r.width, top: r.top, bottom: r.top + 80 })),
+      } as unknown as Range);
     lines([
       { top: 10, width: 300 },
       { top: 100, width: 512.4 },
@@ -49,5 +52,14 @@ describe("Viewer caption (18C, 18F)", () => {
     lines([{ top: 10, width: 400 }]);
     rerender(<CaptionOverlay seq={seq(track)} frame={12} />);
     expect((screen.getByTestId("viewer-caption").firstElementChild as HTMLElement).style.width).toBe("");
+  });
+
+  it("measures a line of several rects from its left to its right (mixed directions or fonts, review)", () => {
+    const rect = (left: number, right: number, top: number, bottom: number) => ({ left, right, top, bottom });
+    // Line 1: Latin, a Hebrew word in a taller font, Latin. Line 2: one rect, overlapping line 1's box a little.
+    expect(lineWidths([rect(100, 300, 10, 100), rect(300, 420, 4, 108), rect(420, 610, 10, 100), rect(150, 500, 96, 186)])).toEqual([510, 350]);
+    // One line in pieces is one line, so the box isn't narrowed.
+    expect(lineWidths([rect(0, 200, 10, 100), rect(200, 300, 4, 108)])).toEqual([300]);
+    expect(lineWidths([])).toEqual([]);
   });
 });

@@ -4,6 +4,24 @@ import type { Frames, Sequence } from "../../domain/types";
 import styles from "./CaptionOverlay.module.css";
 
 /**
+ * The width of each line, from its text's client rects. A line is several rects when it mixes directions (a Hebrew
+ * word in a Latin cue) or fonts, and those can differ in top and height, so rects belong together when their middles
+ * are within half a rect of each other. Tops alone would split a line, and overlap would join tight ones.
+ */
+export function lineWidths(rects: Pick<DOMRect, "left" | "right" | "top" | "bottom">[]): number[] {
+  const lines: { mid: number; height: number; left: number; right: number }[] = [];
+  for (const r of rects) {
+    const [mid, height] = [(r.top + r.bottom) / 2, r.bottom - r.top];
+    const line = lines.find((l) => Math.abs(l.mid - mid) < Math.min(l.height, height) / 2);
+    if (line) {
+      line.left = Math.min(line.left, r.left);
+      line.right = Math.max(line.right, r.right);
+    } else if (height > 0) lines.push({ mid, height, left: r.left, right: r.right });
+  }
+  return lines.map((l) => l.right - l.left);
+}
+
+/**
  * Narrow a wrapped caption to its widest line, as the engine sizes its box (src/captions.rs: the widest line plus
  * the padding). A shrink-to-fit block that wraps takes the whole wrap width; the lines' own rects don't. Narrowing
  * to the widest line never changes the wrap: every line still fits, and no word that didn't fit before does now.
@@ -13,9 +31,9 @@ function fitToWidestLine(el: HTMLElement) {
   const range = document.createRange?.();
   if (!range?.getClientRects) return;
   range.selectNodeContents(el);
-  const rects = Array.from(range.getClientRects());
-  if (new Set(rects.map((r) => Math.round(r.top))).size < 2) return;
-  const widest = Math.max(...rects.map((r) => r.width));
+  const widths = lineWidths(Array.from(range.getClientRects()));
+  if (widths.length < 2) return;
+  const widest = Math.max(...widths);
   const css = getComputedStyle(el);
   // border-box: the width carries the padding.
   el.style.width = `${Math.ceil(widest + (parseFloat(css.paddingLeft) || 0) + (parseFloat(css.paddingRight) || 0))}px`;
