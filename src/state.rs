@@ -1403,10 +1403,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     kept.push(g.clone());
                     continue;
                 }
-                // Shortened: a whole change over what is left, its ramps at its new ends.
+                // Shortened: its ramp sits at the new edge; a side the trim did not
+                // touch keeps what lies past it, so a part of a divided change keeps its shape there.
                 let duration = until.minus(from)?;
-                let half = duration.over(Time::int(2))?;
-                kept.push(Gain { offset: from, duration, ramp: if g.ramp > half { half } else { g.ramp }, cut_before: Time::ZERO, cut_after: Time::ZERO, ..g.clone() });
+                let cut_before = if from == g.offset { g.cut_before } else { Time::ZERO };
+                let cut_after = if until == g.offset.plus(g.duration)? { g.cut_after } else { Time::ZERO };
+                let half = cut_before.plus(duration)?.plus(cut_after)?.over(Time::int(2))?;
+                kept.push(Gain { offset: from, duration, ramp: if g.ramp > half { half } else { g.ramp }, cut_before, cut_after, ..g.clone() });
             }
             clip.gains = kept;
             if clip.fade_in.plus(clip.fade_out)? > clip.duration {
