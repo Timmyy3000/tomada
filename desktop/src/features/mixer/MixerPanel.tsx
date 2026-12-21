@@ -41,8 +41,12 @@ function useHeldPeak(master: number[]): number | null {
 }
 
 /** A level bar: green to -12 dBFS, amber to 0, red past it. */
-function Meter({ db, label }: { db: number | undefined; label: string }) {
+function Meter({ db, label, unavailable }: { db: number | undefined; label: string; unavailable?: boolean }) {
   const level = db === undefined || !Number.isFinite(db) ? 0 : Math.min(1, Math.max(0, (db - FLOOR_DB) / -FLOOR_DB));
+  if (unavailable) {
+    // Scheduled preview sound comes mixed from the engine: say so, never a bar that reads silence.
+    return <div className={styles.meter} role="img" aria-label={`${label}: not available while the engine mixes the preview`} title="Not available while the engine mixes the preview" data-unavailable="" />;
+  }
   return (
     <div className={styles.meter} role="meter" aria-label={label} aria-valuemin={FLOOR_DB} aria-valuemax={0} aria-valuenow={Math.round(level * -FLOOR_DB + FLOOR_DB)}>
       <div className={styles.meterFill} style={{ clipPath: `inset(0 ${(1 - level) * 100}% 0 0)` }} data-clipping={(db ?? -Infinity) >= 0 || undefined} />
@@ -129,7 +133,7 @@ function Fader({ label, db, onCommit }: { label: string; db: number; onCommit: (
 export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
-  const { tracks: trackPeaks, master } = useMeters();
+  const { tracks: trackPeaks, master, tracksUnavailable } = useMeters();
   const peak = useHeldPeak(master);
   if (!project) return null;
   const tracks = project.sequence.tracks.filter(isAudioTrack);
@@ -194,7 +198,7 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
                 </IconButton>
               </div>
               <Fader label={`${name(t)} level`} db={t.gainDb ?? 0} onCommit={(db) => setLevel(t, db)} />
-              <Meter db={trackPeaks.get(t.id)} label={`${name(t)} meter`} />
+              <Meter db={trackPeaks.get(t.id)} label={`${name(t)} meter`} unavailable={!!tracksUnavailable} />
             </div>
           ))}
         </div>

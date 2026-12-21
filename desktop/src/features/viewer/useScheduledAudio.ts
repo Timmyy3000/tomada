@@ -1,0 +1,157 @@
+import { useEffect, useRef, type RefObject } from "react";
+import type { StoreApi } from "zustand";
+import type { Id, Project } from "../../domain/types";
+import { heard } from "../../domain/mix";
+import type { EditorStore } from "../../state/store";
+import { scheduledRoute, setTrackMetersUnavailable } from "./mixer";
+import { sampleOfFrame, Scheduler } from "./scheduler";
+
+/** Debug build for the 0046 gate: a one-shot PCM capture (capture/). Compiled out otherwise. */
+const CAPTURE = import.meta.env.VITE_PCM_CAPTURE === "1";
+
+/** A playhead still this long has settled (ms); the seconds after it are warmed. */
+const SETTLE_MS = 250;
+const WARM_SETTLED_S = 3;
+import { trace } from "./trace";
+
+/*
+ * Scheduled preview audio behind a switch (decisions 0046, 0047). Off by default: preview sound plays through media
+ * elements as before. On (`localStorage["tomada.scheduledAudio"] = "1"`, or a build with VITE_SCHEDULED_AUDIO=1):
+ * the timeline's sound comes mixed from the engine, and the picture follows it. Source preview and reverse play
+ * keep their element behaviour.
+ */
+export function scheduledAudioSwitch(): boolean {
+  if (import.meta.env.VITE_SCHEDULED_AUDIO === "1") return true;
+  try {
+    return globalThis.localStorage?.getItem("tomada.scheduledAudio") === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** The engine tracks to hear: undefined for every one, the heard ones when some are soloed or hidden, [] for none. */
+export function heardTracks(project: Project): Id[] | undefined {
+  // Engine sound tracks are A1, A2, … (adapter/engine/mapping trackId).
+  const sound = project.sequence.tracks.filter((t) => /^A\d+$/.test(t.id));
+  const on = sound.filter((t) => heard(project.sequence, t.id)).map((t) => t.id);
+  // Stored mutes the engine applies itself; only what this app holds locally (solo, hidden) needs naming.
+  const unmuted = sound.filter((t) => !t.muted);
+  return on.length === unmuted.length ? undefined : on;
+}
+
+/** What the playback clock asks while scheduled sound plays. */
+export interface AudioDriver {
+  /** The frame whose sound is at the speaker when `paintMs` is seen; null when not driving. */
+  frameAt(paintMs: number): number | null;
+  /** The playhead moved by the user (a seek) while playing: start again from there. */
+  seek(frame: number): void;
+  /** Whether the last sample has been heard. */
+  ended(paintMs: number): boolean;
+  /** Not started yet: the clock starts it on its next tick. */
+  fresh: boolean;
+}
+
+/**
+ * Whether the timeline plays through the scheduler here: the switch is on, the client can, and the one context
+ * runs (or can be made to run) at the project's sample rate. Decided before Play, never mid-play.
+ */
+export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean): boolean {
+  if (isSource || !scheduledAudioSwitch()) return false;
+  const r = api.getState().client.previewAudio?.(project.id);
+  return !!r && !!scheduledRoute(r.pin.rate);
+}
+
+/**
+ * Drives scheduled sound while `active` (playing forward on the timeline, on the scheduled route). Any change to
+ * the project (an edit, a live refresh, a solo) starts a new play from the playhead: stale windows are dropped.
+ * `primed` resolves when the picture at the playhead has presented.
+ */
+export function useScheduledAudio(
+  api: StoreApi<EditorStore>,
+  project: Project,
+  active: boolean,
+  muted: boolean,
+  primed: () => Promise<unknown>,
+  /** On the scheduled route at all: the preview engine opens, and warms where the playhead settles. */
+  enabled: boolean,
+  frame: number,
+): RefObject<AudioDriver | null> {
+  const driver = useRef<AudioDriver | null>(null);
+  const scheduler = useRef<Scheduler | null>(null);
+  const tracks = heardTracks(project);
+  const tracksKey = tracks === undefined ? "all" : tracks.join(",");
+
+  useEffect(() => {
+    if (!active) return;
+    const client = api.getState().client;
+    const r = client.previewAudio?.(project.id, tracks);
+    const route = r && scheduledRoute(r.pin.rate);
+    if (!r || !route) return;
+    if (route.ctx.state === "suspended") void route.ctx.resume().catch(() => {});
+    setTrackMetersUnavailable(true);
+    const s = (scheduler.current ??= new Scheduler(route.ctx, route.sum, r.engine, () => {}));
+    // A window that can't be had stops playback where the sound stopped, and says why.
+    const stopWith = (e: unknown) => {
+      trace("underrun", null, { error: String((e as Error)?.message ?? e) });
+      api.getState().setPlaying(false);
+    };
+    s.onError = stopWith;
+    // The playback clock starts it on its first tick, and again at each seek.
+    let plays = 0;
+    const play = (frame: number) => {
+      plays++;
+      if (!CAPTURE) return s.start(r.pin, frame, primed());
+      // The tap goes in before T0 is chosen; a seek after the first start discards the capture.
+      const first = plays === 1;
+      void import("./capture/capture").then(async (cap) => {
+        if (!first) cap.discard("the playhead moved.");
+        else if (cap.armed()) await cap.attach(route);
+        s.start(r.pin, frame, primed());
+      });
+    };
+    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), fresh: true };
+    return () => {
+      driver.current = null;
+      const ended = s.ended(performance.now());
+      const run = s.firstRun;
+      const stats = s.stats;
+      if (CAPTURE) {
+        void import("./capture/capture").then((cap) =>
+          ended && run ? cap.finish({ t0: run.t0, s0: run.s0, stats, build: import.meta.env.MODE, pin: r.pin }) : cap.discard("playback stopped before the end."),
+        );
+      }
+      const resume = s.stop();
+      // Paused: the playhead stays on the first sample not heard.
+      if (resume !== null && !api.getState().playing) api.setState({ frame: resume });
+      setTrackMetersUnavailable(false);
+    };
+    // A new project object (edit, refresh) or another track mask is a new play.
+  }, [api, active, project, tracksKey]);
+
+  useEffect(() => {
+    if (!active) return;
+    const r = api.getState().client.previewAudio?.(project.id);
+    const route = r && scheduledRoute(r.pin.rate);
+    if (route) route.monitor.gain.value = muted ? 0 : 1;
+  }, [api, active, muted, project.id]);
+
+  // Not playing: open the preview engine, and warm the 3 s after where the playhead settles.
+  useEffect(() => {
+    if (!enabled || active) return;
+    const t = setTimeout(() => {
+      const r = api.getState().client.previewAudio?.(project.id, tracks);
+      if (!r || r.pin.total === 0) return;
+      void r.engine.prewarm(r.pin, Math.min(sampleOfFrame(frame, r.pin), r.pin.total - 1), WARM_SETTLED_S * r.pin.rate).catch(() => {});
+    }, SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [api, enabled, active, frame, project, tracksKey]);
+
+  // The project closes: its preview engine goes with it.
+  useEffect(
+    () => () => {
+      scheduler.current?.stop();
+    },
+    [],
+  );
+  return driver;
+}

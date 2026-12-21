@@ -1,4 +1,5 @@
 import type { EditOp } from "../domain/edits";
+import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
 export interface ImportResult {
@@ -80,6 +81,13 @@ export interface TomadaClient {
    * session record so agents' engines can find "the project I have open". Absent: nothing is reported.
    */
   showing?(projectId: Id | null): void;
+
+  /**
+   * Engine mode, desktop app: scheduled preview audio (decisions 0046, 0047). The preview engine and the pin of the
+   * project as this client shows it, hearing `tracks` (app track ids; undefined for all, [] for none). Null when this
+   * client can't, or the project isn't open. Absent: preview sound plays through media elements.
+   */
+  previewAudio?(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null;
 
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;

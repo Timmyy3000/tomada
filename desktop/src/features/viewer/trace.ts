@@ -13,7 +13,12 @@ export interface TraceEvent {
     | "playing"
     | "presented"
     | "deadlineMiss"
-    | "standbyOverflow";
+    | "standbyOverflow"
+    | "pcmWindow"
+    | "pcmSchedule"
+    | "pcmStop"
+    | "underrun"
+    | "audioClock";
   el?: string;
   [k: string]: unknown;
 }

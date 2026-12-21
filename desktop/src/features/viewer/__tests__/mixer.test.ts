@@ -20,8 +20,10 @@ class FakeContext {
   currentTime = 0;
   state = "running";
   destination = new FakeNode("destination");
-  constructor() {
+  sampleRate: number;
+  constructor(opts?: { sampleRate?: number }) {
     made = [];
+    this.sampleRate = opts?.sampleRate ?? 48000;
   }
   private node(kind: string) {
     const n = new FakeNode(kind);
@@ -75,5 +77,40 @@ describe("meter bypass (diagnosis flag)", () => {
     expect(made.filter((n) => n.kind === "analyser" || n.kind === "splitter")).toEqual([]);
     const master = masterNode();
     expect(made.some((n) => n !== master && n.kind === "gain" && n.out.includes(master))).toBe(true);
+  });
+});
+
+describe("scheduled preview sound's route (0046)", () => {
+  it("makes the context at the project's rate and plays the engine's mix at unity, past the master, into the master meters", async () => {
+    const mixer = await import("../mixer");
+    mixer.setMasterLevel(0.5);
+    const route = mixer.scheduledRoute(44100)!;
+    expect(route.ctx.sampleRate).toBe(44100);
+    const sum = route.sum as unknown as FakeNode;
+    const monitor = route.monitor as unknown as FakeNode;
+    expect(sum.out).toContain(monitor);
+    expect(monitor.out.map((n) => n.kind)).toEqual(["destination"]);
+    // Not through the master: the engine already applied it.
+    expect(sum.out).not.toContain(masterNode());
+    expect(sum.out.some((n) => n !== monitor && n.out.some((o) => o.kind === "splitter"))).toBe(true);
+    expect(mixer.scheduledRoute(44100)).toBe(route);
+  });
+
+  it("falls back to media elements when the context already runs at another rate", async () => {
+    const mixer = await import("../mixer");
+    mixer.setLevel(document.createElement("audio"), 1, "A1"); // the elements' context, at the device rate
+    expect(mixer.scheduledRoute(44100)).toBeNull();
+    expect(mixer.scheduledRoute(48000)).not.toBeNull();
+  });
+
+  it("says per-track meters are unavailable while the engine mixes, and still reads the master", async () => {
+    const mixer = await import("../mixer");
+    mixer.scheduledRoute(48000);
+    mixer.setTrackMetersUnavailable(true);
+    const r = mixer.readMeters();
+    expect(r.tracksUnavailable).toBe(true);
+    expect(r.master).toHaveLength(2);
+    mixer.setTrackMetersUnavailable(false);
+    expect(mixer.readMeters().tracksUnavailable).toBeUndefined();
   });
 });

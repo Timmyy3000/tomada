@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
@@ -14,6 +14,10 @@ import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../
 import { resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
+import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
+
+/** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
+const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => import("./capture/CaptureControls")) : null;
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
 import { posterCache } from "../media/posters";
 import { peaksCache } from "../media/peaks";
@@ -44,7 +48,10 @@ export function Viewer() {
  * Drives the playhead from a wall clock while playing. External seeks during
  * playback rebase the clock; reaching the end stops playback there.
  */
-function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
+/** Paint is about one display frame after the rAF callback that draws it (ms). */
+const PAINT_AHEAD_MS = 1000 / 60;
+
+function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>) {
   const playing = useEditor((s) => s.playing);
   const target = useEditor((s) => s.playTarget);
   useEffect(() => {
@@ -79,8 +86,22 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
     let raf = 0;
     const tick = (now: number) => {
       const cur = read();
+      const driver = direction > 0 ? audio.current : null;
+      // Scheduled sound: the picture follows the samples at the speaker. A new driver (Play, an edit) starts on the
+      // next tick, after a play from the end has gone back to the top; a seek starts it again from there.
+      if (driver && (driver.fresh || cur.frame !== last)) {
+        driver.fresh = false;
+        driver.seek(cur.frame);
+        last = cur.frame;
+      }
+      if (driver?.ended(now + PAINT_AHEAD_MS)) {
+        write(cur.max);
+        api.getState().setPlaying(false);
+        return;
+      }
       if (cur.frame !== last) base = { t: now, f: cur.frame };
-      const next = base.f + direction * Math.floor(((now - base.t) / 1000) * cur.fps);
+      const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
+      const next = heardFrame ?? base.f + direction * Math.floor(((now - base.t) / 1000) * cur.fps);
       if (direction > 0 && next >= cur.max) {
         write(cur.max);
         api.getState().setPlaying(false);
@@ -97,7 +118,7 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [api, playing, target, direction]);
+  }, [api, playing, target, direction, audio]);
 }
 
 /**
@@ -242,9 +263,13 @@ function ViewerBody({ project }: { project: Project }) {
   const [presented, setPresented] = useState<string | null>(null);
   /** The same, set at once: a hold cleared before paint (a standby ready at its cut) is no missed deadline. */
   const presentedNow = useRef<string | null>(null);
+  /** The top picture's key at the last render, and who waits for it to present (scheduled sound's first window). */
+  const topKeyNow = useRef<string | null>(null);
+  const primedWaiters = useRef<(() => void)[]>([]);
   const markPresented = useCallback((key: string) => {
     presentedNow.current = key;
     setPresented(key);
+    primedWaiters.current.splice(0).forEach((r) => r());
   }, []);
   const lastPresented = useRef<ShownLayer | null>(null);
   /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
@@ -254,7 +279,6 @@ function ViewerBody({ project }: { project: Project }) {
   const lastFrame = useRef<Frames | null>(null);
   const caught = useRef<{ voice: Voice; at: Frames }[]>([]);
 
-  usePlaybackClock(api, reverse ? -1 : 1);
   useEffect(() => {
     if (!playing) setReverse(false);
   }, [playing]);
@@ -266,6 +290,18 @@ function ViewerBody({ project }: { project: Project }) {
   const total = isSource ? sourceAsset.duration : sequenceDuration(seq);
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
+  // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
+  const scheduled = useScheduledRoute(api, project, isSource);
+  /** Settles once the top picture at the playhead has presented: the first window waits for it (at most 300 ms). */
+  const primed = useCallback(() => {
+    if (!topKeyNow.current || presentedNow.current === topKeyNow.current) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      primedWaiters.current.push(resolve);
+      setTimeout(resolve, 300);
+    });
+  }, []);
+  const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame);
+  usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
   // A file that failed is tried again on the next play: it may have been put back. Before the media sync
   // below, so its play() lands on the reloaded element.
   useEffect(() => {
@@ -293,6 +329,7 @@ function ViewerBody({ project }: { project: Project }) {
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
   const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
+  topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   if (!topKey) lastPresented.current = null;
   else if (presented === topKey) lastPresented.current = picture;
@@ -324,15 +361,17 @@ function ViewerBody({ project }: { project: Project }) {
     const f = voice.clip.start + frame - at;
     return { ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps, gain: levelAt(seq, voice.clip, (Math.ceil((f / fps) * MIX_RATE) + 0.5) / MIX_RATE) };
   });
-  const heard: SlotVoice[] = timelineMix
+  const heard: SlotVoice[] = scheduled
+    ? []
+    : timelineMix
     ? [...timelineMix.voices.map((v) => ({ ...v, key: v.clip.id })), ...late]
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];
-  const upcoming: SlotVoice[] = forward && timelineMix ? nextVoices(seq, project.media, frame, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  const upcoming: SlotVoice[] = forward && timelineMix && !scheduled ? nextVoices(seq, project.media, frame, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
   soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
   const slots = soundItems.current;
-  const dropped = timelineMix?.dropped ?? 0;
+  const dropped = scheduled ? 0 : (timelineMix?.dropped ?? 0);
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();
@@ -428,6 +467,7 @@ function ViewerBody({ project }: { project: Project }) {
       tabIndex={0}
       aria-label={isSource ? `Source viewer, ${sourceAsset.name}` : "Timeline viewer"}
       aria-keyshortcuts="ArrowLeft ArrowRight J K L F"
+      data-audio-route={isSource ? undefined : scheduled ? "scheduled" : "elements"}
       onKeyDown={onRootKey}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
@@ -446,6 +486,11 @@ function ViewerBody({ project }: { project: Project }) {
 
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>Timeline</span>}
+        {CaptureControls && scheduled && (
+          <Suspense fallback={null}>
+            <CaptureControls />
+          </Suspense>
+        )}
         <div className={styles.frame} data-gap={!picture || undefined} style={{ "--frame-ar": seq.frame.width / seq.frame.height } as CSSProperties}>
           {layerSlots.map((l, i) => (
             <PictureLayer

@@ -17,6 +17,8 @@ let ctx: AudioContext | null | undefined;
 let master: GainNode | undefined;
 /** One analyser per master channel, left then right. */
 let masterMeters: AnalyserNode[] = [];
+/** Where the master meters listen (up-mixed to stereo); scheduled sound connects here too, after the master. */
+let meterIn: AudioNode | undefined;
 const buses = new Map<string, AnalyserNode>();
 const routes = new WeakMap<HTMLMediaElement, { node: GainNode; bus: string | undefined }>();
 
@@ -38,11 +40,12 @@ const noMeters = () => {
   }
 };
 
-function context(): AudioContext | null {
+/** The one context. `rate`: the sample rate to create it at (scheduled sound), when it doesn't exist yet. */
+function context(rate?: number): AudioContext | null {
   if (ctx !== undefined) return ctx;
   const AC = (globalThis as { AudioContext?: typeof AudioContext }).AudioContext;
   try {
-    ctx = AC ? new AC() : null;
+    ctx = AC ? new AC(rate ? { sampleRate: rate, latencyHint: "interactive" } : undefined) : null;
   } catch {
     ctx = null;
   }
@@ -58,6 +61,7 @@ function context(): AudioContext | null {
     stereo.channelCountMode = "explicit";
     stereo.channelInterpretation = "speakers";
     master.connect(stereo);
+    meterIn = stereo;
     const split = ctx.createChannelSplitter(2);
     stereo.connect(split);
     masterMeters = [0, 1].map((ch) => {
@@ -122,6 +126,45 @@ export function resumeMix() {
   if (ctx && ctx.state === "suspended") void ctx.resume().catch(() => {});
 }
 
+/** Scheduled preview sound (0046): its route into the one context. */
+export interface ScheduledRoute {
+  ctx: AudioContext;
+  /** Unity, two channels taken as they are: every scheduled window connects here. */
+  sum: GainNode;
+  /** Local listening (the viewer's mute): after the sum, so a capture tap can sit between them. */
+  monitor: GainNode;
+}
+let route: ScheduledRoute | null = null;
+/** Per-track meters read nothing while sound comes mixed from the engine. */
+let tracksUnavailable = false;
+
+/**
+ * The route for sound the engine mixes, at its sample rate: sum (unity) → monitor → speakers, and the sum to the
+ * master meters. The master fader and track levels are already in the samples, so it bypasses them. Null when
+ * there's no Web Audio, or the context already runs at another rate: then preview plays through media elements.
+ */
+export function scheduledRoute(rate: number): ScheduledRoute | null {
+  const c = context(rate);
+  if (!c || c.sampleRate !== rate) return null;
+  if (!route) {
+    const sum = c.createGain();
+    sum.channelCount = 2;
+    sum.channelCountMode = "explicit";
+    sum.channelInterpretation = "discrete";
+    const monitor = c.createGain();
+    sum.connect(monitor);
+    monitor.connect(c.destination);
+    if (meterIn) sum.connect(meterIn);
+    route = { ctx: c, sum, monitor };
+  }
+  return route;
+}
+
+/** Whether the Mixer's per-track meters can read anything: not while scheduled sound plays. */
+export function setTrackMetersUnavailable(v: boolean) {
+  tracksUnavailable = v;
+}
+
 /** Highest absolute sample in the window, in dBFS; -Infinity for silence. */
 export function peakDb(samples: Float32Array): number {
   let peak = 0;
@@ -139,6 +182,8 @@ export interface MeterReading {
   tracks: Map<string, number>;
   /** Peak dBFS of the mix, left and right. Empty without Web Audio. */
   master: number[];
+  /** Scheduled sound comes mixed: there is nothing per track to read. */
+  tracksUnavailable?: true;
 }
 
 let scratch: Float32Array<ArrayBuffer> | undefined;
@@ -146,6 +191,10 @@ let scratch: Float32Array<ArrayBuffer> | undefined;
 /** What the meters read now. Cheap enough for every animation frame while the mixer shows. */
 export function readMeters(): MeterReading {
   if (!ctx) return { tracks: new Map(), master: [] };
+  if (tracksUnavailable) {
+    scratch ??= new Float32Array(METER_WINDOW);
+    return { tracks: new Map(), master: masterMeters.map((a) => read(a, scratch!)), tracksUnavailable: true };
+  }
   scratch ??= new Float32Array(METER_WINDOW);
   const tracks = new Map<string, number>();
   for (const [id, a] of buses) tracks.set(id, read(a, scratch));

@@ -34,6 +34,7 @@
 
 /* Meters: a fixed gradient revealed up to the level, so colours stay where the scale puts them. */
 .meter { position: relative; height: 4px; border-radius: 2px; background: var(--color-pressed); overflow: hidden; }
+.meter[data-unavailable] { background: repeating-linear-gradient(90deg, var(--color-pressed) 0 4px, transparent 4px 8px); }
 .meterFill { position: absolute; inset: 0; background: linear-gradient(to right, var(--track-green) 0 75%, var(--track-amber) 75% 97%, var(--color-error) 97%); }
 
 .master { border-top: 1px solid var(--color-rule); }

@@ -1,8 +1,9 @@
 import type { EditOp } from "../../domain/edits";
+import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
-import { exportOutsideRoot, mergeLocal, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { exportOutsideRoot, mergeLocal, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
@@ -199,7 +200,20 @@ export class EngineClient implements TomadaClient {
 
   close(): void {
     this.closing = true;
+    this.preview?.close();
     this.mcp.close();
+  }
+
+  private preview: PreviewAudio | null = null;
+
+  /** Scheduled preview audio: a preview engine of its own (the export spawner), opened on first use. */
+  previewAudio(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null {
+    const spawn = this.options.exportEngine;
+    const o = this.open.get(projectId);
+    if (!spawn || !o) return null;
+    this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
+    const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
+    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
   unsupported(cap: Capability): string | null {
