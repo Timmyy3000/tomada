@@ -225,22 +225,52 @@ fn a_file_changed_while_it_is_imported_is_refused_and_read_again_next_time() {
     assert!(known.results[1].error.as_ref().is_some_and(|e| e.message.contains("changed while it was being imported")), "{known:?}");
 }
 
-#[test]
-fn of_several_media_from_one_path_the_one_whose_stamp_matches_is_returned() {
-    let root = Root::new("rewritten");
+/// SHA-256 of a file, as media_import names it.
+fn sha256(file: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(std::fs::read(file).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Import a file, rewrite it so its new hash sorts before (or after) the
+/// old one, import it again, and check that unchanged re-imports return the
+/// second media and read nothing. Media are listed by hash, so the two
+/// orders are the two ways a "last one wins" lookup could go wrong.
+fn second_media_from_one_path(new_sorts_first: bool) {
+    let root = Root::new(if new_sorts_first { "rewritten-before" } else { "rewritten-after" });
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline("a.toma", 320, 180, Time::int(30), None).unwrap();
     let file = root.0.join("clip2.mp4");
+    let original = std::fs::read(&file).unwrap();
     let first = ws.media_import("a.toma", "clip2.mp4").unwrap();
-    rewrite(&file, b"a second content at the same path");
-    let second = ws.media_import("a.toma", "clip2.mp4").unwrap();
-    assert_ne!(first.hash, second.hash);
-    assert_eq!(ws.project_status("a.toma", None).unwrap().media.iter().filter(|m| m.path == "clip2.mp4").count(), 2);
-    // Unchanged since: every new process reads nothing, whichever order the media are listed in.
-    for _ in 0..4 {
-        let mut again = Workspace::without_cache(&root.0).unwrap();
-        assert_eq!(again.media_import("a.toma", "clip2.mp4").unwrap(), second);
-        assert_eq!(again.media_import_many("a.toma", &["clip2.mp4".to_string()]).unwrap().results[0].media.as_ref(), Some(&second));
-        assert_eq!(again.media_full_hashes(), 0);
+    // Append bytes until the new content's hash sorts on the side wanted.
+    let mut n = 0u32;
+    loop {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(format!("second content {n}").as_bytes());
+        std::fs::write(&file, &bytes).unwrap();
+        if (sha256(&file) < first.hash) == new_sorts_first {
+            break;
+        }
+        n += 1;
     }
+    let file_handle = std::fs::File::options().append(true).open(&file).unwrap();
+    file_handle.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(file_handle);
+    let second = ws.media_import("a.toma", "clip2.mp4").unwrap();
+    assert_eq!(second.hash < first.hash, new_sorts_first, "the precondition: the order wanted");
+    assert_eq!(ws.project_status("a.toma", None).unwrap().media.iter().filter(|m| m.path == "clip2.mp4").count(), 2);
+    let mut again = Workspace::without_cache(&root.0).unwrap();
+    assert_eq!(again.media_import("a.toma", "clip2.mp4").unwrap(), second);
+    assert_eq!(again.media_import_many("a.toma", &["clip2.mp4".to_string()]).unwrap().results[0].media.as_ref(), Some(&second));
+    assert_eq!(again.media_full_hashes(), 0, "an unchanged file is not read");
+}
+
+#[test]
+fn of_several_media_from_one_path_the_one_whose_stamp_matches_is_returned_when_it_sorts_first() {
+    second_media_from_one_path(true);
+}
+
+#[test]
+fn of_several_media_from_one_path_the_one_whose_stamp_matches_is_returned_when_it_sorts_last() {
+    second_media_from_one_path(false);
 }
