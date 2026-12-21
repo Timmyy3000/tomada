@@ -7,10 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type HTMLAttributes,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   ArrowLeftFromLine,
@@ -229,10 +231,31 @@ export function Timeline() {
  * The playhead moves every frame while playing. Only what shows it reads the frame (the playhead, the timecode, the
  * ruler labels beside it); the rest of the timeline, every clip and waveform, doesn't render on a tick.
  */
-function Playhead({ ppf, style, children, ...rest }: { ppf: number; style: CSSProperties; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+function Playhead({
+  ppf,
+  scroller,
+  style,
+  children,
+  ...rest
+}: { ppf: number; scroller: RefObject<HTMLElement | null>; style: CSSProperties; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
   const x = useEditor((s) => TRACK_AREA_LEFT + timeToX(s.frame, ppf));
+  // Scrolled past, the playhead sat under the sticky track headers and its cap showed as a red sliver at their edge:
+  // it shows only over the lanes in view. Reads the scroll itself, so scrolling renders the playhead, not the timeline.
+  const left = useSyncExternalStore(
+    useCallback(
+      (change: () => void) => {
+        const el = scroller.current;
+        el?.addEventListener("scroll", change, { passive: true });
+        return () => el?.removeEventListener("scroll", change);
+      },
+      [scroller],
+    ),
+    () => scroller.current?.scrollLeft ?? 0,
+  );
+  const view = scroller.current?.clientWidth;
+  const outside = x < left + TRACK_AREA_LEFT || (view !== undefined && view > 0 && x > left + view);
   return (
-    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x - 1}px)` }} {...rest}>
+    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x - 1}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
       {children}
     </div>
   );
@@ -1303,7 +1326,7 @@ function TimelineBody({ project }: { project: Project }) {
             </div>
             {/* The playhead's head and the live readouts ride with the ruler. */}
             {!empty && (
-              <Playhead ppf={ppf} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
+              <Playhead ppf={ppf} scroller={scrollerRef} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
                 <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
               </Playhead>
             )}
@@ -1660,7 +1683,7 @@ function TimelineBody({ project }: { project: Project }) {
           ))}
           {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
           {!empty && (
-            <Playhead ppf={ppf} style={{ top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+            <Playhead ppf={ppf} scroller={scrollerRef} style={{ top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
           )}
         </div>
       </OverlayScroll>

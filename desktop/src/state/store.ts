@@ -870,9 +870,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           }
           // Never over an export in progress, a result with Details (where an export went, why it failed) or a
           // recovery outcome (Copy into workspace, Locate…).
-          // A plain or Undo status is replaced: its Undo would now take back the agent's edit.
+          // A plain or Undo status is replaced: its Undo would now take back the agent's edit. That holds for an Undo
+          // status with Details too (an edit's commit notes).
           set((s) =>
-            s.toast && (s.toast.startedAt !== undefined || s.toast.detail || s.toast.keep) ? {} : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
+            s.toast && (s.toast.startedAt !== undefined || s.toast.keep || (s.toast.detail && !s.toast.undoable))
+              ? {}
+              : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
           );
           return true;
         }),

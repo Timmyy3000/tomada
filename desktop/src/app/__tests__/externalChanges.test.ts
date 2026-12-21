@@ -124,6 +124,11 @@ describe("store.syncExternal", () => {
     store.setState({ toast: { id: 92, text: "Deleted beach.mov", undoable: true } });
     await store.getState().syncExternal();
     expect(store.getState().toast).toMatchObject({ text: "Updated from agent", undoable: false });
+    // An edit's commit notes are Details on an Undo status: it gives way too, or its Undo would take the agent's edit.
+    store.setState({ toast: { id: 93, text: "Trimmed the end of beach.mov", undoable: true, detail: "level change shortened", detailLabel: "The engine also changed:" } });
+    await store.getState().syncExternal();
+    expect(store.getState().toast).toMatchObject({ text: "Updated from agent", undoable: false });
+    expect(store.getState().toast).not.toHaveProperty("detail");
   });
 
   it("never replaces a Locate or Copy into workspace outcome: the relink's own commit is seen as a change too (L16)", async () => {

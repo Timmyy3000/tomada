@@ -101,6 +101,32 @@ describe("Ripple trim and delete keys (13E)", () => {
   });
 });
 
+describe("playhead at the edge of the view", () => {
+  it("hides under the track headers when scrolled past, and shows again over the lanes", async () => {
+    await setup(10 * FPS);
+    const line = document.querySelector<HTMLElement>("[data-playhead-line]")!;
+    const head = document.querySelector<HTMLElement>("[data-playhead-head]")!;
+    // The timeline's scroll viewport: the first child of OverlayScroll's wrapper.
+    const el = document.querySelector<HTMLElement>("[data-overlay-scroll]")!.firstElementChild as HTMLElement;
+    expect(el.contains(line)).toBe(true);
+    const x = parseFloat(line.style.transform.replace(/[^\d.-]/g, "")) + 1;
+    expect(line).not.toHaveAttribute("data-outside");
+    act(() => {
+      el.scrollLeft = x; // the playhead now sits under the 144 px headers
+      el.dispatchEvent(new Event("scroll"));
+    });
+    expect(line).toHaveAttribute("data-outside");
+    expect(line.style.visibility).toBe("hidden");
+    expect(head.style.visibility).toBe("hidden");
+    act(() => {
+      el.scrollLeft = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    expect(line).not.toHaveAttribute("data-outside");
+    expect(line.style.visibility).toBe("");
+  });
+});
+
 describe("0045 keys on the timeline", () => {
   it("V and C pick the tool; with the razor a click splits the clip and its sound there", async () => {
     const store = await setup();
