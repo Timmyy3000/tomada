@@ -19,8 +19,8 @@ export type ProviderEvent =
   /** A Tomada edit committed a new revision: the timeline shows it. */
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
   /**
-   * `rejected`: the provider refused the user. "signIn": its login can fix it, so the app pauses its requests until the
-   * user signs in again. "key": a gateway or key setting, which it can't; the turn just failed.
+   * `rejected`: the provider refused the user. "signIn": it isn't signed in, which its own CLI's login puts right.
+   * "key": a gateway or key setting, which a login can't.
    */
   | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "key" };
 
@@ -52,10 +52,11 @@ export function rejection(message: string, keyed: boolean): "signIn" | "key" | n
 export function failure(provider: ProviderId, message: string, keyed: boolean): { error: string; rejected?: "signIn" | "key" } {
   const rejected = rejection(message, keyed);
   if (!rejected) return { error: message };
+  const [name, cli, set] = provider === "claude" ? ["Claude Code", "claude", "gateway"] : ["Codex", "codex", "provider"];
   const error =
-    provider === "claude"
-      ? "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings."
-      : "Codex rejected its sign-in. Check that the codex CLI works in a terminal, and your Codex provider or key settings.";
+    rejected === "signIn"
+      ? `${name} isn't signed in. Sign in with the ${name} CLI, then send again.`
+      : `${name} rejected its sign-in. Check that the ${cli} CLI works in a terminal, and your ${name} ${set} or key settings.`;
   return { error, rejected };
 }
 

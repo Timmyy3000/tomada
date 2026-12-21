@@ -7,7 +7,6 @@ import { createEditorStore, PROVIDERS_KEY } from "../store";
 /** The fixture client, with the agent host's answer: both providers installed, and a turn whose end is chosen per test. */
 class HostClient extends FixtureClient {
   sent: string[] = [];
-  signedIn: string[] = [];
   end: ProviderEvent = { type: "turn.done", turnId: "t1", status: "completed" };
   override async agentConnection(): Promise<AgentConnection> {
     const model = (id: string, provider: string) => ({ id, label: id, provider, efforts: [] });
@@ -18,9 +17,6 @@ class HostClient extends FixtureClient {
     onEvent({ type: "turn.started", turnId: "t1" });
     onEvent(this.end);
     return { delivered: true };
-  }
-  async signInProvider(provider: "claude" | "codex"): Promise<void> {
-    this.signedIn.push(provider);
   }
 }
 
@@ -65,51 +61,37 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     expect(store.getState().connection?.models.map((m) => m.id)).toEqual(["claude:opus"]);
   });
 
-  it("pauses a provider whose sign-in was rejected, keeps the next draft, and resumes after Sign in again", async () => {
+  it("marks a provider signed out until a turn completes, and gives the request back to send again (no pause)", async () => {
     const { store, client } = await setup();
     store.getState().setProviderConnected("claude", true);
-    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in.", rejected: "signIn" };
+    const error = "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.";
+    client.end = { type: "turn.done", turnId: "t1", status: "failed", error, rejected: "signIn" };
     await send(store, "Cut the pause");
-    expect(store.getState().agentProviders.claude).toEqual({ connected: true, expired: true });
-    // The rejected request is back in the composer.
+    expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: true });
     expect(store.getState().chats[0]!.draft).toBe("Cut the pause");
+    expect(store.getState().chats[0]!.messages.at(-1)!.activity).toMatchObject({ status: "failed", error });
+    expect(store.getState().modelId).toBe("claude:opus"); // still the user's choice, never another provider
+
+    // Any other end says nothing about the sign-in.
+    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "Overloaded" };
+    await store.getState().send();
+    expect(store.getState().agentProviders.claude.signedOut).toBe(true);
 
     client.end = { type: "turn.done", turnId: "t1", status: "completed" };
-    await send(store, "Try again");
-    expect(client.sent).toEqual(["claude:opus"]);
-    const chat = store.getState().chats.find((c) => c.id === store.getState().activeChatId)!;
-    expect(chat.draft).toBe("Try again");
-    expect(store.getState().toast?.text).toBe("Claude's sign-in expired, so its requests are paused. Sign in again in Settings > Providers.");
-    // Paused, not switched: Claude stays the chosen model.
-    expect(store.getState().modelId).toBe("claude:opus");
-
-    await store.getState().signInAgain("claude");
-    expect(client.signedIn).toEqual(["claude"]);
-    expect(store.getState().agentProviders.claude).toEqual({ connected: true, expired: false });
-    await store.getState().send();
-    expect(client.sent).toEqual(["claude:opus", "claude:opus"]);
+    await send(store, "Cut the pause");
+    expect(client.sent).toHaveLength(3); // each send went out
+    expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: false });
   });
 
-  it("doesn't pause for a gateway or key failure, which signing in can't fix, and gives the request back", async () => {
+  it("doesn't call a gateway or key failure signed out, and gives the request back", async () => {
     const { store, client } = await setup();
     store.getState().setProviderConnected("claude", true);
     client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check your gateway or key settings.", rejected: "key" };
     await send(store, "Cut the pause");
-    expect(store.getState().agentProviders.claude).toEqual({ connected: true, expired: false });
+    expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: false });
     expect(store.getState().chats[0]!.draft).toBe("Cut the pause");
     expect(store.getState().chats[0]!.messages.at(-1)!.activity).toMatchObject({ status: "failed" });
     await store.getState().send();
     expect(client.sent).toHaveLength(2);
-  });
-
-  it("stays paused, and says why, when the sign-in can't start", async () => {
-    const { store, client } = await setup();
-    store.getState().setProviderConnected("codex", true);
-    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "Codex rejected its sign-in.", rejected: "signIn" };
-    await send(store, "go");
-    client.signInProvider = async () => Promise.reject(new Error("Run `codex login` in a terminal, then send the request again."));
-    await store.getState().signInAgain("codex");
-    expect(store.getState().agentProviders.codex.expired).toBe(true);
-    expect(store.getState().toast?.text).toBe("Run `codex login` in a terminal, then send the request again.");
   });
 });

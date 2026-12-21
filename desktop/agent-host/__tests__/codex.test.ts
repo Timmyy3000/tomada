@@ -148,11 +148,11 @@ describe("Codex through codex app-server", () => {
       await flush();
       codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message } } });
       await done;
-      return events.at(-1) as { rejected?: string };
+      return events.at(-1) as { error?: string; rejected?: string };
     };
     const proxy = { model_provider: "proxy", model_providers: { proxy: { env_key: "SOME_KEY" }, other: {} } };
     const bare = "unexpected status 401 Unauthorized";
-    expect((await ended({}, bare)).rejected).toBe("signIn");
+    expect(await ended({}, bare)).toMatchObject({ error: "Codex isn't signed in. Sign in with the Codex CLI, then send again.", rejected: "signIn" });
     expect((await ended({ ...proxy, model_provider: "other" }, bare)).rejected).toBe("signIn"); // another provider's key
     expect((await ended(proxy, bare)).rejected).toBe("key");
     expect((await ended({}, "Not logged in")).rejected).toBe("signIn");

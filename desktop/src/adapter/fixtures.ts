@@ -173,8 +173,8 @@ export function demoAgent(): AgentConnection {
     status: "demo",
     providerLabel: "Demo catalog",
     models: [
-      { id: "claude-opus", label: "Claude Opus", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
-      { id: "claude-sonnet", label: "Claude Sonnet", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
+      { id: "claude-opus", label: "Claude Opus", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
+      { id: "claude-sonnet", label: "Claude Sonnet", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
       { id: "codex", label: "GPT Codex", provider: "Codex", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
       { id: "fast", label: "Fast local model", provider: "Codex", efforts: [] },
     ],

@@ -224,7 +224,7 @@ describe("Settings > Providers (24B, C, M)", () => {
   };
   const row = (name: string) => screen.getByText(name, { selector: "span" }).closest("li")!;
 
-  it("is under AI, says Claude (never Claude Code), and offers no Connect for a provider that isn't installed (24M)", async () => {
+  it("is under AI, names Claude Code, and offers no Connect for a provider that isn't installed (24M)", async () => {
     const user = openProviders({ claude: true, codex: false });
     await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
     expect(within(dialog()).getByRole("heading", { name: "Providers" })).toBeInTheDocument();
@@ -232,9 +232,9 @@ describe("Settings > Providers (24B, C, M)", () => {
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Install Codex from OpenAI")).toBeInTheDocument();
     expect(within(row("Codex")).queryByRole("button")).toBeNull();
-    expect(within(row("Claude")).getByText("Not connected")).toBeInTheDocument();
-    expect(within(row("Claude")).getByRole("button", { name: "Connect Claude" })).toHaveTextContent("Connect");
-    expect(dialog().textContent).not.toMatch(/Claude Code|API key/i);
+    expect(within(row("Claude Code")).getByText("Not connected")).toBeInTheDocument();
+    expect(within(row("Claude Code")).getByRole("button", { name: "Connect Claude Code" })).toHaveTextContent("Connect");
+    expect(dialog().textContent).not.toMatch(/API key/i);
   });
 
   it("connects and disconnects for Tomada only, and keeps the choice (24B)", async () => {
@@ -250,13 +250,16 @@ describe("Settings > Providers (24B, C, M)", () => {
     expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: false });
   });
 
-  it("asks for Sign in again when the sign-in expired, and stops pausing it once the sign-in was started (24C)", async () => {
+  it("says to sign in with the provider's CLI when it isn't signed in, with nothing to press (24C)", async () => {
     const user = openProviders({ claude: true, codex: true });
-    act(() => store.setState({ agentProviders: { claude: { connected: false, expired: false }, codex: { connected: true, expired: true } } }));
+    act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: true }, codex: { connected: true, signedOut: true } } }));
     await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
-    expect(within(row("Codex")).getByText("Sign-in expired. Codex requests are paused.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Sign in to Codex again" }));
-    expect(within(row("Codex")).getByText("Connected")).toBeInTheDocument();
+    for (const name of ["Codex", "Claude Code"]) {
+      expect(within(row(name)).getByText("Not signed in")).toBeInTheDocument();
+      expect(within(row(name)).getByText(`Sign in with the ${name} CLI`)).toBeInTheDocument();
+      expect(within(row(name)).queryByRole("button")).toBeNull();
+    }
+    act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: false }, codex: { connected: true, signedOut: true } } }));
+    expect(within(row("Claude Code")).getByRole("button", { name: "Disconnect Claude Code" })).toBeInTheDocument();
   });
 });
-

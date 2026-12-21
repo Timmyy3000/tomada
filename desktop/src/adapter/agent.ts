@@ -25,8 +25,8 @@ export type { ProviderEvent };
 /** The models each installed provider offers. "codex:default" runs the model the user's Codex is set to. */
 const CATALOG: Record<ProviderId, AgentModel[]> = {
   claude: [
-    { id: "claude:opus", label: "Claude Opus", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
-    { id: "claude:sonnet", label: "Claude Sonnet", provider: "Claude", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
+    { id: "claude:opus", label: "Claude Opus", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "High" },
+    { id: "claude:sonnet", label: "Claude Sonnet", provider: "Claude Code", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },
   ],
   codex: [{ id: "codex:default", label: "Codex", provider: "Codex", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" }],
 };

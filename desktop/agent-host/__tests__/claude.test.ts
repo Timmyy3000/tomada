@@ -148,7 +148,7 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.", rejected: "signIn" });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.", rejected: "signIn" });
   });
 
   it("says a login can fix it only when Claude runs on its login, not a gateway or key (founder's setup)", async () => {
@@ -161,14 +161,16 @@ describe("Claude through the Agent SDK", () => {
       await session.send("hi", (e) => events.push(e));
       return events.at(-1) as { error?: string; rejected?: string };
     };
-    const rejected = "Claude rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude gateway or key settings.";
+    const signedOut = "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.";
+    const rejected = "Claude Code rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude Code gateway or key settings.";
     const expired = 'Please run /login · API Error: 401 {"error":"token expired"} · https://gw.example';
-    expect(await ended({}, expired)).toMatchObject({ error: rejected, rejected: "signIn" });
-    for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) {
+    expect(await ended({}, expired)).toMatchObject({ error: signedOut, rejected: "signIn" });
+    for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]) {
       expect(await ended({ [name]: "x" }, expired)).toMatchObject({ error: rejected, rejected: "key" });
       expect(await ended({ [name]: "x" }, "Invalid API key · Fix external API key")).toMatchObject({ error: rejected, rejected: "key" });
     }
     expect(await ended({ ANTHROPIC_BASE_URL: "" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // set but empty is not set
+    expect(await ended({ CLAUDE_CODE_USE_BEDROCK: "0" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // switched off
     expect(await ended({}, "Not logged in · Please run /login")).toMatchObject({ rejected: "signIn" });
     const other = await ended({ ANTHROPIC_BASE_URL: "x" }, "Prompt is too long");
     expect([other.error, other.rejected]).toEqual(["Prompt is too long", undefined]);
@@ -195,7 +197,7 @@ describe("Claude through the Agent SDK", () => {
 
   it("won't open without an installed Claude, rather than fall back to the SDK's own", async () => {
     const { run } = fakeQuery(async function* () {});
-    await expect(new ClaudeProvider(run, null).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Claude isn't installed (not found on PATH).");
+    await expect(new ClaudeProvider(run, null).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Claude Code isn't installed (not found on PATH).");
   });
 
   it("names tools by server", () => {

@@ -35,8 +35,13 @@ export function claudeEnv(env: Record<string, string | undefined> = process.env,
   return { ...env, ...Object.fromEntries(Object.entries(block).filter((e): e is [string, string] => typeof e[1] === "string")) };
 }
 
-/** Whether Claude reaches its model through a gateway or key rather than its login. Only looks at what is set. */
-export const claudeKeyed = (env: Record<string, string | undefined>): boolean => ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"].some((k) => !!env[k]);
+/** What sets Claude up apart from its own login: a gateway, a key or token, or a cloud's sign-in (those are switches). */
+const CLAUDE_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+const CLAUDE_CLOUDS = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+/** Whether one of those is in use, so `claude` login can't put a refusal right. Only looks at what is set. */
+export const claudeKeyed = (env: Record<string, string | undefined>): boolean =>
+  CLAUDE_KEYS.some((k) => !!env[k]) || CLAUDE_CLOUDS.some((k) => !/^(0|false|no|off)?$/i.test(env[k] ?? ""));
 
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
@@ -181,7 +186,7 @@ class ClaudeSession implements AgentSession {
   }
 
   private async pump(): Promise<void> {
-    let reason = "Claude stopped.";
+    let reason = "Claude Code stopped.";
     try {
       for await (const m of this.query) this.receive(m);
     } catch (e) {
@@ -238,7 +243,7 @@ class ClaudeSession implements AgentSession {
       case "result":
         if (turn.interrupted) this.finish(turn, "interrupted");
         // A success can still be an error, as when Claude is signed out: its result is then the error's text.
-        else if (m.subtype === "success" && m.is_error) this.finish(turn, "failed", m.result || "Claude couldn't answer.");
+        else if (m.subtype === "success" && m.is_error) this.finish(turn, "failed", m.result || "Claude Code couldn't answer.");
         else if (m.subtype === "success") this.finish(turn, "completed");
         else this.finish(turn, "failed", m.errors?.join("\n") || m.subtype);
         return;
@@ -261,7 +266,7 @@ export class ClaudeProvider implements AgentProvider {
 
   async open(options: SessionOptions): Promise<AgentSession> {
     // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.
-    if (this.executable === null) throw new Error("Claude isn't installed (not found on PATH).");
+    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
     return new ClaudeSession(this.run, options, this.executable, this.env());
   }
 }

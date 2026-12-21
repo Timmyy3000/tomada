@@ -191,18 +191,17 @@ function General() {
 
 const PROVIDERS: { id: AgentProviderId; mark: typeof CodexMark; install: string }[] = [
   { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
-  { id: "claude", mark: ClaudeMark, install: "Install Claude from Anthropic" },
+  { id: "claude", mark: ClaudeMark, install: "Install Claude Code from Anthropic" },
 ];
 
 /**
  * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
- * own (decision 0041). Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ * own, and never opens a login itself (decision 0041). Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
  */
 function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
   const providers = useEditor((s) => s.agentProviders);
   const setConnected = useEditor((s) => s.setProviderConnected);
-  const signInAgain = useEditor((s) => s.signInAgain);
   return (
     <>
       <h2 className={`${styles.pageTitle} ${styles.providersTitle}`}>Providers</h2>
@@ -210,10 +209,10 @@ function Providers() {
       <ul className={styles.providers}>
         {PROVIDERS.map(({ id, mark: Mark, install }) => {
           const label = PROVIDER_LABEL[id];
-          const { connected, expired } = providers[id];
+          const { connected, signedOut } = providers[id];
           // Unknown until a project has started the agent host: then only what Tomada itself holds is shown.
           const missing = installed?.[id] === false;
-          const status = missing ? "Not installed" : !connected ? "Not connected" : expired ? `Sign-in expired. ${label} requests are paused.` : "Connected";
+          const status = missing ? "Not installed" : !connected ? "Not connected" : signedOut ? "Not signed in" : "Connected";
           return (
             <li key={id} className={styles.provider}>
               <span className={styles.mark}>
@@ -230,10 +229,8 @@ function Providers() {
                   <Button className={styles.providerButton} aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                     Connect
                   </Button>
-                ) : expired ? (
-                  <Button variant="primary" className={styles.providerButton} aria-label={`Sign in to ${label} again`} onClick={() => void signInAgain(id)}>
-                    Sign in again
-                  </Button>
+                ) : signedOut ? (
+                  <span className={styles.install}>Sign in with the {label} CLI</span>
                 ) : (
                   <>
                     <Button className={styles.providerButton} aria-label={`Disconnect ${label}`} aria-describedby={`${id}-only`} onClick={() => setConnected(id, false)}>

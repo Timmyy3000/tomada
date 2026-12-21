@@ -158,8 +158,7 @@ pub fn run() {
             allow_media,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
-            sidecar::sidecar_kill,
-            sidecar::provider_sign_in
+            sidecar::sidecar_kill
         ])
         .build(tauri::generate_context!())
         .expect("error while running Tomada")

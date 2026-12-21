@@ -53,9 +53,9 @@ const save = (key: string, value: string) => {
 };
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
-export const PROVIDER_LABEL: Record<AgentProviderId, string> = { claude: "Claude", codex: "Codex" };
+export const PROVIDER_LABEL: Record<AgentProviderId, string> = { claude: "Claude Code", codex: "Codex" };
 export const PROVIDERS_KEY = "tomada.providers";
-export type AgentProviders = Record<AgentProviderId, { connected: boolean; expired: boolean }>;
+export type AgentProviders = Record<AgentProviderId, { connected: boolean; signedOut: boolean }>;
 function savedProviders(): AgentProviders {
   let on: Partial<Record<AgentProviderId, unknown>> = {};
   try {
@@ -63,7 +63,7 @@ function savedProviders(): AgentProviders {
   } catch {
     // Unreadable: nothing connected.
   }
-  return { claude: { connected: on.claude === true, expired: false }, codex: { connected: on.codex === true, expired: false } };
+  return { claude: { connected: on.claude === true, signedOut: false }, codex: { connected: on.codex === true, signedOut: false } };
 }
 /** The provider a model id belongs to ("claude:opus", "codex:default"). */
 export const providerOf = (modelId: string | null): AgentProviderId | null => (modelId?.startsWith("claude") ? "claude" : modelId?.startsWith("codex") ? "codex" : null);
@@ -216,7 +216,7 @@ export interface EditorState {
   /* Agent */
   /** The models of connected providers, and which providers are installed. */
   connection: AgentConnection | null;
-  /** Connected in Settings, and whether its sign-in expired (its requests are paused until the user signs in again). */
+  /** Connected in Settings, and whether its last turn found it signed out (a turn that completes clears it). */
   agentProviders: AgentProviders;
   chats: Chat[];
   activeChatId: Id | null;
@@ -240,8 +240,6 @@ export interface EditorActions {
   openSettings(page?: SettingsPage): void;
   /** Settings > Providers: use a provider in Tomada, or stop (Tomada only; the CLI stays signed in). */
   setProviderConnected(provider: AgentProviderId, connected: boolean): void;
-  /** Starts the provider's own sign-in, and resumes its requests. */
-  signInAgain(provider: AgentProviderId): Promise<void>;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -797,17 +795,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         save(PALETTE_KEY, palette);
       },
       openSettings: (page = "general") => set({ settings: page }),
-      setProviderConnected: (provider, connected) => showAgents({ ...get().agentProviders, [provider]: { connected, expired: false } }),
-      signInAgain: async (provider) => {
-        try {
-          await client.signInProvider?.(provider);
-        } catch (e) {
-          get().notify(e instanceof Error ? e.message : String(e));
-          return;
-        }
-        const providers = get().agentProviders;
-        showAgents({ ...providers, [provider]: { ...providers[provider], expired: false } });
-      },
+      setProviderConnected: (provider, connected) => showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }),
       closeSettings: () => set({ settings: null }),
       openShortcuts: () => set({ shortcuts: true }),
       closeShortcuts: () => set({ shortcuts: false }),
@@ -1272,11 +1260,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const chat = s.chats.find((c) => c.id === s.activeChatId);
         if (!s.project || !chat || (!chat.draft.trim() && chat.draftReferences.length === 0) || !s.modelId || agentWorking(chat.messages)) return;
         const provider = providerOf(s.modelId);
-        // Paused until the user signs in again: the draft stays for then. Never another provider in its place.
-        if (provider && s.agentProviders[provider].expired) {
-          get().notify(`${PROVIDER_LABEL[provider]}'s sign-in expired, so its requests are paused. Sign in again in Settings > Providers.`);
-          return;
-        }
         // References are frozen at send time so later selection changes can't retarget the request.
         const message = {
           id: uid("msg"),
@@ -1298,10 +1281,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)) }));
         const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
           inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
-          if (e.type === "turn.done" && e.rejected && provider) {
-            // Paused only for what signing in again can fix; a gateway or key setting is the user's to put right.
-            const providers = get().agentProviders;
-            if (e.rejected === "signIn") showAgents({ ...providers, [provider]: { ...providers[provider], expired: true } });
+          if (e.type !== "turn.done" || !provider) return;
+          const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
+          const providers = get().agentProviders;
+          if (signedOut !== null && signedOut !== providers[provider].signedOut) set({ agentProviders: { ...providers, [provider]: { ...providers[provider], signedOut } } });
+          if (e.rejected) {
             // The request comes back as the draft, to send once it's fixed, unless a new one was started.
             set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)) }));
           }

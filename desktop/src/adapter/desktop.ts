@@ -3,7 +3,7 @@ import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
-import { host, MEDIA_EXTENSIONS, providerSignIn, type Host } from "./host/host";
+import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
@@ -73,14 +73,6 @@ export class DesktopEngineClient extends EngineClient {
 
   stopAgent(chatId: string): void {
     this.agent.interrupt(chatId);
-  }
-
-  async signInProvider(provider: "claude" | "codex"): Promise<void> {
-    try {
-      await providerSignIn(provider);
-    } catch (e) {
-      throw new Error(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
-    }
   }
 
   override close(): void {

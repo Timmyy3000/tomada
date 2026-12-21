@@ -241,36 +241,6 @@ pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
     child.map_or(Ok(()), |c| c.kill().map_err(|e| e.to_string()))
 }
 
-/// The provider's own sign-in command. Fixed: the webview only names the provider.
-pub fn sign_in_command(provider: &str) -> Result<&'static str, String> {
-    match provider {
-        "claude" => Ok("claude auth login"),
-        "codex" => Ok("codex login"),
-        _ => Err(format!("unknown provider {provider}")),
-    }
-}
-
-/// Settings > Providers > Sign in again: the provider's CLI signs in, in a terminal window of its own. Tomada never
-/// sees the sign-in (decision 0041: no keys, no sign-in of its own).
-#[tauri::command]
-pub fn provider_sign_in(provider: String) -> Result<(), String> {
-    let line = sign_in_command(&provider)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // `start` opens the new console; the cmd that runs it shows none.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "Sign in", "cmd", "/K", line])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    Err(format!("Run `{line}` in a terminal, then send the request again."))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,12 +343,5 @@ mod tests {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\me")), PathBuf::from(r"C:\Users\me"));
         assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\server\share"));
         assert_eq!(plain(PathBuf::from("/home/me")), PathBuf::from("/home/me"));
-    }
-
-    #[test]
-    fn sign_in_runs_only_the_providers_own_login() {
-        assert_eq!(sign_in_command("claude"), Ok("claude auth login"));
-        assert_eq!(sign_in_command("codex"), Ok("codex login"));
-        assert!(sign_in_command("claude & del x").is_err());
     }
 }

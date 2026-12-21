@@ -357,7 +357,7 @@ export class FixtureClient implements TomadaClient {
   }
 
   async sendAgentMessage(_p: Id, _c: Id, _m: unknown, _model: unknown, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
-    if (!this.agentTurn) return { delivered: false, reason: "Not sent. Demo mode has no agent connected. Connect Claude or Codex in Settings to send requests." };
+    if (!this.agentTurn) return { delivered: false, reason: "Not sent. Demo mode has no agent connected. Connect Claude Code or Codex in Settings to send requests." };
     let stopped = false;
     let ended = false;
     const stop = new Promise<void>((resolve) => (this.agentStopped = () => ((stopped = true), resolve())));

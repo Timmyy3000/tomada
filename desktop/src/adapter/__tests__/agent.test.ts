@@ -234,7 +234,7 @@ describe("the app's link to the agent host", () => {
     expect(sent.find((c) => c.cmd === "mcp.result")).toMatchObject({ callId: "m1", error: "cancelled" });
   });
 
-  it("opens every chat on a provider again after its sign-in was rejected, resuming only a conversation that had begun", async () => {
+  it.each(["signIn", "key"] as const)("opens every chat on a provider again after a refusal (%s), resuming only a conversation that had begun", async (rejected) => {
     const opens: { chatId: string; resume?: string }[] = [];
     let emit: (o: object) => void = () => {};
     let reject = false;
@@ -247,7 +247,7 @@ describe("the app's link to the agent host", () => {
         }
         if (c.cmd !== "send") return;
         emit({ type: "session", sessionId: `s-${c.chatId}`, chatId: c.chatId });
-        emit({ type: "turn.done", turnId: "t", chatId: c.chatId, ...(reject ? { status: "failed", error: "Claude rejected its sign-in.", rejected: "signIn" } : { status: "completed" }) });
+        emit({ type: "turn.done", turnId: "t", chatId: c.chatId, ...(reject ? { status: "failed", error: "Refused.", rejected } : { status: "completed" }) });
       },
       onLine: (cb) => (emit = (o) => cb(JSON.stringify(o))),
       onExit: () => {},

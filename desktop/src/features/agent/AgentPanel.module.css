@@ -52,17 +52,6 @@
   flex: none;
 }
 .banner svg { flex: none; margin-top: 2px; }
-.paused { margin: 0 var(--space-12) var(--space-8); }
-.bannerAction {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent);
-  font: inherit;
-  font-weight: var(--weight-semibold);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
 
 /* Thread */
 .threadWrap { flex: 1 1 auto; min-height: 0; }
