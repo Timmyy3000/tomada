@@ -108,7 +108,8 @@
 .empty { margin: 0; padding: var(--space-8); font-size: var(--type-meta-size); color: var(--color-text-muted); }
 
 .listWrap { flex: 1; min-height: 0; }
-.list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+/* padding-inline-end: room for the 12px overlay scrollbar, so it never covers a tile or a Fix button (UX). */
+.list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-inline-end: 12px; }
 .row {
   display: flex;
   align-items: center;
@@ -168,8 +169,12 @@
 .rowError { color: var(--color-error); }
 .fix {
   align-self: flex-start;
-  height: 24px;
-  padding: 0 var(--space-8);
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 6px; /* 6px sides: "workspace" stays whole on a 220px panel's tile */
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: break-word; /* whole words first; a word breaks only when it can't fit at all */
   border: 0;
   border-radius: var(--radius-small);
   background: var(--color-hover);
@@ -177,12 +182,25 @@
   font-weight: var(--weight-semibold);
 }
 .fix:hover { background: var(--color-pressed); }
+/* What's wrong in full (path and all): read out with the row, shown under it while the row has keyboard focus. */
+.detail { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:is(.row, .tile):focus-visible .detail {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-leading);
+  color: var(--color-text-muted);
+}
 .unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
 .problem .thumb { opacity: 0.5; }
 .used { display: inline-flex; color: var(--color-text-muted); flex: none; }
 
 /* Grid (UX 341683178:3935/3357): 16:9 pictures, the duration on the picture, a check top-left when on the timeline. */
-.grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-12) var(--space-12); }
+.grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-12) var(--space-12); padding-inline-end: 12px; }
 .tile {
   position: relative;
   display: flex;

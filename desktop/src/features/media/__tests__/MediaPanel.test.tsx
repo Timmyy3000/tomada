@@ -485,10 +485,18 @@ describe("MediaPanel: add at the playhead", () => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });
     });
-    expect(row("harbor.mp4")).toHaveTextContent(why);
-    // On a grid tile it wraps to three lines at most; the whole sentence is its tooltip.
+    // A short status, the same in list and grid (UX); the whole sentence is its tooltip and the row's description.
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
-    expect(within(row("harbor.mp4")).getByTitle(why)).toHaveTextContent(why);
+    expect(within(row("harbor.mp4")).getByTitle(why)).toHaveTextContent("Outside workspace");
+    expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
+    expect(row("harbor.mp4").querySelector('[data-state="failed"]')).toHaveTextContent("No preview");
+    const gone = "Not found at D:\\Footage\\street.mov. Put it back, or choose Locate… to show where it is now.";
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.name === "street.mov" ? { ...m, status: "missing" as const, statusDetail: gone } : m)) } });
+    });
+    expect(within(row("street.mov")).getByTitle(gone)).toHaveTextContent("File not found");
+    expect(row("street.mov")).toHaveAccessibleDescription(gone);
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBeGreaterThan(before);

@@ -189,7 +189,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
   const status = o.present === false ? "missing" : outsideWorkspace(o.root, m.path) ? "noPreview" : "ready";
   const statusDetail =
     status === "missing"
-      ? `Not found at ${stripVerbatim(m.path)}. Put it back or import it again from its new place.`
+      ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
       : status === "noPreview"
         ? outsideRoot(stripVerbatim(o.root))
         : undefined;

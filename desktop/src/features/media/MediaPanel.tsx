@@ -565,8 +565,12 @@ function MediaRow({
   onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
   const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
+  const detail = problem ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read.")) : undefined;
+  // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
+  const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
+  const detailId = `media-detail-${asset.id}`;
   const meta = problem
-    ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read."))
+    ? (short ?? detail!)
     : asset.status === "analyzing"
       ? "Analyzing…"
       : formatRuler(asset.duration, fps);
@@ -589,6 +593,7 @@ function MediaRow({
       }}
       onPointerDown={problem ? undefined : onPointerDown}
       title={compact && used ? `${asset.name}, on the timeline` : asset.name}
+      aria-describedby={short ? detailId : undefined}
     >
       <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} grid={grid} fps={fps} used={used} />
       <span className={styles.rowText}>
@@ -596,13 +601,18 @@ function MediaRow({
         <span
           className={[styles.rowMeta, problem && styles.rowError, grid && problem && styles.tileProblem].filter(Boolean).join(" ")}
           // A tile clamps what's wrong to three lines (UX grid frame); the whole of it is here.
-          title={grid && problem ? meta : undefined}
+          title={problem ? detail : undefined}
         >
           {problem && <CircleAlert size={12} aria-hidden />}
           {grid && !problem ? <span className="visually-hidden">{meta}</span> : meta}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
+        {short && (
+          <span id={detailId} className={styles.detail}>
+            {detail}
+          </span>
+        )}
         {fix && (
           <button
             type="button"
@@ -658,7 +668,9 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
       </span>
     );
   }
-  const state = poster.state === "ready" && broken === poster.url ? "failed" : poster.state;
+  // A file Tomada can't reach here shows the No preview fallback, whatever poster it had (UX).
+  const unreachable = asset.status === "missing" || asset.status === "noPreview";
+  const state = unreachable || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
   return (
     <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}

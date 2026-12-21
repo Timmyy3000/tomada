@@ -371,7 +371,7 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     const urls: string[] = [];
     const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: false, mediaUrl: (abs) => (urls.push(abs), `asset://${abs}`) });
     expect(urls).toEqual(["D:\\Footage\\b.mp4"]);
-    expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back or import it again from its new place.");
+    expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back, or choose Locate… to show where it is now.");
   });
 
   it("says a file outside the workspace folder can't be previewed, instead of showing it ready", () => {
