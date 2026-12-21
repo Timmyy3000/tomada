@@ -178,7 +178,8 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     let tip = ws.project_status(P, None).unwrap().revision;
     let wide = ws.edit_apply(P, tip, &[update("v", "first", Some(100.0), None, None), update("v", &auto, Some(100.0), Some(true), None), update("v", "mid", Some(100.0), None, None)], None, None).unwrap();
     assert_eq!(ws.edit_apply(P, wide.revision, &[blur("v", None, 92.0)], None, None).unwrap_err().code, Code::InvalidOp);
-    let head = ws.edit_apply(P, wide.revision, &[blur("v", None, 80.0)], None, None).unwrap().revision;
+    let wider = ws.edit_apply(P, wide.revision, &[blur("v", None, 80.0)], None, None).unwrap().revision;
+    let head = wider;
 
     for (op, code, why) in [
         (blur("a", None, 4.0), Code::InvalidOp, "an audio clip"),
@@ -195,6 +196,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
         (Op::RemoveEffect { clip: "v".into(), id: "nobody".into() }, Code::InvalidOp, "no such effect"),
         (blur("nobody", None, 4.0), Code::InvalidOp, "no such clip"),
         (blur("v", None, 100.0), Code::InvalidOp, "the stack would blur more than is drawn"),
+        (update("v", &format!("fx-{wider}-0"), Some(100.0), None, None), Code::InvalidOp, "an update would make the stack blur more than is drawn"),
     ] {
         let refused = ws.edit_apply(P, head, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, code, "{why}: {refused:?}");

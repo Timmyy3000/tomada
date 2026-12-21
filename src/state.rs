@@ -1629,6 +1629,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid("update_effect changes nothing"));
             }
             c.effects.insert(to as usize, after.clone());
+            valid_effects(c)?;
             let whole = |e: &Effect, i: usize| Op::UpdateEffect { clip: clip.clone(), id: id.clone(), radius: Some(e.radius), bypass: Some(e.bypass), index: Some(i as u32) };
             Ok((whole(&after, to as usize), whole(&before, was)))
         }
