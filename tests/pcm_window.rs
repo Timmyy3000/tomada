@@ -19,8 +19,8 @@ impl Root {
         let dir = std::env::temp_dir().join(format!("tomada-pcm-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for (i, tone) in [220, 331].iter().enumerate() {
-            let source = format!("aevalsrc=0.3*sin(2*PI*{tone}*t):s=48000:d=1");
+        for (i, (tone, seconds)) in [(220, 1), (331, 1), (447, 3)].iter().enumerate() {
+            let source = format!("aevalsrc=0.3*sin(2*PI*{tone}*t):s=48000:d={seconds}");
             let status = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &source, "-c:a", "pcm_f32le", "-ac", "2"]).arg(dir.join(format!("{i}.wav"))).status().expect("run ffmpeg");
             assert!(status.success());
         }
@@ -82,7 +82,7 @@ fn windows_are_the_samples_render_audio_writes() {
     for (tracks, master) in [(None, None), (Some(vec![1]), Some(-6.0)), (Some(vec![]), None)] {
         let whole = wav(&mut ws, revision, 0, 48000, tracks.clone(), master);
         let mut joined = Vec::new();
-        // Windows that cut through the second clip, its fades and the decoded pieces, ending exactly at the end.
+        // Windows that cut through the second clip and its fades, ending exactly at the end.
         let cuts = [0i64, 1, 15999, 16000, 16001, 20800, 27000, 40000, 47999, 48000];
         for pair in cuts.windows(2) {
             let w = ws.render_pcm_window(P, revision, pair[0], pair[1] - pair[0], tracks.as_deref(), master, false).unwrap();
@@ -143,4 +143,34 @@ fn over_mcp_the_samples_travel_once() {
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+/// With decoded sound kept, a window is put together from cached pieces of
+/// 65,536 samples. Cuts on either side of a piece's edge, cold and then
+/// warm, still join to exactly what render_audio writes from the sources.
+#[test]
+fn cached_windows_join_across_decoded_pieces() {
+    let root = Root::new("cached");
+    let mut ws = Workspace::new(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
+    let long = ws.media_import(P, "2.wav").unwrap().hash;
+    let clip = Op::AddClip { id: Some("long".into()), media: long, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::new(1, 7).unwrap(), duration: Time::new(5, 2).unwrap(), gains: vec![], resampler: None, framing: None };
+    let revision = ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision;
+    let reference = ws.render_audio(P, "clean.wav", &MixOptions { clean: true, overwrite: true, ..MixOptions::default() }).unwrap();
+    let whole = std::fs::read(&reference.path).unwrap()[audio::WAV_HEADER..].to_vec();
+    assert_eq!(whole.len(), 120000 * 8);
+    let cuts = [0i64, 30000, 65535, 65536, 65537, 96000, 120000];
+    for pass in ["cold", "warm"] {
+        let mut joined = Vec::new();
+        let mut reused = 0;
+        for pair in cuts.windows(2) {
+            let w = ws.render_pcm_window(P, revision, pair[0], pair[1] - pair[0], None, None, false).unwrap();
+            reused += w.sources.reused;
+            joined.extend(decode(&w.pcm));
+        }
+        assert_eq!(joined, whole, "{pass}: joined windows are the clean mix");
+        if pass == "warm" {
+            assert_eq!(reused, cuts.len() as i64 - 1, "every warm window comes from kept sound");
+        }
+    }
 }
