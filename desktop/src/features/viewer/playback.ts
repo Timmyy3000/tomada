@@ -62,6 +62,13 @@ export const pictureAt = (seq: Sequence, media: MediaAsset[], frame: Frames): La
 /** How far ahead (seconds) the standby element loads the next top picture. */
 export const LOOKAHEAD_S = 2;
 
+/**
+ * A playhead paused this long (ms) has settled: the standby elements load what follows it, as they do while playing.
+ * Loading only from Play left a cut within the first second or so late: a seek 73 s into the talking head takes 1.2 s,
+ * so from 27.8 s the sound at 28.3 and its picture at 28.6 both came in late and out of step (L16-L22).
+ */
+export const LOOKAHEAD_SETTLE_MS = 250;
+
 /** Pictures the standby elements load ahead of their cut: back-to-back short shots need more than one. */
 export const STANDBY_PICTURES = 2;
 
