@@ -130,6 +130,14 @@ pub fn run() {
                 });
             }
             app.manage(session);
+            // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
+            // capability's static default (Documents/Tomada Test, keep in sync) goes in it too.
+            {
+                use tauri_plugin_fs::FsExt;
+                if let Ok(docs) = app.path().document_dir() {
+                    let _ = app.fs_scope().allow_directory(docs.join("Tomada Test"), true);
+                }
+            }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 set_big_icon(&window);
