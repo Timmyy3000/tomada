@@ -180,7 +180,7 @@ describe("DesktopEngineClient", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.14.0",
+          contract: "0.16.0",
           revision: head,
           head_revision: head,
           state_hash: String(head),
