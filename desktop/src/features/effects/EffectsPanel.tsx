@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { Button } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -7,6 +7,7 @@ import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } f
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { usePoster } from "../media/posters";
+import { isAudioTrack } from "../timeline/trackStyle";
 import styles from "./EffectsPanel.module.css";
 
 const TABS = ["Filters", "Transitions", "Motion"] as const;
@@ -19,11 +20,20 @@ const TILES: Record<Tab, readonly { id: string; name: string; ready: boolean }[]
   Motion: ["Zoom in", "Zoom out", "Rise", "Slide right", "Drop", "Slide left"].map((name) => ({ id: name, name, ready: false })),
 };
 
+/**
+ * Whether a clip has a picture to filter. Its track decides, not its asset: a video with sound places a
+ * sound clip of the same asset on a sound track (L17 review P1).
+ */
+export function isPictureClip(project: Project, c: Clip): boolean {
+  const track = project.sequence.tracks.find((t) => t.id === c.trackId);
+  return !c.text && !!track && !isAudioTrack(track);
+}
+
 /** The picture clip filters apply to: the top selected clip with media (text and sound clips have no picture to filter). */
 export function filterTarget(project: Project, selected: string[]): Clip | undefined {
   const order = new Map(project.sequence.tracks.map((t, i) => [t.id, i]));
   return project.sequence.clips
-    .filter((c) => selected.includes(c.id) && !c.text && project.media.find((m) => m.id === c.assetId)?.kind !== "audio")
+    .filter((c) => selected.includes(c.id) && isPictureClip(project, c))
     .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0))[0];
 }
 
@@ -38,9 +48,15 @@ export function EffectsPanel() {
   const preview = useEditor((s) => s.effectPreview);
   const [tab, setTab] = useState<Tab>("Filters");
   const [query, setQuery] = useState("");
+  const clip = project ? filterTarget(project, selected) : undefined;
+  // A preview is for the clip it was picked on. When the target changes (an added clip on a track above,
+  // say), it would show with no Apply or Cancel, so it goes, unsaved.
+  const stale = !!preview && preview.clipId !== clip?.id;
+  useEffect(() => {
+    if (stale) api.getState().setEffectPreview(null);
+  }, [stale, api]);
   if (!project) return null;
 
-  const clip = filterTarget(project, selected);
   const asset = clip && project.media.find((m) => m.id === clip.assetId);
   const name = clip ? clipName(project.media, clip, "clip") : "";
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;

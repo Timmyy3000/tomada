@@ -220,4 +220,26 @@ describe("Properties: a clip's Blur (17B)", () => {
     act(() => store.getState().selectClips(["c-music"]));
     expect(screen.queryByRole("heading", { name: "Effects" })).toBeNull();
   });
+
+  it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {
+    const { store, user } = await setup();
+    // Alt-click picks the sound clip alone; it shares its asset (a video) with the picture clip.
+    const sound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.assetId === "m-interview")!;
+    act(() => store.getState().selectClips([sound.id]));
+    expect(screen.queryByRole("heading", { name: "Effects" })).toBeNull();
+    expect(screen.getByText("Select a clip on the timeline to try a filter on it.")).toBeInTheDocument();
+    await user.click(tile("Blur"));
+    expect(store.getState().effectPreview).toBeNull();
+  });
+
+  it("drops a preview when an added clip takes over as the target, so none shows without Apply or Cancel (review P2)", async () => {
+    const { store, user } = await setup();
+    // Blur picked on the interview (V1); adding product.mp4 on V2 above makes that the target.
+    act(() => store.getState().selectClips(["c-interview"]));
+    await user.click(tile("Blur"));
+    expect(store.getState().effectPreview?.clipId).toBe("c-interview");
+    act(() => store.getState().selectClips(["c-product"], true));
+    expect(store.getState().effectPreview).toBeNull();
+    expect(store.getState().project!.sequence.clips.find((c) => c.id === "c-interview")!.effects ?? []).toEqual([]);
+  });
 });

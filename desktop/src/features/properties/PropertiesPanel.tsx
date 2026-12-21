@@ -9,6 +9,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
+import { isPictureClip } from "../effects/EffectsPanel";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -59,7 +60,7 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
   // Linked clips trim together, so a lock on any of their tracks holds them all.
   const locked = group.some((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.locked);
   // Filters apply to pictures: not to sound or text clips (17B).
-  const picture = !clip.text && asset?.kind !== "audio";
+  const picture = isPictureClip(project, clip);
 
   const trim = (edge: "start" | "end", delta: number) => {
     const where = edge === "start" ? "start" : "end";
