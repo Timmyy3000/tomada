@@ -513,7 +513,11 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const c = ctx.clips.get(op.clipId);
       if (!c || c.stream !== "audio") throw invalid("Only a sound clip has a volume.");
       const g = op.change;
-      return [{ op: "set_gain", clip: op.clipId, id: g.id, offset: secondsTime(g.offset), duration: secondsTime(g.duration), gain_db: g.gainDb, ramp: secondsTime(g.ramp) }];
+      // An untouched time goes back exactly as the engine holds it ("1/3", not "333/1000"): a rounded edge would
+      // move it off the frame, and a split there would land inside the change.
+      const was = c.gains?.find((x) => x.id === g.id);
+      const keep = (t: Time | undefined, s: number) => (t !== undefined && seconds(t) === s ? t : secondsTime(s));
+      return [{ op: "set_gain", clip: op.clipId, id: g.id, offset: keep(was?.offset, g.offset), duration: keep(was?.duration, g.duration), gain_db: g.gainDb, ramp: keep(was?.ramp, g.ramp) }];
     }
 
     case "moveTrack": {

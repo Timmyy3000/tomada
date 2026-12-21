@@ -461,6 +461,12 @@ describe("clip volume (10D)", () => {
       { op: "set_gain", clip: "s", id: "lift", offset: "3/2", duration: "5/2", gain_db: 10, ramp: "7/10" },
     ]);
     expect(() => toEngineOps({ type: "clipGain", clipId: "v", gainDb: 3 }, c)).toThrow("Only a sound clip has a volume.");
+    // A gain-only drag on a change made in frames sends its times back exactly: "1/3", not "333/1000".
+    const thirds = ctx([{ ...clip("s", "audio", 0, "0", "6"), gains: [{ id: "agent", offset: "1/3", duration: "2/3", gain_db: -6, ramp: "1/30" }] }]);
+    const kept = thirds.seq.clips[0]!.levels!.gains[0]!;
+    expect(toEngineOps({ type: "levelChange", clipId: "s", change: { ...kept, id: "agent", gainDb: 3 } }, thirds)).toEqual([
+      { op: "set_gain", clip: "s", id: "agent", offset: "1/3", duration: "2/3", gain_db: 3, ramp: "1/30" },
+    ]);
     // The engine's id comes through to the clip's levels, so the line can edit that change.
     expect(c.seq.clips.find((x) => x.id === "s")!.levels!.gains[0]).toMatchObject({ id: "lift", offset: 2, ramp: 0.5 });
   });

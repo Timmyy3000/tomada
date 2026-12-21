@@ -1406,6 +1406,7 @@ function TimelineBody({ project }: { project: Project }) {
                         dimmed={false}
                         silent={false}
                         picking={false}
+                tool={tool}
                         referable={false}
                         onPointerDown={() => {}}
                         onTrimPointerDown={() => {}}
@@ -1611,6 +1612,7 @@ function TimelineBody({ project }: { project: Project }) {
                       dimmed={dimmed}
                       silent={silent}
                       picking={!!picking}
+                      tool={tool}
                       referable={!picking}
                       onPointerDown={(e) => onClipPointerDown(e, c)}
                       onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
@@ -1734,6 +1736,7 @@ function ClipView({
   dimmed,
   silent,
   picking,
+  tool,
   referable,
   onPointerDown,
   onTrimPointerDown,
@@ -1752,6 +1755,8 @@ function ClipView({
   dimmed: boolean;
   silent: boolean;
   picking: boolean;
+  /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
+  tool: "select" | "razor";
   /** Alt-drag references the clip in the Agent. */
   referable: boolean;
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
@@ -1860,7 +1865,7 @@ function ClipView({
             width={drawW}
             top={lay.waveTop}
             bottom={height - 2}
-            editable={!t.locked && !picking}
+            editable={!t.locked && !picking && tool === "select"}
             onCommit={onGain}
           />
         </>

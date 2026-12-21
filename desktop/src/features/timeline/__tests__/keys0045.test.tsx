@@ -104,8 +104,11 @@ describe("Ripple trim and delete keys (13E)", () => {
 describe("0045 keys on the timeline", () => {
   it("V and C pick the tool; with the razor a click splits the clip and its sound there", async () => {
     const store = await setup();
+    // The sound's volume line takes drags only with the Selection tool, so it can't swallow the razor's click.
+    expect(el("c-interview-a").querySelector("[data-gain]")).not.toBeNull();
     await key("c");
     expect(store.getState().tool).toBe("razor");
+    expect(el("c-interview-a").querySelector("[data-gain]")).toBeNull();
     expect(screen.getByRole("button", { name: "Razor tool" })).toHaveAttribute("aria-pressed", "true");
     const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
     fireEvent.pointerDown(el("c-interview"), { button: 0, clientX: 15 * FPS * ppf, clientY: 10 });

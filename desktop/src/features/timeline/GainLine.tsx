@@ -79,6 +79,8 @@ export function GainLine({
 
   const begin = (kind: Kind, id?: string) => (e: ReactPointerEvent<SVGElement>) => {
     if (e.button !== 0) return;
+    // Alt references, Shift/Ctrl/Cmd add to the selection: those clicks belong to the clip.
+    if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);

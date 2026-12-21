@@ -26,6 +26,24 @@ function drag(el: Element, dx: number, dy: number, cancel = false) {
 }
 
 describe("10D clip volume line", () => {
+  it("leaves Alt, Shift, Ctrl and Cmd clicks to the clip: no gain drag, and the clip gets the press", () => {
+    const onCommit = vi.fn();
+    const clip = vi.fn();
+    const { container } = render(
+      <div onPointerDown={clip}>
+        <GainLine clipId="s1" levels={levels} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={onCommit} />
+      </div>,
+    );
+    const hit = container.querySelector('[data-gain="clip"]')!;
+    for (const mod of ["altKey", "shiftKey", "ctrlKey", "metaKey"]) {
+      fireEvent.pointerDown(hit, { button: 0, clientX: 100, clientY: 100, pointerId: 1, [mod]: true });
+      fireEvent.pointerMove(hit, { clientX: 100, clientY: 60, pointerId: 1 });
+      fireEvent.pointerUp(hit, { clientX: 100, clientY: 60, pointerId: 1 });
+    }
+    expect(clip).toHaveBeenCalledTimes(4);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
   it("draws the change's plateau at clip + change: −4 dB lifted by +6 sits at +2 dB", () => {
     const { at } = setup();
     expect(Number(at("level").getAttribute("y1"))).toBeCloseTo(gainY(2, 16, 82), 6);
