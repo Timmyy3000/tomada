@@ -1790,13 +1790,14 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// Every staged call puts the stage back to the whole call when it ends, failed or not.
     fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
         let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
         self.job.stage(0.0, 1.0);
         out
     }
 
+    /// Every staged call puts the stage back to the whole call when it ends, failed or not.
+    #[allow(clippy::too_many_arguments)]
     fn render_range_staged(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
@@ -1841,6 +1842,7 @@ impl Workspace {
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
+        self.job.progress(0.5, "writing the file");
         self.job.check()?;
         let path = pending.commit()?;
         self.job.progress(1.0, "done");

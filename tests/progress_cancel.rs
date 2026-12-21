@@ -74,9 +74,9 @@ fn a_job_follows_and_stops_a_render() {
     assert!(seen.len() > 100, "a report per frame and clip: {}", seen.len());
 
     // Cancel from the progress itself: a third of the way through (drawing
-    // frames), early in mixing sound, and while finishing the file. No file,
-    // the cancelled code.
-    for (output, at, stage) in [("cut.mkv", 0.3, "drawing frames"), ("cut.mp4", 0.02, "mixing sound"), ("end.mkv", 0.0, "finishing the file")] {
+    // frames), early in mixing sound, before the encoder finishes, and after
+    // it finishes but before the file is published. No file, the cancelled code.
+    for (output, at, stage) in [("cut.mkv", 0.3, "drawing frames"), ("cut.mp4", 0.02, "mixing sound"), ("end.mkv", 0.0, "finishing the file"), ("last.mkv", 0.0, "writing the file")] {
         let job = Job::new();
         let handle = job.clone();
         let reached: Arc<Mutex<Option<String>>> = Arc::default();
