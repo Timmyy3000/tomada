@@ -8,8 +8,8 @@ import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { assignElements, isCut, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
-import { MAX_VOICES, mixAt } from "../../domain/mix";
+import { assignElements, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { MAX_VOICES, mixAt, type Voice } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
@@ -204,6 +204,9 @@ function ViewerBody({ project }: { project: Project }) {
   /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
   const soundItems = useRef<(SlotVoice | undefined)[]>(Array(MAX_VOICES + STANDBY_VOICES).fill(undefined));
   const rootRef = useRef<HTMLDivElement>(null);
+  /** The playhead frame last rendered, and sounds a frame jump stepped over, each with the frame it was caught at. */
+  const lastFrame = useRef<Frames | null>(null);
+  const caught = useRef<{ voice: Voice; at: Frames }[]>([]);
 
   usePlaybackClock(api, reverse ? -1 : 1);
   useEffect(() => {
@@ -246,8 +249,17 @@ function ViewerBody({ project }: { project: Project }) {
   // start. Only a source file previewed on its own plays its sound through its picture.
   const timelineMix = isSource ? null : mixAt(seq, project.media, frame);
   const carried = isSource && sourceAsset.kind !== "audio" && sourceAsset.hasAudio;
+  // A sound a slow frame stepped over plays from its start for its length, after the jump: late, never silently dropped.
+  const from = lastFrame.current;
+  lastFrame.current = frame;
+  if (!forward || !timelineMix) caught.current = [];
+  else {
+    const fresh = from === null ? [] : jumpedVoices(seq, project.media, from, frame).filter((v) => !caught.current.some((c) => c.voice.clip.id === v.clip.id));
+    caught.current = [...caught.current, ...fresh.map((voice) => ({ voice, at: frame }))].filter((c) => frame < c.at + c.voice.clip.duration);
+  }
+  const late: SlotVoice[] = caught.current.map(({ voice, at }) => ({ ...voice, key: voice.clip.id, time: (voice.clip.sourceIn + frame - at) / fps }));
   const heard: SlotVoice[] = timelineMix
-    ? timelineMix.voices.map((v) => ({ ...v, key: v.clip.id }))
+    ? [...timelineMix.voices.map((v) => ({ ...v, key: v.clip.id })), ...late]
     : isSource && sourceAsset.kind === "audio"
       ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
       : [];

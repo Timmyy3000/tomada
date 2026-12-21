@@ -212,6 +212,45 @@ describe("viewer silence", () => {
     expect(sound.currentTime).toBe(11.2 + 1 / FPS);
   });
 
+  it("plays a 1-frame sound a slow frame stepped over (29 -> 31), late but whole, and not after a seek", async () => {
+    const { store } = await setup();
+    act(() =>
+      store.setState((s) => ({
+        project: {
+          ...s.project!,
+          sequence: {
+            ...s.project!.sequence,
+            clips: [
+              ...s.project!.sequence.clips,
+              {
+                id: "c-pop",
+                trackId: "t-a1",
+                assetId: "m-music",
+                start: 30,
+                sourceIn: 90,
+                duration: 1,
+              },
+            ],
+          },
+        },
+      })),
+    );
+    const pop = () =>
+      [...document.querySelectorAll("audio")].find(
+        (a) => a.src.includes("music") && !a.dataset.standby,
+      );
+    act(() => store.setState({ frame: 29 }));
+    act(() => store.getState().setPlaying(true));
+    act(() => store.setState({ frame: 31 }));
+    expect(pop()).toBeDefined();
+    expect(silent(pop()!)).toBe(false);
+    act(() => store.setState({ frame: 32 })); // its one frame has played
+    expect(pop()).toBeUndefined();
+    act(() => store.setState({ frame: 29 }));
+    act(() => store.setState({ frame: 29 + 20 })); // a seek past it, not a slow frame
+    expect(pop()).toBeUndefined();
+  });
+
   it("never loads a missing file ahead", async () => {
     const { store } = await setup();
     act(() => {

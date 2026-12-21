@@ -83,6 +83,19 @@ export function nextVoices(seq: Sequence, media: MediaAsset[], frame: Frames, to
   return out;
 }
 
+/**
+ * Sounds a playback frame jump stepped over whole: they start after `from` and end by `to`, so no frame the playhead
+ * showed had them under it (a 1-frame sound effect at 30 when a slow frame went 29 -> 31). The viewer plays each
+ * from its start for its length rather than dropping it. A jump longer than MAX_JUMP_S is a seek, not a slow frame.
+ * ponytail: tells a seek from a stall by size only; a short click-seek forward replays what it crossed.
+ */
+export const MAX_JUMP_S = 0.5;
+export function jumpedVoices(seq: Sequence, media: MediaAsset[], from: Frames, to: Frames): Voice[] {
+  if (to <= from + 1 || to - from > MAX_JUMP_S * seq.fps) return [];
+  const starts = new Set(seq.clips.filter((c) => c.start > from && clipEnd(c) <= to).map((c) => c.start));
+  return [...starts].flatMap((s) => mixAt(seq, media, s).voices.filter((v) => v.clip.start === s && clipEnd(v.clip) <= to));
+}
+
 /** Sound elements for `ids`: a voice keeps the element it has, so nothing playing is moved; new ones take free elements. */
 export function assignSlots(prev: readonly (Id | null)[], ids: Id[]): (Id | null)[] {
   const next = prev.map((id) => (id !== null && ids.includes(id) ? id : null));
