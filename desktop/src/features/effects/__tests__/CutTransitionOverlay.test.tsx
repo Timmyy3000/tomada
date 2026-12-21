@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
+import { Timeline } from "../../timeline/Timeline";
 import { CutTransitionOverlay } from "../CutTransitionOverlay";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -111,5 +112,21 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
 
   it("is memoised, so playback ticks don't redraw it", () => {
     expect((CutTransitionOverlay as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  });
+});
+
+describe("CutTransitionOverlay in the timeline", () => {
+  it("puts the + on V1's cuts, and a dissolve's bar once applied", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Add a transition at 0:06" }));
+    expect(store.getState().selectedCut).toEqual(CUT);
+    await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 } }, "x"));
+    expect(screen.getByRole("button", { name: "Dissolve at 0:06, 12 frames" })).toBeInTheDocument();
   });
 });

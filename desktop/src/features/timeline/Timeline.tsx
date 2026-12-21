@@ -97,6 +97,7 @@ import { soundLayout, Waveform } from "./Waveform";
 import { GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 import { ClipFxBadge } from "../effects/ClipFxBadge";
+import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -1644,6 +1645,7 @@ function TimelineBody({ project }: { project: Project }) {
                       onGain={onGain}
                     />
                   ))}
+                  <CutTransitionOverlay seq={seq} trackId={t.id} ppf={ppf} />
                 </div>
               </div>
             );
