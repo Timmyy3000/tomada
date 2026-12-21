@@ -142,6 +142,23 @@ describe("Codex through codex app-server", () => {
     expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "interrupted" });
   });
 
+  it("declines a file change or MCP question that comes after Stop, without asking", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Go", (e) => events.push(e));
+    await flush();
+    await session.interrupt();
+    codex.ask(92, "item/fileChange/requestApproval", { threadId: "th-1", turnId: "tu-1", itemId: "f2", reason: "write notes.txt" });
+    codex.ask(93, "mcpServer/elicitation/request", { threadId: "th-1", turnId: "tu-1", serverName: "tomada", message: "Continue?" });
+    await flush();
+    expect(events.some((e) => e.type === "approval.needed")).toBe(false);
+    expect(codex.sent.find((m) => m.id === 92)).toEqual({ id: 92, result: { decision: "decline" } });
+    expect(codex.sent.find((m) => m.id === 93)).toEqual({ id: 93, result: { action: "decline", content: null, _meta: null } });
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "interrupted", error: null } });
+    await done;
+  });
+
   it("interrupts a turn, declining what waits, and ends it as Codex reports", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });

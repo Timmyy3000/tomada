@@ -1,3 +1,4 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { Command, type Child } from "@tauri-apps/plugin-shell";
 import { LineSplitter, TailBuffer } from "./lines";
 import { stripVerbatimPrefix } from "./paths";
@@ -21,7 +22,6 @@ export interface LineTransport {
 
 /** Must match `bundle.externalBin` in tauri.conf.json and the shell scope in capabilities/default.json. */
 export const ENGINE_SIDECAR = "binaries/tomada-mcp";
-export const AGENT_SIDECAR = "binaries/tomada-agent";
 
 export class EngineSpawnError extends Error {
   override readonly name = "EngineSpawnError";
@@ -44,9 +44,67 @@ export function spawnEngine(root: string): Promise<LineTransport> {
   return spawnSidecar(ENGINE_SIDECAR, ["--root", stripVerbatimPrefix(root), "--no-app"], "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
 }
 
-/** Start the agent host (agent-host/, built by `bun run build:agent`) on a folder: newline JSON on stdio, like the engine. */
-export function spawnAgentHost(root: string): Promise<LineTransport> {
-  return spawnSidecar(AGENT_SIDECAR, ["--root", stripVerbatimPrefix(root)], "the agent host", "Build it with bun run build:agent, then restart the app.");
+/** What the native side streams from a sidecar it started (src-tauri/src/sidecar.rs). */
+type SidecarEvent = { type: "line"; line: string } | { type: "exit"; code: number | null; stderr: string };
+
+/**
+ * Start the agent host (agent-host/, built by `bun run build:agent`) for the open project. The native side starts it,
+ * not the webview: it checks the project's folder and gives it a fixed environment, so nothing here can choose its
+ * folder, arguments or environment.
+ */
+export function spawnAgentHost(project: string): Promise<LineTransport> {
+  return spawnNative("agent", project, "the agent host", "Build it with bun run build:agent, then restart the app.");
+}
+
+/** A sidecar the native side starts for `kind` on `path` (see sidecar_start), as a line transport. */
+async function spawnNative(kind: string, path: string, what: string, fix: string): Promise<LineTransport> {
+  const lineListeners = new Set<(line: string) => void>();
+  const exitListeners = new Set<(code: number | null, stderrTail: string) => void>();
+  const queued: string[] = [];
+  let exited: { code: number | null; stderr: string } | null = null;
+  const onEvent = new Channel<SidecarEvent>();
+  onEvent.onmessage = (e) => {
+    if (e.type === "line") {
+      if (lineListeners.size === 0) queued.push(e.line);
+      else for (const cb of lineListeners) cb(e.line);
+      return;
+    }
+    exited = { code: e.code, stderr: e.stderr };
+    for (const cb of exitListeners) cb(e.code, e.stderr);
+    exitListeners.clear();
+  };
+  let id: number;
+  try {
+    id = await invoke<number>("sidecar_start", { kind, path, onEvent });
+  } catch (err) {
+    throw new EngineSpawnError(`Couldn't start ${what}. ${fix} Details: ${String(err)}`);
+  }
+  let closing: Promise<void> | null = null;
+  return {
+    async send(line) {
+      if (line.includes("\n")) throw new Error("A transport line can't contain a newline.");
+      if (exited) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} has stopped.`);
+      await invoke("sidecar_write", { id, line });
+    },
+    onLine(cb) {
+      lineListeners.add(cb);
+      if (queued.length) for (const line of queued.splice(0)) cb(line);
+      return () => lineListeners.delete(cb);
+    },
+    onExit(cb) {
+      if (exited) {
+        const { code, stderr } = exited;
+        queueMicrotask(() => cb(code, stderr));
+        return () => {};
+      }
+      exitListeners.add(cb);
+      return () => exitListeners.delete(cb);
+    },
+    close() {
+      closing ??= exited ? Promise.resolve() : invoke<void>("sidecar_kill", { id }).catch(() => {});
+      return closing;
+    },
+  };
 }
 
 async function spawnSidecar(name: string, args: string[], what: string, fix: string): Promise<LineTransport> {

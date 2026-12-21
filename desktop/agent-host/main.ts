@@ -6,6 +6,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider } from "./claude";
 import { CodexProvider, type CodexProcess } from "./codex";
 import { AgentHost, type HostCommand } from "./host";
+import { rootProblem } from "./root";
 
 /*
  * The agent host process: commands in on stdin, the event stream out on stdout, one JSON object per line. The app
@@ -26,16 +27,18 @@ export function onPath(names: string[], path = process.env.PATH ?? ""): string |
 const windows = process.platform === "win32";
 
 /**
- * A developer override from the environment. The sidecar build defines TOMADA_RELEASE, so a release ignores them all:
- * nothing in the environment can point it at another program.
+ * A developer override from the environment. The sidecar build defines TOMADA_RELEASE, so a release ignores these.
+ * The rest of a release's environment is what the app gives it: it starts the host natively with an allow-listed
+ * environment read at the app's own start (src-tauri/src/sidecar.rs), so the webview can't set any of it.
  */
 const devEnv = (name: string): string | undefined => (process.env.TOMADA_RELEASE === "1" ? undefined : process.env[name] || undefined);
 
 /** The workspace, fixed for the host's life: `--root <folder>`, the open project's folder. */
 const rootAt = process.argv.indexOf("--root");
 const root = rootAt > 0 ? process.argv[rootAt + 1] : undefined;
-if (!root) {
-  process.stderr.write("tomada-agent: --root <folder> is required.\n");
+const problem = root ? rootProblem(root) : "is missing";
+if (!root || problem) {
+  process.stderr.write(`tomada-agent: --root <folder> ${problem}.\n`);
   process.exit(2);
 }
 

@@ -5,9 +5,11 @@
 //! dialogs and media playback also go through official plugins. The only
 //! custom commands report what the app shows to the session record
 //! (`session.rs`), which agents' engines read, and `allow_media`, which lets the
-//! viewer play one media file outside the workspace. Permissions live in `capabilities/`.
+//! viewer play one media file outside the workspace. Sidecars the webview may not start itself (the agent host)
+//! start here, in `sidecar.rs`. Permissions live in `capabilities/`.
 
 mod session;
+mod sidecar;
 
 use session::{Project, Session};
 use std::sync::Arc;
@@ -112,6 +114,8 @@ pub fn run() {
         // After fs: restores the fs and asset-protocol scopes the dialog granted
         // (the chosen workspace) when the app restarts.
         .plugin(tauri_plugin_persisted_scope::init())
+        // Captures the sidecars' environment now, at startup.
+        .manage(sidecar::Sidecars::new())
         .setup(|app| {
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
@@ -139,7 +143,14 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![session_projects, session_roots, allow_media])
+        .invoke_handler(tauri::generate_handler![
+            session_projects,
+            session_roots,
+            allow_media,
+            sidecar::sidecar_start,
+            sidecar::sidecar_write,
+            sidecar::sidecar_kill
+        ])
         .build(tauri::generate_context!())
         .expect("error while running Tomada")
         .run(|app, event| {
@@ -147,6 +158,7 @@ pub fn run() {
                 if let Some(s) = app.state::<Option<Arc<Session>>>().as_ref() {
                     s.remove();
                 }
+                app.state::<sidecar::Sidecars>().kill_all();
             }
         });
 }

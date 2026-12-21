@@ -194,7 +194,8 @@ class CodexSession implements AgentSession {
     const turnId = (params.turnId as string | undefined) ?? turn?.id ?? "";
     const ask = (title: string, detail: string | undefined, reply: (allow: boolean) => unknown) =>
       new Promise<unknown>((resolve) => {
-        if (!turn) return resolve(reply(false));
+        // Nothing is asked once the turn is stopped or broke the rules: declined at once, as Claude's are.
+        if (!turn || turn.stop || this.forbidden) return resolve(reply(false));
         const approvalId = `a${this.nextApproval++}`;
         this.approvals.set(approvalId, (allow) => resolve(reply(allow)));
         turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}) });
