@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { CodexProvider, LOCKED_FEATURES, type CodexProcess } from "../codex";
+import { CodexProvider, codexVersion, LOCKED_FEATURES, type CodexProcess } from "../codex";
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
-function fakeCodex() {
+function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)") {
   const sent: { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown }[] = [];
   let onLine: (l: string) => void = () => {};
   let onClose: (r: string) => void = () => {};
   let killed = false;
   const results: Record<string, unknown> = {
-    initialize: { userAgent: "codex", codexHome: "/h", platformFamily: "windows", platformOs: "windows" },
+    initialize: { userAgent, codexHome: "/h", platformFamily: "windows", platformOs: "windows" },
+    "experimentalFeature/list": { data: [{ name: "steer", enabled: true }, ...features], nextCursor: null },
     "config/read": { config: { mcp_servers: { node_repl: { command: "node" }, pencil: { url: "http://x" } } }, origins: {} },
     "thread/start": { thread: { id: "th-1" } },
     "thread/resume": { thread: { id: "th-old" } },
@@ -44,13 +45,13 @@ describe("Codex through codex app-server", () => {
   it("starts a read-only thread with no shell and only Tomada's MCP, and maps a turn to the event stream", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", model: "gpt-5.5", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
-    expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "config/read", "thread/start"]);
+    expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "config/read", "thread/start", "experimentalFeature/list"]);
+    expect(codex.sent[4]!.params).toEqual({ threadId: "th-1", cursor: null, limit: 200 });
     expect(codex.sent[2]!.params).toEqual({ cwd: "C:/work" });
     const { config, ...thread } = codex.sent[3]!.params as { config: Record<string, unknown> };
     expect(thread).toEqual({ cwd: "C:/work", approvalPolicy: "on-request", sandbox: "read-only", model: "gpt-5.5" });
     expect(config).toMatchObject({
       "features.shell_tool": false,
-      "features.unified_exec": false,
       "features.view_image": false,
       "mcp_servers.node_repl.enabled": false,
       "mcp_servers.pencil.enabled": false,
@@ -78,6 +79,34 @@ describe("Codex through codex app-server", () => {
       { type: "edit.landed", turnId: "tu-1", toolId: "i1", tool: "edit_apply", revision: 12 },
       { type: "turn.done", turnId: "tu-1", status: "completed" },
     ]);
+  });
+
+  it("fails closed: refuses a thread whose locked features Codex doesn't know or left on, and another major version", async () => {
+    const unknown = fakeCodex(LOCKED_FEATURES.filter((f) => f !== "shell_tool").map((name) => ({ name, enabled: false })));
+    await expect(new CodexProvider(() => unknown.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("This Codex version isn't supported yet. Tomada couldn't turn off: shell_tool.");
+    expect(unknown.killed()).toBe(true);
+
+    const on = fakeCodex(LOCKED_FEATURES.map((name) => ({ name, enabled: name === "view_image" })));
+    await expect(new CodexProvider(() => on.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Tomada couldn't turn off: view_image.");
+
+    const next = fakeCodex(undefined, "codex/1.0.0 (Windows)");
+    await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("This Codex version isn't supported yet. Tomada was checked with Codex 0.179; this is 1.0.0.");
+    expect(next.sent.some((m) => m.method === "thread/start")).toBe(false);
+    expect(codexVersion("tomada/0.181.2 (Windows 10.0.26300; x86_64) xterm")).toBe("0.181.2");
+  });
+
+  it("stops a turn in which Codex starts a command anyway, and fails it", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Read win.ini", (e) => events.push(e));
+    await flush();
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-1", item: { type: "commandExecution", id: "c1", command: "type C:\\Windows\\win.ini", status: "inProgress" } });
+    await flush();
+    expect(codex.sent.find((m) => m.method === "turn/interrupt")!.params).toEqual({ threadId: "th-1", turnId: "tu-1" });
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "interrupted", error: null } });
+    await done;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex tried to run a command, which Tomada doesn't allow, so the request was stopped." });
   });
 
   it("asks the user before a command and answers Codex in its shape", async () => {

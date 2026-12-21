@@ -13,8 +13,23 @@ export type CodexProcess = LineIO & { kill(): void };
 
 const VERSION = "0.1.0";
 
-/** Codex features that reach past the workspace. Checked against codex 0.179 app-server: with these off, a turn asked to read C:/Windows/win.ini, through sub-agents too, has no way to. */
-export const LOCKED_FEATURES = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
+/**
+ * Codex features that reach past the workspace. Checked against codex 0.179 app-server and each model its picker
+ * listed: with these off, a turn asked to read C:/Windows/win.ini, through sub-agents too, has no way to. unified_exec
+ * isn't here because 0.179 keeps it on whatever the config says; with shell_tool off it runs nothing, and a command
+ * that starts anyway stops the turn (see CodexSession).
+ */
+export const LOCKED_FEATURES = ["shell_tool", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
+
+/** The Codex release the lock was checked on, against every model its picker listed. Another major version is refused. */
+export const VERIFIED_CODEX = "0.179";
+
+const UNSUPPORTED = "This Codex version isn't supported yet.";
+
+/** Codex's version from its user agent ("codex/0.179.0 (Windows …)"), or null. */
+export function codexVersion(userAgent: string): string | null {
+  return /\/(\d+\.\d+\.\d+)/.exec(userAgent)?.[1] ?? null;
+}
 
 /** A thread's config: the features above off, every MCP server the user has configured off, and Tomada's MCP on. */
 export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): Record<string, unknown> {
@@ -49,6 +64,8 @@ class CodexSession implements AgentSession {
   private readonly approvals = new Map<string, (allow: boolean) => void>();
   private nextApproval = 1;
   private sessionSent = false;
+  /** Set when Codex did what a Tomada session doesn't allow: the turn is stopped and fails with this. */
+  private forbidden: string | null = null;
 
   constructor(
     readonly peer: RpcPeer,
@@ -131,6 +148,11 @@ class CodexSession implements AgentSession {
         const item = params.item as Item;
         const tool = toolOf(item);
         if (tool) turn.emit({ type: "tool.started", turnId, toolId: item.id, ...tool });
+        // The shell is off for Tomada sessions; a command that starts anyway ends the turn.
+        if (item.type === "commandExecution" && !this.forbidden) {
+          this.forbidden = "Codex tried to run a command, which Tomada doesn't allow, so the request was stopped.";
+          void this.interrupt();
+        }
         return;
       }
       case "item/completed": {
@@ -146,6 +168,9 @@ class CodexSession implements AgentSession {
       }
       case "turn/completed": {
         const t = params.turn as { status: string; error: { message: string } | null };
+        const forbidden = this.forbidden;
+        this.forbidden = null;
+        if (forbidden) return this.finish(turn, "failed", forbidden);
         const status = t.status === "completed" ? "completed" : t.status === "interrupted" ? "interrupted" : "failed";
         this.finish(turn, status, t.error?.message);
         return;
@@ -181,6 +206,22 @@ class CodexSession implements AgentSession {
   }
 }
 
+/**
+ * Fail closed: the thread's own feature list must name every locked feature, and show it off. Codex ignores a feature
+ * name it doesn't know, so a renamed or misspelled one would otherwise leave its tool on without a word.
+ */
+async function checkLocked(peer: RpcPeer, threadId: string): Promise<void> {
+  const features = new Map<string, boolean>();
+  let cursor: string | null = null;
+  do {
+    const page: { data: { name: string; enabled: boolean }[]; nextCursor: string | null } = await peer.request("experimentalFeature/list", { threadId, cursor, limit: 200 });
+    for (const f of page.data) features.set(f.name, f.enabled);
+    cursor = page.nextCursor;
+  } while (cursor);
+  const open = LOCKED_FEATURES.filter((f) => features.get(f) !== false);
+  if (open.length) throw new Error(`${UNSUPPORTED} Tomada couldn't turn off: ${open.join(", ")}.`);
+}
+
 export class CodexProvider implements AgentProvider {
   readonly id = "codex" as const;
   constructor(
@@ -197,7 +238,9 @@ export class CodexProvider implements AgentProvider {
     });
     proc.onClose((reason) => session?.lost(reason));
     try {
-      await peer.request("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
+      const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
+      const version = codexVersion(init.userAgent);
+      if (!version || version.split(".")[0] !== VERIFIED_CODEX.split(".")[0]) throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX}; this is ${version ?? "an unknown version"}.`);
       peer.notify("initialized");
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
       const read = await peer.request<{ config: { mcp_servers?: Record<string, unknown> | null } }>("config/read", { cwd: options.cwd });
@@ -211,6 +254,7 @@ export class CodexProvider implements AgentProvider {
       const r = options.resume
         ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })
         : await peer.request<{ thread: { id: string } }>("thread/start", thread);
+      await checkLocked(peer, r.thread.id);
       session = new CodexSession(peer, proc, r.thread.id, options);
       return session;
     } catch (e) {
