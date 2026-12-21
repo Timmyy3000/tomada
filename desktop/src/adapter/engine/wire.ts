@@ -27,6 +27,21 @@ export interface EngineClip {
   framing?: EngineFraming;
   /** Video only (group 17 contract preview): the filter stack, first applies first. Absent when empty. */
   effects?: EngineEffect[];
+  /** Video only (0.31.0): one lane per animated property. Absent when empty. */
+  keyframes?: EngineKeyLane[];
+}
+
+export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth";
+export type EngineKeyValue = number | { x: number; y: number };
+/** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
+export interface EngineLaneRef {
+  property: "position" | "scale" | "rotation" | "opacity" | "effect";
+  effect?: string;
+  param?: "radius";
+}
+export interface EngineKeyLane extends EngineLaneRef {
+  /** `at` is seconds on the clip from its first frame. */
+  keys: { at: Time; value: EngineKeyValue; ease: EngineEase }[];
 }
 
 /** docs/effects-keyframes-transitions.md: radius in framed-canvas pixels, 0–100; bypass left out when false. */
@@ -177,6 +192,11 @@ export type EngineOp =
   | { op: "add_transition"; transition: "dissolve"; from: string; to: string; before: Time; after: Time; id?: string }
   | { op: "update_transition"; id: string; before?: Time; after?: Time }
   | { op: "remove_transition"; id: string }
+  | { op: "set_transform"; clip: string; x?: number; y?: number; scale?: number; rotation?: number; opacity?: number }
+  | ({ op: "set_keyframe"; clip: string; at: Time; value?: EngineKeyValue; ease?: EngineEase } & EngineLaneRef)
+  | ({ op: "move_keyframe"; clip: string; from: Time; to: Time } & EngineLaneRef)
+  | ({ op: "remove_keyframe"; clip: string; at: Time } & EngineLaneRef)
+  | ({ op: "clear_keyframes"; clip: string } & EngineLaneRef)
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
   | { op: "set_master_gain"; gain_db: number }
