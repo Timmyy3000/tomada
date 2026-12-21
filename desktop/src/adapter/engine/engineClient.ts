@@ -271,6 +271,10 @@ export class EngineClient implements TomadaClient {
         return null;
       case "transcribe":
         return "Auto captions need the engine's speech model, which isn't built yet.";
+      case "exportSettings":
+        return "The engine exports at the project's own size, frame rate and format for now.";
+      case "exportProject":
+        return "Editable project copies need the engine's project package, which isn't built yet.";
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
@@ -541,6 +545,10 @@ export class EngineClient implements TomadaClient {
   /* ------------------------------------------------------------ export */
 
   /** Where an export of this project goes by default, relative to the workspace root. */
+  exportFolders() {
+    return { video: ["Workspace", EXPORTS_DIR], project: [] };
+  }
+
   exportPath(projectId: Id): string {
     return `${EXPORTS_DIR}/${exportFileName(projectId)}`;
   }
@@ -558,7 +566,12 @@ export class EngineClient implements TomadaClient {
    */
   async exportVideo(
     projectId: Id,
-    { output = this.exportPath(projectId), signal, onProgress }: { output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
+    {
+      name,
+      output = name ? `${EXPORTS_DIR}/${exportFileName(name.replace(/\.mp4$/i, ""))}` : this.exportPath(projectId),
+      signal,
+      onProgress,
+    }: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
   ): Promise<ExportResult> {
     const p = await this.require(projectId);
     if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");

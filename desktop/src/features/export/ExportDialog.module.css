@@ -1,0 +1,112 @@
+/* Export (20): 880 × 596 at most; a summary on the left, the choice on the right, actions in the footer. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-16);
+  background: rgb(0 0 0 / 0.45);
+}
+.box {
+  display: grid;
+  grid-template-rows: 68px minmax(0, 1fr) 86px;
+  width: min(880px, 100%);
+  height: min(596px, 100%);
+  overflow: hidden;
+  border-radius: var(--radius-dialog);
+  background: var(--color-raised);
+  color: var(--color-text);
+  box-shadow: 0 20px 48px rgb(0 0 0 / 0.2), 0 0 0 1px var(--color-rule);
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-24) 0 28px;
+  border-bottom: 1px solid var(--color-rule);
+}
+.title { margin: 0; font-size: 20px; line-height: 26px; font-weight: var(--weight-semibold); }
+.columns { display: grid; grid-template-columns: 412px minmax(0, 1fr); min-height: 0; padding: 26px 28px 18px; column-gap: 56px; position: relative; }
+.columns::after { content: ""; position: absolute; left: 467px; top: 26px; bottom: 18px; width: 1px; background: var(--color-rule); }
+.summary { display: flex; flex-direction: column; min-width: 0; }
+.poster { aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-thumb); background: var(--color-viewer-black); }
+.poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.projectName { margin: 22px 0 14px; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); }
+.meta { margin: 0 0 12px; font-size: 14px; line-height: 20px; color: var(--color-text-muted); }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+.segments { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-bottom: 26px; padding: 3px; border-radius: 10px; background: var(--color-pressed); }
+.segment { height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text-muted); font: inherit; font-size: 14px; cursor: pointer; }
+.segment[aria-selected="true"] { background: var(--color-raised); color: var(--color-text); font-weight: var(--weight-semibold); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+
+.form { display: flex; flex-direction: column; min-width: 0; }
+.label { margin-bottom: 10px; font-size: 14px; line-height: 18px; font-weight: var(--weight-semibold); }
+.input {
+  width: 100%;
+  height: 40px;
+  margin-bottom: 22px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 15px;
+}
+.input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--color-error); }
+.input:disabled { color: var(--color-text-muted); }
+.folder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  margin-bottom: 22px;
+  padding: 0 14px 0 13px;
+  border-radius: 9px;
+  background: var(--color-panel);
+  font-size: 15px;
+  white-space: pre;
+}
+.folder svg { color: var(--color-text-muted); flex: none; }
+.wide { width: 100%; }
+.formatLine { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; font-size: 14px; color: var(--color-text-muted); }
+.link { display: inline-flex; align-items: center; gap: var(--space-4); padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-size: 15px; font-weight: var(--weight-semibold); cursor: pointer; }
+.path { margin: 0 0 14px; font-size: 15px; line-height: 20px; font-weight: var(--weight-semibold); white-space: pre-wrap; }
+.note { margin: 0 0 12px; font-size: 14px; line-height: 22px; color: var(--color-text-muted); }
+.fine { margin: auto 0 0; font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
+.problem { margin: -14px 0 14px; font-size: 13px; line-height: 18px; color: var(--color-error); }
+.formatLine + .problem, .note + .problem { margin-top: 14px; }
+
+.settings { display: flex; flex-direction: column; }
+.settingsTitle { display: flex; align-items: center; gap: var(--space-8); margin: 0 0 22px -8px; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); }
+.plain { display: flex; flex-direction: column; gap: 16px; min-width: 0; margin: 0 0 14px; padding: 0; border: 0; }
+.settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); }
+.settingLabel { font-size: 15px; }
+.select { width: 230px; }
+
+.status { display: flex; flex-direction: column; padding-top: 6px; }
+.statusTitle { display: flex; align-items: center; gap: var(--space-12); margin: 0 0 36px; font-size: 20px; line-height: 26px; font-weight: var(--weight-semibold); }
+.accentIcon { color: var(--color-accent); }
+/* No success token yet: the check takes the accent, as Settings does. */
+.okIcon { color: var(--color-accent); }
+.warnIcon { color: var(--color-warning); }
+.fileName { margin: 0 0 14px; font-size: 15px; line-height: 20px; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.crumbs { margin: 0 0 32px; font-size: 15px; line-height: 20px; color: var(--color-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.facts { margin: -4px 0 40px; font-size: 15px; font-weight: var(--weight-semibold); }
+.used { margin: 14px 0 46px; font-size: 15px; white-space: pre; }
+.bar { height: 6px; margin-bottom: 18px; overflow: hidden; border-radius: 3px; background: var(--color-panel); }
+.bar > span { display: block; height: 100%; border-radius: inherit; background: var(--color-accent); transition: width 200ms linear; }
+.barMeta { display: flex; justify-content: space-between; margin-bottom: 44px; font-size: 15px; color: var(--color-text-muted); }
+.barMeta strong { color: var(--color-text); font-weight: var(--weight-semibold); }
+.inline { display: flex; gap: var(--space-16); }
+.stack { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-16); }
+
+.foot { display: flex; align-items: center; justify-content: space-between; padding: 0 28px; border-top: 1px solid var(--color-rule); }
+.estimate { font-size: 15px; color: var(--color-text-muted); }
+.actions { display: flex; gap: var(--space-12); margin-left: auto; }
+.actions > button { min-width: 100px; height: 40px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bar > span { transition: none; }
+}

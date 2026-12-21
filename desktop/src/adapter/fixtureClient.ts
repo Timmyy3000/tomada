@@ -3,7 +3,22 @@ import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { ProviderEvent } from "../../agent-host/events";
-import type { AgentSendResult, Capability, CaptionSetup, EditResult, ImportResult, NewProject, TomadaClient, TranscribeProgress, TranscribeResult } from "./client";
+import type {
+  AgentSendResult,
+  Capability,
+  CaptionSetup,
+  EditResult,
+  ExportProgress,
+  ExportResult,
+  ExportSettings,
+  ImportResult,
+  NewProject,
+  ProjectCopyResult,
+  TomadaClient,
+  TranscribeProgress,
+  TranscribeResult,
+} from "./client";
+import { sequenceDuration } from "../domain/edits";
 import { isAudioTrack } from "../features/timeline/trackStyle";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
@@ -49,7 +64,6 @@ export class FixtureClient implements TomadaClient {
 
   unsupported(cap: Capability): string | null {
     if (cap === "importPaths") return "Demo mode imports files chosen in the browser.";
-    if (cap === "export") return "Export needs the engine. Demo mode doesn't export.";
     return null;
   }
   private recents: RecentProject[];
@@ -65,10 +79,14 @@ export class FixtureClient implements TomadaClient {
   private readonly agentTurn: ProviderEvent[] | null;
   private readonly agentWaits = new Map<string, (allow: boolean) => void>();
   private agentStopped: (() => void) | null = null;
+  /** Demo exports run in the background, as the engine's do: editing goes on and Cancel stops them. */
+  readonly backgroundExport: boolean = true;
+  private exportTick: number;
 
-  constructor(options: { empty?: boolean; transcribeTick?: number; modelInstalled?: boolean; agentTurn?: ProviderEvent[] } = {}) {
+  constructor(options: { empty?: boolean; transcribeTick?: number; modelInstalled?: boolean; agentTurn?: ProviderEvent[]; exportTick?: number } = {}) {
     this.tick = options.transcribeTick ?? 150;
     this.agentTurn = options.agentTurn ?? null;
+    this.exportTick = options.exportTick ?? 300;
     this.modelInstalled = options.modelInstalled ?? false;
     this.recents = options.empty ? [] : demoRecents();
     const demo = demoProject();
@@ -230,6 +248,60 @@ export class FixtureClient implements TomadaClient {
     let h = this.history.get(id);
     if (!h) this.history.set(id, (h = { past: [], future: [] }));
     return h;
+  }
+
+  exportFolders() {
+    return { video: ["Tomada", "exports"], project: ["Documents", "Tomada"] };
+  }
+
+  /**
+   * Demo export (20): the progress of a real one on a timer, at the revision shown when it started. Nothing is
+   * written, and the result says so.
+   */
+  async exportVideo(
+    projectId: Id,
+    { signal, onProgress, name, settings }: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings } = {},
+  ): Promise<ExportResult> {
+    const seq = this.require(projectId).sequence;
+    if (!seq.clips.length) throw new Error("There's nothing on the timeline to export yet.");
+    const fileName = `${(name ?? this.require(projectId).name).replace(/\.mp4$/i, "")}.mp4`;
+    const steps = 10;
+    for (let i = 1; i <= steps; i++) {
+      // Cancelled as the engine says it: nothing was written.
+      await pause(this.exportTick, signal).catch(() => {
+        throw Object.assign(new Error("Export cancelled. Nothing was saved."), { code: "cancelled" });
+      });
+      onProgress?.({ percent: (i / steps) * 100, stage: i < steps ? "drawing frames" : "finishing" });
+    }
+    const frames = sequenceDuration(seq);
+    const fps = settings?.fps ?? seq.fps;
+    return {
+      path: `${this.defaultFolder}/exports/${fileName}`,
+      fileName,
+      relativePath: `exports/${fileName}`,
+      frames: Math.round((frames / seq.fps) * fps),
+      seconds: frames / seq.fps,
+      width: settings?.width ?? seq.frame.width,
+      height: settings?.height ?? seq.frame.height,
+      elapsedMs: steps * this.exportTick,
+      warnings: ["Demo mode writes no file."],
+    };
+  }
+
+  /** Demo Editable project size: the walkthrough's originals, as if at 30 Mbps. */
+  async projectCopySize(projectId: Id) {
+    const p = this.require(projectId);
+    const seconds = p.media.reduce((n, m) => n + m.duration / p.sequence.fps, 0);
+    return Math.round(seconds * 3_750_000);
+  }
+
+  async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (percent: number) => void } = {}): Promise<ProjectCopyResult> {
+    const bytes = await this.projectCopySize(projectId);
+    for (let i = 1; i <= 5; i++) {
+      await pause(this.exportTick, signal);
+      onProgress?.(i * 20);
+    }
+    return { path: `~/Documents/Tomada/${folderName}`, bytes };
   }
 
   async captionSetup(): Promise<CaptionSetup> {

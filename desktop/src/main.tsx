@@ -24,6 +24,8 @@ function Boot() {
     startClient().then(
       (client) => {
         started = client;
+        // Dev builds only: captures reach the client to set up states the demo has no button for.
+        if (import.meta.env.DEV) (window as { __tomadaClient?: TomadaClient }).__tomadaClient = client;
         if (live) setState({ client });
         else close(client);
       },

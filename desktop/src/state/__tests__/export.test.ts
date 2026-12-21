@@ -20,14 +20,15 @@ class ExportingClient extends FixtureClient {
   override unsupported(cap: Capability) {
     return cap === "export" ? null : super.unsupported(cap);
   }
-  exportVideo(id: string, _options?: { signal?: AbortSignal }) {
+  override readonly backgroundExport: boolean = false;
+  override exportVideo(id: string, _options?: { signal?: AbortSignal }) {
     return this.render(id);
   }
 }
 
 /** Exports in an engine of its own: edits go on, and the signal cancels it. */
 class BackgroundClient extends ExportingClient {
-  readonly backgroundExport = true;
+  override readonly backgroundExport = true;
   signal: AbortSignal | undefined;
   override exportVideo(_id: string, options?: { signal?: AbortSignal }) {
     this.signal = options?.signal;
@@ -160,10 +161,11 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast).toMatchObject({ text, detail: "decoder gave up at frame 212" });
   });
 
-  it("explains why in demo mode instead of exporting", async () => {
-    const { store } = await setup(new FixtureClient() as ExportingClient);
-    expect(await store.getState().exportVideo()).toBeNull();
-    expect(store.getState().toast?.text).toBe("Export needs the engine. Demo mode doesn't export.");
+  it("runs a demo export that says it wrote no file (20)", async () => {
+    const { store } = await setup(new FixtureClient({ exportTick: 1 }) as ExportingClient);
+    const r = await store.getState().exportVideo();
+    expect(r).toMatchObject({ fileName: "First walkthrough.mp4", warnings: ["Demo mode writes no file."] });
+    expect(store.getState().toast?.detail).toContain("Demo mode writes no file.");
   });
 });
 

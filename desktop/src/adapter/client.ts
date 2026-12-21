@@ -34,7 +34,7 @@ export interface EditResult {
  * Things a client may or may not do. Edit ops are named by their type. The UI
  * keeps unsupported ones visible but unavailable, with the client's reason.
  */
-export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe";
+export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export" | "transcribe" | "exportSettings" | "exportProject";
 
 /** What this device can transcribe with (18B): languages, whether it can detect one, and its local speech model. */
 export interface CaptionSetup {
@@ -54,7 +54,26 @@ export interface TranscribeProgress {
 /** Timed words in project seconds, in order, or no speech heard. Failure throws. */
 export type TranscribeResult = { words: TimedWord[] } | { noSpeech: true };
 
-/** A finished export. */
+/**
+ * How a video is exported (20): its size, rate, bitrate and what goes with the picture. A missing field means
+ * the project's own (its size, its frame rate).
+ */
+export interface ExportSettings {
+  width: number;
+  height: number;
+  fps: number;
+  format: "mp4-h264";
+  bitrateMbps: number;
+  audio: "aac-stereo" | "none";
+  captions: "off" | "burn";
+}
+
+/** A finished Editable project copy (20): a folder with the edit and its original media. */
+export interface ProjectCopyResult {
+  path: string;
+  bytes: number;
+}
+
 /** How far an export has got: a percent, and the engine's words for what it's doing ("drawing frames"). */
 export interface ExportProgress {
   percent: number;
@@ -172,9 +191,21 @@ export interface TomadaClient {
    * workspace's exports folder. Resolves when the file is written. `signal`
    * cancels it where the client can (canCancelExport), leaving no file.
    */
-  exportVideo?(projectId: Id, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ExportResult>;
+  exportVideo?(
+    projectId: Id,
+    options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings },
+  ): Promise<ExportResult>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;
+  /** Where exports go, as the user reads it ("Videos / Exports"), and where an Editable project copy goes. */
+  exportFolders?(projectId: Id): { video: string[]; project: string[] };
+  /** Editable project (20): how big a copy would be, the edit plus its original media. */
+  projectCopySize?(projectId: Id): Promise<number>;
+  /** Editable project (20): copy the edit and its original media into a new folder; no chats or credentials. */
+  exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (percent: number) => void }): Promise<ProjectCopyResult>;
+  /** Open a written file in its app, or show it in its folder. Absent: this client can't. */
+  openPath?(path: string): Promise<void>;
+  revealPath?(path: string): Promise<void>;
 
   /** Captions (18): what this device can transcribe with. Absent: no transcription here. */
   captionSetup?(projectId: Id): Promise<CaptionSetup>;

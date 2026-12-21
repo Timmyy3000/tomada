@@ -1,0 +1,59 @@
+import type { ExportSettings } from "../../adapter/client";
+import type { Clip, Id, Project } from "../../domain/types";
+import { clipEnd } from "../../domain/edits";
+import { formatCompact } from "../../domain/time";
+
+export type PresetId = "match" | "web1080" | "small720" | "custom";
+
+/** The presets (20): the project's own settings, a 1080p web file and a smaller 720p one. */
+export function presets(project: Project): { id: Exclude<PresetId, "custom">; label: string; settings: ExportSettings }[] {
+  const { width, height } = project.sequence.frame;
+  const fps = project.sequence.fps;
+  const base = { fps, format: "mp4-h264", audio: "aac-stereo", captions: "off" } as const;
+  return [
+    { id: "match", label: "Match project", settings: { ...base, width, height, bitrateMbps: 10 } },
+    { id: "web1080", label: "1080p for the web", settings: { ...base, width: 1920, height: 1080, bitrateMbps: 8 } },
+    { id: "small720", label: "720p, smaller file", settings: { ...base, width: 1280, height: 720, bitrateMbps: 4 } },
+  ];
+}
+
+const same = (a: ExportSettings, b: ExportSettings) => (Object.keys(a) as (keyof ExportSettings)[]).every((k) => a[k] === b[k]);
+
+/** Which preset these settings are; a manual change that matches none is Custom. */
+export function presetOf(project: Project, s: ExportSettings): PresetId {
+  return presets(project).find((p) => same(p.settings, s))?.id ?? "custom";
+}
+
+/** Bytes a video of these settings and length takes, from its video bitrate. */
+export const videoBytes = (s: ExportSettings, seconds: number) => Math.round((s.bitrateMbps * 1_000_000 * seconds) / 8);
+
+/** "49 MB", "1.2 GB". */
+export function formatBytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(n / 1e6))} MB`;
+}
+
+/** "About 12 seconds left" from the percent done and the time it took; null until there's enough to go on. */
+export function timeLeft(percent: number, elapsedMs: number): string | null {
+  if (percent < 3 || percent >= 100 || elapsedMs <= 0) return null;
+  const left = Math.ceil(((elapsedMs / percent) * (100 - percent)) / 1000);
+  if (left < 60) return `About ${left} ${left === 1 ? "second" : "seconds"} left`;
+  const m = Math.round(left / 60);
+  return `About ${m} ${m === 1 ? "minute" : "minutes"} left`;
+}
+
+/** Media used on the timeline whose original is missing, with where it's used ("0:00 – 0:03"). */
+export function missingOriginals(project: Project): { assetId: Id; name: string; ranges: string[] }[] {
+  const { clips, fps } = project.sequence;
+  const out: { assetId: Id; name: string; ranges: string[] }[] = [];
+  for (const m of project.media) {
+    if (m.status !== "missing") continue;
+    const used = clips.filter((c: Clip) => c.assetId === m.id).sort((a, b) => a.start - b.start);
+    if (!used.length) continue;
+    out.push({ assetId: m.id, name: m.name, ranges: used.map((c) => `${formatCompact(c.start, fps)} – ${formatCompact(clipEnd(c), fps)}`) });
+  }
+  return out;
+}
+
+/** A name that is safe as a file or folder name on every desktop OS; the extension is added by the caller. */
+export const safeName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim();

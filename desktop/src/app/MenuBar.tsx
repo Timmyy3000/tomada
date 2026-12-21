@@ -35,7 +35,6 @@ export function MenuBar() {
   // Only what the menus show: the whole store changes every frame while playing.
   const canUndo = useEditor((st) => st.canUndo);
   const canRedo = useEditor((st) => st.canRedo);
-  const exporting = useEditor((st) => st.exporting);
   const railTool = useEditor((st) => st.railTool);
   const client = useEditor((st) => st.client);
   const s = api.getState();
@@ -78,7 +77,7 @@ export function MenuBar() {
         { label: "Open project…", keys: "Ctrl+O", run: () => s.goHome("open") },
         "separator",
         { label: "Project settings…", run: askSettings },
-        { label: "Export", disabled: exportBlocked !== null || exporting, run: () => s.exportVideo() },
+        { label: "Export…", disabled: exportBlocked !== null, run: () => s.openExport() },
         "separator",
         { label: "Back to Home", run: () => s.goHome() },
       ],

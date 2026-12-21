@@ -21,12 +21,12 @@ const RAW = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mono an
 
 /** Exports in an engine of its own, so edits go on and the export can be cancelled. */
 class BackgroundClient extends FixtureClient {
-  readonly backgroundExport = true;
+  override readonly backgroundExport = true;
   override unsupported(cap: Capability) {
     return cap === "export" ? null : super.unsupported(cap);
   }
   progress: ((p: ExportProgress) => void) | undefined;
-  exportVideo(_id: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }) {
+  override exportVideo(_id: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }) {
     this.progress = options?.onProgress;
     return new Promise<never>((_, reject) => options?.signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "cancelled"))));
   }

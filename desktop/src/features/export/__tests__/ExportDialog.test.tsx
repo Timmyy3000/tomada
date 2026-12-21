@@ -1,0 +1,191 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { Capability } from "../../../adapter/client";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { ExportHost } from "../ExportDialog";
+import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+/** The engine's refusals, on the demo client: settings and editable copies aren't built there yet. */
+class EngineLike extends FixtureClient {
+  override unsupported(cap: Capability) {
+    if (cap === "exportSettings") return "The engine exports at the project's own size, frame rate and format for now.";
+    if (cap === "exportProject") return "Editable project copies need the engine's project package, which isn't built yet.";
+    return super.unsupported(cap);
+  }
+}
+
+async function setup(client: FixtureClient = new FixtureClient({ exportTick: 30 })) {
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <ExportHost />
+    </StoreContext.Provider>,
+  );
+  act(() => store.getState().openExport());
+  return { store, user: userEvent.setup({ delay: null }) };
+}
+const dialog = () => screen.getByRole("dialog", { name: "Export" });
+const pick = async (user: ReturnType<typeof userEvent.setup>, field: string, option: string) => {
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${field}`) }));
+  await user.click(screen.getByRole("option", { name: option }));
+};
+
+describe("Export: a video (20)", () => {
+  it("opens on Video with the project's name, folder, preset and an estimate", async () => {
+    await setup();
+    expect(screen.getByRole("tab", { name: "Video" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("complementary", { name: "What is exported" })).toHaveTextContent("First walkthroughEntire timeline · 0:321920 × 1080 · 30 fps · Stereo");
+    expect(screen.getByLabelText("Name")).toHaveValue("First walkthrough.mp4");
+    expect(screen.getByLabelText("Name")).toHaveFocus();
+    expect(dialog()).toHaveTextContent("Tomada / exports");
+    expect(screen.getByRole("button", { name: /^Preset/ })).toHaveTextContent("Match project");
+    expect(dialog()).toHaveTextContent("MP4 · H.264 · AAC");
+    // 10 Mbps for 32 s.
+    expect(dialog()).toHaveTextContent("Estimated size · 40 MB");
+  });
+
+  it("marks a manual change Custom, and a preset puts its settings back", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: /Settings/ }));
+    expect(screen.getByRole("heading", { name: "Video settings" })).toBeInTheDocument();
+    await pick(user, "Bitrate", "20 Mbps");
+    expect(dialog()).toHaveTextContent("Estimated size · 80 MB");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("button", { name: /^Preset/ })).toHaveTextContent("Custom");
+    await pick(user, "Preset", "720p, smaller file");
+    expect(dialog()).toHaveTextContent("Estimated size · 16 MB");
+    await user.click(screen.getByRole("button", { name: /Settings/ }));
+    expect(screen.getByRole("button", { name: /^Resolution/ })).toHaveTextContent("1280 × 720");
+    await user.keyboard("{Escape}");
+    expect(screen.getByLabelText("Name")).toBeInTheDocument();
+  });
+
+  it("exports from the edit as it was, keeps running after Keep editing, and shows it done on reopening", async () => {
+    const { store, user } = await setup();
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "Cut one");
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(await screen.findByRole("heading", { name: "Exporting video" })).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).toHaveTextContent("You can keep editing. New changes won’t be included in this export.");
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "Exporting video" })).toHaveAttribute("aria-valuenow", "30"));
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().exporting).toBe(true);
+    await waitFor(() => expect(store.getState().exporting).toBe(false));
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("heading", { name: "Video exported" })).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent("Cut one.mp4");
+    expect(dialog()).toHaveTextContent("0:32 · MP4 · 1920 × 1080");
+    expect(screen.getByRole("button", { name: "Play video" })).toHaveAttribute("title", "Demo mode writes no file.");
+    expect(screen.getByRole("button", { name: "Play video" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    // A new open starts from the form again.
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+  });
+
+  it("cancels an export: nothing is saved and the form comes back", async () => {
+    const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel export" }));
+    await waitFor(() => expect(store.getState().exporting).toBe(false));
+    expect(store.getState().lastExport).toBeNull();
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(store.getState().toast?.text).toBe("Export cancelled. Nothing was saved.");
+  });
+
+  it("shows why an export failed, on the form, ready to try again", async () => {
+    class Failing extends FixtureClient {
+      override async exportVideo(): Promise<never> {
+        throw new Error("The disk is full.");
+      }
+    }
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await setup(new Failing());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The disk is full.");
+    expect(screen.getByRole("button", { name: "Export video" })).toBeEnabled();
+  });
+
+  it("stops on a missing original, names it and where it's used, until it is found", async () => {
+    const { store, user } = await setup();
+    const set = (status: "missing" | "ready") =>
+      act(() => store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.id === "m-product" ? { ...m, status } : m)) } })));
+    set("missing");
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Original media missing");
+    expect(dialog()).toHaveTextContent(store.getState().project!.media.find((m) => m.id === "m-product")!.name);
+    expect(dialog()).toHaveTextContent(/Used at 0:12 – 0:20/);
+    expect(store.getState().exporting).toBe(false);
+    expect(screen.getByRole("button", { name: "Locate original" })).toHaveAttribute("title", "Locating media needs the Tomada desktop app.");
+    set("ready");
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+  });
+
+  it("can't change settings where the engine exports at the project's own, and says so", async () => {
+    const { user } = await setup(new EngineLike({ exportTick: 30 }));
+    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
+    await user.click(screen.getByRole("button", { name: /Settings/ }));
+    expect(screen.getByRole("button", { name: /^Bitrate/ })).toBeDisabled();
+  });
+
+  it("closes with Escape and keeps keys from the editor", async () => {
+    const { store, user } = await setup();
+    const spy = vi.fn();
+    window.addEventListener("keydown", spy);
+    await user.keyboard("{Escape}");
+    expect(store.getState().exportOpen).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", spy);
+  });
+});
+
+describe("Export: an editable project (20)", () => {
+  it("copies the edit and its originals into a named folder, without chats or credentials", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    expect(screen.getByLabelText("Folder name")).toHaveValue("First walkthrough");
+    expect(dialog()).toHaveTextContent("Documents / Tomada / First walkthrough");
+    expect(dialog()).toHaveTextContent("Includes the current edit and its original media files.");
+    expect(dialog()).toHaveTextContent("Chat history and credentials are excluded.");
+    expect(await within(dialog()).findByText(/Estimated size · \d/)).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Folder name"));
+    expect(screen.getByRole("button", { name: "Create copy" })).toBeDisabled();
+    await user.type(screen.getByLabelText("Folder name"), "Hand off");
+    await user.click(screen.getByRole("button", { name: "Create copy" }));
+    expect(screen.getByRole("progressbar", { name: "Creating the editable copy" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent("~/Documents/Tomada/Hand off");
+  });
+
+  it("is unavailable with the reason where the engine can't package a project yet", async () => {
+    const { user } = await setup(new EngineLike());
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    expect(screen.getByRole("button", { name: "Create copy" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Create copy" })).toHaveAttribute("title", "Editable project copies need the engine's project package, which isn't built yet.");
+    expect(screen.getByLabelText("Folder name")).toBeDisabled();
+  });
+});
+
+describe("export arithmetic (20)", () => {
+  it("estimates, names presets and counts time left from progress, never the clock alone", async () => {
+    expect(formatBytes(48_750_000)).toBe("49 MB");
+    expect(formatBytes(1_200_000_000)).toBe("1.2 GB");
+    expect(timeLeft(61, 19_000)).toBe("About 13 seconds left");
+    expect(timeLeft(2, 1000)).toBeNull();
+    expect(timeLeft(10, 60_000)).toBe("About 9 minutes left");
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const p = store.getState().project!;
+    expect(presetOf(p, presets(p)[1]!.settings)).toBe("web1080");
+    expect(presetOf(p, { ...presets(p)[0]!.settings, captions: "burn" })).toBe("custom");
+    fireEvent.keyDown(document.body, { key: "x" });
+  });
+});

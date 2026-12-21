@@ -4,7 +4,7 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject, TranscribeProgress } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, NewProject, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
@@ -131,6 +131,10 @@ export interface EditorState {
   selectedCueId: Id | null;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
+  /** The Export dialog (20) is open. */
+  exportOpen: boolean;
+  /** The last export that finished in this project, for the dialog's done view (20). */
+  lastExport: ExportResult | null;
 
   /* Project */
   project: Project | null;
@@ -284,7 +288,10 @@ export interface EditorActions {
    * folder. Progress, the result and any refusal show in the action status.
    * Resolves the result, or null when it was refused or failed.
    */
-  exportVideo(): Promise<ExportResult | null>;
+  exportVideo(options?: { name?: string; settings?: ExportSettings }): Promise<ExportResult | null>;
+  /** Show or close the Export dialog (20). Closing never stops a running export. */
+  openExport(): void;
+  closeExport(): void;
   /** Transcribe an audio track on this device and make captions from it (18B/H), replacing any there are. */
   generateCaptions(trackId: Id, language: string): Promise<void>;
   /** Stop a running transcription; the captions there were stay. */
@@ -637,6 +644,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         toast: get().exporting ? exportToast : null,
         captionJob: null,
         selectedCueId: null,
+        exportOpen: false,
+        lastExport: null,
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
@@ -689,6 +698,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       captionJob: null,
       selectedCueId: null,
       exportProgress: null,
+      exportOpen: false,
+      lastExport: null,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
@@ -977,7 +988,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       // A running export's status stays until the export ends, and comes back when a status that replaced it goes.
       dismissToast: () => set((s) => (s.exporting && exportToast ? (s.toast === exportToast ? {} : { toast: exportToast }) : { toast: null })),
-      exportVideo: async () => {
+      openExport: () => set((s) => (s.project ? { exportOpen: true } : {})),
+      // A finished export shows until the dialog is closed on it; one finishing while closed shows on reopening.
+      closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }) })),
+      exportVideo: async (options) => {
         const s = get();
         const p = s.project;
         if (!p || s.exporting) return null;
@@ -994,11 +1008,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         exportToast = apart
           ? { id: ++toastId, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true }
           : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
-        set({ exporting: true, exportProgress: null, toast: exportToast });
+        set({ exporting: true, exportProgress: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) => mine === session && set({ exportProgress: progress });
-          const r = await client.exportVideo!(p.id, { onProgress, ...(abort ? { signal: abort.signal } : {}) });
+          const r = await client.exportVideo!(p.id, { onProgress, ...(abort ? { signal: abort.signal } : {}), ...options });
           if (mine !== session) return r;
+          set({ lastExport: r });
           const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
           set({
             toast: {

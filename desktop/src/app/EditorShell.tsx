@@ -1,3 +1,4 @@
+import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
@@ -239,15 +240,16 @@ export function EditorShell() {
             <DemoBadge />
           )}
           <ShortcutsHost />
+          <ExportHost />
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </IconButton>
           <Button
             variant="primary"
             compact
-            disabled={exportBlocked !== null || exporting}
-            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : "Export the whole timeline to an MP4 in the workspace's exports folder")}
-            onClick={() => void s.exportVideo()}
+            disabled={exportBlocked !== null}
+            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : "Export a video or an editable copy of the project")}
+            onClick={() => s.openExport()}
           >
             {exporting ? "Exporting…" : "Export"}
           </Button>
