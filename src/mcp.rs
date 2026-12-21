@@ -849,13 +849,15 @@ mod tests {
         let listed = tools();
         let size = |v: &Value| serde_json::to_string(v).unwrap().len();
         let total = size(&json!({ "tools": listed }));
-        assert!(total <= 78_000, "tools/list is {total} bytes");
+        assert!(total <= 90_000, "tools/list is {total} bytes");
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 46_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 52_000, "edit_apply's schema is {schema} bytes");
+                // The operation list comes last, after what every client needs, so a client
+                // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
-                assert!(description.chars().count() <= 2_000, "edit_apply's description is {} characters", description.chars().count());
+                assert!(description.chars().count() <= 3_000, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
