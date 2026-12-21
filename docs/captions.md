@@ -95,7 +95,7 @@ track's; a cue style with no field left is no style, so leave it out.
 { "op": "set_caption_style", "cue": "c2", "reset": true }
 // null clears one field's override, so the next level shows: a cue's field
 // inherits the track's, a track's goes back to its default (font: DM Sans).
-// Stored as "clear": ["font"], which engines before 0.36.2 refuse as newer.
+// Stored as "clear": ["font"], which engines before 0.36.1 refuse as newer.
 { "op": "set_caption_style", "cue": "c2", "font": null }
 { "op": "set_caption_style", "font": null, "size": null }
 
