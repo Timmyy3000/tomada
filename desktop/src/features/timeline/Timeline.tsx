@@ -96,6 +96,7 @@ import { ClipThumb } from "./ClipThumb";
 import { soundLayout, Waveform } from "./Waveform";
 import { GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
+import { ClipFxBadge } from "../effects/ClipFxBadge";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -1897,6 +1898,7 @@ function ClipView({
           {!clip.text && width > 64 && <ClipThumb asset={asset} />}
           <span className={styles.name}>{name}</span>
           <UnplayableMark asset={asset} className={styles.unplayable} />
+          <ClipFxBadge clip={clip} />
           {keyTimes.map((at) => (
             <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf), top: "50%" }} aria-hidden />
           ))}
