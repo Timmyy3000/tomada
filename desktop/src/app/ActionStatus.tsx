@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Popover } from "../components/Popover";
+import type { ExportProgress } from "../adapter/client";
 import { useEditor, useEditorApi } from "../state/store";
 import styles from "./ActionStatus.module.css";
 
@@ -45,79 +46,105 @@ export function ActionStatus() {
     return () => clearTimeout(t);
   }, [toast, held, details, leaving, api]);
 
-  if (!toast) return <span className={styles.slot} role="status" aria-live="polite" />;
+  // The percent as a value screen readers can ask for, outside the live region so it isn't read out as it changes.
+  const bar = progress && (
+    <span
+      role="progressbar"
+      aria-label="Export"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress.percent}
+      aria-valuetext={`${progress.percent}%${progress.stage ? `, ${progress.stage}` : ""}`}
+      className="visually-hidden"
+    />
+  );
+  if (!toast)
+    return (
+      <>
+        <span className={styles.slot} role="status" aria-live="polite" />
+        {bar}
+      </>
+    );
   const s = api.getState();
   return (
-    <span
-      className={styles.slot}
-      role="status"
-      aria-live="polite"
-      data-testid="action-status"
-      onPointerEnter={() => {
-        setHeld(true);
-        setLeaving(false);
-      }}
-      onPointerLeave={() => setHeld(false)}
-      onFocus={() => {
-        setHeld(true);
-        setLeaving(false);
-      }}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false);
-      }}
-    >
-      <span key={toast.id} className={styles.status} data-leaving={leaving || undefined}>
-        <span className={styles.text} title={toast.text}>
-          {toast.text}
-        </span>
-        {toast.startedAt !== undefined && progress && (
-          // Hidden from screen readers like the time: the live region would read it out up to ten times a second.
-          <span className={styles.elapsed} aria-hidden data-testid="export-progress">
-            {progress.stage ? `${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · ` : ""}
-            {progress.percent}% ·
+    <>
+      <span
+        className={styles.slot}
+        role="status"
+        aria-live="polite"
+        data-testid="action-status"
+        onPointerEnter={() => {
+          setHeld(true);
+          setLeaving(false);
+        }}
+        onPointerLeave={() => setHeld(false)}
+        onFocus={() => {
+          setHeld(true);
+          setLeaving(false);
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false);
+        }}
+      >
+        <span key={toast.id} className={styles.status} data-leaving={leaving || undefined}>
+          <span className={styles.text} title={toast.text}>
+            {toast.text}
           </span>
-        )}
-        {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
-        {toast.cancellable && (
-          <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
-            Cancel
-          </button>
-        )}
-        {toast.undoable && toast.projectId === projectId && (
-          <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
-            Undo
-          </button>
-        )}
-        {toast.detail && (
-          <Popover
-            open={details}
-            onClose={() => setDetails(false)}
-            placement="below"
-            label={toast.detailLabel ? "Details" : "Details from the engine"}
-            trigger={
-              <button type="button" className={styles.action} aria-expanded={details} aria-haspopup="dialog" data-popover-trigger onClick={() => setDetails(!details)}>
-                Details
-              </button>
-            }
-          >
-            <div className={styles.details}>
-              <p className={styles.plain}>{toast.text}</p>
-              <p className={styles.detailsLabel}>{toast.detailLabel ?? "The engine said:"}</p>
-              <p className={styles.raw}>{toast.detail}</p>
-            </div>
-          </Popover>
-        )}
-        {exportCancel && !toast.cancellable && (
-          <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
-            Cancel export
-          </button>
-        )}
+          {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" />}
+          {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
+          {toast.cancellable && (
+            <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
+              Cancel
+            </button>
+          )}
+          {toast.undoable && toast.projectId === projectId && (
+            <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
+              Undo
+            </button>
+          )}
+          {toast.detail && (
+            <Popover
+              open={details}
+              onClose={() => setDetails(false)}
+              placement="below"
+              label={toast.detailLabel ? "Details" : "Details from the engine"}
+              trigger={
+                <button type="button" className={styles.action} aria-expanded={details} aria-haspopup="dialog" data-popover-trigger onClick={() => setDetails(!details)}>
+                  Details
+                </button>
+              }
+            >
+              <div className={styles.details}>
+                <p className={styles.plain}>{toast.text}</p>
+                <p className={styles.detailsLabel}>{toast.detailLabel ?? "The engine said:"}</p>
+                <p className={styles.raw}>{toast.detail}</p>
+              </div>
+            </Popover>
+          )}
+          {exportCancel && !toast.cancellable && progress && <ProgressText progress={progress} />}
+          {exportCancel && !toast.cancellable && (
+            <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">
+              Cancel export
+            </button>
+          )}
+        </span>
       </span>
+      {bar}
+    </>
+  );
+}
+
+/** "Drawing frames · 42%", hidden from screen readers like the time (the progressbar carries it). */
+function ProgressText({ progress, then = "" }: { progress: ExportProgress; then?: string }) {
+  return (
+    <span className={styles.elapsed} aria-hidden data-testid="export-progress">
+      {progress.stage ? `${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · ` : ""}
+      {progress.percent}%{then}
     </span>
   );
 }
 
-/** "0:07" since `since`, updated each second. Hidden from screen readers so the live region isn't re-announced every second. */
+/** "0:07" (or "1:02:03") since `since`, updated each second. Hidden from screen readers so the live region isn't re-announced every second. */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -127,7 +154,7 @@ function Elapsed({ since }: { since: number }) {
   const sec = Math.max(0, Math.floor((now - since) / 1000));
   return (
     <span className={styles.elapsed} aria-hidden>
-      {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, "0")}
+      {sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, "0")}` : Math.floor(sec / 60)}:{String(sec % 60).padStart(2, "0")}
     </span>
   );
 }

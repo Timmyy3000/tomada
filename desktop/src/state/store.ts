@@ -853,7 +853,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
         exportToast = apart
-          ? { id: ++toastId, text: `Exporting ${p.name} as it is now. Keep editing; later changes aren't in this export.`, undoable: false, startedAt: Date.now(), cancellable: true }
+          ? { id: ++toastId, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true }
           : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportProgress: null, toast: exportToast });
         try {

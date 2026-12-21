@@ -9,6 +9,7 @@ const RAW_6CH = `ops[1]: "DocsydeRelaunch.mp4" has 6 audio channels and only mon
 const noInternals = (text: string) => {
   expect(text).not.toMatch(/ops\[\d+\]/);
   expect(text).not.toMatch(/branch|revision|Nothing was committed/i);
+  expect(text.replace(/"[^"]*"/g, "")).not.toMatch(/\b[a-z]+_[a-z0-9_]+\b/i);
   expect(text.trim()).not.toBe("");
 };
 
@@ -40,6 +41,15 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: no clip with id "c-9"${FOOTER}`, "That clip isn't in the project any more."],
       ["invalid_op", `ops[0]: track must be between 0 and 63${FOOTER}`, "There can be at most 64 tracks of each kind."],
       ["invalid_op", `ops[0]: move_clip changes nothing${FOOTER}`, "Nothing to change there."],
+      ["invalid_op", `ops[0]: trimming the end of clip "c-1" to 4 s would cut into level change "g-1", which covers 3 .. 5 s; trim no further than 5 s, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn't trim: this clip has a volume change there."],
+      ["invalid_op", `ops[0]: clip "c-1" would be 1 s long, less than its fades need (1 s in, 1 s out); shorten them with set_fade first${FOOTER}`, "Couldn't trim: the clip would be shorter than its fades."],
+      ["invalid_op", `ops[0]: a cut at 2 s is inside the fade in of clip "c-1", which lasts until 3 s; cut after it, or shorten it with set_fade first${FOOTER}`, "Couldn't split there: it's inside a fade."],
+      ["invalid_op", `ops[0]: a cut at 4 s crosses level change "g-1" of clip "c-1", which covers 3 .. 5 s with a ramp of 1 s; a ramp cannot be divided without changing samples. Cut at one of its ends, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn't split there: it's inside a volume change."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: their levels differ (0 dB and -6 dB); give both the same with set_clip_gain first${FOOTER}`, "Couldn't join: the clips have different volumes."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: both have a level change with id "g", and the two are not one level change divided at the cut; remove or rename one with set_gain and remove_gain first${FOOTER}`, "Couldn't join: both clips have a volume change that can't be merged."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: there is a fade at the cut; remove it with set_fade first${FOOTER}`, "Couldn't join: there's a fade where they meet."],
+      ["invalid_op", `ops[0]: font "Inter" is not an imported font asset; call asset_import first${FOOTER}`, "That file isn't in this project any more. Import it again."],
+      ["invalid_op", `ops[0]: set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them${FOOTER}`, "Tomada couldn't make that change."],
       ["not_found", `the file at "media/clip.mp4" has changed since it was imported (sha256 is now abc); x is needed and a different file is never used in its place`, "clip.mp4 has changed since it was imported. Import it again to use the new version."],
       ["unsafe_path", `"exports/First cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
       ["unsafe_path", `the directory of "exports/First cut.mp4" does not exist`, "The exports folder doesn't exist in the workspace."],
@@ -73,12 +83,13 @@ describe("engine errors in plain words", () => {
       "engine_exited",
     ];
     for (const code of codes) {
-      const raw = `ops[4]: some engine text for ${code}${FOOTER}`;
+      const words = code.replace(/_/g, " ");
+      const raw = `ops[4]: some engine text for ${words}${FOOTER}`;
       const out = plainEngineError(code, raw);
       noInternals(out.text);
       expect(out.detail).toBe(raw);
       // Codes with fixed sentences never show the engine's text; the rest show it cleaned.
-      if (["invalid_op", "not_found", "invalid_request", "unsupported"].includes(code)) expect(out.text).toBe(`Some engine text for ${code}.`);
+      if (["invalid_op", "not_found", "invalid_request", "unsupported"].includes(code)) expect(out.text).toBe(`Some engine text for ${words}.`);
       else expect(out.text).not.toMatch(/some engine text/);
     }
   });

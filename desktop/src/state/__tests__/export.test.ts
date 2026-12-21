@@ -62,7 +62,7 @@ describe("Export (engine mode)", () => {
     const { store } = await setup(client);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const run = store.getState().exportVideo();
-    expect(store.getState().toast).toMatchObject({ text: "Exporting First walkthrough as it is now. Keep editing; later changes aren't in this export.", cancellable: true });
+    expect(store.getState().toast).toMatchObject({ text: "Later edits won't be included.", cancellable: true });
     expect(client.signal?.aborted).toBe(false);
     store.getState().cancelExport();
     expect(client.signal?.aborted).toBe(true);

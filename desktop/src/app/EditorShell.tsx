@@ -246,7 +246,7 @@ export function EditorShell() {
             variant="primary"
             compact
             disabled={exportBlocked !== null || exporting}
-            title={exportBlocked ?? (exporting ? "Exporting…" : "Export the whole timeline to an MP4 in the workspace's exports folder")}
+            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : "Export the whole timeline to an MP4 in the workspace's exports folder")}
             onClick={() => void s.exportVideo()}
           >
             {exporting ? "Exporting…" : "Export"}

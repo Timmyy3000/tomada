@@ -100,9 +100,18 @@ describe("Action status (decision 0037)", () => {
     expect(screen.queryByTestId("export-progress")).toBeNull();
     act(() => client.progress!({ percent: 42, stage: "drawing frames" }));
     expect(screen.getByTestId("export-progress")).toHaveTextContent("Drawing frames · 42%");
-    fireEvent.click(within(status()).getByRole("button", { name: "Cancel" }));
+    // Its value, for screen readers to ask for, sits outside the live region.
+    const bar = screen.getByRole("progressbar", { name: "Export" });
+    expect(bar).toHaveAttribute("aria-valuenow", "42");
+    expect(bar.closest('[aria-live]')).toBeNull();
+    // An edit's status covers the export's: the percent and Cancel export stay.
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+    expect(within(status()).getByTestId("export-progress")).toHaveTextContent("Drawing frames · 42%");
+    expect(within(status()).getByRole("button", { name: "Cancel export" })).toBeInTheDocument();
+    fireEvent.click(within(status()).getByRole("button", { name: "Cancel export" }));
     await act(() => run);
     expect(store.getState().exportProgress).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
     expect(screen.queryByTestId("export-progress")).toBeNull();
   });
 

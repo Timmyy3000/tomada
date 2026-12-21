@@ -68,6 +68,14 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Start and source_in must not be negative/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Duration must be greater than zero/i, say: () => "A clip needs to be at least one frame long." },
   { re: /^This project has no timeline/i, say: () => "This project has no video timeline, so clips can't be placed in it." },
+  // Sound edits: level changes (set_gain) and fades.
+  { re: /^Trimming the .* would cut into level change /i, say: () => "Couldn't trim: this clip has a volume change there." },
+  { re: /^Clip "[^"]*" would be .* less than its fades need/i, say: () => "Couldn't trim: the clip would be shorter than its fades." },
+  { re: /^A cut at .* is inside the fade /i, say: () => "Couldn't split there: it's inside a fade." },
+  { re: /^A cut at .* crosses level change /i, say: () => "Couldn't split there: it's inside a volume change." },
+  { re: /^Clips "[^"]*" and "[^"]*" cannot be joined: (.*)$/i, say: ([why]) => `Couldn't join: ${joinReason(why!)}` },
+  { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn't in this project any more. Import it again." },
+  { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn't change that text: it would break a styled part of it." },
   // Export (render_range).
   {
     re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,
@@ -90,6 +98,27 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     say: ([name]) => `${name} isn't where it was imported from. Put it back, or import it again from its new place.`,
   },
 ];
+
+/** Why two clips can't be joined, from the reason after "cannot be joined:". */
+function joinReason(why: string): string {
+  if (/same clip/i.test(why)) return "that's the same clip.";
+  if (/not on the same track/i.test(why)) return "the clips are on different tracks.";
+  if (/the second must start where the first ends/i.test(why)) return "the second clip doesn't start where the first ends.";
+  if (/does not go on from there/i.test(why)) return "the second clip doesn't carry on from the first in the same media.";
+  if (/pictures are not drawn alike/i.test(why)) return "the clips are placed or framed differently.";
+  if (/fade at the cut/i.test(why)) return "there's a fade where they meet.";
+  if (/levels differ/i.test(why)) return "the clips have different volumes.";
+  if (/level change with id/i.test(why)) return "both clips have a volume change that can't be merged.";
+  return "these clips can't be joined.";
+}
+
+/**
+ * Engine op and field names (set_gain, source_in) are for agents. Text that
+ * still names one after the rules gets a generic sentence; the engine's words
+ * stay under Details. Quoted names (files, clip ids) don't count.
+ */
+const OP_NAME = /\b[a-z]+(?:_[a-z0-9]+)+\b/i;
+const namesOp = (text: string) => OP_NAME.test(text.replace(/"[^"]*"/g, ""));
 
 /** Codes whose message is never shown as is: one fixed sentence each. */
 const FIXED: Partial<Record<EngineErrorCode, string>> = {
@@ -129,6 +158,7 @@ export function plainEngineError(code: string, message: string): PlainError {
     break;
   }
   text ??= FIXED[code as EngineErrorCode] ?? (cleaned || "That didn't work.");
+  if (namesOp(text)) text = "Tomada couldn't make that change.";
   return text === raw.trim() || !raw.trim() ? { text } : { text, detail: raw };
 }
 

@@ -33,7 +33,8 @@
   padding: 0 var(--space-12);
   min-width: 0;
 }
-.title { font-size: var(--type-title-size); line-height: var(--type-title-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The status beside it gives way first: a name like "First walkthrough" stays whole (UX, e3afae3). */
+.title { flex: none; max-width: 30vw; font-size: var(--type-title-size); line-height: var(--type-title-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; }
 .save[data-kind="failed"] { color: var(--color-error); }
 .spacer { flex: 1; }
