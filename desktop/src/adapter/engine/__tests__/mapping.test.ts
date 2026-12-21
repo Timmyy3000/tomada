@@ -356,7 +356,7 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
     const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: true });
     expect(a.status).toBe("noPreview");
-    expect(a.statusDetail).toBe("Preview can't read files outside the workspace folder, C:\\Users\\me\\Tomada Test. Export still uses it. To preview it, move it into the workspace folder and import it again.");
+    expect(a.statusDetail).toBe("Preview and export in this app can't read files outside C:\\Users\\me\\Tomada Test. Move it into that folder and import it again.");
     expect(mediaErrorMessage(a)).toBe(`Can't play b.mp4. ${a.statusDetail}`);
     expect(toMediaAsset({ ...m, path: "media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
   });
