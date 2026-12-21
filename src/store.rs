@@ -772,7 +772,8 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
 /// the state it was made from.
 fn retried_notes(conn: &Connection, parent: i64, revision: i64, ops: &[Op]) -> Result<Vec<String>> {
     let mut state = rebuild(conn, Some(parent), true)?.state;
-    if !ops.iter().any(|op| matches!(op, Op::TrimClip { shortens: true, .. })) && transitions_of(&state).is_empty() {
+    // Notes come from shortening trims and from transitions, also ones the batch adds itself.
+    if !ops.iter().any(|op| matches!(op, Op::TrimClip { shortens: true, .. } | Op::AddTransition { .. })) && transitions_of(&state).is_empty() {
         return Ok(Vec::new());
     }
     let mut notes = Vec::new();

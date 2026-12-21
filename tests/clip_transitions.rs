@@ -97,6 +97,16 @@ fn a_dissolve_draws_the_clip_coming_in_over_the_one_going_out() {
     assert_eq!(mid(&frame(&mut ws, after_only.revision, 29))[1], 0);
     assert_eq!(mid(&frame(&mut ws, after_only.revision, 30))[1], 0, "the cut is its first frame, all a");
     assert!(mid(&frame(&mut ws, after_only.revision, 33))[1] > 0);
+
+    // A retried batch gives its first commit's notes, also for a transition
+    // the batch itself added to a timeline that had none.
+    let plain = ws.edit_apply(P, after_only.revision, &[Op::RemoveTransition { id: "x".into() }], None, None).unwrap();
+    let batch = [dissolve("z", "a", "b", t(1, 5), t(1, 5)), Op::RemoveClip { id: "b".into() }];
+    let once = ws.edit_apply(P, plain.revision, &batch, Some("retry-z"), None).unwrap();
+    assert_eq!(once.notes.len(), 1, "{:?}", once.notes);
+    let again = ws.edit_apply(P, plain.revision, &batch, Some("retry-z"), None).unwrap();
+    assert!(again.retried);
+    assert_eq!(again.notes, once.notes);
 }
 
 #[test]
@@ -218,6 +228,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     assert_eq!(removed.notes.len(), 2, "{:?}", removed.notes);
     let head = ws.edit_undo(P, removed.revision).unwrap().revision;
     assert_eq!(transitions(&mut ws), before);
+
     let replay = ws.project_replay(P).unwrap();
     assert_eq!(replay.state_hash, ws.project_status(P, None).unwrap().state_hash);
 
