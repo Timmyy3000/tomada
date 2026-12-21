@@ -17,6 +17,8 @@ import type { Clip, Frames, Id, MediaAsset, Sequence, Track, TrackRole } from ".
 
 /** A level change on part of a clip (set_gain). Seconds on the clip's own clock. */
 export interface LevelChange {
+  /** The engine's id for it (set_gain replaces by id); absent on a demo clip's level until it is edited. */
+  id?: string;
   offset: number;
   duration: number;
   gainDb: number;

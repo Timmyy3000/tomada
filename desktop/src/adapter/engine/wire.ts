@@ -139,6 +139,8 @@ export type EngineOp =
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
   | { op: "set_master_gain"; gain_db: number }
+  | { op: "set_clip_gain"; clip: string; gain_db: number }
+  | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
   | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }

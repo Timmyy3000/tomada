@@ -451,3 +451,17 @@ describe("track reorder (22H)", () => {
     expect(trackMoves(before, before.slice(1))).toEqual(new Map());
   });
 });
+
+describe("clip volume (10D)", () => {
+  it("whole-clip gain is one set_clip_gain, nothing when unchanged; a level change is set_gain by its id", () => {
+    const c = ctx([{ ...clip("s", "audio", 0, "0", "6"), gain_db: -4, gains: [{ id: "lift", offset: "2", duration: "2", gain_db: 6, ramp: "1/2" }] }, clip("v", "video", 0, "0", "6")]);
+    expect(toEngineOps({ type: "clipGain", clipId: "s", gainDb: 0 }, c)).toEqual([{ op: "set_clip_gain", clip: "s", gain_db: 0 }]);
+    expect(toEngineOps({ type: "clipGain", clipId: "s", gainDb: -4 }, c)).toEqual([]);
+    expect(toEngineOps({ type: "levelChange", clipId: "s", change: { id: "lift", offset: 1.5, duration: 2.5, gainDb: 10, ramp: 0.7 } }, c)).toEqual([
+      { op: "set_gain", clip: "s", id: "lift", offset: "3/2", duration: "5/2", gain_db: 10, ramp: "7/10" },
+    ]);
+    expect(() => toEngineOps({ type: "clipGain", clipId: "v", gainDb: 3 }, c)).toThrow("Only a sound clip has a volume.");
+    // The engine's id comes through to the clip's levels, so the line can edit that change.
+    expect(c.seq.clips.find((x) => x.id === "s")!.levels!.gains[0]).toMatchObject({ id: "lift", offset: 2, ramp: 0.5 });
+  });
+});

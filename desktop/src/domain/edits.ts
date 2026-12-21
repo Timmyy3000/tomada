@@ -1,4 +1,5 @@
 import { cropKeyframes, editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
+import type { LevelChange } from "./mix";
 import type { AnimatedProp, Clip, Easing, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
@@ -22,6 +23,10 @@ export type EditOp =
   | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked" | "soloed" | "role" | "color" | "gainDb">> }
   /** The master fader in dB. */
   | { type: "master"; gainDb: number }
+  /** 10D: a sound clip's whole-clip gain in dB (engine set_clip_gain). */
+  | { type: "clipGain"; clipId: Id; gainDb: number }
+  /** 10D: replace the level change with `change.id` on a sound clip's own clock, in seconds (engine set_gain). */
+  | { type: "levelChange"; clipId: Id; change: LevelChange & { id: string } }
   /** Change clip properties (demo-only; see domain/properties.ts). Locked tracks are skipped. */
   | { type: "props"; clipIds: Id[]; patch: ClipPatch }
   /** Type a value: sets a keyframe at `frame` when the property is animated, else the stored value. */
@@ -224,6 +229,24 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       return { ...seq, tracks: seq.tracks.map((t) => (t.id === op.trackId ? { ...t, ...op.patch } : t)) };
     case "master":
       return { ...seq, masterGainDb: op.gainDb };
+    case "clipGain":
+      return {
+        ...seq,
+        clips: seq.clips.map((c) =>
+          c.id !== op.clipId ? c : c.levels ? { ...c, levels: { ...c.levels, gainDb: op.gainDb } } : { ...c, sound: { ...c.sound, volumeDb: op.gainDb } },
+        ),
+      };
+    case "levelChange":
+      return {
+        ...seq,
+        clips: seq.clips.map((c) => {
+          if (c.id !== op.clipId) return c;
+          // A demo clip gets levels in the engine's terms; its sound settings carry over.
+          const lv = c.levels ?? { gains: [], fadeIn: (c.sound?.fadeIn ?? 0) / seq.fps, fadeOut: (c.sound?.fadeOut ?? 0) / seq.fps, gainDb: c.sound?.volumeDb ?? 0 };
+          const gains = [...lv.gains.filter((g) => g.id !== op.change.id), op.change].sort((a, b) => a.offset - b.offset);
+          return { ...c, levels: { ...lv, gains } };
+        }),
+      };
     case "props":
       return mapClips(seq, op.clipIds, (c) => patchClip(c, op.patch));
     case "value":

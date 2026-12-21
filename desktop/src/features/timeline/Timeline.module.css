@@ -578,3 +578,31 @@
 @media (prefers-reduced-motion: no-preference) {
   .clip { transition: box-shadow var(--motion-quick), opacity var(--motion-quick); }
 }
+
+/* 10D clip volume: a thin accent line on a contrasting halo over the waveform, on a selected, hovered or automated
+   clip. Wide invisible strokes take the drags; the clip's trim zones sit above them and win. */
+.gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; visibility: hidden; }
+.clip:hover > .gain,
+.clip[data-selected] > .gain,
+.gain[data-automated],
+.gain[data-dragging] { visibility: visible; }
+.gainHalo { fill: none; stroke: var(--color-raised); stroke-opacity: 0.85; stroke-width: 4; stroke-linejoin: round; }
+.gainPath { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-linejoin: round; }
+.gainHit { stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: ns-resize; }
+.gainKey { fill: var(--color-accent); stroke: var(--color-raised); stroke-width: 1.5; pointer-events: all; cursor: ew-resize; }
+.gainReadout {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-tag);
+  background: var(--color-raised);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
+  color: var(--color-text);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+}

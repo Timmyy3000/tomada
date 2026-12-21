@@ -143,7 +143,7 @@ const seconds = (t: string | undefined) => (t === undefined ? 0 : toNumber(parse
 /** A sound clip's level changes, fades and gain in seconds, for the preview mix (domain/mix.ts). */
 export function levelsOf(c: EngineClip): ClipLevels {
   return {
-    gains: (c.gains ?? []).map((g) => ({ offset: seconds(g.offset), duration: seconds(g.duration), gainDb: g.gain_db, ramp: seconds(g.ramp) })),
+    gains: (c.gains ?? []).map((g) => ({ id: g.id, offset: seconds(g.offset), duration: seconds(g.duration), gainDb: g.gain_db, ramp: seconds(g.ramp) })),
     fadeIn: seconds(c.fade_in),
     fadeOut: seconds(c.fade_out),
     gainDb: c.gain_db ?? 0,
@@ -502,6 +502,19 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "master":
       return (ctx.seq.masterGainDb ?? 0) === op.gainDb ? [] : [{ op: "set_master_gain", gain_db: op.gainDb }];
+
+    case "clipGain": {
+      const c = ctx.clips.get(op.clipId);
+      if (!c || c.stream !== "audio") throw invalid("Only a sound clip has a volume.");
+      return (c.gain_db ?? 0) === op.gainDb ? [] : [{ op: "set_clip_gain", clip: op.clipId, gain_db: op.gainDb }];
+    }
+
+    case "levelChange": {
+      const c = ctx.clips.get(op.clipId);
+      if (!c || c.stream !== "audio") throw invalid("Only a sound clip has a volume.");
+      const g = op.change;
+      return [{ op: "set_gain", clip: op.clipId, id: g.id, offset: secondsTime(g.offset), duration: secondsTime(g.duration), gain_db: g.gainDb, ramp: secondsTime(g.ramp) }];
+    }
 
     case "moveTrack": {
       const from = trackRef(plan, op.trackId);

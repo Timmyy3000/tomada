@@ -38,7 +38,8 @@ import {
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { beginItemDrag, useDropZone, useItemDrag, type DragItem, type Verdict } from "../../app/dnd/itemDrag";
-import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, staleSolo, withLinked } from "../../domain/edits";
+import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, staleSolo, withLinked, type EditOp } from "../../domain/edits";
+import { levelsOf } from "../../domain/mix";
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -91,6 +92,7 @@ import { clipColor, colorVar, defaultRole, isAudioTrack, rangeReadout, ROLE_LABE
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
 import { soundLayout, Waveform } from "./Waveform";
+import { GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 
 const ROW_GAP = 6;
@@ -445,6 +447,8 @@ function TimelineBody({ project }: { project: Project }) {
     [api],
   );
 
+  // 10D: a finished clip volume drag. Stable, so clips don't render again for it.
+  const onGain = useCallback((op: EditOp, label: string) => void api.getState().edit(op, label), [api]);
   const remove = useCallback(async () => {
     const s = api.getState();
     if (!s.project || s.selectedClipIds.length === 0) return;
@@ -1406,6 +1410,7 @@ function TimelineBody({ project }: { project: Project }) {
                         onPointerDown={() => {}}
                         onTrimPointerDown={() => {}}
                         onSelect={() => {}}
+                        onGain={() => {}}
                       />
                     ))}
                   </div>
@@ -1610,6 +1615,7 @@ function TimelineBody({ project }: { project: Project }) {
                       onPointerDown={(e) => onClipPointerDown(e, c)}
                       onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
                       onSelect={() => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id])))}
+                      onGain={onGain}
                     />
                   ))}
                 </div>
@@ -1732,6 +1738,7 @@ function ClipView({
   onPointerDown,
   onTrimPointerDown,
   onSelect,
+  onGain,
 }: {
   clip: Clip;
   track: Track;
@@ -1750,6 +1757,8 @@ function ClipView({
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
   onSelect: () => void;
+  /** A finished clip volume drag (10D): one edit. */
+  onGain: (op: EditOp, label: string) => void;
 }) {
   const audio = isAudioTrack(t);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
@@ -1843,6 +1852,17 @@ function ClipView({
             {name}
           </span>
           {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
+          <GainLine
+            clipId={clip.id}
+            levels={levelsOf(clip, fps, 0)}
+            duration={dur / fps}
+            pps={((ppf * (drawW + 2)) / (width + 2)) * fps}
+            width={drawW}
+            top={lay.waveTop}
+            bottom={height - 2}
+            editable={!t.locked && !picking}
+            onCommit={onGain}
+          />
         </>
       ) : (
         <>
