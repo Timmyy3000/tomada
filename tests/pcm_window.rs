@@ -178,7 +178,9 @@ fn cached_windows_join_across_decoded_pieces() {
         if pass == "warm" {
             assert_eq!(reused, cuts.len() as i64, "every warm window comes from kept sound");
         } else {
-            assert_eq!(across.sources.decoded, 1, "the first window decoded both pieces in one go");
+            assert_eq!(across.sources.decoded, 1, "the cache was empty: the first window decoded its source");
+            // Both pieces were stored by that one call: every later window reads them.
+            assert_eq!(reused, cuts.len() as i64 - 1, "after the first window nothing is decoded again");
         }
     }
 }
