@@ -30,6 +30,8 @@ export type EditOp =
   | { type: "keyframe"; clipId: Id; prop: AnimatedProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
   | { type: "reset"; clipIds: Id[]; section: "transform" | "sound" | "text" }
   | { type: "frame"; patch: Partial<FrameSettings> }
+  /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
+  | { type: "settings"; patch: SettingsPatch }
   /**
    * Add a row. `index` is its position in the top-to-bottom display order at
    * the time it is applied; the id and ref ("V3", "A2") are chosen by the
@@ -45,6 +47,23 @@ export type EditOp =
   | { type: "removeTrack"; trackId: Id }
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
+
+export interface SettingsPatch {
+  title?: string | null;
+  width?: number;
+  height?: number;
+  /** Exact frame rate: "30", "30000/1001". */
+  rate?: string;
+  audioRate?: number;
+  /** Seconds. */
+  target?: number | null;
+}
+
+/** "30000/1001" or "30" as a number. */
+export const rateValue = (rate: string): number => {
+  const [n, d = "1"] = rate.split("/");
+  return Number(n) / Number(d);
+};
 
 export const clipEnd = (c: Clip): Frames => c.start + c.duration;
 
@@ -204,7 +223,36 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       return mapClips(seq, op.clipIds, (c) => resetSection(c, op.section));
     case "frame":
       return { ...seq, frame: { ...seq.frame, ...op.patch } };
+    case "settings":
+      return applySettings(seq, op.patch);
   }
+}
+
+/**
+ * Project settings on the demo's sequence. A new frame rate keeps every clip at the same time, to the nearest frame
+ * (the engine keeps exact seconds instead).
+ * ponytail: keyframe times aren't moved with a rate change in the demo.
+ */
+function applySettings(seq: Sequence, p: SettingsPatch): Sequence {
+  const out: Sequence = { ...seq, frame: { ...seq.frame, ...(p.width ? { width: p.width } : {}), ...(p.height ? { height: p.height } : {}) } };
+  if (p.title !== undefined) {
+    if (p.title === null) delete out.title;
+    else out.title = p.title;
+  }
+  if (p.target !== undefined) {
+    if (p.target === null) delete out.target;
+    else out.target = p.target;
+  }
+  if (p.audioRate) out.audioRate = p.audioRate;
+  if (p.rate) {
+    const fps = rateValue(p.rate);
+    const k = fps / seq.fps;
+    const at = (f: Frames) => Math.round(f * k);
+    out.fps = fps;
+    out.rate = p.rate;
+    if (k !== 1) out.clips = seq.clips.map((c) => ({ ...c, start: at(c.start), sourceIn: at(c.sourceIn), duration: Math.max(1, at(c.start + c.duration) - at(c.start)) }));
+  }
+  return out;
 }
 
 /** Nearest snap target (clip edges, 0, playhead) within `threshold` frames. */

@@ -108,16 +108,33 @@ describe("Home", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Open one project or choose media files.");
   });
 
-  describe("new project dialog", () => {
-    it("Ctrl+N opens it with a default name and Escape cancels", async () => {
+  describe("new project dialog (23)", () => {
+    it("Ctrl+N opens it with a default name and 1080p settings; Escape cancels an untouched draft", async () => {
       const user = userEvent.setup();
       renderHome();
       await screen.findByText("Launch teaser");
       await user.keyboard("{Control>}n{/Control}");
       const dialog = screen.getByRole("dialog", { name: "New project" });
-      expect(within(dialog).getByLabelText("Project name")).toHaveValue("Untitled project");
-      expect(within(dialog).getByText("Saves as Untitled project.toma", { exact: false })).toBeInTheDocument();
+      expect(within(dialog).getByLabelText("Name")).toHaveValue("Untitled project");
+      expect(within(dialog).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1920 × 1080");
+      expect(within(dialog).getByText("Follows the current edit")).toBeInTheDocument();
       await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "New project" })).not.toBeInTheDocument();
+    });
+
+    it("Escape on a changed draft asks first; Keep editing returns to it", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      await user.type(screen.getByLabelText("Name"), " two");
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("alertdialog", { name: "Discard new project?" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(screen.getByLabelText("Name")).toHaveValue("Untitled project two");
+      await waitFor(() => expect(screen.getByLabelText("Name")).toHaveFocus());
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Discard" }));
       expect(screen.queryByRole("dialog", { name: "New project" })).not.toBeInTheDocument();
     });
 
@@ -126,30 +143,48 @@ describe("Home", () => {
       renderHome();
       await screen.findByText("Launch teaser");
       await user.click(screen.getByRole("button", { name: "New project" }));
-      const input = screen.getByLabelText("Project name");
+      const input = screen.getByLabelText("Name");
       await user.clear(input);
-      await user.click(screen.getByRole("button", { name: "Create" }));
+      await user.click(screen.getByRole("button", { name: "Create project" }));
       expect(screen.getByRole("alert")).toHaveTextContent("Enter a project name.");
-      expect(input).toHaveFocus();
+      await waitFor(() => expect(input).toHaveFocus());
 
       await user.type(input, "First walkthrough");
-      await user.click(screen.getByRole("button", { name: "Create" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("A project with this name is already in this folder.");
+      await user.click(screen.getByRole("button", { name: "Create project" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create the project. A project with this name is already in this folder.");
       expect(input).toHaveValue("First walkthrough");
-      expect(input).toHaveAttribute("aria-invalid", "true");
-      await waitFor(() => expect(input).toHaveFocus());
     });
 
-    it("creates a project and enters the editor", async () => {
+    it("checks a custom size and a target before creating", async () => {
       const user = userEvent.setup();
       renderHome();
       await screen.findByText("Launch teaser");
       await user.click(screen.getByRole("button", { name: "New project" }));
-      const input = screen.getByLabelText("Project name");
+      await user.click(screen.getByRole("button", { name: /^Canvas size:/ }));
+      await user.click(screen.getByRole("option", { name: "Custom…" }));
+      const width = await screen.findByLabelText("Width in pixels");
+      await user.clear(width);
+      await user.type(width, "5000");
+      await user.type(screen.getByLabelText("Target duration"), "1:3x");
+      await user.click(screen.getByRole("button", { name: "Create project" }));
+      expect(screen.getAllByRole("alert").map((a) => a.textContent?.trim())).toEqual(["Use 16 to 4096 pixels.", "Enter minutes and seconds, like 01:30."]);
+      expect(store.getState().screen).toBe("home");
+    });
+
+    it("creates a project with its settings and enters the editor", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      const input = screen.getByLabelText("Name");
       await user.clear(input);
-      await user.type(input, "Fresh cut{Enter}");
+      await user.type(input, "Fresh cut");
+      await user.click(screen.getByRole("button", { name: /^Frame rate:/ }));
+      await user.click(screen.getByRole("option", { name: /^25/ }));
+      await user.type(screen.getByLabelText("Target duration"), "01:30{Enter}");
       await waitFor(() => expect(store.getState().project?.name).toBe("Fresh cut"));
-    expect(store.getState().screen).toBe("editor");
+      expect(store.getState().screen).toBe("editor");
+      expect(store.getState().project?.sequence).toMatchObject({ rate: "25", target: 90 });
     });
   });
 

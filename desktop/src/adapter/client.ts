@@ -1,4 +1,4 @@
-import type { EditOp } from "../domain/edits";
+import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
 
@@ -8,6 +8,12 @@ export interface ImportResult {
 }
 
 /** A sequence after an edit or history step, with the history state behind the boundary. */
+export interface NewProject {
+  name: string;
+  folder: string;
+  settings?: Omit<SettingsPatch, "title">;
+}
+
 export interface EditResult {
   sequence: Sequence;
   canUndo: boolean;
@@ -93,7 +99,8 @@ export interface TomadaClient {
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;
 
-  createProject(input: { name: string; folder: string }): Promise<Project>;
+  /** A new project; `settings` are its canvas, rates and target (group 23), each left at the default when absent. */
+  createProject(input: NewProject): Promise<Project>;
   openProject(id: Id): Promise<Project>;
   /** Start a project from dropped or chosen files. */
   createProjectFromFiles(files: File[]): Promise<{ project: Project; result: ImportResult }>;

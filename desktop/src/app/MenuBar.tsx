@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check } from "lucide-react";
-import { NewProjectDialog } from "../features/home/NewProjectDialog";
+import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
+import { draftOf, newSettings, patchOf, type SettingsDraft } from "../features/home/projectSettings";
 import { spacedKey } from "../features/shortcuts/shortcuts";
 import { timelineCommands, type TimelineCommand } from "../features/timeline/commands";
 import { useEditor, useEditorApi } from "../state/store";
@@ -42,10 +43,23 @@ export function MenuBar() {
   const exportBlocked = useEditor((st) => st.unsupported("export"));
   const [open, setOpen] = useState<number | null>(null);
   const [newProject, setNewProject] = useState(false);
+  /** File → Project settings…: the draft it opened with, or null when closed. */
+  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const dialogReturn = useRef<Element | null>(null);
   const askNewProject = () => {
     dialogReturn.current = document.activeElement;
     setNewProject(true);
+  };
+  const askSettings = () => {
+    const p = api.getState().project;
+    if (!p) return;
+    dialogReturn.current = document.activeElement;
+    setSettings(draftOf(p.name, p.sequence));
+  };
+  const closeDialog = () => {
+    setNewProject(false);
+    setSettings(null);
+    if (dialogReturn.current instanceof HTMLElement && dialogReturn.current.isConnected) dialogReturn.current.focus();
   };
   const barRef = useRef<HTMLDivElement>(null);
   const triggers = useRef<(HTMLButtonElement | null)[]>([]);
@@ -63,6 +77,7 @@ export function MenuBar() {
         { label: "New project…", keys: "Ctrl+N", run: askNewProject },
         { label: "Open project…", keys: "Ctrl+O", run: () => s.goHome("open") },
         "separator",
+        { label: "Project settings…", run: askSettings },
         { label: "Export", disabled: exportBlocked !== null || exporting, run: () => s.exportVideo() },
         "separator",
         { label: "Back to Home", run: () => s.goHome() },
@@ -315,20 +330,28 @@ export function MenuBar() {
         ))}
       </div>
       {newProject && (
-        <NewProjectDialog
-          folder={client.defaultFolder}
-          demo={client.mode === "demo"}
-          onCreate={async (name) => {
-            await api.getState().createProject(name, client.defaultFolder);
+        <ProjectSettingsDialog
+          mode="new"
+          initial={draftOf("Untitled project")}
+          onSubmit={async (d) => {
+            await api.getState().createProject(d.name, client.defaultFolder, newSettings(d));
             // The new project is open in this same editor, so nothing unmounts the dialog: close it here, and give
             // no focus back to a control of the project that was shown before.
             dialogReturn.current = null;
             setNewProject(false);
           }}
-          onClose={() => {
-            setNewProject(false);
-            if (dialogReturn.current instanceof HTMLElement && dialogReturn.current.isConnected) dialogReturn.current.focus();
+          onClose={closeDialog}
+        />
+      )}
+      {settings && (
+        <ProjectSettingsDialog
+          mode="edit"
+          initial={settings}
+          onSubmit={async (d) => {
+            await api.getState().saveSettings(patchOf(settings, d));
+            closeDialog();
           }}
+          onClose={closeDialog}
         />
       )}
     </>

@@ -174,6 +174,14 @@ export interface FrameSettings {
 
 export interface Sequence {
   fps: number;
+  /** The frame rate exactly, as the engine writes it ("30", "30000/1001"). Absent: `fps` is exact. */
+  rate?: string;
+  /** Sound samples per second. Absent is 48000. */
+  audioRate?: number;
+  /** How long the finished piece should be, in seconds: a goal, never a trim (engine 0.24 set_target_duration). */
+  target?: number;
+  /** The project's display name, when one is set (engine 0.24 set_project_name); else the file's name shows. */
+  title?: string;
   frame: FrameSettings;
   /** Top-to-bottom display order. */
   tracks: Track[];

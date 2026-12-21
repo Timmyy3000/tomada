@@ -4,7 +4,7 @@ import type { ClipLevels } from "../../domain/mix";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline } from "./wire";
+import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -78,7 +78,7 @@ export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
   return links;
 }
 
-export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational): Sequence {
+export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
   let maxVideo = 0;
   let maxAudio = 0;
   for (const c of timeline.clips) {
@@ -117,7 +117,25 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
     };
   });
   const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
-  return { fps: toNumber(fps), frame, tracks, clips, ...(timeline.master_gain_db ? { masterGainDb: timeline.master_gain_db } : {}) };
+  return {
+    fps: toNumber(fps),
+    rate: timeline.frame_rate,
+    audioRate: timeline.audio_rate,
+    frame,
+    tracks,
+    clips,
+    ...(timeline.master_gain_db ? { masterGainDb: timeline.master_gain_db } : {}),
+    ...(timeline.target_duration !== undefined ? { target: seconds(timeline.target_duration) } : {}),
+    ...(name !== undefined ? { title: name } : {}),
+  };
+}
+
+/** Seconds as an exact engine time, to the millisecond: 30 -> "30", 2.5 -> "5/2". */
+export function secondsTime(s: number): Time {
+  const ms = Math.round(s * 1000);
+  const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
+  const d = g(ms, 1000);
+  return 1000 / d === 1 ? String(ms / d) : `${ms / d}/${1000 / d}`;
 }
 
 const seconds = (t: string | undefined) => (t === undefined ? 0 : toNumber(parseTime(t)));
@@ -498,6 +516,22 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return [...clear, ...[...ctx.clips.values()]
         .filter((c) => c.stream === ref.stream && c.track === ref.track)
         .map((c) => ({ op: "remove_clip" as const, id: c.id }))];
+    }
+
+    case "settings": {
+      // Only what changes: the engine refuses an op that changes nothing. One edit_apply, one undo.
+      const p = op.patch;
+      const s = ctx.seq;
+      const out: EngineOp[] = [];
+      if (p.title !== undefined && (p.title ?? undefined) !== s.title) out.push(p.title === null ? { op: "set_project_name" } : { op: "set_project_name", name: p.title });
+      const width = p.width ?? s.frame.width;
+      const height = p.height ?? s.frame.height;
+      if (width !== s.frame.width || height !== s.frame.height) out.push({ op: "set_canvas", width, height });
+      const rate = p.rate !== undefined && p.rate !== (s.rate ?? String(s.fps)) ? p.rate : undefined;
+      const audio = p.audioRate !== undefined && p.audioRate !== (s.audioRate ?? 48000) ? p.audioRate : undefined;
+      if (rate !== undefined || audio !== undefined) out.push({ op: "set_timeline_rates", ...(rate !== undefined ? { frame_rate: rate } : {}), ...(audio !== undefined ? { audio_rate: audio } : {}) });
+      if (p.target !== undefined && (p.target ?? undefined) !== s.target) out.push(p.target === null ? { op: "set_target_duration" } : { op: "set_target_duration", duration: secondsTime(p.target) });
+      return out;
     }
 
     case "props":

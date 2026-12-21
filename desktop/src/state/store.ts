@@ -4,10 +4,10 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject } from "../adapter/client";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
-import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
+import { sequenceDuration, withLinked, type EditOp, type SettingsPatch } from "../domain/edits";
 import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
   AgentConnection,
@@ -177,7 +177,9 @@ export interface EditorActions {
   loadHome(): Promise<void>;
   goHome(intent?: "open"): void;
   openProject(id: Id): Promise<void>;
-  createProject(name: string, folder: string): Promise<void>;
+  createProject(name: string, folder: string, settings?: NewProject["settings"]): Promise<void>;
+  /** Project settings (group 23) as one undoable step. Throws the plain-language reason, for the dialog to show. */
+  saveSettings(patch: SettingsPatch): Promise<void>;
   createFromFiles(files: File[]): Promise<void>;
   /**
    * Desktop app: footage dropped on Home, by path. Creates a project named
@@ -321,6 +323,23 @@ const formatSeconds = (sec: number) => {
   return `${m} min ${Math.round(sec - m * 60)} s`;
 };
 
+/**
+ * A rate change the engine refuses names the clip by its id (0.24 set_timeline_rates): say it by what the user sees.
+ * Null for any other refusal.
+ */
+export function settingsRefusal(p: Project, message: string): string | null {
+  const m = /clip "([^"]+)" is [^ ]+ s long and would hold no (frame|sample)/.exec(message);
+  if (!m) return null;
+  const clip = p.sequence.clips.find((c) => c.id === m[1]);
+  const asset = clip && p.media.find((a) => a.id === clip.assetId);
+  const ref = clip && p.sequence.tracks.find((t) => t.id === clip.trackId)?.ref;
+  const who = asset ? `${asset.name}${ref ? ` on ${ref}` : ""}` : "A clip";
+  return `${who} is too short to hold a ${m[2] === "frame" ? "frame" : "sound sample"} at that rate. Lengthen or remove it first.`;
+}
+
+/** "C:/work/Trip.toma" -> "Trip". */
+const fileStem = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.toma$/i, "");
+
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
   const store = createStore<EditorStore>()((set, get) => {
     let toastId = 0;
@@ -349,10 +368,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set((s) => {
         const live = new Set(r.sequence.clips.map((c) => c.id));
         const end = sequenceDuration(r.sequence);
+        const before = s.project?.sequence;
+        // A new frame rate keeps the playhead at the same time.
+        const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
+        // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
+        const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
         return {
-          project: s.project ? { ...s.project, sequence: r.sequence } : s.project,
+          project: s.project ? { ...s.project, sequence: r.sequence, name: name! } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
-          frame: Math.min(s.frame, end),
+          frame: Math.min(frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
           undoLabel: r.undoLabel ?? null,
@@ -662,14 +686,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           set({ busy: null });
         }
       },
-      createProject: async (name, folder) => {
+      createProject: async (name, folder, settings) => {
         // Errors propagate so the dialog can show them inline and keep the input. One at a time, like
         // every Home entry: the dialog (Ctrl+N) sits outside Home's inert sections, so a create during a
         // slow open would be replaced when the open lands, and left in Recent.
         if (get().busy) throw new Error("A project is still opening. Try again when it's done.");
         set({ busy: "Creating project…", homeError: null });
         try {
-          await enterProject(await client.createProject({ name, folder }));
+          await enterProject(await client.createProject({ name, folder, ...(settings ? { settings } : {}) }));
         } finally {
           set({ busy: null });
         }
@@ -791,6 +815,28 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
 
       edit: (op, label, undoLabel) => serial(() => runEdit(op, label, undoLabel)),
+      saveSettings: (patch) =>
+        serial(async () => {
+          const p = get().project;
+          if (!p) throw new Error("No project is open.");
+          const mine = session;
+          let r: EditResult;
+          try {
+            r = await client.applyEdit(p.id, { type: "settings", patch }, "Change project settings");
+          } catch (e) {
+            const err = e as { code?: string; message?: string };
+            if (err.code === "stale_revision") {
+              await reload(p.id).catch(() => {});
+              throw new Error("This project changed elsewhere. The latest version is shown; try again.");
+            }
+            throw new Error(settingsRefusal(p, err.message ?? "") ?? plainError(e).text);
+          }
+          if (!sameSession(mine, p.id)) return;
+          applyResult(r, {
+            saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
+            toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },
+          });
+        }),
       placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;

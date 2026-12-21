@@ -7,7 +7,8 @@ import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { NewProjectDialog } from "./NewProjectDialog";
+import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
+import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
 import { kindOf } from "../../adapter/probe";
 import { listenFileDrops } from "../../adapter/host/fileDrop";
@@ -400,10 +401,10 @@ export function Home() {
       />
 
       {dialogOpen && (
-        <NewProjectDialog
-          folder={defaultFolder}
-          demo={mode === "demo"}
-          onCreate={(name) => api.getState().createProject(name, defaultFolder)}
+        <ProjectSettingsDialog
+          mode="new"
+          initial={draftOf("Untitled project")}
+          onSubmit={(d) => api.getState().createProject(d.name, defaultFolder, newSettings(d))}
           onClose={() => {
             setDialogOpen(false);
             document.getElementById("home-new-project")?.focus();

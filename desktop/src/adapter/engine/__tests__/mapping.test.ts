@@ -396,3 +396,27 @@ describe("isRenderScrap", () => {
     expect(isRenderScrap(".First Cut.mp4.notes.tmp", "First Cut.mp4")).toBe(false);
   });
 });
+
+describe("project settings -> engine ops (23)", () => {
+  it("reads name, rates and target off the timeline", () => {
+    const tl: EngineTimeline = { frame_rate: "24000/1001", audio_rate: 44100, target_duration: "90", clips: [] };
+    expect(toSequence(tl, { width: 1080, height: 1920 }, parseTime("24000/1001"), "Teaser")).toMatchObject({ rate: "24000/1001", audioRate: 44100, target: 90, title: "Teaser" });
+  });
+
+  it("sends only what changes, in one batch, and clears with the bare op", () => {
+    const c = ctx([], { target_duration: "30" });
+    c.seq = { ...c.seq, title: "Old" };
+    expect(toEngineOps({ type: "settings", patch: { title: "Old", width: 1920, height: 1080, rate: "30", audioRate: 48000, target: 30 } }, c)).toEqual([]);
+    expect(toEngineOps({ type: "settings", patch: { title: "New", height: 1920, rate: "25", target: 90.5 } }, c)).toEqual([
+      { op: "set_project_name", name: "New" },
+      { op: "set_canvas", width: 1920, height: 1920 },
+      { op: "set_timeline_rates", frame_rate: "25" },
+      { op: "set_target_duration", duration: "181/2" },
+    ]);
+    expect(toEngineOps({ type: "settings", patch: { title: null, audioRate: 96000, target: null } }, c)).toEqual([
+      { op: "set_project_name" },
+      { op: "set_timeline_rates", audio_rate: 96000 },
+      { op: "set_target_duration" },
+    ]);
+  });
+});

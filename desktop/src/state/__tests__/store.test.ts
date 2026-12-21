@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
-import { createEditorStore, selectActiveChat } from "../store";
+import { createEditorStore, selectActiveChat, settingsRefusal } from "../store";
 
 async function opened() {
   const store = createEditorStore(new FixtureClient());
@@ -459,5 +459,28 @@ describe("engine honesty: unsupported edits and refusals", () => {
     });
     expect(await store.getState().redo()).toBe(false);
     expect(called).toBe(false);
+  });
+});
+
+describe("project settings (23)", () => {
+  it("renames, resizes and retimes the open project, keeping the playhead at the same time", async () => {
+    const store = await opened();
+    store.getState().seek(60);
+    await store.getState().saveSettings({ title: "Renamed", width: 1080, height: 1920, rate: "60" });
+    const p = store.getState().project!;
+    expect(p.name).toBe("Renamed");
+    expect(p.sequence).toMatchObject({ fps: 60, frame: { width: 1080, height: 1920 } });
+    expect(store.getState().frame).toBe(120);
+  });
+
+  it("names a clip too short for a new rate", async () => {
+    const store = await opened();
+    const p = store.getState().project!;
+    const c = p.sequence.clips[0]!;
+    const asset = p.media.find((a) => a.id === c.assetId)!;
+    const ref = p.sequence.tracks.find((t) => t.id === c.trackId)!.ref;
+    expect(settingsRefusal(p, `clip "${c.id}" is 0.01 s long and would hold no frame; lengthen or remove it first`)).toBe(`${asset.name} on ${ref} is too short to hold a frame at that rate. Lengthen or remove it first.`);
+    expect(settingsRefusal(p, `clip "gone" is 0.0001 s long and would hold no sample; lengthen or remove it first`)).toBe("A clip is too short to hold a sound sample at that rate. Lengthen or remove it first.");
+    expect(settingsRefusal(p, "something else")).toBeNull();
   });
 });

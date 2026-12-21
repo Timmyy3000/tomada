@@ -68,6 +68,8 @@ export interface EngineTimeline {
   audio_tracks?: EngineAudioTrack[];
   /** 0.18.0: the master level, when not 0. */
   master_gain_db?: number;
+  /** 0.24.0: how long the finished piece should be, in seconds, when set. */
+  target_duration?: Time;
 }
 
 export interface EngineMedia {
@@ -87,6 +89,8 @@ export interface EngineStatus {
   head_revision: number;
   state_hash: string;
   state: {
+    /** 0.24.0: the display name, when one is set. */
+    name?: string;
     canvas: { width: number; height: number };
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
@@ -127,7 +131,11 @@ export type EngineOp =
   | { op: "remove_clip"; id: string }
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
-  | { op: "set_master_gain"; gain_db: number };
+  | { op: "set_master_gain"; gain_db: number }
+  | { op: "set_project_name"; name?: string }
+  | { op: "set_canvas"; width: number; height: number }
+  | { op: "set_timeline_rates"; frame_rate?: Time; audio_rate?: number }
+  | { op: "set_target_duration"; duration?: Time };
 
 /** render_range's answer (the parts this client reads). */
 export interface EngineRangeRender {

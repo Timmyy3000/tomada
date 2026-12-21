@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
 import { exportOutsideRoot, mergeLocal, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -67,6 +67,8 @@ interface Open {
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
+  /** The display name (0.24 set_project_name), when one is set. */
+  name?: string | undefined;
 }
 
 /** How soon a watched project whose catch-up read failed is tried again. */
@@ -252,7 +254,7 @@ export class EngineClient implements TomadaClient {
     if (!this.recents.some((r) => r.id === recent.id)) this.recents.push(recent);
   }
 
-  async createProject({ name, folder }: { name: string; folder: string }): Promise<Project> {
+  async createProject({ name, folder, settings = {} }: NewProject): Promise<Project> {
     const trimmed = name.trim();
     if (!trimmed) throw new EngineError("invalid_request", "Enter a project name.");
     if (/[\\/:*?"<>|]/.test(trimmed)) throw new EngineError("invalid_request", "Names can't contain \\ / : * ? \" < > |");
@@ -261,11 +263,17 @@ export class EngineClient implements TomadaClient {
     await this.connect();
     const status = await this.mcp.callTool<EngineStatus>("project_create", {
       project: rel,
-      width: NEW_PROJECT.width,
-      height: NEW_PROJECT.height,
-      frame_rate: NEW_PROJECT.frameRate,
+      width: settings.width ?? NEW_PROJECT.width,
+      height: settings.height ?? NEW_PROJECT.height,
+      frame_rate: settings.rate ?? NEW_PROJECT.frameRate,
+      ...(settings.audioRate ? { audio_rate: settings.audioRate } : {}),
     });
-    const project = await this.load(rel, status);
+    let project = await this.load(rel, status);
+    // The target is an edit (0.24 set_target_duration): the project's first undoable step.
+    if (settings.target) {
+      await this.applyEdit(rel, { type: "settings", patch: { target: settings.target } }, "Set target duration");
+      project = await this.projectOf(this.open.get(rel)!);
+    }
     this.remember(project);
     return project;
   }
@@ -287,7 +295,7 @@ export class EngineClient implements TomadaClient {
     if (watch) Object.assign(watch, { reload: false, notice: undefined, media: [] });
     let status: EngineStatus;
     try {
-      status = await this.mcp.callTool<EngineStatus>("project_status", { project: id });
+      status = await this.mcp.callTool<EngineStatus>("project_status", { project: id, detail: "full" });
     } catch (e) {
       // Pushed, nothing else would ask again: keep the change pending and wake the watcher in a second, as a poll would.
       if (watch && this.watches.get(id) === watch) {
@@ -465,7 +473,7 @@ export class EngineClient implements TomadaClient {
     if (!p) return false;
     const w = this.watches.get(projectId);
     if (w?.live) return w.reload || w.media.length > 0 || (w.notice !== undefined && w.notice.revision > p.head);
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel });
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
     return status.head_revision !== p.head;
   }
 
@@ -604,7 +612,7 @@ export class EngineClient implements TomadaClient {
   }
 
   private async refresh(projectId: Id, p: Open) {
-    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel });
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
     this.apply(projectId, p, status);
   }
 
@@ -618,6 +626,9 @@ export class EngineClient implements TomadaClient {
     p.media = new Map(status.media.map((m) => [m.hash, m]));
     p.timeline = timeline;
     p.canvas = status.state.canvas;
+    p.name = status.state.name;
+    // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
+    p.fps = parseTime(timeline.frame_rate);
     this.rebuild(p);
   }
 
@@ -625,7 +636,7 @@ export class EngineClient implements TomadaClient {
   private rebuild(p: Open) {
     p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
     p.storedSolo = storedSolos(p.timeline);
-    p.seq = withLocalTracks(toSequence(p.timeline, p.canvas, p.fps), this.localTracks.get(p.rel), p.storedSolo);
+    p.seq = withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo);
   }
 
   /* ------------------------------------------------------ live refresh */
@@ -763,7 +774,7 @@ export class EngineClient implements TomadaClient {
     const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p.fps)));
     return {
       id: rel,
-      name: basename(rel).replace(/\.toma$/i, ""),
+      name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
       path: joinRoot(this.root, rel),
       // The engine reports no file times; this is when the app read it.
       modifiedAt: this.now(),

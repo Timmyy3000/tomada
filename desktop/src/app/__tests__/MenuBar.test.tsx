@@ -25,11 +25,11 @@ const alt = () => {
 };
 
 describe("editor menu bar (24H–L)", () => {
-  it("has File, Edit, View and Help, with the approved items and no Project settings yet", async () => {
+  it("has File, Edit, View and Help, with the approved items", async () => {
     const user = await editor();
     expect(within(bar()).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["File", "Edit", "View", "Help"]);
     await user.click(top("File"));
-    expect(labels("File")).toEqual(["New project…", "Open project…", "Export", "Back to Home"]);
+    expect(labels("File")).toEqual(["New project…", "Open project…", "Project settings…", "Export", "Back to Home"]);
     await user.hover(top("Edit")); // with a menu open, pointing at another title opens that one
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split all eligible tracks", "Trim start to playhead", "Trim end to playhead", "Ripple delete", "Settings…"]);
     expect(within(menu("Edit")).getByRole("menuitem", { name: /Split at playhead/ })).toHaveAttribute("aria-keyshortcuts", "Control+K");
@@ -158,13 +158,35 @@ describe("editor menu bar (24H–L)", () => {
     const user = await editor();
     fireEvent.keyDown(document.body, { key: "n", ctrlKey: true });
     const dialog = screen.getByRole("dialog", { name: /New project/ });
-    const name = within(dialog).getByRole("textbox");
+    const name = within(dialog).getByLabelText("Name");
     await user.clear(name);
     await user.type(name, "Second cut");
-    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /New project/ })).toBeNull());
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Second cut");
     expect(bar()).toBeInTheDocument();
+  });
+
+  it("File → Project settings… renames the project and changes its canvas; Save changes waits for a change (23)", async () => {
+    const user = await editor();
+    await user.click(top("File"));
+    await user.click(within(menu("File")).getByRole("menuitem", { name: "Project settings…" }));
+    const dialog = screen.getByRole("dialog", { name: "Project settings" });
+    const save = within(dialog).getByRole("button", { name: "Save changes" });
+    expect(save).toBeDisabled();
+    const name = within(dialog).getByLabelText("Name");
+    await user.clear(name);
+    await user.type(name, "Renamed cut");
+    await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));
+    await user.click(screen.getByRole("option", { name: "1080 × 1920" }));
+    await user.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Project settings" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed cut");
+    await user.click(top("File"));
+    await user.click(within(menu("File")).getByRole("menuitem", { name: "Project settings…" }));
+    const again = screen.getByRole("dialog", { name: "Project settings" });
+    expect(within(again).getByLabelText("Name")).toHaveValue("Renamed cut");
+    expect(within(again).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1080 × 1920");
   });
 
   it("File → Open project… goes Home and asks for the project file", async () => {

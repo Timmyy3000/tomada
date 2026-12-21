@@ -1,7 +1,7 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
-import type { AgentSendResult, Capability, EditResult, ImportResult, TomadaClient } from "./client";
+import type { AgentSendResult, Capability, EditResult, ImportResult, NewProject, TomadaClient } from "./client";
 import { demoAgent, demoProject, demoRecents, FPS } from "./fixtures";
 import { kindOf, probeFile, rejectReason } from "./probe";
 
@@ -48,7 +48,7 @@ export class FixtureClient implements TomadaClient {
     if (!this.recents.some((r) => r.id === recent.id)) this.recents.push(recent);
   }
 
-  async createProject({ name, folder }: { name: string; folder: string }) {
+  async createProject({ name, folder, settings }: NewProject) {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Enter a project name.");
     if (/[\\/:*?"<>|]/.test(trimmed)) throw new Error("Names can't contain \\ / : * ? \" < > |");
@@ -56,6 +56,7 @@ export class FixtureClient implements TomadaClient {
       throw new Error("A project with this name is already in this folder.");
     }
     const project = this.blank(trimmed, folder);
+    if (settings) project.sequence = applyEdit(project.sequence, { type: "settings", patch: settings }, () => 0);
     this.track(project, folder);
     // Never hand out the adapter's own object: later imports mutate it.
     return structuredClone(project);
