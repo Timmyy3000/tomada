@@ -267,3 +267,80 @@ fn a_keyed_clip_moved_by_a_frame_is_affected_at_every_frame_whatever_its_source_
     assert_eq!(compared["unexpected_frames"], serde_json::json!([]), "{compared}");
     assert_eq!(compared["affected_frames"], serde_json::json!([[0, 61]]), "{compared}");
 }
+
+#[test]
+fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
+    let root = Root::new("bounds");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let white = ws.media_import(P, "white.mkv").unwrap().hash;
+    let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 0.0, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
+    let before = lanes(&mut ws, "w");
+    let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear };
+    let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, keys };
+    let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
+    for (op, why) in [
+        (lane(vec![k(Time::ZERO), k(far)]), "a key 9e18 s on"),
+        (lane(vec![k(Time::ZERO.minus(far).unwrap()), k(Time::int(1))]), "a key 9e18 s before"),
+        (lane(vec![k(Time::ZERO), k(Time::int(1_000_001))]), "just past the limit"),
+        (lane(vec![k(Time::ZERO), k(t(1, 1_000_001))]), "too fine a fraction"),
+        (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: t(1, 1_000_001) }, "moved to too fine a fraction"),
+        (Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 0.0, id: Some("fx2".into()), index: None, bypass: false, keyframes: vec![Keyframes { property: Animated::Effect, effect: Some("fx2".into()), param: Some(EffectParam::Radius), keys: vec![k(far)] }] }, "an effect added with a far key"),
+    ] {
+        let refused = ws.edit_apply(P, made.revision, &[op], None, None).expect_err(why);
+        assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
+    }
+    assert_eq!(lanes(&mut ws, "w"), before, "a refusal changes no key");
+    // At the limit is fine, and every frame between the keys is drawn.
+    let edge = ws.edit_apply(P, made.revision, &[lane(vec![k(Time::ZERO.minus(Time::int(1_000_000)).unwrap()), k(t(1_000_000, 1)), k(t(999_999, 1_000_000))])], None, None).unwrap();
+    frame(&mut ws, edge.revision, 30);
+    ws.timeline_inspect(P, Some(edge.revision), None, None).unwrap();
+}
+
+#[test]
+fn keyed_blur_radii_count_toward_the_stacked_blur_limit() {
+    let root = Root::new("cap");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let white = ws.media_import(P, "white.mkv").unwrap().hash;
+    let made = ws.edit_apply(P, 0, &[add("w", &white, 0)], None, None).unwrap();
+    let blur = |id: &str| Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 10.0, id: Some(id.into()), index: None, bypass: false, keyframes: vec![] };
+    let radius = |id: &str, v: f64| Op::SetKeyframe { clip: "w".into(), property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
+    // Four blurs keyed to 100 stack to 200, past 192: the batch is refused whole.
+    let mut ops = Vec::new();
+    for id in ["a", "b", "c", "d"] {
+        ops.extend([blur(id), radius(id, 100.0)]);
+    }
+    let refused = ws.edit_apply(P, made.revision, &ops, None, None).unwrap_err();
+    assert_eq!(refused.code, Code::InvalidOp, "{refused:?}");
+    assert!(lanes(&mut ws, "w").is_empty(), "nothing of the batch is kept");
+    // Three keyed to 100 and one at 10 is within it (about 173.5) ...
+    let three = ws.edit_apply(P, made.revision, &ops[..7], None, None).unwrap();
+    assert_eq!(lanes(&mut ws, "w").len(), 3);
+    // ... and raising the fourth's static radius to 100 would pass it at the keys.
+    let refused = ws.edit_apply(P, three.revision, &[Op::UpdateEffect { clip: "w".into(), id: "d".into(), radius: Some(100.0), bypass: None, index: None }], None, None).unwrap_err();
+    assert_eq!(refused.code, Code::InvalidOp, "{refused:?}");
+    assert_eq!(ws.project_status(P, None).unwrap().revision, three.revision);
+}
+
+#[test]
+fn a_keyed_clip_covers_what_is_under_it_only_at_the_frames_it_fills_the_canvas() {
+    let root = Root::new("cover");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let red = ws.media_import(P, "red.mkv").unwrap().hash;
+    let white = ws.media_import(P, "white.mkv").unwrap().hash;
+    // Full size at 0, half size from 1 s.
+    let made = ws.edit_apply(P, 0, &[add("under", &red, 0), add("top", &white, 1), key("top", Animated::Scale, Time::ZERO, Some(1.0), None), key("top", Animated::Scale, Time::int(1), Some(0.5), None)], None, None).unwrap();
+    let corner = |rgb: &[u8]| [rgb[0], rgb[1], rgb[2]];
+    assert_eq!(corner(&frame(&mut ws, made.revision, 0)), [255, 255, 255], "full size: the top clip covers the corner");
+    let [r, g, b] = corner(&frame(&mut ws, made.revision, 30));
+    assert!(r > 240 && g < 8 && b < 8, "half size: the red clip shows in the corner: {r} {g} {b}");
+    let inspect = serde_json::to_value(ws.timeline_inspect(P, Some(made.revision), None, None).unwrap()).unwrap();
+    let spans = inspect["video"].as_array().unwrap();
+    let pictures = |k: i64| {
+        let s = spans.iter().find(|s| s["first_frame"].as_i64().unwrap() <= k && k < s["end_frame"].as_i64().unwrap()).unwrap();
+        1 + s.get("under").and_then(|u| u.as_array()).map_or(0, |u| u.len())
+    };
+    assert_eq!((pictures(0), pictures(1), pictures(30)), (1, 2, 2), "{spans:?}");
+}

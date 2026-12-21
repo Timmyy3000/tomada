@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.32.0";
+pub const CONTRACT_VERSION: &str = "0.32.1";
 
 // ------------------------------------------------------------------ errors
 
@@ -1404,14 +1404,15 @@ pub enum Op {
     /// Each clip keeps what lies on its side: the fade in stays with the
     /// first and the fade out with the second, and neither gets a fade at
     /// the cut. A level change goes to the clip it lies in. A level change
-    /// without a ramp that the cut crosses is divided at the cut, one part
-    /// in each clip under the same id, which multiplies the same samples by
-    /// the same level.
+    /// the cut crosses is divided at the cut, one part in each clip under
+    /// the same id, which multiplies the same samples by the same level. A
+    /// part of a change with a ramp keeps the shape of the whole: its
+    /// [`Gain::cut_before`] and [`Gain::cut_after`] hold the seconds of the
+    /// change that lie outside its clip, and its ramps are measured from the
+    /// whole change's ends.
     ///
-    /// Refused, with nothing changed, when the cut is not inside the clip,
-    /// falls inside one of its fades, or crosses a level change that has a
-    /// ramp: a ramp cannot be divided without changing samples. Change the
-    /// fade or the level change first.
+    /// Refused, with nothing changed, when the cut is not inside the clip or
+    /// falls inside one of its fades. Change the fade first.
     ///
     /// To cut a picture with its sound, put one `split_clip` for each clip
     /// in the same batch: both happen or neither does, and one undo
@@ -1432,6 +1433,9 @@ pub enum Op {
     /// at the same place on the timeline. Nothing that is seen or heard
     /// changes. It is what undo stores for [`Op::SplitClip`], and
     /// `split_clip` at the same time with `next` as `new_id` reverses it.
+    /// Two parts of one ramped level change that a cut divided, with
+    /// `cut_after` of the first and `cut_before` of the second as the cut
+    /// left them, become that one change again.
     ///
     /// Refused, with nothing changed, when the two do not meet like that,
     /// when there is a fade at the cut (`id` fades out or `next` fades in),

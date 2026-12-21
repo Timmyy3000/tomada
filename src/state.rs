@@ -618,6 +618,20 @@ fn valid_keyframes(c: &Clip) -> Result<()> {
     Ok(())
 }
 
+/// Longest time from a clip's start a key may be asked for, either way, in
+/// seconds, and the finest fraction of a second: so that the arithmetic
+/// between any key and any frame stays exact.
+const KEY_TIME_LIMIT: i64 = 1_000_000;
+
+/// A key time an edit asks for: within [`KEY_TIME_LIMIT`] seconds of the clip's
+/// start, as a fraction with a denominator of at most [`KEY_TIME_LIMIT`].
+fn valid_key_time(at: Time) -> Result<()> {
+    if at.num().unsigned_abs() > (KEY_TIME_LIMIT as u64).saturating_mul(at.den() as u64) || at.den() > KEY_TIME_LIMIT {
+        return Err(invalid(format!("a key time must be within {KEY_TIME_LIMIT} s of the clip's start, as a fraction whose denominator is at most {KEY_TIME_LIMIT}; {at} s is not")));
+    }
+    Ok(())
+}
+
 /// Every key of a clip moved by `by` seconds of the clip.
 fn shift_keys(c: &mut Clip, by: Time) -> Result<()> {
     for k in c.keyframes.iter_mut().flat_map(|l| l.keys.iter_mut()) {
@@ -1896,6 +1910,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("index {index} is past the end of clip {clip:?}'s {} effects", c.effects.len())));
             }
             let new = Effect { id: id.clone(), effect: *effect, radius: valid_radius(*radius)?, bypass: *bypass };
+            if check.is_some() {
+                keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
+            }
             c.effects.insert(index as usize, new.clone());
             if !keyframes.is_empty() {
                 if check.is_some() {
@@ -1965,6 +1982,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     if check.is_some() && (at.is_negative() || *at > c.duration) {
                         return Err(invalid(format!("a new key must be on the clip, from 0 to {} s; {at} s is not", c.duration)));
                     }
+                    if check.is_some() {
+                        valid_key_time(*at)?;
+                    }
                     Keyframe { at: *at, value, ease: ease.unwrap_or_default() }
                 }
             };
@@ -2003,6 +2023,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if check.is_some() && (to.is_negative() || *to > c.duration) {
                 return Err(invalid(format!("a key moves to a time on the clip, from 0 to {} s; {to} s is not", c.duration)));
+            }
+            if check.is_some() {
+                valid_key_time(*to)?;
             }
             let keys = &mut c.keyframes[l].keys;
             if keys.iter().any(|k| k.at == *to) {
@@ -2044,6 +2067,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let i = find_clip(tl, clip)?;
             let c = &mut tl.clips[i];
             let lane = lane_of(c, *property, effect, param)?;
+            if check.is_some() {
+                keys.iter().try_for_each(|k| valid_key_time(k.at))?;
+            }
             let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
             if new.windows(2).any(|w| w[0].at == w[1].at) {

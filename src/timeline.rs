@@ -167,7 +167,11 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
         None => return Ok(keys.last().ok_or_else(|| Error::new(Code::Corrupt, "a lane of keys is empty"))?.value),
         Some(i) => (&keys[i - 1], &keys[i]),
     };
-    let p = at.minus(a.at)?.as_f64() / b.at.minus(a.at)?.as_f64();
+    // Exact where it fits; keys too far apart for that are placed in floating point.
+    let p = match (at.minus(a.at), b.at.minus(a.at)) {
+        (Ok(into), Ok(span)) => into.as_f64() / span.as_f64(),
+        _ => (at.as_f64() - a.at.as_f64()) / (b.at.as_f64() - a.at.as_f64()),
+    };
     let w = b.ease.weight(p);
     let mix = |from: f64, to: f64| from + (to - from) * w;
     Ok(match (a.value, b.value) {
