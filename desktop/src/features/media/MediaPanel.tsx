@@ -637,7 +637,9 @@ function MediaRow({
           {inSource && <span className="visually-hidden">, in the viewer</span>}
         </span>
         {short && (
-          <span id={detailId} className="visually-hidden">
+          // Only the item's description (aria-describedby reads hidden text): aria-hidden keeps it out of the item's
+          // name, so a screen reader says it once.
+          <span id={detailId} className="visually-hidden" aria-hidden>
             {detail}
           </span>
         )}

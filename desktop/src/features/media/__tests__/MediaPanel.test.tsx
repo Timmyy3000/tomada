@@ -481,6 +481,7 @@ describe("MediaPanel: add at the playhead", () => {
   it("says why media outside the workspace can't be previewed or exported, and still adds it (an agent's engine may)", async () => {
     const user = userEvent.setup();
     const why = "Preview and export in this app can't read files outside C:\\Tomada. Choose Copy into workspace in Media to use it.";
+    Object.assign(client, { copyMediaIn: vi.fn() });
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });
@@ -489,6 +490,8 @@ describe("MediaPanel: add at the playhead", () => {
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
     const status = within(row("harbor.mp4")).getByText("Outside workspace");
     expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
+    // Said once: the description isn't also part of the name.
+    expect(row("harbor.mp4")).toHaveAccessibleName(expect.not.stringContaining("can't read files"));
     // Never clamped: only an unclassified error is.
     expect(status.className).not.toMatch(/tileProblem/);
     // One floating tooltip, on hover and on keyboard focus, outside the panel; Escape hides it and keeps focus.
@@ -502,10 +505,14 @@ describe("MediaPanel: add at the playhead", () => {
     document.documentElement.dataset.input = "keyboard";
     act(() => row("harbor.mp4").focus());
     expect(tip()).toHaveTextContent(why);
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    // Tab on to its Copy into workspace: the reason stays up while the user reaches the action.
+    const copy = within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" });
+    act(() => copy.focus());
+    expect(tip()).toHaveTextContent(why);
+    fireEvent.keyDown(copy, { key: "Escape" });
     expect(tip()).toBeNull();
-    expect(document.activeElement).toBe(row("harbor.mp4"));
-    act(() => row("harbor.mp4").blur());
+    expect(document.activeElement).toBe(copy);
+    act(() => copy.blur());
     document.documentElement.dataset.input = "pointer";
     act(() => row("harbor.mp4").focus()); // a click's focus: no tooltip
     expect(tip()).toBeNull();
