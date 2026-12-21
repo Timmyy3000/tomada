@@ -943,6 +943,21 @@ mod file_url_tests {
     use super::file_url;
 
     #[test]
+    fn hashing_a_file_stops_within_a_megabyte() {
+        use super::{file_sha256, file_sha256_until, sha256_hex};
+        let file = std::env::temp_dir().join(format!("tomada-hash-{}", std::process::id()));
+        std::fs::write(&file, vec![7u8; 5 << 20]).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stopped = file_sha256_until(&file, || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        });
+        assert!(stopped.is_err() && asked.get() == 3);
+        assert_eq!(file_sha256(&file).unwrap(), sha256_hex(&vec![7u8; 5 << 20]));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
     fn a_path_becomes_a_url_the_other_editor_can_open() {
         assert_eq!(file_url("/clips/a b.mp4", false), "file:///clips/a%20b.mp4");
         assert_eq!(file_url(r"\\?\D:\clips\a b.mp4", true), "file:///D:/clips/a%20b.mp4");
@@ -966,9 +981,17 @@ fn package_name(name: &str, taken: &mut HashSet<String>) -> String {
 }
 
 fn file_sha256(file: &Path) -> std::io::Result<String> {
+    file_sha256_until(file, || false)
+}
+
+/// [`file_sha256`], failing at the next megabyte once `stop` says so.
+fn file_sha256_until(file: &Path, stop: impl Fn() -> bool) -> std::io::Result<String> {
     let mut f = std::fs::File::open(file)?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
     loop {
+        if stop() {
+            return Err(std::io::Error::other("stopped"));
+        }
         match f.read(&mut buf)? {
             0 => return Ok(hex(&hasher.finalize())),
             n => hasher.update(&buf[..n]),
@@ -1545,7 +1568,8 @@ impl Workspace {
             Some(hash) => Ok(hash),
             None => {
                 let stamp = Self::size_and_time(file)?;
-                let hashed = file_sha256(file);
+                let hashed = file_sha256_until(file, || self.job.is_cancelled());
+                self.job.check()?;
                 self.hashed_now(file, stamp, hashed)
             }
         }

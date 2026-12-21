@@ -206,9 +206,11 @@ fn nothing_is_replaced_and_a_cancel_leaves_nothing() {
     assert_eq!(ws.project_export(P, "taken").unwrap_err().code, Code::UnsafePath);
     assert_eq!(ws.project_export(P, "../out").unwrap_err().code, Code::UnsafePath);
     assert_eq!(ws.project_export(P, "no/such/parent").unwrap_err().code, Code::UnsafePath);
-    for name in ["CON", "ends in a dot.", "a:b"] {
+    for name in ["CON", "ends in a dot.", "ab:c"] {
         assert_eq!(ws.project_export(P, name).unwrap_err().code, Code::InvalidRequest, "{name}");
     }
+    // On Windows this is a folder on drive A, outside the roots; elsewhere a name Windows refuses.
+    assert!(matches!(ws.project_export(P, "a:b").unwrap_err().code, Code::InvalidRequest | Code::UnsafePath));
     // What a killed export left is cleared by the next; one whose process still runs is not touched.
     std::fs::create_dir_all(root.0.join(".dead.1-0.copy.tmp/media")).unwrap();
     std::fs::write(root.0.join(".dead.1-0.copy.lock"), b"").unwrap();
