@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
 import { TILE, Waveform, waveTile } from "../../timeline/Waveform";
 import { asyncCache, WORK_TIMEOUT_MS } from "../asyncCache";
-import { barHeight, computePeaks, levelAt, PEAK_RATE, peaksCache, peaksKey, peaksTimeoutMs, type Peaks } from "../peaks";
+import { barHeight, computePeaks, decodeRate, levelAt, PEAK_RATE, peaksCache, peaksKey, peaksTimeoutMs, type Peaks } from "../peaks";
 import { POSTER_TIMEOUT_MS } from "../posters";
 
 // Unmount first: a mounted waveform would ask again after the reset and hold the cache's one worker.
@@ -54,6 +54,14 @@ describe("peaks", () => {
     expect(p.peak.length).toBe(210);
     expect(levelAt(p, 0.101, 0.109)).toBe(0);
     expect(levelAt(p, 0.09, 0.1)).toBeCloseTo(0.5, 4);
+  });
+
+  it("decodes at 16 kHz up to 10 minutes, 8 kHz above that or when the length is unknown", () => {
+    expect(decodeRate(600)).toBe(16000);
+    expect(decodeRate(600.1)).toBe(8000);
+    expect(decodeRate(undefined)).toBe(8000);
+    // 16 samples a bucket at 16 kHz: still 1000 buckets a second.
+    expect(computePeaks([new Float32Array(16000)], 16000).rate).toBe(PEAK_RATE);
   });
 
   it("scales bars as the square root of linear amplitude: nothing at -60 dBFS or below, full at 0 dBFS", () => {

@@ -5,7 +5,7 @@ import { asyncCache, type Entry } from "./asyncCache";
 /**
  * Sound level summary of a file: `rate` buckets per second, each the loudest |sample| across channels,
  * quantised to 16 bits (1 = 32767; a step is about −90 dBFS, well under the −60 dBFS floor).
- * 1000 buckets a second from the 8 kHz decode (8 samples each) holds up to about 1000 px a second;
+ * 1000 buckets a second (16 or 8 samples each, see decodeRate) holds up to about 1000 px a second;
  * 30 minutes is 3.6 MB.
  */
 export interface Peaks {
@@ -19,6 +19,12 @@ const FULL = 32767;
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 /** Decoded at 8 kHz, an hour of stereo is about 230 MB: stop well short. */
 const MAX_SECONDS = 30 * 60;
+/**
+ * The decode rate: 16 kHz up to 10 minutes (it keeps consonants and transients 8 kHz loses), 8 kHz above that or
+ * when the length isn't known, so memory stays under ~120 MB either way.
+ * ponytail: a whole-file decode; engine media_peaks (full rate, streamed, cached) replaces this when it lands.
+ */
+export const decodeRate = (seconds: number | undefined) => (seconds !== undefined && seconds <= 10 * 60 ? 16000 : 8000);
 
 /** Loudest |sample| per bucket over every channel. */
 export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, rate = PEAK_RATE): Peaks {
@@ -64,7 +70,7 @@ export function barHeight(level: number): number {
 }
 
 async function decodePeaks(url: string): Promise<Peaks> {
-  const ctx = offlineContext();
+  const ctx = offlineContext(decodeRate(lengths.get(url)));
   if (!ctx) throw new Error("No WebAudio");
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
