@@ -385,7 +385,7 @@ export class FixtureClient implements TomadaClient {
     this.agentWaits.delete(approvalId);
   }
 
-  stopAgent(): void {
+  stopAgent(_chatId?: Id): void {
     this.agentStopped?.();
   }
 

@@ -117,7 +117,7 @@ describe("the app's link to the agent host", () => {
     const { link, roots, claude } = setup([[{ text: "one" }], [{ text: "two" }]]);
     await link.send("c1", "C:/work/intro/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, () => {});
     await link.send("c1", "C:/work/intro/cut.toma", "cut.toma", message("b"), { id: "claude:opus" }, () => {});
-    await link.send("c1", "C:/work/teaser/cut.toma", "cut.toma", message("c"), { id: "claude:opus" }, () => {});
+    await link.send("c2", "C:/work/teaser/cut.toma", "cut.toma", message("c"), { id: "claude:opus" }, () => {});
     expect(roots).toEqual(["C:/work/intro/cut.toma", "C:/work/teaser/cut.toma"]);
     expect(claude.opened.map((o) => [o.cwd, o.resume])).toEqual([
       ["C:/work/intro", undefined],
@@ -216,7 +216,7 @@ describe("the app's link to the agent host", () => {
     expect(results[0]).toEqual({
       cmd: "mcp.result",
       callId: "m1",
-      result: { content: [{ type: "text", text: 'Tomada\'s tools work only on the open project, "intro/cut.toma". "other/secret.toma" isn\'t it.' }], isError: true },
+      result: { content: [{ type: "text", text: 'Tomada\'s tools work only on this chat\'s project, "intro/cut.toma". "other/secret.toma" isn\'t it.' }], isError: true },
     });
     expect(results[1]).toMatchObject({ callId: "m2", result: { isError: false } });
     expect(ran).toEqual([{ name: "project_status", arguments: { project: ".\\intro\\cut.toma" } }]);
@@ -283,5 +283,130 @@ describe("the app's link to the agent host", () => {
     await send("c1");
     await send("c2");
     expect(opens).toEqual([{ chatId: "c1" }, { chatId: "c2" }, { chatId: "c1", resume: "s-c1" }, { chatId: "c2" }]);
+  });
+});
+
+describe.each(["claude", "codex"] as const)("projects in two folders, on %s", (provider) => {
+  const A = "C:/work/intro/a.toma";
+  const B = "C:/work/teaser/b.toma";
+  const model = { id: `${provider}:x` };
+
+  /** The real agent host per folder over fake providers, with each host's output and exit in the test's hands. */
+  function two(turns: FakeStep[][], tools?: ConstructorParameters<typeof AgentLink>[1]) {
+    const running: { root: string; closed: boolean; emit: (o: object) => void; exit: () => void; sent: HostCommand[] }[] = [];
+    const fake = new FakeProvider(provider, turns);
+    const other = new FakeProvider(provider === "claude" ? "codex" : "claude", []);
+    const link = new AgentLink(async (root) => {
+      let onLine: (l: string) => void = () => {};
+      let onExit: () => void = () => {};
+      const emit = (o: object) => onLine(JSON.stringify(o));
+      const host = new AgentHost({ [provider]: fake, [other.id]: other } as Record<"claude" | "codex", FakeProvider>, emit, { cwd: root.replace(/\/[^/]*$/, ""), mcp: null });
+      const run = { root, closed: false, emit, exit: () => onExit(), sent: [] as HostCommand[] };
+      running.push(run);
+      return {
+        send: (line) => {
+          const c = JSON.parse(line) as HostCommand;
+          run.sent.push(c);
+          void host.handle(c);
+        },
+        onLine: (cb) => (onLine = cb),
+        onExit: (cb) => (onExit = () => cb(1, "")),
+        // As the native side: closing it ends the process, which then says so.
+        close: () => {
+          run.closed = true;
+          queueMicrotask(() => onExit());
+        },
+      };
+    }, tools);
+    return { link, running, fake };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const types = (events: ProviderEvent[]) => events.map((e) => (e.type === "text.delta" ? e.text : e.type === "turn.done" ? e.status : e.type));
+  const asks: FakeStep[][] = [[{ ask: "Go on?", allowed: [{ text: "went on" }], declined: [] }]];
+
+  it("keeps a turn running when a project in another folder opens, hears each only in its own chat, and resumes it after", async () => {
+    const { link, running, fake } = two(asks);
+    const [a, b]: ProviderEvent[][] = [[], []];
+    const turnA = link.send("a1", A, "intro/a.toma", message("a"), model, (e) => a!.push(e));
+    await tick();
+    await link.connection(B); // the other project opens
+    expect(running.map((r) => [r.root, r.closed])).toEqual([[A, false], [B, false]]);
+    const turnB = link.send("b1", B, "teaser/b.toma", message("b"), model, (e) => b!.push(e));
+    await tick();
+    // Both wait, and each answer reaches its own.
+    const ask = a!.find((e) => e.type === "approval.needed") as { approvalId: string };
+    link.approve("a1", ask.approvalId, true);
+    await turnA;
+    expect(types(a!)).toEqual(["session", "turn.started", "approval.needed", "went on", "completed"]);
+    expect(types(b!)).toEqual(["session", "turn.started", "approval.needed"]);
+    // Its folder's host goes with its last turn, and that doesn't end the other's.
+    await tick();
+    expect(running.map((r) => r.closed)).toEqual([true, false]);
+    link.interrupt("b1");
+    await turnB;
+    expect(types(b!).at(-1)).toBe("interrupted");
+
+    // Back in the first: a new host, the same conversation.
+    const again = link.send("a1", A, "intro/a.toma", message("a2"), model, () => {});
+    await tick();
+    link.interrupt("a1");
+    await again;
+    expect(running.map((r) => [r.root, r.closed])).toEqual([[A, true], [B, true], [A, false]]);
+    expect(fake.opened.map((o) => [o.cwd, o.resume])).toEqual([["C:/work/intro", undefined], ["C:/work/teaser", undefined], ["C:/work/intro", "fake-session"]]);
+  });
+
+  it("stops the turn after coming back to its project, on the host that has it", async () => {
+    const { link, running } = two(asks);
+    const events: ProviderEvent[] = [];
+    const turn = link.send("a1", A, "intro/a.toma", message("a"), model, (e) => events.push(e));
+    await tick();
+    await link.connection(B);
+    await link.connection(A);
+    // Still the first host, never a second one for the folder; the other's went, idle.
+    expect(running.map((r) => [r.root, r.closed])).toEqual([[A, false], [B, true]]);
+    link.interrupt("a1");
+    await turn;
+    expect(types(events).at(-1)).toBe("interrupted");
+    expect(running[0]!.sent.filter((c) => c.cmd === "interrupt")).toHaveLength(1);
+  });
+
+  it("runs a tool call only on its own chat's project, whichever is open, and tells two hosts' calls apart", async () => {
+    const ran: { project: unknown; signal: AbortSignal; done: (r: unknown) => void }[] = [];
+    const { link, running } = two(asks, (_m, params, signal) => new Promise((done) => ran.push({ project: (params as { arguments: { project: unknown } }).arguments.project, signal, done })));
+    const turns = [link.send("a1", A, "intro/a.toma", message("a"), model, () => {}), link.send("b1", B, "teaser/b.toma", message("b"), model, () => {})];
+    await tick();
+    const [ha, hb] = running as [(typeof running)[0], (typeof running)[0]];
+    // B is open. The same call id from each host: ids are each host's own.
+    const call = (h: typeof ha, callId: string, chatId: string, project: string) => h.emit({ type: "mcp.call", callId, chatId, method: "tools/call", params: { name: "edit_apply", arguments: { project } } });
+    call(ha, "m1", "a1", "intro/a.toma");
+    call(hb, "m1", "b1", "teaser/b.toma");
+    call(ha, "m2", "a1", "teaser/b.toma"); // the open project, but not this chat's
+    await tick();
+    expect(ran.map((r) => r.project)).toEqual(["intro/a.toma", "teaser/b.toma"]);
+    const answers = (h: typeof ha) => h.sent.filter((c) => c.cmd === "mcp.result");
+    expect(answers(ha)).toEqual([{ cmd: "mcp.result", callId: "m2", result: { content: [{ type: "text", text: 'Tomada\'s tools work only on this chat\'s project, "intro/a.toma". "teaser/b.toma" isn\'t it.' }], isError: true } }]);
+    // Cancelling one host's m1 leaves the other's running.
+    ha.emit({ type: "mcp.cancel", callId: "m1" });
+    expect(ran.map((r) => r.signal.aborted)).toEqual([true, false]);
+    ran[1]!.done("edited");
+    await tick();
+    expect(answers(hb)).toEqual([{ cmd: "mcp.result", callId: "m1", result: "edited" }]);
+    link.interrupt("a1");
+    link.interrupt("b1");
+    await Promise.all(turns);
+  });
+
+  it("ends only its own turns when a host goes away", async () => {
+    const { link, running } = two(asks);
+    const [a, b]: ProviderEvent[][] = [[], []];
+    const turnA = link.send("a1", A, "intro/a.toma", message("a"), model, (e) => a!.push(e));
+    const turnB = link.send("b1", B, "teaser/b.toma", message("b"), model, (e) => b!.push(e));
+    await tick();
+    running[0]!.exit();
+    await turnA;
+    expect(a!.at(-1)).toMatchObject({ type: "turn.done", status: "failed" });
+    expect(types(b!)).toEqual(["session", "turn.started", "approval.needed"]);
+    link.interrupt("b1");
+    await turnB;
   });
 });
