@@ -115,6 +115,11 @@ pub fn tools() -> Value {
     let layer_id = |what: &str| json!({ "type": "string", "description": what });
     // A channel is described once, in the motion's description; each copy carries only its shape.
     let exact = json!({ "type": ["string", "integer"] });
+    // The shape of an ease stays in the schema itself: a client that drops descriptions still sees it.
+    let power = json!({ "type": "integer", "minimum": 1, "maximum": 8 });
+    let one = |key: &str, value: &Value| json!({ "type": "object", "properties": { key: value }, "required": [key], "additionalProperties": false });
+    let ease = json!({ "oneOf": [ { "const": "linear" }, one("in", &power), one("out", &power), one("in_out", &power),
+        one("wobble", &json!({ "type": "object", "properties": { "cycles": { "type": "number" } }, "required": ["cycles"], "additionalProperties": false })) ] });
     let channel = |what: &str| json!({
         "type": "object", "description": what,
         "properties": {
@@ -122,7 +127,7 @@ pub fn tools() -> Value {
             "tracks": { "type": "array", "maxItems": 16,
                 "items": { "type": "object", "properties": {
                     "amount": { "type": "number" }, "start": exact, "duration": exact, "stagger": exact,
-                    "ease": { "type": ["string", "object"] } },
+                    "ease": ease },
                   "required": ["amount", "start", "duration", "ease"], "additionalProperties": false } } },
         "required": ["base"], "additionalProperties": false });
     let motion = json!({
@@ -869,6 +874,31 @@ mod tests {
         }
         let text = serde_json::to_string(&listed).unwrap();
         assert_eq!(text.matches("\"camera\"").count(), 1, "the motion schema is given once");
+        // With every description gone, as Codex strips them first, an ease
+        // still says its keys and ranges.
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    m.remove("description");
+                    m.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        let mut bare = listed.clone();
+        strip(&mut bare);
+        let set_motion = bare.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["properties"]["op"]["const"] == "set_motion")
+            .unwrap()
+            .clone();
+        let ease = &set_motion["properties"]["motion"]["properties"]["depth"]["properties"]["tracks"]["items"]["properties"]["ease"]["oneOf"];
+        let keys: Vec<String> = ease.as_array().unwrap().iter().map(|e| e.get("const").and_then(Value::as_str).map(String::from).or_else(|| e["required"][0].as_str().map(String::from)).unwrap()).collect();
+        assert_eq!(keys, ["linear", "in", "out", "in_out", "wobble"]);
+        assert_eq!((&ease[1]["properties"]["in"]["minimum"], &ease[1]["properties"]["in"]["maximum"]), (&json!(1), &json!(8)));
     }
 
     /// The service lists exactly the contract's operations, and every listed
