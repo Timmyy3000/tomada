@@ -440,6 +440,8 @@ export class EngineClient implements TomadaClient {
     const p: Open = { rel, head: status.head_revision, fps, seq: undefined as unknown as Sequence, clips: new Map(), media: new Map(), history: { canUndo: false, canRedo: false } };
     this.apply(rel, p, status);
     this.open.set(rel, p);
+    // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
+    if (rel === this.shown) this.reportShown(this.shownProject());
     const media = await Promise.all(status.media.map((m) => this.asset(m, fps)));
     return {
       id: rel,

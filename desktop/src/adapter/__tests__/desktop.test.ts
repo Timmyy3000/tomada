@@ -199,6 +199,10 @@ describe("DesktopEngineClient", () => {
     expect(os.reportProjects).toHaveBeenLastCalledWith([{ path: `${ROOT}/Cut.toma`, branch: "main", revision: 4 }]);
     await client.applyEdit("Cut.toma", { type: "move", clipIds: ["v"], delta: 3 });
     expect(os.reportProjects).toHaveBeenLastCalledWith([{ path: `${ROOT}/Cut.toma`, branch: "main", revision: 5 }]);
+    // An agent moves the head; the app reloads (as the auto-refresh does) and the record follows.
+    head = 7;
+    await client.openProject("Cut.toma");
+    expect(os.reportProjects).toHaveBeenLastCalledWith([{ path: `${ROOT}/Cut.toma`, branch: "main", revision: 7 }]);
     client.showing(null);
     expect(os.reportProjects).toHaveBeenLastCalledWith([]);
   });
