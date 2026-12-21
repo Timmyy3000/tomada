@@ -85,8 +85,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx tsc -p agent-host --noEmit
+      # A disk of 72 MB, less than project_export leaves free, for its no_space refusal.
       - name: vitest (with the engine integration tests)
-        run: TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" bunx vitest run
+        run: |
+          sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=72m,mode=1777 tmpfs /mnt/small
+          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run
       - run: bunx vite build
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build

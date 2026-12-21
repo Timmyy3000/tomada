@@ -3,7 +3,7 @@ import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, NewProject, TomadaClient } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
 import { CAPTION_FONT, exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -11,7 +11,7 @@ import { parseTime, toNumber, type Rational } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EnginePeaks, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -40,6 +40,16 @@ export function exportFileName(projectId: Id): string {
 export function exportFileNameFor(projectId: Id, name?: string): string {
   const stem = name ? safeStem(name.trim().replace(/\.mp4$/i, "")) : "";
   return stem ? `${stem}.mp4` : exportFileName(projectId);
+}
+
+/**
+ * The originals project_export's not_found names, each as `media "a.mp4" (sha256 <hash>)`: missing, or changed since
+ * it was imported ("… has changed since it was imported (…); media "a.mp4" (sha256 <hash>) is needed").
+ */
+export function lackingOriginals(message: string): LackingOriginal[] {
+  const out = new Map<string, boolean>();
+  for (const m of message.matchAll(/(has changed since it was imported \([^)]*\); )?media "(?:[^"\\]|\\.)*" \(sha256 ([0-9a-f]{64})\)/g)) out.set(m[2]!, !!m[1]);
+  return [...out].map(([assetId, changed]) => ({ assetId, changed }));
 }
 
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
@@ -303,7 +313,7 @@ export class EngineClient implements TomadaClient {
       case "exportSettings":
         return "The engine exports at the project's own size, frame rate and format for now.";
       case "exportProject":
-        return "Editable project copies need the engine's project package, which isn't built yet.";
+        return null;
       case "captionFont":
         return CAPTION_FONT;
       default:
@@ -577,7 +587,7 @@ export class EngineClient implements TomadaClient {
 
   /** Where an export of this project goes by default, relative to the workspace root. */
   exportFolders() {
-    return { video: ["Workspace", EXPORTS_DIR], project: [] };
+    return { video: ["Workspace", EXPORTS_DIR], project: ["Workspace", EXPORTS_DIR] };
   }
 
   exportPath(projectId: Id): string {
@@ -624,7 +634,7 @@ export class EngineClient implements TomadaClient {
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
     const r = this.options.exportEngine
-      ? await this.renderApart(this.options.exportEngine, args, call, output)
+      ? await this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
       : await this.mcp.callTool<EngineRangeRender>("render_range", args, call);
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
@@ -641,8 +651,44 @@ export class EngineClient implements TomadaClient {
     };
   }
 
-  /** render_range in an engine started for it, closed when it ends; `signal` stops it and deletes its scraps. */
-  private async renderApart(start: () => Promise<LineTransport>, args: { project: string; output: string; revision: number; overwrite: boolean }, call: CallOptions, output: string): Promise<EngineRangeRender> {
+  /** How big an Editable project copy would be: every original it takes along. */
+  async projectCopySize(projectId: Id): Promise<number> {
+    const p = await this.require(projectId);
+    return [...p.media.values()].reduce((n, m) => n + m.bytes, 0);
+  }
+
+  /**
+   * An Editable project copy (contract 0.37.0, project_export): a new folder in exports/ with the project file, its
+   * whole history, and media/ with every original. It runs in an engine of its own as a video export does, so edits
+   * go on and `signal` cancels it; the folder appears only once it's complete. An existing folder is refused, never
+   * replaced. Originals it needs that are missing or changed are listed on the error as `originals`.
+   */
+  async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<ProjectCopyResult> {
+    const p = await this.require(projectId);
+    const output = `${EXPORTS_DIR}/${folderName}`;
+    const args = { project: p.rel, output };
+    // As slow as a USB stick's 5 MB/s; a timeout only guards against a stuck engine.
+    const timeoutMs = Math.max(10 * 60_000, (await this.projectCopySize(projectId)) / 5_000);
+    const call = { timeoutMs, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
+    try {
+      const r = this.options.exportEngine
+        ? await this.exportApart<EngineProjectExport>(this.options.exportEngine, "project_export", args, call, output)
+        : await this.mcp.callTool<EngineProjectExport>("project_export", args, call);
+      return { path: stripVerbatim(r.path), bytes: r.bytes, ...(r.left_out.length ? { leftOut: r.left_out.map((m) => m.name) } : {}) };
+    } catch (e) {
+      if (!(e instanceof EngineError)) throw e;
+      if (e.code === "not_found") {
+        const originals = lackingOriginals(e.message).filter((o) => p.media.has(o.assetId));
+        if (originals.length) e.originals = originals;
+      }
+      // The name is one folder in exports/, so the only way out of the workspace is exports/ itself being a link.
+      if (e.code === "unsafe_path" && !/already exists|does not exist/.test(e.message)) throw EngineError.own("unsafe_path", "The exports folder leads outside the workspace, so the copy can't go there.");
+      throw e;
+    }
+  }
+
+  /** One export call in an engine started for it, closed when it ends; `signal` stops it and deletes its scraps. */
+  private async exportApart<T>(start: () => Promise<LineTransport>, tool: "render_range" | "project_export", args: { project: string; output: string; revision?: number; overwrite?: boolean }, call: CallOptions, output: string): Promise<T> {
     const { signal } = call;
     const cancelled = () => new EngineError("cancelled", "Export cancelled. Nothing was saved.");
     if (signal?.aborted) throw cancelled();
@@ -657,7 +703,7 @@ export class EngineClient implements TomadaClient {
       const info = await mcp.initialize();
       if (info.contract !== ENGINE_CONTRACT) throw new EngineError("unsupported", `The export engine reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
       if (signal?.aborted) throw cancelled();
-      return await mcp.callTool<EngineRangeRender>("render_range", args, call);
+      return await mcp.callTool<T>(tool, args, call);
     } catch (e) {
       // Cancelled, timed out or crashed: a stopped engine never renamed its temporary file into place, nor removed
       // it. Once it has exited (Windows keeps an open file), delete it.

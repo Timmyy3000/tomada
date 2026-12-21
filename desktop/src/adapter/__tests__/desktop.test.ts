@@ -33,7 +33,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   };
 }
 
-function engine(contract = "0.36.1") {
+function engine(contract = "0.37.0") {
   const t = new FakeTransport();
   t.responder = (m) => (m.method === "initialize" ? initResult(m.id!, contract) : undefined);
   return t;
@@ -198,7 +198,7 @@ describe("DesktopEngineClient", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.36.1",
+          contract: "0.37.0",
           revision: head,
           head_revision: head,
           state_hash: String(head),
@@ -248,7 +248,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.36.1",
+          contract: "0.37.0",
           revision: 1,
           head_revision: 1,
           state_hash: "1",
@@ -407,7 +407,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.36.1",
+          contract: "0.37.0",
           revision: 1,
           head_revision: 1,
           state_hash: "1",
@@ -435,6 +435,16 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(os.prepareExport).toHaveBeenCalledWith(ROOT, "exports", "Cut.mp4");
     expect(render).toHaveBeenCalledWith("cuts/Cut.toma", { output: "exports/Cut-1.mp4" });
     render.mockRestore();
+  });
+
+  it("makes exports/ for an editable copy and keeps the typed folder name, so the engine refuses one that exists (20)", async () => {
+    const os = fakeHost({ prepareExport: vi.fn(async () => "exports/Hand off-1") });
+    const copy = vi.spyOn(EngineClient.prototype, "exportProject").mockResolvedValue({ path: "", bytes: 0 });
+    const options = { signal: new AbortController().signal };
+    await new DesktopEngineClient(engine(), ROOT, os).exportProject("cuts/Cut.toma", "Hand off", options);
+    expect(os.prepareExport).toHaveBeenCalledWith(ROOT, "exports", "Hand off");
+    expect(copy).toHaveBeenCalledWith("cuts/Cut.toma", "Hand off", options);
+    copy.mockRestore();
   });
 
   it("exports under the typed name, made safe, and falls back to the project's (20 review)", async () => {

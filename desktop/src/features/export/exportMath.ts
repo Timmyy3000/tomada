@@ -1,4 +1,4 @@
-import type { ExportSettings } from "../../adapter/client";
+import type { ExportSettings, LackingOriginal } from "../../adapter/client";
 import type { Clip, Id, Project } from "../../domain/types";
 import { clipEnd } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
@@ -45,15 +45,24 @@ export function timeLeft(percent: number, elapsedMs: number): string | null {
   return `About ${m} ${m === 1 ? "minute" : "minutes"} left`;
 }
 
-/** Media used on the timeline whose original is missing, with where it's used ("0:00 – 0:03"). */
-export function missingOriginals(project: Project): { assetId: Id; name: string; ranges: string[] }[] {
+/**
+ * Media used on the timeline whose original is missing, with where it's used ("0:00 – 0:03"), and what a refused copy
+ * lacks: an original only another version uses has no place on this timeline, and one that changed isn't missing.
+ */
+export function missingOriginals(project: Project, lacking: LackingOriginal[] = []): { assetId: Id; name: string; ranges: string[]; changed?: true }[] {
   const { clips, fps } = project.sequence;
-  const out: { assetId: Id; name: string; ranges: string[] }[] = [];
+  const out: { assetId: Id; name: string; ranges: string[]; changed?: true }[] = [];
   for (const m of project.media) {
-    if (m.status !== "missing") continue;
+    const named = lacking.find((l) => l.assetId === m.id);
+    if (m.status !== "missing" && !named?.changed) continue;
     const used = clips.filter((c: Clip) => c.assetId === m.id).sort((a, b) => a.start - b.start);
-    if (!used.length) continue;
-    out.push({ assetId: m.id, name: m.name, ranges: used.map((c) => `${formatCompact(c.start, fps)} – ${formatCompact(clipEnd(c), fps)}`) });
+    if (!used.length && !named) continue;
+    out.push({
+      assetId: m.id,
+      name: m.name,
+      ranges: used.map((c) => `${formatCompact(c.start, fps)} – ${formatCompact(clipEnd(c), fps)}`),
+      ...(m.status !== "missing" ? { changed: true as const } : {}),
+    });
   }
   return out;
 }

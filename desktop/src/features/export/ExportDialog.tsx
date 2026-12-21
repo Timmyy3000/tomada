@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, CircleCheck, Film, Folder, TriangleAlert, X } from "lucide-react";
-import type { ExportSettings, ProjectCopyResult } from "../../adapter/client";
+import type { ExportSettings } from "../../adapter/client";
 import { Button, IconButton } from "../../components/Button";
 import { Select, type Option } from "../../components/Select";
 import { sequenceDuration } from "../../domain/edits";
@@ -21,12 +21,11 @@ export function ExportHost() {
 }
 
 type View = "form" | "settings" | "missing";
-type Copy = { status: "running"; percent: number } | { status: "done"; result: ProjectCopyResult } | { status: "failed"; error: string } | null;
 
 /**
- * Export (20): a video of the whole timeline, or an Editable project folder with the edit and its original media.
- * A video exports from the edit as it was when Export was pressed; where the client exports apart, editing goes
- * on and the dialog can close while it runs. A missing original stops the export until it is located.
+ * Export (20): a video of the whole timeline, or an Editable project folder with every version and the original media.
+ * Either is made from the project as it was when the button was pressed; where the client exports apart, editing goes
+ * on and the dialog can close while it runs. A missing original stops it until it is located.
  */
 export function ExportDialog({ project }: { project: Project }) {
   const api = useEditorApi();
@@ -39,15 +38,16 @@ export function ExportDialog({ project }: { project: Project }) {
   const toast = useEditor((s) => s.toast);
   const startedAt = useEditor((s) => s.exportStartedAt);
   const [returnTo] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
-  const [tab, setTab] = useState<"video" | "project">("video");
+  // The copy made of this project, running, done or refused; the dialog opens on it.
+  const copy = useEditor((s) => (s.projectCopy?.projectId === project.id ? s.projectCopy : null));
+  const copyElsewhere = useEditor((s) => s.projectCopy?.status === "running" && s.projectCopy.projectId !== project.id);
+  const [tab, setTab] = useState<"video" | "project">(copy ? "project" : "video");
   const [view, setView] = useState<View>("form");
   const [name, setName] = useState(`${safeName(project.name) || "Export"}.mp4`);
   const [folderName, setFolderName] = useState(safeName(project.name) || "Project");
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
   const [failed, setFailed] = useState<string | null>(null);
-  const [copy, setCopy] = useState<Copy>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
-  const copyAbort = useRef<AbortController | null>(null);
   const cancelled = useRef(false);
 
   const seq = project.sequence;
@@ -56,13 +56,14 @@ export function ExportDialog({ project }: { project: Project }) {
   const settingsBlocked = api.getState().unsupported("exportSettings");
   const projectBlocked = api.getState().unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
   const exportBlocked = api.getState().unsupported("export");
-  const missing = missingOriginals(project);
+  // A copy also needs what the engine named: an original another version uses, or one that isn't the same file any more.
+  const lacking = tab === "project" && copy?.status === "failed" ? (copy.originals ?? []) : [];
+  const missing = missingOriginals(project, lacking);
   const preset = presetOf(project, settings);
   const nameProblem = !safeName(name.replace(/\.mp4$/i, "")) ? "Give the video a name." : null;
   const folderProblem = !safeName(folderName) ? "Give the folder a name." : null;
 
   const close = () => {
-    copyAbort.current?.abort();
     api.getState().closeExport();
     if (returnTo?.isConnected) returnTo.focus();
   };
@@ -71,8 +72,7 @@ export function ExportDialog({ project }: { project: Project }) {
 
   useEffect(() => {
     boxRef.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-  }, [view, tab, exporting, !!done]);
-  useEffect(() => () => copyAbort.current?.abort(), []);
+  }, [view, tab, exporting, !!done, copy?.status]);
   useEffect(() => {
     if (tab !== "project" || copySize !== null || projectBlocked || !client.projectCopySize) return;
     let live = true;
@@ -84,8 +84,14 @@ export function ExportDialog({ project }: { project: Project }) {
   // Time left counts from the first progress, never from the press (preparing isn't rendering).
   // Back on the form once a located original is found again.
   useEffect(() => {
-    if (view === "missing" && missing.length === 0) setView("form");
-  }, [view, missing.length]);
+    if (view !== "missing" || missing.length) return;
+    if (tab === "project") api.getState().clearProjectCopy();
+    setView("form");
+  }, [view, missing.length, tab, api]);
+  // A copy refused for its originals shows them, whether it was refused now or while the dialog was closed.
+  useEffect(() => {
+    if (lacking.length) setView("missing");
+  }, [lacking.length]);
   // Keys behind the dialog never reach the editor.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -122,19 +128,9 @@ export function ExportDialog({ project }: { project: Project }) {
     // A cancel is the user's own; the status bar says nothing was saved. Anything else shows here.
     if (!r && !cancelled.current) setFailed(api.getState().toast?.text ?? "Couldn't export.");
   };
-  const createCopy = async () => {
-    const abort = new AbortController();
-    copyAbort.current = abort;
-    setCopy({ status: "running", percent: 0 });
-    try {
-      const result = await client.exportProject!(project.id, safeName(folderName), { signal: abort.signal, onProgress: (percent) => !abort.signal.aborted && setCopy({ status: "running", percent }) });
-      if (!abort.signal.aborted) setCopy({ status: "done", result });
-    } catch (e) {
-      if (!abort.signal.aborted) setCopy({ status: "failed", error: e instanceof Error ? e.message : String(e) });
-      else setCopy(null);
-    } finally {
-      if (copyAbort.current === abort) copyAbort.current = null;
-    }
+  const createCopy = () => {
+    if (missing.length) return setView("missing");
+    void api.getState().copyProject(safeName(folderName));
   };
 
   let body: ReactNode;
@@ -214,30 +210,58 @@ export function ExportDialog({ project }: { project: Project }) {
     const m = missing[0];
     const asset = project.media.find((a) => a.id === m.assetId)!;
     const locate = api.getState().mediaFix(asset) === "locate";
+    const forCopy = tab === "project";
+    const back = () => {
+      api.getState().clearProjectCopy();
+      setView("form");
+    };
     body = (
       <div className={styles.status}>
         <div role="alert">
           <h3 className={styles.statusTitle}>
           <TriangleAlert size={20} aria-hidden className={styles.warnIcon} />
-          Original media missing
+          {m.changed ? "Original media changed" : "Original media missing"}
         </h3>
         </div>
         <p className={styles.fileName}>{m.name}</p>
-        <p className={styles.note}>The original file isn’t where the project expects it. Locate it to export the video.</p>
+        <p className={styles.note}>
+          {m.changed
+            ? "The file has changed since it was imported, and a copy needs the original. Put the original back, then try again."
+            : `The original file isn’t where the project expects it. Locate it to ${forCopy ? "make the copy" : "export the video"}.`}
+        </p>
         <p className={styles.used}>
-          <strong>Used at</strong> {m.ranges.join(SEP)}
+          {m.ranges.length ? (
+            <>
+              <strong>Used at</strong> {m.ranges.join(SEP)}
+            </>
+          ) : (
+            "Used in another version of this project."
+          )}
         </p>
         {missing.length > 1 && <p className={styles.note}>{missing.length - 1} more missing after this one.</p>}
         <div className={styles.stack}>
-          <Button variant="primary" data-autofocus disabled={!locate} title={locate ? undefined : "Locating media needs the Tomada desktop app."} onClick={() => void api.getState().fixMedia(m.assetId)}>
-            Locate original
-          </Button>
+          {m.changed ? (
+            <Button
+              variant="primary"
+              data-autofocus
+              onClick={() => {
+                back();
+                void api.getState().copyProject(safeName(folderName));
+              }}
+            >
+              Try again
+            </Button>
+          ) : (
+            <Button variant="primary" data-autofocus disabled={!locate} title={locate ? undefined : "Locating media needs the Tomada desktop app."} onClick={() => void api.getState().fixMedia(m.assetId)}>
+              Locate original
+            </Button>
+          )}
         </div>
       </div>
     );
     footer = (
       <div className={styles.actions}>
-        <Button onClick={() => setView("form")}>Cancel</Button>
+        <Button onClick={back}>Cancel</Button>
       </div>
     );
   } else if (tab === "video" && view === "settings") {
@@ -337,8 +361,39 @@ export function ExportDialog({ project }: { project: Project }) {
         </div>
       </>
     );
+  } else if (copy?.status === "running") {
+    const percent = Math.floor(copy.progress?.percent ?? 0);
+    const stage = copy.progress?.stage;
+    body = (
+      <div className={styles.status}>
+        <h3 className={styles.statusTitle} aria-live="polite">
+          <Folder size={20} aria-hidden className={styles.accentIcon} />
+          Creating editable copy
+        </h3>
+        <FileLine name={copy.folder} folders={folders.project} />
+        <div className={styles.bar} role="progressbar" aria-label="Creating the editable copy" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}%`}>
+          <span style={{ width: `${percent}%` }} />
+        </div>
+        <div className={styles.barMeta}>
+          <strong>{copy.progress ? `${percent}%` : "Starting…"}</strong>
+          <span>{stage && stage !== "done" ? `${stage[0]!.toUpperCase()}${stage.slice(1)}…` : ""}</span>
+        </div>
+        <p className={styles.note}>{client.backgroundExport ? "You can keep editing. New changes won’t be included in this copy." : "Edits wait until the copy is done."}</p>
+      </div>
+    );
+    footer = (
+      <div className={styles.actions}>
+        <Button onClick={() => api.getState().cancelProjectCopy()}>Cancel copy</Button>
+        {client.backgroundExport && (
+          <Button variant="primary" data-autofocus onClick={close}>
+            Keep editing
+          </Button>
+        )}
+      </div>
+    );
   } else {
     const path = [...folders.project, safeName(folderName) || "…"];
+    const blocked = projectBlocked ?? (copyElsewhere ? "Another project is being copied. Wait until that’s done." : null);
     body =
       copy?.status === "done" ? (
         <div className={styles.status}>
@@ -350,6 +405,11 @@ export function ExportDialog({ project }: { project: Project }) {
           </div>
           <p className={styles.crumbs}>{copy.result.path}</p>
           <p className={styles.facts}>{formatBytes(copy.result.bytes)}</p>
+          {copy.result.leftOut?.length ? (
+            <p className={styles.note}>
+              Left out, because the original is missing or changed and the project doesn’t use it now: {copy.result.leftOut.join(", ")}.
+            </p>
+          ) : null}
           <div className={styles.inline}>
             <Button disabled={!client.revealPath} title={client.revealPath ? undefined : "Opening folders needs the Tomada desktop app."} onClick={() => void client.revealPath?.(copy.result.path)}>
               Show in folder
@@ -366,21 +426,16 @@ export function ExportDialog({ project }: { project: Project }) {
             value={folderName}
             aria-invalid={!!folderProblem}
             spellCheck={false}
-            disabled={!!projectBlocked || copy?.status === "running"}
+            disabled={!!projectBlocked}
             onChange={(e) => setFolderName(e.target.value)}
           />
           {folderProblem && <p className={styles.problem}>{folderProblem}</p>}
           <Label text="Save to" />
-          <Folders parts={folders.project.length ? folders.project : ["Not set"]} reason="Choosing a folder needs the Tomada desktop app." />
+          <Folders parts={folders.project.length ? folders.project : ["Not set"]} reason="Copies go to this folder for now." />
           <p className={styles.path}>{path.join(" / ")}</p>
-          <p className={styles.note}>Includes the current edit and its original media files.</p>
+          <p className={styles.note}>Includes every version, the edit history and the original media files.</p>
           <p className={styles.fine}>Chat history and credentials are excluded.</p>
           {projectBlocked && <p className={styles.note}>{projectBlocked}</p>}
-          {copy?.status === "running" && (
-            <div className={styles.bar} role="progressbar" aria-label="Creating the editable copy" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(copy.percent)}>
-              <span style={{ width: `${copy.percent}%` }} />
-            </div>
-          )}
           {copy?.status === "failed" && (
             <p className={styles.problem} role="alert">
               Couldn’t create the copy. {copy.error}
@@ -399,16 +454,16 @@ export function ExportDialog({ project }: { project: Project }) {
         <>
           <Estimate bytes={copySize} />
           <div className={styles.actions}>
-            <Button onClick={copy?.status === "running" ? () => copyAbort.current?.abort() : close}>Cancel</Button>
-            <Button variant="primary" disabled={!!projectBlocked || !!folderProblem || copy?.status === "running"} title={projectBlocked ?? undefined} onClick={() => void createCopy()}>
-              {copy?.status === "running" ? "Creating copy…" : "Create copy"}
+            <Button onClick={close}>Cancel</Button>
+            <Button variant="primary" disabled={!!blocked || !!folderProblem} title={blocked ?? undefined} onClick={createCopy}>
+              Create copy
             </Button>
           </div>
         </>
       );
   }
 
-  const tabs = !exporting && !showVideoDone && view === "form" && copy?.status !== "running" && copy?.status !== "done";
+  const tabs = !exporting && !showVideoDone && view === "form" && !(tab === "project" && (copy?.status === "running" || copy?.status === "done"));
   const poster = firstPoster(project);
   return (
     <div className={styles.scrim} onPointerDown={(e) => e.target === e.currentTarget && close()}>

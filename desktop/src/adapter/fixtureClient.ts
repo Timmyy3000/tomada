@@ -295,11 +295,11 @@ export class FixtureClient implements TomadaClient {
     return Math.round(seconds * 3_750_000);
   }
 
-  async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (percent: number) => void } = {}): Promise<ProjectCopyResult> {
+  async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ProjectCopyResult> {
     const bytes = await this.projectCopySize(projectId);
     for (let i = 1; i <= 5; i++) {
       await pause(this.exportTick, signal);
-      onProgress?.(i * 20);
+      onProgress?.({ percent: i * 20, stage: i === 5 ? "done" : "copying media" });
     }
     return { path: `~/Documents/Tomada/${folderName}`, bytes };
   }

@@ -1,6 +1,6 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { AgentLink, type ProviderEvent } from "./agent";
-import type { AgentSendResult, ExportProgress, ExportResult, ImportResult } from "./client";
+import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
@@ -162,6 +162,12 @@ export class DesktopEngineClient extends EngineClient {
   projectAt(path: string): string | null {
     const rel = relativeToRoot(this.workspace, path);
     return rel === null ? null : toEngineRelative(rel);
+  }
+
+  /** The same exports folder, made if needed. The name stays as typed: a folder already there is the engine's to refuse. */
+  override async exportProject(projectId: string, folderName: string, options: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ProjectCopyResult> {
+    await this.os.prepareExport(this.workspace, EXPORTS_DIR, folderName);
+    return super.exportProject(projectId, folderName, options);
   }
 
   /** Native Import: null when the dialog was cancelled. */

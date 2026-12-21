@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cleanEngineMessage, plainEngineError, plainError } from "../errors";
+import { lackingOriginals } from "../engineClient";
 import { EngineError, type EngineErrorCode } from "../mcp";
 
 const FOOTER = `. Nothing was committed; branch "main" is still at revision 0`;
@@ -143,5 +144,28 @@ describe("effect refusals (0.29, all invalid_op)", () => {
     expect(say(`clip "music" is an audio clip; effects need a video clip`)).toBe("Effects go on picture clips, not sound.");
     expect(say("a clip holds at most 32 effects")).toBe("A clip holds at most 32 effects.");
     expect(say("a blur radius must be from 0 to 100 pixels, not 120")).toBe("A blur radius is 0 to 100 px.");
+  });
+});
+
+describe("an Editable project copy's refusals (0.37.0)", () => {
+  it("says each in plain words", () => {
+    expect(plainEngineError("unsafe_path", `"exports/Hand off" already exists; choose a new name`).text).toBe("There's already something called Hand off there. Choose another folder name.");
+    expect(plainEngineError("invalid_request", `a folder named "aux.cut" cannot be opened on every system; "_aux.cut" can`).text).toBe("Windows can't have a folder called aux.cut. Try _aux.cut.");
+    expect(plainEngineError("no_space", "this needs 1268 MB free on the disk and it has 340 MB").text).toBe("There isn't enough free space. It needs 1.3 GB and the disk has 340 MB.");
+    expect(plainEngineError("no_space", "something new").text).toBe("There isn't enough free space on the disk.");
+  });
+
+  it("reads which originals are missing or changed from not_found, quotes in a name included", () => {
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(64));
+    const message =
+      `the copy needs every original in use, and 3 cannot be copied: media "one.mp4" (sha256 ${a}) is not at "media/one.mp4"; restore the file, or import it from where it is now with media_import; ` +
+      `the file at "media/two.mp4" has changed since it was imported (sha256 is now ${c}); media "two.mp4" (sha256 ${b}) is needed and a different file is never used in its place; ` +
+      `media "say \\"hi\\".mp4" (sha256 ${c}) is not at "x.mp4"; restore the file`;
+    expect(lackingOriginals(message)).toEqual([
+      { assetId: a, changed: false },
+      { assetId: b, changed: true },
+      { assetId: c, changed: false },
+    ]);
+    expect(lackingOriginals("no project at this path")).toEqual([]);
   });
 });

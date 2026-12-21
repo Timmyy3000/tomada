@@ -68,10 +68,18 @@ export interface ExportSettings {
   captions: "off" | "burn";
 }
 
-/** A finished Editable project copy (20): a folder with the edit and its original media. */
+/** A finished Editable project copy (20): a folder with the project, its whole history and its original media. */
 export interface ProjectCopyResult {
   path: string;
   bytes: number;
+  /** Names of media whose original is gone and that no version uses now: the copy is made without them. */
+  leftOut?: string[];
+}
+
+/** An original a copy needs that isn't there, or isn't the file that was imported. A refused copy's error lists them as `originals`. */
+export interface LackingOriginal {
+  assetId: Id;
+  changed: boolean;
 }
 
 /** How far an export has got: a percent, and the engine's words for what it's doing ("drawing frames"). */
@@ -206,10 +214,13 @@ export interface TomadaClient {
   readonly backgroundExport?: boolean;
   /** Where exports go, as the user reads it ("Videos / Exports"), and where an Editable project copy goes. */
   exportFolders?(projectId: Id): { video: string[]; project: string[] };
-  /** Editable project (20): how big a copy would be, the edit plus its original media. */
+  /** Editable project (20): how big a copy would be, from its original media. */
   projectCopySize?(projectId: Id): Promise<number>;
-  /** Editable project (20): copy the edit and its original media into a new folder; no chats or credentials. */
-  exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (percent: number) => void }): Promise<ProjectCopyResult>;
+  /**
+   * Editable project (20): copy the project, every version and its history, and its original media into a new folder;
+   * no chats or credentials. `signal` cancels it, leaving nothing. With backgroundExport, edits go on meanwhile.
+   */
+  exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ProjectCopyResult>;
   /** Open a written file in its app, or show it in its folder. Absent: this client can't. */
   openPath?(path: string): Promise<void>;
   revealPath?(path: string): Promise<void>;

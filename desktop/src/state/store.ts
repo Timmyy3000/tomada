@@ -4,7 +4,7 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, NewProject, TranscribeProgress } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
@@ -187,6 +187,8 @@ export interface EditorState {
   lastExport: ExportResult | null;
   /** When the running export first said how far it had got: time left counts from here, across reopenings (20). */
   exportStartedAt: number | null;
+  /** The Editable project copy being made or just made (20); it goes on with the Export dialog closed. */
+  projectCopy: ProjectCopy | null;
 
   /* Project */
   project: Project | null;
@@ -360,6 +362,12 @@ export interface EditorActions {
   selectCue(id: Id | null): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
+  /** Make an Editable project copy (20) in a folder of this name. One at a time. */
+  copyProject(folderName: string): Promise<void>;
+  /** Stop the copy; nothing is left of it. */
+  cancelProjectCopy(): void;
+  /** Forget a finished or refused copy; a running one stays. */
+  clearProjectCopy(): void;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
   notify(text: string): void;
 
@@ -415,6 +423,19 @@ export interface EditorActions {
 }
 
 export type EditorStore = EditorState & EditorActions;
+
+/** An Editable project copy (20), of the project it was started on. */
+export type ProjectCopy = { projectId: Id; folder: string } & (
+  | { status: "running"; progress: ExportProgress | null }
+  | { status: "done"; result: ProjectCopyResult }
+  | { status: "failed"; error: string; originals?: LackingOriginal[] }
+);
+
+/** Copy failures whose generic sentence would describe a file or a change instead. */
+const COPY_FAILED: Record<string, string> = {
+  timeout: "It took too long and was stopped. Nothing was saved.",
+  engine_exited: "It stopped before it finished. Nothing was saved. Try again.",
+};
 
 /** Export failures whose generic sentence would describe a frame or an edit instead. */
 const EXPORT_FAILED: Record<string, string> = {
@@ -475,6 +496,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let captionAbort: AbortController | null = null;
     /** The running export's status, put back when a status that replaced it is dismissed. */
     let exportToast: Toast | null = null;
+    let copyAbort: AbortController | null = null;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
@@ -788,6 +810,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         selectedCueId: null,
         exportOpen: false,
         lastExport: null,
+        // A running copy goes on, as a running export does.
+        projectCopy: get().projectCopy?.status === "running" ? get().projectCopy : null,
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
@@ -841,6 +865,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       exportOpen: false,
       lastExport: null,
       exportStartedAt: null,
+      projectCopy: null,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
@@ -1142,7 +1167,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       dismissToast: () => set((s) => (s.exporting && exportToast ? (s.toast === exportToast ? {} : { toast: exportToast }) : { toast: null })),
       openExport: () => set((s) => (s.project ? { exportOpen: true } : {})),
       // A finished export shows until the dialog is closed on it; one finishing while closed shows on reopening.
-      closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }) })),
+      closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }), ...(s.projectCopy?.status === "running" ? {} : { projectCopy: null }) })),
       exportVideo: async (options) => {
         const s = get();
         const p = s.project;
@@ -1196,6 +1221,42 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       cancelExport: () => exportAbort?.abort(),
+      copyProject: async (folder) => {
+        const s = get();
+        const p = s.project;
+        if (!p || s.projectCopy?.status === "running") return;
+        const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
+        if (why) return s.notify(why);
+        const abort = new AbortController();
+        copyAbort = abort;
+        const base = { projectId: p.id, folder };
+        // The dialog shows how it went; with the dialog closed, or on another project, the status bar does.
+        const end = (copy: ProjectCopy | null, text: string) => {
+          const now = get();
+          const seen = now.exportOpen && !now.exporting && now.project?.id === p.id;
+          set({ projectCopy: copy, ...(seen ? {} : { toast: { id: ++toastId, text, undoable: false } }) });
+        };
+        set({ projectCopy: { ...base, status: "running", progress: null } });
+        try {
+          const onProgress = (progress: ExportProgress) => !abort.signal.aborted && set({ projectCopy: { ...base, status: "running", progress } });
+          const result = await client.exportProject!(p.id, folder, { signal: abort.signal, onProgress });
+          end({ ...base, status: "done", result }, `Made an editable copy of ${p.name}: ${folder}.`);
+        } catch (e) {
+          if (abort.signal.aborted) return end(null, "Copy cancelled. Nothing was saved.");
+          console.warn("Tomada: the project copy failed", e);
+          const err = e as { code?: unknown; originals?: LackingOriginal[] } | null;
+          const error = (typeof err?.code === "string" && COPY_FAILED[err.code]) || plainError(e).text;
+          const originals = err?.originals;
+          // A file that has gone since the project was opened shows missing in Media too, where Locate finds it.
+          const gone = new Set(originals?.filter((o) => !o.changed).map((o) => o.assetId));
+          if (gone.size) set((st) => (st.project?.id === p.id ? { project: { ...st.project, media: st.project.media.map((m) => (gone.has(m.id) ? { ...m, status: "missing" as const } : m)) } } : {}));
+          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn't make the editable copy. ${originals ? "Original media is missing. Open Export to find it." : error}`);
+        } finally {
+          if (copyAbort === abort) copyAbort = null;
+        }
+      },
+      cancelProjectCopy: () => copyAbort?.abort(),
+      clearProjectCopy: () => set((s) => (s.projectCopy && s.projectCopy.status !== "running" ? { projectCopy: null } : {})),
       generateCaptions: async (trackId, language) => {
         const s = get();
         const p = s.project;

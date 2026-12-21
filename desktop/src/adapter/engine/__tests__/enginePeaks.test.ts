@@ -16,7 +16,7 @@ function engine(peaks: Record<string, unknown>) {
   const asked: unknown[] = [];
   let head = 1;
   const status = (): EngineStatus => ({
-    contract: "0.36.1",
+    contract: "0.37.0",
     revision: head,
     head_revision: head,
     state_hash: "1",

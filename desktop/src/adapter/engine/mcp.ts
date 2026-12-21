@@ -1,3 +1,4 @@
+import type { LackingOriginal } from "../client";
 import type { LineTransport } from "./transport";
 
 /**
@@ -21,6 +22,7 @@ export type EngineErrorCode =
   | "io"
   | "render"
   | "media"
+  | "no_space"
   | "unsupported"
   | "protocol"
   | "timeout"
@@ -32,6 +34,8 @@ export class EngineError extends Error {
   readonly code: EngineErrorCode | (string & {});
   /** Set on stale_revision: the head to plan the next edit against. */
   readonly headRevision?: number;
+  /** Set on a refused project copy: the originals it needs that are missing or changed. */
+  originals?: LackingOriginal[];
   /** Words this client wrote for people (not the engine's): shown as they are, with no Details. */
   own?: true;
 

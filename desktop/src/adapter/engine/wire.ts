@@ -262,6 +262,19 @@ export interface EngineRangeRender {
   adapter?: unknown;
 }
 
+/** project_export's answer (0.37.0). */
+export interface EngineProjectExport {
+  /** Absolute paths of the new folder and of the project file in it. */
+  path: string;
+  project: string;
+  revision: number;
+  /** How many originals were copied. */
+  media: number;
+  bytes: number;
+  /** Media no branch uses at its tip and whose original is missing or changed. */
+  left_out: { hash: string; name: string; reason: string }[];
+}
+
 /* Live refresh (contract 0.17.0): project_watch notifications and timeline_diff. */
 
 /** notifications/tomada/revision: the watched branch's tip moved, whoever committed. */

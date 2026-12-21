@@ -168,6 +168,12 @@ the engine has no project list; a host-side listing will replace it.
 
 ## Export
 
+`exportProject` makes an Editable project copy with `project_export` (0.37.0) in
+`exports/<folder>`, in an engine of its own like a video export: progress,
+Cancel and edits meanwhile work the same way. The app makes `exports/` first.
+Originals a refused copy needs (`not_found`) are read from the message's
+`(sha256 …)` and listed on the error as `originals`.
+
 `exportVideo` renders the whole timeline with `render_range` at the revision
 shown when Export was pressed, to a free name in `exports/`. The engine
 renders to `.<name>.<pid>-<n>.tmp` beside it and renames at the end, so the

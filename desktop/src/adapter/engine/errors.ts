@@ -33,6 +33,9 @@ export function cleanEngineMessage(message: string): string {
   return /[.!?…]$/.test(m) ? m : `${m}.`;
 }
 
+/** "850 MB", "1.2 GB", from the engine's whole megabytes. */
+const megabytes = (n: string) => (Number(n) >= 1000 ? `${(Number(n) / 1000).toFixed(1)} GB` : `${n} MB`);
+
 /** Engine track numbers are 0-based; people see V1, A1. */
 const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A" : "V"}${Number(n) + 1}`;
 
@@ -88,6 +91,19 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,
     say: ([name]) => `${name} already exists, and Tomada never replaces a file. Move or rename it, then try again.`,
   },
+  // An Editable project copy (project_export).
+  {
+    re: /^"(?:.*\/)?([^"/]+)" already exists; choose a new name/i,
+    say: ([name]) => `There's already something called ${name} there. Choose another folder name.`,
+  },
+  {
+    re: /^A folder named "(.+)" cannot be opened on every system; "(.+)" can/i,
+    say: ([name, other]) => `Windows can't have a folder called ${name}. Try ${other}.`,
+  },
+  {
+    re: /^This needs (\d+) MB free on the disk and it has (\d+) MB/i,
+    say: ([need, free]) => `There isn't enough free space. It needs ${megabytes(need!)} and the disk has ${megabytes(free!)}.`,
+  },
   { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn't exist in the workspace.` },
   {
     re: /^A render is limited to (\d+) frames/i,
@@ -140,6 +156,7 @@ const FIXED: Partial<Record<EngineErrorCode, string>> = {
   engine_exited: "The engine stopped. Choose Restart engine to keep editing.",
   unsafe_path: "That file is outside the project's workspace folder, so Tomada won't use it.",
   media: "Tomada couldn't read or write a media file.",
+  no_space: "There isn't enough free space on the disk.",
 };
 
 /**

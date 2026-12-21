@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Capability } from "../../../adapter/client";
+import { EngineError } from "../../../adapter/engine/mcp";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
@@ -10,11 +11,10 @@ import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
 
-/** The engine's refusals, on the demo client: settings and editable copies aren't built there yet. */
+/** The engine's refusals, on the demo client: settings can't change there yet. */
 class EngineLike extends FixtureClient {
   override unsupported(cap: Capability) {
     if (cap === "exportSettings") return "The engine exports at the project's own size, frame rate and format for now.";
-    if (cap === "exportProject") return "Editable project copies need the engine's project package, which isn't built yet.";
     return super.unsupported(cap);
   }
 }
@@ -170,12 +170,12 @@ describe("Export: a video (20)", () => {
 });
 
 describe("Export: an editable project (20)", () => {
-  it("copies the edit and its originals into a named folder, without chats or credentials", async () => {
+  it("copies every version and the originals into a named folder, without chats or credentials", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Editable project" }));
     expect(screen.getByLabelText("Folder name")).toHaveValue("First walkthrough");
     expect(dialog()).toHaveTextContent("Documents / Tomada / First walkthrough");
-    expect(dialog()).toHaveTextContent("Includes the current edit and its original media files.");
+    expect(dialog()).toHaveTextContent("Includes every version, the edit history and the original media files.");
     expect(dialog()).toHaveTextContent("Chat history and credentials are excluded.");
     expect(await within(dialog()).findByText(/Estimated size · \d/)).toBeInTheDocument();
     await user.clear(screen.getByLabelText("Folder name"));
@@ -187,12 +187,103 @@ describe("Export: an editable project (20)", () => {
     expect(dialog()).toHaveTextContent("~/Documents/Tomada/Hand off");
   });
 
-  it("is unavailable with the reason where the engine can't package a project yet", async () => {
-    const { user } = await setup(new EngineLike());
+  const openCopy = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.click(screen.getByRole("tab", { name: "Editable project" }));
-    expect(screen.getByRole("button", { name: "Create copy" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Create copy" })).toHaveAttribute("title", "Editable project copies need the engine's project package, which isn't built yet.");
-    expect(screen.getByLabelText("Folder name")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Create copy" }));
+  };
+
+  it("goes on after Keep editing, says so when it's done, and shows it on reopening", async () => {
+    const { store, user } = await setup();
+    await openCopy(user);
+    expect(dialog()).toHaveTextContent("You can keep editing. New changes won’t be included in this copy.");
+    expect(await screen.findByText("Copying media…")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().projectCopy?.status).toBe("running");
+    await waitFor(() => expect(store.getState().projectCopy?.status).toBe("done"));
+    expect(store.getState().toast?.text).toBe("Made an editable copy of First walkthrough: First walkthrough.");
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+  });
+
+  it("cancels: nothing is saved and the form comes back", async () => {
+    const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
+    await openCopy(user);
+    await user.click(screen.getByRole("button", { name: "Cancel copy" }));
+    expect(await screen.findByRole("button", { name: "Create copy" })).toBeEnabled();
+    expect(store.getState().projectCopy).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says which files were left out", async () => {
+    class LeavesOut extends FixtureClient {
+      override exportProject = async () => ({ path: "D:/Work/exports/Cut", bytes: 5e6, leftOut: ["spare.mp4", "old.wav"] });
+    }
+    const { user } = await setup(new LeavesOut());
+    await openCopy(user);
+    expect(await screen.findByText("Left out, because the original is missing or changed and the project doesn’t use it now: spare.mp4, old.wav.")).toBeInTheDocument();
+  });
+
+  /** A client whose first copy is refused with `error`; later ones are made. */
+  const refusing = (error: Error) =>
+    new (class extends FixtureClient {
+      tries = 0;
+      override exportProject: FixtureClient["exportProject"] = async (id, name, options) => {
+        if (!this.tries++) throw error;
+        return FixtureClient.prototype.exportProject.call(this, id, name, options);
+      };
+    })({ exportTick: 5 });
+
+  it("shows a refusal on the form in plain words, ready for another name", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await setup(refusing(new EngineError("unsafe_path", '"exports/First walkthrough" already exists; choose a new name')));
+    await openCopy(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There's already something called First walkthrough there. Choose another folder name.");
+    await user.click(screen.getByRole("button", { name: "Create copy" }));
+    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+  });
+
+  const lacks = (changed: boolean, assetId = "m-product") => Object.assign(new EngineError("not_found", "…"), { originals: [{ assetId, changed }] });
+
+  it("shows a missing original the engine named, without a preview-copy button, until it's found", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, user } = await setup(refusing(lacks(false)));
+    await openCopy(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Original media missing");
+    expect(dialog()).toHaveTextContent("Locate it to make the copy.");
+    expect(dialog()).toHaveTextContent(/Used at 0:12 – 0:20/);
+    expect(screen.queryByRole("button", { name: /preview copy/ })).toBeNull();
+    // Media shows it missing too, which is what lets Locate work.
+    expect(store.getState().project!.media.find((m) => m.id === "m-product")!.status).toBe("missing");
+    act(() => store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.id === "m-product" ? { ...m, status: "ready" as const } : m)) } })));
+    expect(screen.getByRole("button", { name: "Create copy" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks for a changed original back, and tries again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { user } = await setup(refusing(lacks(true)));
+    await openCopy(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Original media changed");
+    expect(dialog()).toHaveTextContent("The file has changed since it was imported, and a copy needs the original. Put the original back, then try again.");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+  });
+
+  it("opens on the missing original when the copy was refused while the dialog was closed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    class Slow extends FixtureClient {
+      override exportProject = () => new Promise<never>((_, reject) => setTimeout(() => reject(lacks(false)), 60));
+    }
+    const { store, user } = await setup(new Slow());
+    await openCopy(user);
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("Couldn't make the editable copy. Original media is missing. Open Export to find it."));
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("alert")).toHaveTextContent("Original media missing");
   });
 });
 

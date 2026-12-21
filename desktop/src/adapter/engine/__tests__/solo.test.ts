@@ -13,7 +13,7 @@ function engine(audio: EngineAudioTrack[], clips: EngineClip[]) {
   let undo: (() => void) | null = null;
   const applied: Record<string, unknown>[] = [];
   const status = (): EngineStatus => ({
-    contract: "0.36.1",
+    contract: "0.37.0",
     revision: state.head,
     head_revision: state.head,
     state_hash: String(state.head),
