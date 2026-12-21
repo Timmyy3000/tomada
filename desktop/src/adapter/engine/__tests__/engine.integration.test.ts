@@ -680,6 +680,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const id = first!.id;
     await run({ type: "addEffect", clipId: id, effect: { id: "fx1", effect: "blur", radius: 6 } });
     await run({ type: "value", clipIds: [id], target: { property: "scale" }, value: 80, frame: 10 });
+    // A static opacity under the keys to come, so Reset's set_transform also runs on a keyed property.
+    await run({ type: "value", clipIds: [id], target: { property: "opacity" }, value: 60, frame: 10 });
     await run({ type: "keyframe", clipId: id, target: { property: "opacity" }, at: 0, set: { value: 100 } });
     await run({ type: "keyframe", clipId: id, target: { property: "opacity" }, at: 30, set: { value: 50, ease: "smooth" } });
     // Opacity has keys now: the Properties value lands on the key at that frame.
@@ -703,8 +705,11 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const reset = (await a.openProject(project.id)).sequence.clips.find((x) => x.id === id)!;
     expect(reset.transform).toBeUndefined();
     expect(reset.keyframes?.map((t) => t.property)).toEqual(["effect"]);
+    // One undo brings all of it back: a Reset split over two commits would leave the transform or a lane behind.
     await a.undo(project.id);
-    expect((await a.openProject(project.id)).sequence.clips.find((x) => x.id === id)!.keyframes?.map((t) => t.property)).toEqual(["opacity", "effect"]);
+    const undone = (await a.openProject(project.id)).sequence.clips.find((x) => x.id === id)!;
+    expect(undone.transform).toMatchObject({ scale: 80, opacity: 60 });
+    expect(undone.keyframes?.map((t) => t.property)).toEqual(["opacity", "effect"]);
 
     await run({ type: "clearKeyframes", clipId: id, target: { property: "opacity" } });
     await run({ type: "keyframe", clipId: id, target: radiusTarget("fx1"), at: 20, remove: true });

@@ -154,6 +154,30 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(product(store)).toBeDefined();
   });
 
+  it("moves focus and selection on after a Delete, so the next Delete never takes the clip; a held Delete does nothing (review)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    const scale = () => keyframesOf(product(store), { property: "scale" }).map((x) => x.at);
+    const last = screen.getByRole("slider", { name: "Scale keyframe at 0:16" });
+    act(() => last.focus());
+    fireEvent.keyDown(last, { key: "Delete", repeat: true });
+    expect(scale()).toEqual([6, 120]);
+    // The last-indexed key goes: focus and selection move to the one before it.
+    fireEvent.keyDown(last, { key: "Delete" });
+    await waitFor(() => expect(scale()).toEqual([6]));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-valuenow", "6"));
+    expect(store.getState().selectedKey).toEqual({ clipId: "c-product", target: { property: "scale" }, at: 6 });
+    // The lane's only key goes: focus moves to the lanes and nothing stays selected.
+    fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+    await waitFor(() => expect(scale()).toEqual([]));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("group", { name: "Keyframes on V2" })));
+    expect(store.getState().selectedKey).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
+  });
+
   it("keeps the arrow keys on the dragged key after a drag that passes another (review)", async () => {
     const { store } = await setup();
     await animate(store);

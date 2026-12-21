@@ -68,7 +68,17 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
   const lanes = lanesOf(seq, track);
   const clips = onTrack(seq, track);
   return (
-    <div className={styles.lanes} style={{ top, height: lanes.length * LANE_HEIGHT }} role="group" aria-label={`Keyframes on ${track.ref}`}>
+    <div
+      className={styles.lanes}
+      style={{ top, height: lanes.length * LANE_HEIGHT }}
+      role="group"
+      aria-label={`Keyframes on ${track.ref}`}
+      // Takes focus when a lane's last key goes; Delete here has nothing to remove and never reaches the clip.
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === "Delete" || e.key === "Backspace")) e.preventDefault();
+      }}
+    >
       {lanes.map((lane) => {
         const picked = !!selected && sameTarget(lane.target, selected.target);
         return (
@@ -158,7 +168,27 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     e.stopPropagation();
     if (locked) return;
     if (remove) {
-      void api.getState().edit({ type: "keyframe", clipId: clip.id, target: lane.target, at: k.at, remove: true }, `Removed the ${lane.label} keyframe at ${when(k.at)}`, `Remove ${lane.label} keyframe`);
+      // A held key would take every key in the lane, one undo step each.
+      if (e.repeat) return;
+      // The diamonds are keyed by index, so the focused one may unmount: focus and selection go to the next key
+      // (or the one before), else to the lanes, so focus never falls to the page where Delete takes the clip.
+      const i = keys.indexOf(k);
+      const next = keys[i + 1] ?? keys[i - 1];
+      const focused = e.currentTarget === document.activeElement;
+      const lanes = e.currentTarget.closest<HTMLElement>("[role=group]");
+      void api
+        .getState()
+        .edit({ type: "keyframe", clipId: clip.id, target: lane.target, at: k.at, remove: true }, `Removed the ${lane.label} keyframe at ${when(k.at)}`, `Remove ${lane.label} keyframe`)
+        .then((ok) => {
+          if (!ok) return;
+          if (next) {
+            select(next.at);
+            if (focused) setFollow(next.at);
+          } else {
+            api.getState().selectKey(null);
+            if (focused) lanes?.focus();
+          }
+        });
       return;
     }
     void move(k.at, clampAt(k.at, k.at + (e.key === "ArrowLeft" ? -1 : 1)));
