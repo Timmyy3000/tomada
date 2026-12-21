@@ -2945,9 +2945,18 @@ impl Workspace {
         let on_source = |c: &Clip| -> Vec<(Animated, Option<String>, Vec<(Option<Time>, KeyValue, KeyEase)>)> {
             c.keyframes.iter().map(|l| (l.property, l.effect.clone(), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
         };
-        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| { let c = &tl.clips[*clip]; (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c)) }).collect::<Vec<_>>();
+        // A keyed clip's values are read at the frame's exact time, finer than its source frame: that counts too.
+        let source = |tl: &Timeline, s: &Stack, k: i64| {
+            s.iter()
+                .map(|(clip, frame)| {
+                    let c = &tl.clips[*clip];
+                    let exact = (!c.keyframes.is_empty()).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact)
+                })
+                .collect::<Vec<_>>()
+        };
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);

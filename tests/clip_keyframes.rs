@@ -25,6 +25,7 @@ impl Root {
         };
         ffmpeg(&["-f", "lavfi", "-i", "color=white:size=128x36:rate=30:duration=2", "-vf", "format=rgb24", "-c:v", "ffv1"], "white.mkv");
         ffmpeg(&["-f", "lavfi", "-i", "color=red:size=128x36:rate=30:duration=2", "-vf", "format=rgb24", "-c:v", "ffv1"], "red.mkv");
+        ffmpeg(&["-f", "lavfi", "-i", "color=white:size=128x36:rate=24:duration=3", "-vf", "format=rgb24", "-c:v", "ffv1"], "white24.mkv");
         Root(dir.canonicalize().unwrap())
     }
 
@@ -251,4 +252,18 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
     }
     assert_eq!(ws.project_status(P, None).unwrap().revision, head, "a refusal changes nothing");
+}
+
+#[test]
+fn a_keyed_clip_moved_by_a_frame_is_affected_at_every_frame_whatever_its_source_rate() {
+    let root = Root::new("move");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    // 24 frames a second under a 30 frame timeline: some neighbouring frames show one source frame.
+    let white = ws.media_import(P, "white24.mkv").unwrap().hash;
+    let made = ws.edit_apply(P, 0, &[add("w", &white, 0), key("w", Animated::Scale, Time::ZERO, Some(0.3), None), key("w", Animated::Scale, Time::int(2), Some(0.6), None)], None, None).unwrap();
+    let moved = ws.edit_apply(P, made.revision, &[Op::MoveClip { id: "w".into(), start: None, delta_frames: Some(1), track: None }], None, None).unwrap();
+    let compared = serde_json::to_value(ws.render_compare(P, made.revision, moved.revision, None, None).unwrap()).unwrap();
+    assert_eq!(compared["unexpected_frames"], serde_json::json!([]), "{compared}");
+    assert_eq!(compared["affected_frames"], serde_json::json!([[0, 61]]), "{compared}");
 }
