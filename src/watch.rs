@@ -12,10 +12,15 @@
 //! every [`INTERVAL`], while its workspace commits on the main thread. A
 //! commit made through the workspace is marked as its own while the list is
 //! locked, so a poll never sees that commit before it is marked.
+//!
+//! With nothing watched the thread parks in [`Watches::wait`] and costs
+//! nothing. A new watch, a commit of a watched file made here, and
+//! [`Watches::wake`] wake it at once. The wake is kept until a wait takes
+//! it, so one that comes while the thread is busy polling is not lost.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::Connection;
@@ -56,19 +61,30 @@ pub(crate) struct List {
 }
 
 impl List {
-    /// Mark a revision of the file at `path` as committed here.
-    pub(crate) fn own(&mut self, path: &Path, revision: i64) {
-        if self.watches.iter().any(|w| w.path == path) {
-            self.own.push((path.to_path_buf(), revision));
-            let extra = self.own.len().saturating_sub(OWN_KEPT);
-            self.own.drain(..extra);
+    /// Mark a revision of the file at `path` as committed here. True when
+    /// the file is watched, so a look now would have something to say.
+    pub(crate) fn own(&mut self, path: &Path, revision: i64) -> bool {
+        if !self.watches.iter().any(|w| w.path == path) {
+            return false;
         }
+        self.own.push((path.to_path_buf(), revision));
+        let extra = self.own.len().saturating_sub(OWN_KEPT);
+        self.own.drain(..extra);
+        true
     }
+}
+
+#[derive(Default)]
+struct Shared {
+    list: Mutex<List>,
+    /// A wake not yet taken by [`Watches::wait`].
+    woken: Mutex<bool>,
+    bell: Condvar,
 }
 
 /// The projects a workspace watches. Cloning shares the list.
 #[derive(Clone, Default)]
-pub struct Watches(Arc<Mutex<List>>);
+pub struct Watches(Arc<Shared>);
 
 fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.prepare_cached("PRAGMA data_version")?.query_row([], |r| r.get(0))
@@ -100,7 +116,33 @@ fn branch_of(conn: &Connection, name: &str) -> Result<Branch> {
 impl Watches {
     pub(crate) fn lock(&self) -> MutexGuard<'_, List> {
         // A poll that panicked leaves the list as it was; carry on with it.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wake the thread in [`Watches::wait`] now, or make its next wait
+    /// return at once.
+    pub fn wake(&self) {
+        *self.0.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.0.bell.notify_all();
+    }
+
+    /// Wait before the next [`Watches::poll`]: for `interval` while anything
+    /// is watched, and until a wake while nothing is. A wake ends either wait
+    /// at once. True when a wake ended it.
+    pub fn wait(&self, interval: Duration) -> bool {
+        let idle = self.is_empty();
+        let mut woken = self.0.woken.lock().unwrap_or_else(|e| e.into_inner());
+        let until = Instant::now() + interval;
+        while !*woken {
+            if idle {
+                woken = self.0.bell.wait(woken).unwrap_or_else(|e| e.into_inner());
+            } else {
+                let Some(left) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { return false };
+                woken = self.0.bell.wait_timeout(woken, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+        *woken = false;
+        true
     }
 
     /// Start watching `branch` of the project file at `path`, or move an
@@ -116,6 +158,8 @@ impl Watches {
         let mut list = self.lock();
         list.watches.retain(|w| w.path != path);
         list.watches.push(Watch { project: project.into(), path: path.to_path_buf(), branch: branch.into(), conn, version, stamp, asked: Instant::now(), unsettled: None, tip: tip.tip, media });
+        drop(list);
+        self.wake();
         Ok(Watching { project: project.into(), path: path.to_string_lossy().into_owned(), branch: branch.into(), revision: tip.tip, state_hash: tip.state_hash })
     }
 

@@ -331,3 +331,69 @@ fn a_burst_of_commits_never_ends_a_watch() {
     assert_eq!(last, COMMITS, "after {seen} notices");
     assert_eq!(app.watches().len(), 1);
 }
+
+/// With nothing watched the server's watcher parks. A new watch wakes it,
+/// and a wake that comes before the wait is kept, so none is lost.
+#[test]
+fn a_new_watch_wakes_a_parked_watcher() {
+    let root = Root::new("wake");
+    let mut app = Workspace::without_cache(&root.0).unwrap();
+    app.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let watches = app.watches();
+    // A wake with no one waiting is kept for the next wait.
+    watches.wake();
+    let start = Instant::now();
+    assert!(watches.wait(Duration::from_secs(5)) && start.elapsed() < Duration::from_secs(1));
+    // Parked on an empty list, woken by registration.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let parked = watches.clone();
+    std::thread::spawn(move || tx.send(parked.wait(tomada::watch::INTERVAL)).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(rx.try_recv().is_err(), "an empty list waits for a wake, not for the interval");
+    app.project_watch(P, None).unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true), "the new watch woke it");
+    // While something is watched a wait is the interval.
+    let start = Instant::now();
+    assert!(!watches.wait(tomada::watch::INTERVAL));
+    assert!(start.elapsed() >= tomada::watch::INTERVAL);
+}
+
+/// An outside edit races a fresh server's project_watch. Whichever lands
+/// first, no commit is lost: either the watch begins at it, or a notice of it
+/// follows, and soon, because registration woke the parked watcher.
+#[test]
+fn an_edit_racing_a_new_watch_is_never_lost() {
+    let root = Root::new("race");
+    let mut agent = Mcp::start(&root.0, "an agent");
+    agent.call("project_create", json!({ "project": P, "width": 64, "height": 36, "frame_rate": 30 }));
+    let media = agent.call("media_import", json!({ "project": P, "path": "a.wav" }))["hash"].clone();
+    let mut tip = 0;
+    for trial in 0..8i64 {
+        let mut app = Mcp::start(&root.0, "Tomada desktop");
+        let (watching, (committed, sent)) = std::thread::scope(|s| {
+            let editor = s.spawn(|| {
+                std::thread::sleep(Duration::from_millis((trial % 4) as u64 * 3));
+                let made = agent.call("edit_apply", json!({ "project": P, "expected_revision": tip,
+                    "ops": [{ "op": "add_clip", "id": format!("c{trial}"), "media": media, "stream": "audio", "track": 0, "start": trial, "duration": 1 }] }));
+                (made["revision"].as_i64().unwrap(), Instant::now())
+            });
+            let watching = app.call("project_watch", json!({ "project": P }));
+            (watching, editor.join().unwrap())
+        });
+        let began = watching["revision"].as_i64().unwrap();
+        if began < committed {
+            assert_eq!(began, tip);
+            let told = app.note();
+            let waited = sent.elapsed();
+            assert_eq!((told["method"].as_str(), told["params"]["revision"].as_i64()), (Some("notifications/tomada/revision"), Some(committed)), "trial {trial}");
+            assert!(waited < Duration::from_secs(1), "trial {trial}: told after {waited:?}");
+        } else {
+            assert_eq!(began, committed, "trial {trial}");
+            app.call("cache_status", json!({}));
+            assert!(app.notes.is_empty(), "trial {trial}: a commit before the watch is not reported: {:?}", app.notes);
+        }
+        tip = committed;
+        app.stop();
+    }
+    agent.stop();
+}

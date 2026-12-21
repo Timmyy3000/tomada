@@ -69,6 +69,7 @@ To apply a change, call `timeline_diff {project, from_revision, to_revision}`. I
 How it works, and what it costs:
 
 - The server looks at each watched file every 50 ms. A look is one `stat`. Only when the file's size or modified time has moved, or once a second regardless, does it ask SQLite whether anything was committed, and only then does it read the tip. Nothing is ever written. On a file system whose modified time is coarse or late, a commit is seen within a second instead of within one look.
+- With nothing watched the server does not look at all. `project_watch` starts the looking at once, so the first commit after it is seen as fast as any later one.
 - A watch keeps the project file open. On Windows an open file cannot be renamed, moved or deleted, so stop watching before doing any of those to a project.
 - `scripts/perf.py --only live` measures it with two servers on one project: the time from a commit in one to the notification in the other, a diff one revision apart on 200 clips, and the processor time of the watching server over five quiet seconds. The budgets are 100 ms, 20 ms and 0.1% of one core.
 

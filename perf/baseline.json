@@ -32,6 +32,7 @@
     "long60_seek_jump_ms": 150,
     "preview_warm_source_ms": 150,
     "live_notify_p95_ms": 100,
+    "live_first_notify_ms": 100,
     "live_diff_p95_ms": 20,
     "live_idle_cpu_percent": 0.1
   },
@@ -64,6 +65,7 @@
         "seek_jump_ms": 466.87,
         "preview_warm_source_ms": 111.53,
         "live_notify_p95_ms": 43.81,
+        "live_first_notify_ms": 40.55,
         "live_diff_p95_ms": 14.9,
         "live_idle_cpu_percent": 0.4
       },

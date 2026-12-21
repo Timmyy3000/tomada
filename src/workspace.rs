@@ -821,7 +821,10 @@ impl Workspace {
         let watches = self.watches.clone();
         let mut list = watches.lock();
         let done = commit(&mut conn)?;
-        list.own(&path, revision(&done));
+        if list.own(&path, revision(&done)) {
+            drop(list);
+            watches.wake();
+        }
         Ok(done)
     }
 

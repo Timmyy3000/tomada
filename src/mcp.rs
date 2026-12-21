@@ -464,17 +464,22 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
     // Tells the watcher to stop however the request loop ends, a panic
     // included, so the panic ends the process as it always has instead of
     // waiting for a thread that never stops.
-    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool, &'a crate::watch::Watches);
     impl Drop for Stop<'_> {
         fn drop(&mut self) {
             self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.1.wake();
         }
     }
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                // With nothing watched there is nothing to look at often.
-                std::thread::sleep(if watches.is_empty() { crate::watch::INTERVAL * 5 } else { crate::watch::INTERVAL });
+                // Parked while nothing is watched; a new watch, an own commit
+                // or the end of the request loop wakes it.
+                watches.wait(crate::watch::INTERVAL);
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 for event in watches.poll() {
                     if send(&notification(&event)).is_err() {
                         return;
@@ -482,7 +487,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead, output: impl Write + Send)
                 }
             }
         });
-        let _stop = Stop(&done);
+        let _stop = Stop(&done, &watches);
         let served = (|| {
             for line in input.lines() {
                 let line = line?;

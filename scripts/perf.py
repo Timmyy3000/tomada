@@ -316,6 +316,35 @@ def live(server, work, media):
     after = cpu_seconds(app.proc.pid)
     if before is not None and after is not None:
         out["live_idle_cpu_percent"] = (after - before) / 5 * 100
+
+    # The first notice a watch gets, an outside commit made right after the
+    # watch began: five times on a server that just started, five times after
+    # unwatching and watching again. The worst of the ten.
+    first = []
+
+    def first_notice(engine):
+        nonlocal revision
+        move = [{"op": "move_clip", "id": "v099", "start": str(198 + 1 + len(first) % 2)}, {"op": "move_clip", "id": "a099", "start": str(198 + 1 + len(first) % 2)}]
+        made = other.call("edit_apply", project=P, expected_revision=revision, ops=move)
+        committed = time.perf_counter()
+        note = json.loads(engine.read().decode("utf-8"))
+        first.append((time.perf_counter() - committed) * 1000)
+        if note.get("method") != "notifications/tomada/revision" or note["params"]["revision"] != made["revision"]:
+            sys.exit(f"expected a notification of revision {made['revision']}: {note}")
+        revision = made["revision"]
+
+    app.call("project_unwatch", project=P)  # or it hears these commits too
+    for _ in range(5):
+        fresh_app = Engine(server, root, cache=False)
+        fresh_app.call("project_watch", project=P)
+        first_notice(fresh_app)
+        fresh_app.close()
+    for _ in range(5):
+        time.sleep(0.3)  # long enough for the server to have parked
+        app.call("project_watch", project=P)
+        first_notice(app)
+        app.call("project_unwatch", project=P)
+    out["live_first_notify_ms"] = max(first)
     app.close()
     other.close()
     return out
