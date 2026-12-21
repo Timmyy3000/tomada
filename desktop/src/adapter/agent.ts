@@ -6,12 +6,13 @@ import type { AgentSendResult } from "./client";
 import type { LineTransport } from "./engine/transport";
 
 /*
- * The app's side of the agent host (agent-host/, the tomada-agent sidecar): one process for all chats, started on
- * first use with the open project's folder as its workspace, and started again when that folder changes. Each chat has
- * its own session in it, opened again when the chat's model or effort changes; the provider's session id carries the
- * conversation over when the provider stays the same. The agent's Tomada tool calls come back from the host as
- * mcp.call and run on `tools`, the app's engine for them; the answer goes back as mcp.result. A call names only the
- * chat's open project, and stops on the host's mcp.cancel, on Stop and on close.
+ * The app's side of the agent host (agent-host/, the tomada-agent sidecar): one process per project folder, started on
+ * first use with that folder as its workspace. Only the open project's folder keeps one, except that a turn still
+ * running in another keeps its own until it ends. Each chat has its own session, opened again when its model or effort
+ * changes or its host went; the provider's session id carries the conversation over when the provider stays the same.
+ * The agent's Tomada tool calls come back from the host as mcp.call and run on `tools`, the app's engine for them; the
+ * answer goes back as mcp.result. A call names only its chat's own project, whichever one is open, and stops on the
+ * host's mcp.cancel, on Stop and on close.
  */
 
 /** The same project path whatever the separators or a leading "./". */
@@ -61,23 +62,32 @@ export function promptOf(message: ChatMessage, project: string): string {
 
 const STOPPED = "The agent stopped unexpectedly. Send the request again to restart it.";
 
+/** A running host and what waits on it. */
+interface HostRun {
+  folder: string;
+  transport: Promise<LineTransport>;
+  statusWaiters: ((installed: Record<ProviderId, boolean>) => void)[];
+  modelWaiters: { provider: ProviderId; done: (models: ProviderModel[] | null) => void }[];
+  /** Tomada calls running or queued, by call id: the ids are the host's own, so two hosts can use the same one. */
+  calls: Map<string, { chatId: string; stop: AbortController }>;
+  /** Chats with a request on its way or a turn running here. */
+  busy: Set<string>;
+}
+
 export class AgentLink {
-  private transport: Promise<LineTransport> | null = null;
-  /** The folder the running host works in: the open project file's folder. */
+  /** By folder: the open project's, and any other with a turn still running. */
+  private readonly hosts = new Map<string, HostRun>();
+  /** The folder of the project last asked about: the open one. */
   private folder: string | null = null;
   /** Chats whose Stop came before their turn reached the host: the request isn't sent. Cleared by the next send. */
   private readonly stopped = new Set<string>();
-  /** Who hears each chat's output: the open or the turn waiting on it. */
-  private readonly listeners = new Map<string, (o: HostOutput) => void>();
-  private statusWaiters: ((installed: Record<ProviderId, boolean>) => void)[] = [];
-  private modelWaiters: { provider: ProviderId; done: (models: ProviderModel[] | null) => void }[] = [];
-  /** The session each chat has open, as provider|model|effort, and the provider session to resume. */
-  private readonly opened = new Map<string, string>();
+  /** Who hears each chat's output, and from which host: the open or the turn waiting on it. */
+  private readonly listeners = new Map<string, { host: HostRun; hear: (o: HostOutput) => void }>();
+  /** The session each chat has open, where, and as provider|model|effort; and the provider session to resume. */
+  private readonly opened = new Map<string, { host: HostRun; key: string }>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
-  /** Each chat's open project, as the engine names it: the only one its Tomada calls may name. */
+  /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
   private readonly projects = new Map<string, string>();
-  /** Tomada calls running or queued, by call id. */
-  private readonly calls = new Map<string, { chatId: string; stop: AbortController }>();
 
   constructor(
     /** Starts the host for a project file; it works in that file's folder for its life. */
@@ -90,9 +100,10 @@ export class AgentLink {
   async connection(project: string): Promise<AgentConnection> {
     let installed: Record<ProviderId, boolean>;
     try {
-      const t = await this.start(project);
+      const h = this.start(project);
+      const t = await h.transport;
       installed = await new Promise((resolve) => {
-        this.statusWaiters.push(resolve);
+        h.statusWaiters.push(resolve);
         this.write(t, { cmd: "status" });
       });
     } catch {
@@ -105,9 +116,10 @@ export class AgentLink {
   /** The models a provider offers this user, or null when it couldn't say. */
   async models(project: string, provider: ProviderId): Promise<AgentModel[] | null> {
     try {
-      const t = await this.start(project);
+      const h = this.start(project);
+      const t = await h.transport;
       const list = await new Promise<ProviderModel[] | null>((done) => {
-        this.modelWaiters.push({ provider, done });
+        h.modelWaiters.push({ provider, done });
         this.write(t, { cmd: "models", provider });
       });
       return list && list.map((m) => offered(provider, m));
@@ -116,27 +128,40 @@ export class AgentLink {
     }
   }
 
-  /** One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended. */
-  /** `project` is the open project's file; `name` is that project as the engine names it. */
+  /**
+   * One turn: opens the chat's session if needed, then streams the turn's events. Resolves when it has ended.
+   * `project` is the chat's project file; `name` is that project as the engine names it.
+   */
   async send(chatId: string, project: string, name: string, message: ChatMessage, model: { id: string; effort?: string }, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     this.stopped.delete(chatId);
     this.projects.set(chatId, name);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
+    const h = this.start(project);
+    h.busy.add(chatId);
+    try {
+      return await this.turn(h, chatId, name, message, parsed, model.effort?.toLowerCase(), onEvent);
+    } finally {
+      h.busy.delete(chatId);
+      this.closeIdle();
+    }
+  }
+
+  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
     let t: LineTransport;
     try {
-      t = await this.start(project);
+      t = await h.transport;
     } catch (e) {
       return { delivered: false, reason: `Not sent. The agent couldn't start: ${e instanceof Error ? e.message : String(e)}` };
     }
-    const effort = model.effort?.toLowerCase();
     const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}`;
-    if (this.opened.get(chatId) !== key) {
+    const session = this.opened.get(chatId);
+    if (session?.host !== h || session.key !== key) {
       const earlier = this.sessions.get(chatId);
       const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}) };
-      const opened = await this.next(chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
+      const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
       if (opened.type === "error") return { delivered: false, reason: `Not sent. ${opened.message}` };
-      this.opened.set(chatId, key);
+      this.opened.set(chatId, { host: h, key });
     }
     // Stopped while the host started or the session opened: the request never goes out.
     if (this.stopped.delete(chatId)) {
@@ -146,6 +171,7 @@ export class AgentLink {
     let started = false;
     const before = this.sessions.get(chatId);
     const end = await this.next(
+      h,
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
       (o) => {
@@ -155,7 +181,7 @@ export class AgentLink {
         if (event.type === "turn.started") started = true;
         if (event.type === "turn.done" && event.rejected) {
           // A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request.
-          for (const [id, k] of this.opened) if (k.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
+          for (const [id, o] of this.opened) if (o.key.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
           // A conversation that never got past the refusal has nothing to resume.
           if (before) this.sessions.set(chatId, before);
           else this.sessions.delete(chatId);
@@ -170,45 +196,69 @@ export class AgentLink {
   }
 
   approve(chatId: string, approvalId: string, allow: boolean): void {
-    void this.transport?.then((t) => this.write(t, { cmd: "approve", chatId, approvalId, allow }));
+    this.tell(chatId, { cmd: "approve", chatId, approvalId, allow });
   }
 
-  /** Stops the chat's turn: the host's if it has it, and a request still on its way is held back. */
+  /** Stops the chat's turn, whichever project is open: its host's if it has it, and a request still on its way is held back. */
   interrupt(chatId: string): void {
     this.stopped.add(chatId);
-    this.stopCalls(chatId);
-    void this.transport?.then((t) => this.write(t, { cmd: "interrupt", chatId }));
+    for (const h of this.hosts.values()) stopCalls(h, chatId);
+    this.tell(chatId, { cmd: "interrupt", chatId });
   }
 
   close(): void {
-    this.stopCalls();
-    this.answerModels(null);
-    void this.transport?.then((t) => t.close());
-    this.transport = null;
+    for (const h of [...this.hosts.values()]) this.shut(h);
   }
 
-  private start(project: string): Promise<LineTransport> {
+  /** To the host that has the chat's turn or session. */
+  private tell(chatId: string, c: HostCommand): void {
+    const h = [...this.hosts.values()].find((x) => x.busy.has(chatId)) ?? this.opened.get(chatId)?.host;
+    h?.transport.then(
+      (t) => this.write(t, c),
+      () => {}, // it never started: the turn waiting on it says so
+    );
+  }
+
+  /** The host of a project's folder, started if it isn't running. Projects in one folder share it. */
+  private start(project: string): HostRun {
     const folder = project.replace(/[\\/][^\\/]*$/, "");
-    // Projects in one folder share the host and their chats' sessions.
-    if (this.transport && this.folder === folder) return this.transport;
-    // Another folder: that host and its sessions go, and a new one starts there.
-    if (this.transport) {
-      this.close();
-      this.opened.clear();
-      this.sessions.clear();
-    }
     this.folder = folder;
-    const started = this.spawn(project).then((t) => {
-      t.onLine((line) => this.receive(line));
-      t.onExit(() => this.exited(started));
-      return t;
-    });
-    // A failed start is tried again on the next request.
-    started.catch(() => {
-      if (this.transport === started) this.transport = null;
-    });
-    this.transport = started;
-    return started;
+    this.closeIdle();
+    const running = this.hosts.get(folder);
+    if (running) return running;
+    const h: HostRun = { folder, transport: this.spawn(project), statusWaiters: [], modelWaiters: [], calls: new Map(), busy: new Set() };
+    this.hosts.set(folder, h);
+    h.transport.then(
+      (t) => {
+        t.onLine((line) => this.receive(h, line));
+        t.onExit(() => this.gone(h));
+      },
+      // A failed start is tried again on the next request.
+      () => this.forget(h),
+    );
+    return h;
+  }
+
+  /** Another folder's host goes once none of its chats has a turn: their sessions are resumed when they're next used. */
+  private closeIdle(): void {
+    for (const h of [...this.hosts.values()]) if (h.folder !== this.folder && !h.busy.size) this.shut(h);
+  }
+
+  private shut(h: HostRun): void {
+    this.forget(h);
+    h.transport.then(
+      (t) => t.close(),
+      () => {},
+    );
+  }
+
+  /** Nothing more is asked of this host, and nobody but its running turns waits on it. */
+  private forget(h: HostRun): void {
+    if (this.hosts.get(h.folder) === h) this.hosts.delete(h.folder);
+    stopCalls(h);
+    for (const [chatId, o] of this.opened) if (o.host === h) this.opened.delete(chatId);
+    for (const w of h.statusWaiters.splice(0)) w({ claude: false, codex: false });
+    answerModels(h, null);
   }
 
   private write(t: LineTransport, c: HostCommand): void {
@@ -216,18 +266,21 @@ export class AgentLink {
   }
 
   /** Writes, then hands each of the chat's outputs to `take` until it returns true; resolves with that output. */
-  private next(chatId: string, write: () => void, take: (o: HostOutput) => boolean): Promise<HostOutput> {
+  private next(host: HostRun, chatId: string, write: () => void, take: (o: HostOutput) => boolean): Promise<HostOutput> {
     return new Promise((resolve) => {
-      this.listeners.set(chatId, (o) => {
-        if (!take(o)) return;
-        this.listeners.delete(chatId);
-        resolve(o);
+      this.listeners.set(chatId, {
+        host,
+        hear: (o) => {
+          if (!take(o)) return;
+          this.listeners.delete(chatId);
+          resolve(o);
+        },
       });
       write();
     });
   }
 
-  private receive(line: string): void {
+  private receive(h: HostRun, line: string): void {
     let o: HostOutput;
     try {
       o = JSON.parse(line) as HostOutput;
@@ -235,58 +288,54 @@ export class AgentLink {
       return;
     }
     if (o.type === "status") {
-      for (const w of this.statusWaiters.splice(0)) w(o.installed);
+      for (const w of h.statusWaiters.splice(0)) w(o.installed);
       return;
     }
-    if (o.type === "models") return this.answerModels(o.models, o.provider);
-    if (o.type === "mcp.call") return void this.runTool(o);
-    if (o.type === "mcp.cancel") return this.calls.get(o.callId)?.stop.abort();
-    this.listeners.get(o.chatId)?.(o);
+    if (o.type === "models") return answerModels(h, o.models, o.provider);
+    if (o.type === "mcp.call") return void this.runTool(h, o);
+    if (o.type === "mcp.cancel") return h.calls.get(o.callId)?.stop.abort();
+    const l = this.listeners.get(o.chatId);
+    if (l?.host === h) l.hear(o);
   }
 
-  /** Answers whoever waits for a provider's models, or for any. */
-  private answerModels(models: ProviderModel[] | null, provider?: ProviderId): void {
-    const all = this.modelWaiters;
-    this.modelWaiters = all.filter((w) => provider !== undefined && w.provider !== provider);
-    for (const w of all) if (!this.modelWaiters.includes(w)) w.done(models);
-  }
-
-  /** Stops the chat's Tomada calls, or every one: a queued call is never sent, a running one is cancelled. */
-  private stopCalls(chatId?: string): void {
-    for (const c of this.calls.values()) if (chatId === undefined || c.chatId === chatId) c.stop.abort();
-  }
-
-  private async runTool(c: BridgeCall): Promise<void> {
-    const t = this.transport;
+  private async runTool(h: HostRun, c: BridgeCall): Promise<void> {
     let answer: HostCommand;
-    const open = this.projects.get(c.chatId);
+    const own = this.projects.get(c.chatId);
     const named = c.method === "tools/call" ? (c.params as { arguments?: { project?: unknown } } | null)?.arguments?.project : undefined;
-    if (named !== undefined && (open === undefined || typeof named !== "string" || !sameProject(named, open))) {
+    if (named !== undefined && (own === undefined || typeof named !== "string" || !sameProject(named, own))) {
       // The agent's engine is rooted at the workspace: without this, it could edit or export any project in it.
-      const text = `Tomada's tools work only on the open project${open ? `, ${JSON.stringify(open)}` : ""}. ${JSON.stringify(named)} isn't it.`;
+      const text = `Tomada's tools work only on this chat's project${own ? `, ${JSON.stringify(own)}` : ""}. ${JSON.stringify(named)} isn't it.`;
       answer = { cmd: "mcp.result", callId: c.callId, result: { content: [{ type: "text", text }], isError: true } };
     } else {
       const stop = new AbortController();
-      this.calls.set(c.callId, { chatId: c.chatId, stop });
+      h.calls.set(c.callId, { chatId: c.chatId, stop });
       try {
         answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
       } finally {
-        this.calls.delete(c.callId);
+        h.calls.delete(c.callId);
       }
     }
     // To the host that asked: one started since then never made the call.
-    if (t && t === this.transport) void t.then((tr) => this.write(tr, answer));
+    if (this.hosts.get(h.folder) === h) void h.transport.then((t) => this.write(t, answer));
   }
 
-  /** The host went away: every waiting open or turn ends, and the next request starts a new one. */
-  private exited(which: Promise<LineTransport>): void {
-    if (this.transport === which) this.transport = null;
-    this.stopCalls();
-    this.opened.clear();
-    for (const w of this.statusWaiters.splice(0)) w({ claude: false, codex: false });
-    this.answerModels(null);
-    for (const [chatId, listener] of [...this.listeners]) listener({ type: "error", chatId, message: STOPPED });
+  /** The host went away: every open or turn waiting on it ends, and the next request starts a new one. */
+  private gone(h: HostRun): void {
+    this.forget(h);
+    for (const [chatId, l] of [...this.listeners]) if (l.host === h) l.hear({ type: "error", chatId, message: STOPPED });
   }
+}
+
+/** Answers whoever waits for a provider's models, or for any. */
+function answerModels(h: HostRun, models: ProviderModel[] | null, provider?: ProviderId): void {
+  const all = h.modelWaiters;
+  h.modelWaiters = all.filter((w) => provider !== undefined && w.provider !== provider);
+  for (const w of all) if (!h.modelWaiters.includes(w)) w.done(models);
+}
+
+/** Stops the chat's Tomada calls, or every one: a queued call is never sent, a running one is cancelled. */
+function stopCalls(h: HostRun, chatId?: string): void {
+  for (const c of h.calls.values()) if (chatId === undefined || c.chatId === chatId) c.stop.abort();
 }

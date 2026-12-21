@@ -747,7 +747,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       return run;
     };
 
-    const enterProject = async (project: Project, lastImport: ImportResult | null = null) => {
+    /**
+     * The Agent panel of every project opened this session but the one shown, by project: its chats and drafts, the chat
+     * open, and the model. In memory only: a project's file never holds its chats.
+     */
+    type AgentRoom = Pick<EditorState, "chats" | "activeChatId" | "modelId" | "effort">;
+    const rooms = new Map<Id, AgentRoom>();
+    /** Changes a project's chats, shown or not: a turn goes on in its own project whichever one is open. */
+    const inRoom = (projectId: Id, fn: (chats: Chat[]) => Chat[]) => {
+      if (get().project?.id === projectId) return set((s) => ({ chats: fn(s.chats) }));
+      const room = rooms.get(projectId);
+      if (room) rooms.set(projectId, { ...room, chats: fn(room.chats) });
+    };
+
+    /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
+    const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
       const mine = ++session;
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
@@ -755,7 +769,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const [all, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
       if (mine !== session) return;
       allAgents = all;
+      const left = get();
+      if (left.project) rooms.set(left.project.id, { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
+      if (created) {
+        for (const c of rooms.get(project.id)?.chats ?? []) if (agentWorking(c.messages)) client.stopAgent?.(c.id);
+        rooms.delete(project.id);
+      }
       const chat = blankChat(1);
+      const room: AgentRoom = rooms.get(project.id) ?? { chats: [chat], activeChatId: chat.id, modelId: null, effort: null };
+      // Shown from here on: the store has it.
+      rooms.delete(project.id);
       set({
         screen: "editor",
         project,
@@ -784,10 +807,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         source: null,
         expanded: false,
         zoom: 1,
-        chats: [chat],
-        activeChatId: chat.id,
-        modelId: null,
-        effort: null,
+        ...room,
         homeError: null,
         picking: null,
         // Set with the screen change so the Media panel sees it on its first render; never carried into another project.
@@ -922,7 +942,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (get().busy) throw new Error("A project is still opening. Try again when it's done.");
         set({ busy: "Creating project…", homeError: null });
         try {
-          await enterProject(await client.createProject({ name, folder, ...(settings ? { settings } : {}) }));
+          await enterProject(await client.createProject({ name, folder, ...(settings ? { settings } : {}) }), null, true);
         } finally {
           set({ busy: null });
         }
@@ -936,7 +956,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // Another project was opened while these files were importing: keep it, don't jump away.
           // The new project stays in Recent for later.
           if (mine !== session) return;
-          await enterProject(project, result);
+          await enterProject(project, result, true);
           const firstVideo = result.imported.find((a) => a.kind === "video");
           // Several files: cue the first video as Source and keep the timeline empty.
           if (files.length > 1 && firstVideo) get().previewSource(firstVideo.id);
@@ -967,7 +987,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             }
           }
           if (mine !== session) return;
-          await enterProject(project);
+          await enterProject(project, null, true);
           const result = await get().importDroppedPaths(paths);
           const ids = [...new Set(result?.imported.map((a) => a.id) ?? [])];
           const firstVideo = result?.imported.find((a) => a.kind === "video");
@@ -1363,8 +1383,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           draft: "",
           draftReferences: [],
         }));
-        const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)) }));
-        const result = await client.sendAgentMessage(s.project.id, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
+        const projectId = s.project.id;
+        const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
+        const result = await client.sendAgentMessage(projectId, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
           inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
           if (e.type !== "turn.done" || !provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
@@ -1372,7 +1393,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (signedOut !== null && signedOut !== providers[provider].signedOut) set({ agentProviders: { ...providers, [provider]: { ...providers[provider], signedOut } } });
           if (e.rejected) {
             // The request comes back as the draft, to send once it's fixed, unless a new one was started.
-            set((st) => ({ chats: st.chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)) }));
+            inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
         });
         if (result.delivered) return;
