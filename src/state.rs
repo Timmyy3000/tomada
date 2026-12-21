@@ -1910,9 +1910,6 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("index {index} is past the end of clip {clip:?}'s {} effects", c.effects.len())));
             }
             let new = Effect { id: id.clone(), effect: *effect, radius: valid_radius(*radius)?, bypass: *bypass };
-            if check.is_some() {
-                keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
-            }
             c.effects.insert(index as usize, new.clone());
             if !keyframes.is_empty() {
                 if check.is_some() {

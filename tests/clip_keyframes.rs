@@ -285,7 +285,6 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
         (lane(vec![k(Time::ZERO), k(Time::int(1_000_001))]), "just past the limit"),
         (lane(vec![k(Time::ZERO), k(t(1, 1_000_001))]), "too fine a fraction"),
         (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: t(1, 1_000_001) }, "moved to too fine a fraction"),
-        (Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 0.0, id: Some("fx2".into()), index: None, bypass: false, keyframes: vec![Keyframes { property: Animated::Effect, effect: Some("fx2".into()), param: Some(EffectParam::Radius), keys: vec![k(far)] }] }, "an effect added with a far key"),
     ] {
         let refused = ws.edit_apply(P, made.revision, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");

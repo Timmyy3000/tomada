@@ -166,7 +166,7 @@ Keyframe ops are refused with `invalid_op` when any of the following holds:
 - `move_keyframe` has `to` outside `0 ≤ to ≤ duration`, or `to` already has
   a key;
 - a key time asked for (a new key, a move target, every key of
-  `set_keyframes` and of `add_effect`'s lanes) is more than 1,000,000 s from
+  `set_keyframes`) is more than 1,000,000 s from
   the clip's start either way, or is a fraction whose denominator is over
   1,000,000;
 - the value has the wrong form. `position` takes `{ "x", "y" }` and every
