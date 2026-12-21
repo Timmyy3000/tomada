@@ -8,11 +8,12 @@ The alpha installer is `Tomada_<version>_x64-setup.exe`. GitHub Actions builds i
 
 - Installs Tomada for the current user only. It needs no administrator rights and touches no other account.
 - Puts the app and the programs it runs in one folder:
-  - `Tomada.exe`, the app;
+  - `tomada-desktop.exe`, the app;
   - `tomada-mcp.exe`, the editing engine, built from the commit in `desktop/engine-pin.json`;
   - `tomada-agent.exe`, the agent host;
   - `ffmpeg.exe` and `ffprobe.exe` (FFmpeg 9.0.2, a GPL build, which the engine uses to read and export media).
     Their license and source notes are in `licenses\`.
+- None of them needs the Visual C++ Redistributable. The workflow checks what each one imports.
 - The app starts the engine and the agent host from that folder, and the engine uses the ffmpeg there.
   Nothing is looked up on PATH, and a release build ignores the developer overrides.
 - Installs Microsoft Edge WebView2 if it is missing. The installer carries Microsoft's small bootstrapper, which

@@ -13,6 +13,7 @@ on:
       - desktop/src-tauri/**
       - desktop/engine-pin.json
       - desktop/scripts/build-agent.mjs
+      - desktop/scripts/check-imports.ps1
 
 concurrency:
   group: installer-${{ github.ref }}
@@ -59,7 +60,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/tomada-engine/tomada-mcp.exe
-          key: tomada-mcp-${{ runner.os }}-release-${{ steps.pin.outputs.commit }}
+          # "static-vcruntime" names how it was linked: change it with the flags below, or the old exe comes back.
+          key: tomada-mcp-${{ runner.os }}-release-static-vcruntime-${{ steps.pin.outputs.commit }}
       # Even on a cache hit: its smoke test runs against the bundled ffmpeg below.
       - name: Check out the engine at the pin
         uses: actions/checkout@v4
@@ -69,10 +71,16 @@ jobs:
       - name: Build the pinned engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: engine-pin
+        # A fresh Windows has no VCRUNTIME140.dll, so the engine carries the VC runtime (SQLite too: cc follows
+        # crt-static). The C library itself stays Windows' own, as in every other build of the engine and in the app
+        # (tauri-build does the same), so its maths, and the frames drawn with it, don't change.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
         run: |
-          cargo build --locked --release --bin tomada-mcp
+          cargo build --locked --release --bin tomada-mcp --target $env:TRIPLE
+          if ($LASTEXITCODE) { throw "the engine didn't build" }
           New-Item -ItemType Directory -Force -Path ~/tomada-engine | Out-Null
-          Copy-Item target/release/tomada-mcp.exe ~/tomada-engine/
+          Copy-Item "target/$env:TRIPLE/release/tomada-mcp.exe" ~/tomada-engine/
       - name: Put the engine where the bundle expects it
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
@@ -144,6 +152,11 @@ jobs:
             if (-not (Test-Path "src-tauri/target/release/$f")) { throw "$f wasn't staged beside the app" }
           }
           "$($exe.Name): $([math]::Round($exe.Length / 1MB)) MB"
+      # The runner has the Visual C++ runtime, as developers' PCs do: only the import tables show what a fresh one lacks.
+      - name: The five programs need nothing a fresh Windows doesn't have
+        run: |
+          $dir = "src-tauri/target/release"
+          ./scripts/check-imports.ps1 "$dir/tomada-desktop.exe", "$dir/tomada-mcp.exe", "$dir/tomada-agent.exe", "$dir/ffmpeg.exe", "$dir/ffprobe.exe"
 
       - uses: actions/upload-artifact@v4
         with:
