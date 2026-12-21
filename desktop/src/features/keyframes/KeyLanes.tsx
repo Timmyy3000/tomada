@@ -1,4 +1,4 @@
-import { memo, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { keyframesOf, retimeRange, sameTarget, targetKey } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
@@ -93,6 +93,17 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
   // The key being dragged and where it is now; saved once, on release.
   const [drag, setDrag] = useState<{ from: number; at: number; x: number; moved: boolean } | null>(null);
   const api = useEditorApi();
+  // Diamonds are keyed by place in time order. A drag that reorders keys leaves focus on the diamond now holding
+  // another key, so focus follows the moved key to its new place once the edit lands.
+  const els = useRef(new Map<number, HTMLElement>());
+  const [follow, setFollow] = useState<number | null>(null);
+  useEffect(() => {
+    if (follow === null) return;
+    els.current.get(follow)?.focus();
+    setFollow(null);
+  }, [follow, clip]);
+  // Filled again by the diamonds' refs on every commit: their callbacks are new each render.
+  els.current.clear();
   if (!keys.length) return <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf }} aria-hidden />;
   const where = (k: Keyframe<KeyValue>) => (drag?.from === k.at ? drag.at : k.at);
   const ats = keys.map(where);
@@ -105,8 +116,11 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
   const move = async (from: number, to: number) => {
     if (to === from) return;
     if (keys.some((k) => k.at === to)) return api.getState().notify(`There's already a ${lane.label} keyframe at ${when(to)}.`);
+    const focused = els.current.get(from) === document.activeElement;
     const ok = await api.getState().edit({ type: "moveKeyframe", clipId: clip.id, target: lane.target, from, to }, `Moved the ${lane.label} keyframe to ${when(to)}`, `Move ${lane.label} keyframe`);
-    if (ok) select(to);
+    if (!ok) return;
+    select(to);
+    if (focused) setFollow(to);
   };
   // A key kept outside the clip may move toward it, not further out: clamped only on the side it would cross.
   const clampAt = (from: number, at: number) => retimeRange(clip, from, at);
@@ -137,10 +151,17 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     else void move(drag.from, at);
   };
   const key = (k: Keyframe<KeyValue>) => (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const remove = e.key === "Delete" || e.key === "Backspace";
+    if (!remove && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    // Handled here, so the timeline's Delete never takes the clip with it.
     e.preventDefault();
     e.stopPropagation();
-    if (!locked) void move(k.at, clampAt(k.at, k.at + (e.key === "ArrowLeft" ? -1 : 1)));
+    if (locked) return;
+    if (remove) {
+      void api.getState().edit({ type: "keyframe", clipId: clip.id, target: lane.target, at: k.at, remove: true }, `Removed the ${lane.label} keyframe at ${when(k.at)}`, `Remove ${lane.label} keyframe`);
+      return;
+    }
+    void move(k.at, clampAt(k.at, k.at + (e.key === "ArrowLeft" ? -1 : 1)));
   };
 
   // The line between keys stays on the clip; a key outside it (kept after a trim) shows dimmed where it is.
@@ -163,6 +184,7 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
               </span>
             )}
             <span
+              ref={(el) => void (el && els.current.set(k.at, el))}
               role="slider"
               tabIndex={0}
               className={styles.key}

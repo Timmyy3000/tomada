@@ -828,6 +828,18 @@ describe("10D approved changes", () => {
     expect(store.getState().project!.sequence.tracks.map((t) => t.ref)).toEqual(before);
   });
 
+  it("keeps the link mark between the role icons when keyframe lanes open above (review)", async () => {
+    const store = await setup();
+    const a1 = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
+    const linkTop = () => Number.parseFloat(a1.querySelector<HTMLElement>("[class*=link]")!.style.top);
+    const closed = linkTop();
+    const v1 = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-v1")!;
+    await act(() => store.getState().edit({ type: "keyframe", clipId: v1.id, target: { property: "scale" }, at: 0, set: { value: 100 } }, "x"));
+    act(() => store.getState().toggleKeyLanes("t-v1"));
+    // One 36 px lane pushes A1 down: the midpoint between the icons moves up half that from A1's top.
+    expect(linkTop()).toBe(closed - 18);
+  });
+
   it("shows the link line at rest and a chain while either role icon is hovered or focused", async () => {
     await setup();
     const a1 = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;

@@ -1012,9 +1012,11 @@ function TimelineBody({ project }: { project: Project }) {
   const moveText = drag?.kind === "move" && drag.plan && dragged ? moveReadout(project, drag.plan, drag.draggedId) : "";
   let y = RULER_HEIGHT;
   const rowTop = new Map<Id, number>();
+  // A row and its open keyframe lanes: what the next row starts below.
+  const extent = (t: Track) => rowHeight(t) + keyLanesHeight(seq, t, keyLanes);
   for (const t of tracks) {
     rowTop.set(t.id, y);
-    y += rowHeight(t) + keyLanesHeight(seq, t, keyLanes) + ROW_GAP;
+    y += extent(t) + ROW_GAP;
   }
   const lastRowBottom = y - ROW_GAP;
 
@@ -1039,7 +1041,7 @@ function TimelineBody({ project }: { project: Project }) {
     const rows = kindRows(t);
     const first = rows[0]!;
     const last = rows[rows.length - 1]!;
-    const valid = isAudioTrack(t) ? at >= rowTop.get(first.id)! - ROW_GAP : at <= rowTop.get(last.id)! + rowHeight(last) + ROW_GAP;
+    const valid = isAudioTrack(t) ? at >= rowTop.get(first.id)! - ROW_GAP : at <= rowTop.get(last.id)! + extent(last) + ROW_GAP;
     if (!valid) return { gap: null, valid };
     const gap = rows.filter((x) => rowTop.get(x.id)! + rowHeight(x) / 2 < at).length;
     const from = rows.findIndex((x) => x.id === t.id);
@@ -1048,7 +1050,7 @@ function TimelineBody({ project }: { project: Project }) {
   const reorderRuleY = (t: Track, gap: number) => {
     const rows = kindRows(t);
     const above = rows[gap - 1];
-    return above ? rowTop.get(above.id)! + rowHeight(above) + ROW_GAP / 2 : rowTop.get(rows[0]!.id)! - ROW_GAP / 2;
+    return above ? rowTop.get(above.id)! + extent(above) + ROW_GAP / 2 : rowTop.get(rows[0]!.id)! - ROW_GAP / 2;
   };
   const reorderTrack = reorder ? tracks.find((t) => t.id === reorder.id) : undefined;
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
@@ -1551,8 +1553,8 @@ function TimelineBody({ project }: { project: Project }) {
                     <span
                       className={styles.link}
                       data-active={linkHover === t.id || undefined}
-                      // Centred between the two role icons, in the gap above this row.
-                      style={{ top: (h / 2 - ROW_GAP - rowHeight(tracks[i - 1]!) / 2) / 2 - 14 }}
+                      // Centred between the two role icons, by the real distance between the rows (lanes may be open above).
+                      style={{ top: (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 14 }}
                       aria-hidden
                     >
                       {linkHover === t.id && (

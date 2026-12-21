@@ -698,6 +698,14 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     ]);
     expect(read.transitions).toEqual([{ id: "tr1", transition: "dissolve", from: id, to: next!.id, before: 6, after: 6 }]);
 
+    // Transform Reset: scale back to 1 and the opacity lane cleared, in one undo step; the blur's lane stays.
+    await run({ type: "reset", clipIds: [id], section: "transform" });
+    const reset = (await a.openProject(project.id)).sequence.clips.find((x) => x.id === id)!;
+    expect(reset.transform).toBeUndefined();
+    expect(reset.keyframes?.map((t) => t.property)).toEqual(["effect"]);
+    await a.undo(project.id);
+    expect((await a.openProject(project.id)).sequence.clips.find((x) => x.id === id)!.keyframes?.map((t) => t.property)).toEqual(["opacity", "effect"]);
+
     await run({ type: "clearKeyframes", clipId: id, target: { property: "opacity" } });
     await run({ type: "keyframe", clipId: id, target: radiusTarget("fx1"), at: 20, remove: true });
     await run({ type: "removeTransition", id: "tr1" });

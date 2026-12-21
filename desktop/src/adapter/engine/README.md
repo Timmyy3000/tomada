@@ -193,7 +193,8 @@ closed as before.
 | `value` | 0.31.0: while the property has keys, `set_keyframe` at that frame (clamped into the clip); otherwise its static value, `set_transform` with that field alone (position sends x and y) or `update_effect` for a blur radius. A clip the value doesn't change sends nothing. Scale and opacity are % in the app, 0–1 in the engine. |
 | `keyframe`, `moveKeyframe`, `clearKeyframes` | 0.31.0: `set_keyframe` / `remove_keyframe`, `move_keyframe`, `clear_keyframes`, one to one; `at` is seconds on the clip. Sound and text keys (volume, size) are refused: the engine has none. Lanes are read back into `clip.keyframes`. |
 | `addEffect`, `updateEffect`, `removeEffect`, `addTransition`, `updateTransition`, `removeTransition` | 0.29.0+: one to one (`effectOp`, `transitionOp`); transition sides in exact seconds. |
-| `props`, `reset` | Not wired yet: Properties edits a value with `value`. Clip level (`gain_db`, 0.16.0) is covered above. |
+| `reset` | Transform only, as one edit: `set_transform` back to the defaults for the fields that differ, and `clear_keyframes` for each keyed transform lane. Sound and text are refused. |
+| `props` | Not wired: Properties edits a value with `value`; the engine has no per-clip sound or text settings. Clip level (`gain_db`, 0.16.0) is covered above. |
 | `frame` | The engine fixes the frame size when the project is created, and its backdrop is an image. |
 | `track` mute/solo/role on picture tracks | The engine has these for audio tracks only. |
 | Moving several clips to another track at once | The UI never asks for it, and it has no clean mapping. |

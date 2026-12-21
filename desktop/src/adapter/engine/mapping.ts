@@ -2,7 +2,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { effectProblem } from "../../domain/effects";
-import { basePosition, baseValue, editValue, effectOfTarget, keyframesOf } from "../../domain/properties";
+import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
@@ -348,10 +348,31 @@ function valueOps(op: Extract<EditOp, { type: "value" }>, ctx: EditContext): Eng
   });
 }
 
+/**
+ * Transform Reset as one edit: set_transform back to the defaults for the fields that differ, and clear_keyframes
+ * for each keyed transform lane. Framing stays, as resetSection keeps it. Sound and text have nothing to reset.
+ */
+function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): EngineOp[] {
+  if (op.section !== "transform") throw unsupported("The engine has no per-clip sound or text settings yet.");
+  return op.clipIds.flatMap((id): EngineOp[] => {
+    const c = ctx.seq.clips.find((x) => x.id === id);
+    if (!c) throw new EngineError("not_found", "That clip isn't in the project any more.");
+    const now = transformOf(c);
+    const back: Partial<Record<keyof typeof DEFAULT_TRANSFORM, number>> = {};
+    for (const k of Object.keys(DEFAULT_TRANSFORM) as (keyof typeof DEFAULT_TRANSFORM)[]) {
+      if (now[k] !== DEFAULT_TRANSFORM[k]) back[k] = PERCENT.has(k) ? fromPercent(DEFAULT_TRANSFORM[k]) : DEFAULT_TRANSFORM[k];
+    }
+    const lanes = (c.keyframes ?? []).filter((t) => t.keys.length && (t.property === "position" || t.property === "scale" || t.property === "rotation" || t.property === "opacity"));
+    return [
+      ...(Object.keys(back).length ? [{ op: "set_transform" as const, clip: id, ...back }] : []),
+      ...lanes.map((t): EngineOp => ({ op: "clear_keyframes", clip: id, ...laneOf(t) })),
+    ];
+  });
+}
+
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
-  props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
-  reset: "The engine has no clip properties to reset yet.",
+  props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -699,8 +720,10 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "clearKeyframes":
       return [{ op: "clear_keyframes", clip: op.clipId, ...laneOf(op.target) }];
 
-    case "props":
     case "reset":
+      return resetOps(op, ctx);
+
+    case "props":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");
   }

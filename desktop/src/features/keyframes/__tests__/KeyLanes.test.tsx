@@ -139,6 +139,38 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(screen.getByRole("slider", { name: /^Blur · Radius keyframe at 0:16/ })).toHaveAttribute("data-outside");
   });
 
+  it("removes the focused key on Delete, and leaves the clip (review)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    const k = screen.getByRole("slider", { name: "Scale keyframe at 0:16" });
+    act(() => k.focus());
+    fireEvent.keyDown(k, { key: "Delete" });
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" }).map((x) => x.at)).toEqual([6]));
+    expect(product(store)).toBeDefined();
+    expect(store.getState().toast?.text).toBe("Removed the Scale keyframe at 0:16");
+    fireEvent.keyDown(screen.getByRole("slider", { name: /^Scale keyframe at 0:12/ }), { key: "Backspace" });
+    await waitFor(() => expect(product(store).keyframes?.some((t) => t.property === "scale")).toBeFalsy());
+    expect(product(store)).toBeDefined();
+  });
+
+  it("keeps the arrow keys on the dragged key after a drag that passes another (review)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    const k = screen.getAllByRole("slider", { name: /^Scale keyframe at 0:12/ })[0]!;
+    const ppf = parseFloat(k.parentElement!.style.left) / 366;
+    act(() => k.focus());
+    fireEvent.pointerDown(k, { button: 0, pointerId: 1, clientX: 100 });
+    fireEvent.pointerMove(k, { pointerId: 1, clientX: 100 + 124 * ppf });
+    fireEvent.pointerUp(k, { pointerId: 1, clientX: 100 + 124 * ppf });
+    const scale = () => keyframesOf(product(store), { property: "scale" }).map((x) => x.at);
+    await waitFor(() => expect(scale()).toEqual([120, 130]));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-valuenow", "130"));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    await waitFor(() => expect(scale()).toEqual([120, 131]));
+  });
+
   it("is memoised, so playback ticks don't redraw the lanes", () => {
     expect((KeyLanes as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });

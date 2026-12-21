@@ -586,8 +586,22 @@ describe("keyframes (contract 0.31.0)", () => {
     expect(() => toEngineOps({ type: "value", clipIds: ["p"], target: { property: "size" }, value: 40, frame: 45 }, plain)).toThrow("The engine has no keys for sound or text yet.");
   });
 
+  it("resets Transform as one edit: defaults for the fields that differ, and each keyed transform lane cleared", () => {
+    const moved = ctx([{ ...keyed, transform: { x: 40, scale: 0.5, rotation: 0 } }]);
+    // Position and opacity are keyed; the radius lane is the blur's, not Transform's, and stays.
+    expect(toEngineOps({ type: "reset", clipIds: ["p"], section: "transform" }, moved)).toEqual([
+      { op: "set_transform", clip: "p", x: 0, scale: 1 },
+      { op: "clear_keyframes", clip: "p", property: "position" },
+      { op: "clear_keyframes", clip: "p", property: "opacity" },
+    ]);
+    const { keyframes: _k, effects: _e, transform: _t, ...plain } = keyed;
+    expect(toEngineOps({ type: "reset", clipIds: ["p"], section: "transform" }, ctx([{ ...plain, transform: { opacity: 0.4 } }]))).toEqual([{ op: "set_transform", clip: "p", opacity: 1 }]);
+    expect(toEngineOps({ type: "reset", clipIds: ["p"], section: "transform" }, ctx([plain]))).toEqual([]);
+    expect(() => toEngineOps({ type: "reset", clipIds: ["p"], section: "sound" }, ctx([plain]))).toThrow("The engine has no per-clip sound or text settings yet.");
+  });
+
   it("no longer refuses effects, transitions or keys", () => {
-    for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes"] as const) {
+    for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes", "reset"] as const) {
       expect(UNSUPPORTED_EDITS[k]).toBeUndefined();
     }
   });
