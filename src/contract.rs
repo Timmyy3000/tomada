@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.25.0";
+pub const CONTRACT_VERSION: &str = "0.26.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1322,6 +1322,41 @@ pub enum Request {
         #[serde(default)]
         media: Option<Vec<String>>,
     },
+    /// A media file's sound as peak levels, one per millisecond, for a
+    /// waveform or for an agent to see where the sound is. Reads only.
+    MediaPeaks {
+        project: String,
+        /// The media's SHA-256, or its file name when one media has it.
+        media: String,
+        /// Seconds from the sound's first sample. Default 0.
+        #[serde(default)]
+        start_s: Option<f64>,
+        /// Seconds from the sound's first sample, exclusive. Default its end.
+        #[serde(default)]
+        end_s: Option<f64>,
+        /// Fewer values: the range in this many even shares, the largest
+        /// level of each. Default one value per millisecond.
+        #[serde(default)]
+        columns: Option<u32>,
+        /// Default `base64`.
+        #[serde(default)]
+        format: Option<PeaksFormat>,
+    },
+    /// The quiet stretches of a media file's sound, from its peak levels.
+    MediaSilences {
+        project: String,
+        media: String,
+        #[serde(default)]
+        start_s: Option<f64>,
+        #[serde(default)]
+        end_s: Option<f64>,
+        /// A millisecond whose peak is at or under this many dBFS is quiet. Default -40.
+        #[serde(default)]
+        threshold_db: Option<f64>,
+        /// The shortest quiet stretch reported, in seconds. Default 0.3.
+        #[serde(default)]
+        min_duration_s: Option<f64>,
+    },
     BranchCreate { project: String, name: String, revision: i64 },
     EditApply {
         project: String,
@@ -1552,6 +1587,8 @@ pub const TOOLS: &[&str] = &[
     "project_replay",
     "media_import",
     "media_verify",
+    "media_peaks",
+    "media_silences",
     "branch_create",
     "timeline_inspect",
     "render_range",
@@ -2200,6 +2237,93 @@ pub enum MediaCheckStatus {
     Missing,
     /// A file is there, with other content.
     Changed,
+}
+
+/// How [`Request::MediaPeaks`] returns its levels.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PeaksFormat {
+    /// `peaks`: 16-bit little-endian signed integers as standard padded
+    /// base64. Compact; left out of the text form of an MCP reply.
+    Base64,
+    /// `values`: a JSON array of integers, readable in the text form. At
+    /// most [`PEAKS_ARRAY_MAX`] values.
+    Array,
+}
+
+/// The most values [`PeaksFormat::Array`] returns.
+pub const PEAKS_ARRAY_MAX: usize = 10_000;
+
+/// A media file's sound as peak levels: mixed to mono at its
+/// own rate, one bin per millisecond, each the largest absolute sample in it
+/// as a level from 0 to 32767. With `columns`, each value is the largest of
+/// an even share of the range's bins.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaPeaks {
+    pub media: String,
+    pub name: String,
+    /// False when the file has no sound; then there are no levels and
+    /// `note` says so.
+    pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u32>,
+    /// The source time of the sound's first sample, as in `MediaInfo`:
+    /// a time `t` here is source time `source_start + t`, the value a
+    /// clip's `source_in` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<Time>,
+    /// Length of the whole sound in seconds.
+    pub duration_s: f64,
+    /// The range the values cover, in seconds from the first sample, on the
+    /// millisecond grid.
+    pub start_s: f64,
+    pub end_s: f64,
+    /// 1000.
+    pub bins_per_second: u32,
+    /// How many values were returned.
+    pub count: usize,
+    /// How long each value covers, in seconds: 0.001 without `columns`.
+    pub seconds_per_value: f64,
+    /// True when the levels were read from the cache, false when the sound
+    /// was decoded for this call.
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peaks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<i16>>,
+}
+
+/// One quiet stretch, in seconds from the sound's first sample, end exclusive.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Silence {
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+/// The quiet stretches of a media file's sound.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaSilences {
+    pub media: String,
+    pub name: String,
+    pub has_audio: bool,
+    /// One plain sentence: how many, how long in all, the longest.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<Time>,
+    pub duration_s: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub threshold_db: f64,
+    pub min_duration_s: f64,
+    pub count: usize,
+    pub total_s: f64,
+    pub longest_s: f64,
+    pub silences: Vec<Silence>,
+    pub cached: bool,
 }
 
 /// What [`Request::AudioPrewarm`] did: the range it covered and how many

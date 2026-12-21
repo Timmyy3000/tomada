@@ -39,6 +39,10 @@ const EXTENSION: &str = "frame";
 /// its size, then the floats themselves, little-endian.
 const SOUND_MAGIC: &[u8; 8] = b"TOMASND1";
 const SOUND_EXTENSION: &str = "sound";
+/// Waveform peaks of a media file's sound: the same header with a count of
+/// 16-bit levels, then the levels, little-endian.
+const PEAKS_MAGIC: &[u8; 8] = b"TOMAPKS1";
+const PEAKS_EXTENSION: &str = "peaks";
 /// Eviction stops this far below the limit, so a full cache does not evict on every write.
 const LOW_WATER: (u64, u64) = (9, 10);
 /// A temporary file this old was left by a process that died.
@@ -49,7 +53,7 @@ fn hex(key: &Key) -> String {
 }
 
 fn key_of(name: &str) -> Option<Key> {
-    let stem = name.strip_suffix(".frame").or_else(|| name.strip_suffix(".sound"))?;
+    let stem = name.strip_suffix(".frame").or_else(|| name.strip_suffix(".sound")).or_else(|| name.strip_suffix(".peaks"))?;
     if stem.len() != 64 {
         return None;
     }
@@ -375,6 +379,53 @@ impl FrameCache {
         self.store(key, self.file(key, SOUND_EXTENSION), &head, &body);
     }
 
+    /// The peak levels stored under `key`, or `None` when there is no entry.
+    /// An entry that fails its check is deleted.
+    pub fn get_peaks(&mut self, key: &Key) -> Option<Vec<i16>> {
+        let path = self.file(key, PEAKS_EXTENSION);
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let peaks = || -> Option<Vec<i16>> {
+            let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
+            if &head[..8] != PEAKS_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != (data.len() / 2) as u64 || data.len() % 2 != 0 {
+                return None;
+            }
+            (Sha256::digest(data)[..] == head[48..80]).then(|| data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+        };
+        let found = if read { peaks() } else { None };
+        match &found {
+            Some(_) => {
+                if let Ok(file) = fs::File::options().append(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                self.session.hits += 1;
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                if let Some(size) = self.known.remove(key) {
+                    self.bytes -= size.min(self.bytes);
+                }
+                self.session.rejected += read as u64;
+                self.session.misses += 1;
+            }
+        }
+        found
+    }
+
+    /// Store peak levels. Failing to store is never an error.
+    pub fn put_peaks(&mut self, key: &Key, peaks: &[i16]) {
+        if (HEADER + peaks.len() * 2) as u64 > self.max_bytes {
+            return;
+        }
+        let body: Vec<u8> = peaks.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(PEAKS_MAGIC);
+        head.extend(key);
+        head.extend((peaks.len() as u64).to_le_bytes());
+        head.extend(Sha256::digest(&body));
+        self.store(key, self.file(key, PEAKS_EXTENSION), &head, &body);
+    }
+
     /// Delete every entry.
     pub fn clear(&mut self) -> CacheCleared {
         let found = self.scan();
@@ -429,6 +480,29 @@ mod tests {
                 (state >> 24) as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn stored_peaks_read_back_and_damaged_ones_are_dropped() {
+        let dir = dir("peaks");
+        let mut cache = FrameCache::open(&dir, 1 << 20).unwrap();
+        let (key, peaks) = ([9u8; 32], (0..3000).map(|i| (i * 11 % 32768) as i16).collect::<Vec<i16>>());
+        assert!(cache.get_peaks(&key).is_none());
+        cache.put_peaks(&key, &peaks);
+        assert_eq!(cache.get_peaks(&key), Some(peaks.clone()));
+        let path = cache.file(&key, PEAKS_EXTENSION);
+        for at in [0, 12, 44, 60, HEADER + 7] {
+            cache.put_peaks(&key, &peaks);
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[at] ^= 0x10;
+            fs::write(&path, &bytes).unwrap();
+            assert!(cache.get_peaks(&key).is_none(), "byte {at}");
+            assert!(!path.exists(), "byte {at}: the entry is deleted");
+        }
+        cache.put_peaks(&key, &peaks);
+        assert_eq!(cache.clear().entries, 1);
+        assert!(cache.get_peaks(&key).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

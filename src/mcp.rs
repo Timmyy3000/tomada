@@ -23,6 +23,7 @@ Every frame is a pure function of the project and the frame number: render_png w
 Point a camera at a named range over one letter and it follows that letter through edit_text. \
 Video: project_create with frame_rate, media_import each file, edit_apply with add_clip (picture and sound are separate clips; leave out the audio clip for a muted insert), \
 timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
+To hear where a recording speaks and pauses without listening, media_silences lists its quiet stretches and media_peaks gives its levels (columns 200 for an outline); both read only. \
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
 To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
 timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped. \
@@ -355,6 +356,20 @@ pub fn tools() -> Value {
         tool("media_verify", "Read the whole of each media file and check it is the content that was imported. Ordinary use checks a file quickly, by its size and modified time and, when the time has moved, a fingerprint of its first, middle and last megabyte; this is the full check, for when that is not enough. Returns per media ok, missing (no file at its path) or changed (other content, with the SHA-256 it has now). Reads only; a file found unchanged is recorded so later uses check it quickly. Takes about a second per few hundred MB.",
             json!({ "project": project, "media": { "type": "array", "items": { "type": "string" }, "description": "Media hashes to check. Default every media of the project." } }),
             &["project"]),
+        tool("media_peaks", "See a media file's sound as peak levels, for a waveform or to find where the sound is. The sound is mixed to mono at its own rate and cut into milliseconds; each value is the largest absolute sample of its millisecond, from 0 (silence) to 32767 (full scale), so 20*log10(v/32767) is its level in dBFS. Give start_s and end_s (seconds from the sound's first sample) for part of it, and columns for fewer values, each the largest of an even share of the range: columns 200 gives a 200-point outline of the whole file. format base64 (the default) returns peaks, 16-bit little-endian integers in standard base64, which the text form of the reply leaves out; format array returns values as a plain list of integers (at most 10000). The first call on a file decodes its whole sound, about a second per few minutes of sound, with progress and cancel; the levels are kept in the cache, so later calls on the same content read them (cached). A time t here is source time source_start + t, the source_in a clip takes. A file with no sound returns has_audio false and a note. Reads only.",
+            json!({ "project": project, "media": { "type": "string", "description": "The media's SHA-256 from media_import, or its file name when only one media has it" },
+                    "start_s": { "type": "number", "minimum": 0, "description": "Start of the range in seconds from the sound's first sample. Default 0" },
+                    "end_s": { "type": "number", "minimum": 0, "description": "End of the range (exclusive) in seconds. Default the end of the sound" },
+                    "columns": { "type": "integer", "minimum": 1, "description": "Return this many values, each the largest level of an even share of the range. Default one per millisecond" },
+                    "format": { "type": "string", "enum": ["base64", "array"], "description": "base64 (default): peaks as base64 16-bit little-endian integers. array: values as a JSON list, at most 10000" } }),
+            &["project", "media"]),
+        tool("media_silences", "Find the quiet stretches of a media file's sound, such as pauses between sentences: runs of milliseconds whose peak level is at or under threshold_db (default -40 dBFS) lasting at least min_duration_s (default 0.3). Returns each stretch as start_s and end_s (end exclusive, seconds from the sound's first sample, on the millisecond grid), their count, total and longest, and a one-sentence summary. Uses the same cached levels as media_peaks, decoding the sound on first use. To cut at a pause, a source time is source_start + t; as a fraction, 12.345 s is \"12345/1000\". A file with no sound returns has_audio false. Reads only.",
+            json!({ "project": project, "media": { "type": "string", "description": "The media's SHA-256 from media_import, or its file name when only one media has it" },
+                    "start_s": { "type": "number", "minimum": 0, "description": "Look only from here, in seconds from the sound's first sample. Default 0" },
+                    "end_s": { "type": "number", "minimum": 0, "description": "Look only up to here (exclusive). Default the end of the sound" },
+                    "threshold_db": { "type": "number", "minimum": -120, "maximum": 0, "description": "A millisecond whose peak is at or under this level in dBFS is quiet. Default -40" },
+                    "min_duration_s": { "type": "number", "minimum": 0.001, "maximum": 3600, "description": "The shortest quiet stretch to report, in seconds. Default 0.3" } }),
+            &["project", "media"]),
         tool("branch_create", "Start a named version at any saved revision, so it can be edited without changing the others. Then pass the name as branch to edit_apply with expected_revision set to the branch tip. Repeating the call is harmless.",
             json!({ "project": project, "name": { "type": "string", "description": "1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'" },
                     "revision": { "type": "integer", "description": "The revision the new version starts from" } }),
@@ -382,7 +397,7 @@ pub fn tools() -> Value {
             &["project"]),
         tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started (hits, misses, stored, evicted to stay under the limit, rejected because an entry failed its check). The cache holds only frames a render can draw again.",
             json!({}), &[]),
-        tool("cache_clear", "Delete every cached frame and all cached decoded sound. Projects, media and rendered files are not touched; the next render draws its frames and decodes its sound again.",
+        tool("cache_clear", "Delete every cached frame, all cached decoded sound and all cached peak levels. Projects, media and rendered files are not touched; the next render draws its frames and decodes its sound again.",
             json!({}), &[]),
         tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav inside the workspace, cut at exact samples: the first sample at or after start up to the first at or after end. Every sample is the sum of the clips there, each under its level changes, times one level for the whole mix. With master_gain_db (default 0) that level is fixed, so the same range of two revisions can be compared sample for sample, and any range equals the same samples of a longer render. With loudness_target the whole programme is measured first, whatever range is asked for, and one level brings it to that integrated loudness unless the true peak would pass peak_ceiling, in which case the level is set by the ceiling and limited_by_ceiling is true; normalization reports the measurement before and after. Nothing is compressed or limited. Returns the sample range, a hash of the samples, the clips and level changes inside the range, and how many clips were read from cached decoded sound.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .wav. Its directory must exist." },
@@ -487,11 +502,13 @@ fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
         Ok(v) => (v, false),
         Err(e) => (json!({ "error": e }), true),
     };
-    // Samples go once, in structuredContent; the text says what they are.
-    let samples = body.as_object_mut().and_then(|o| o.remove("pcm"));
+    // Samples and peak levels go once, in structuredContent; the text says what they are.
+    let bulky: Vec<(&str, Value)> = ["pcm", "peaks"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
     let text = body.to_string();
-    if let (Some(samples), Some(o)) = (samples, body.as_object_mut()) {
-        o.insert("pcm".into(), samples);
+    if let Some(o) = body.as_object_mut() {
+        for (k, v) in bulky {
+            o.insert(k.into(), v);
+        }
     }
     reply(id, json!({ "content": [{ "type": "text", "text": text }], "structuredContent": body, "isError": is_error }))
 }
@@ -684,6 +701,7 @@ mod tests {
                 let value = match (kind.as_str(), key.as_str()) {
                     (_, "kind") => json!("image"),
                     (_, "detail") => json!("full"),
+                    (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),

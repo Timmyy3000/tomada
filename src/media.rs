@@ -221,6 +221,52 @@ fn count_samples(file: &Path, channels: u32) -> Result<u64> {
     Ok(total / (4 * channels as u64))
 }
 
+/// Decode a file's whole sound once, at its own rate and with all its
+/// channels, handing `each` interleaved floats as they come: whole samples,
+/// in order from the first. `each` may stop the decode by failing; the
+/// FFmpeg process is then ended and its error returned.
+pub fn stream_audio(file: &Path, channels: u32, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
+    let mut c = audio_command(file, None);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(c)?;
+    let mut stdout = child.stdout.take().unwrap();
+    // FFmpeg's messages, read aside so a chatty decoder cannot stall on a full pipe.
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let per = channels.max(1) as usize * 4;
+    let mut buf = vec![0u8; per * 16384];
+    let mut floats = Vec::with_capacity(buf.len() / 4);
+    let fed = loop {
+        let n = match read_full(&mut stdout, &mut buf) {
+            Ok(n) => n,
+            Err(e) => break Err(err(format!("decoding audio: {e}"))),
+        };
+        floats.clear();
+        floats.extend(buf[..n / per * per].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        if let Err(e) = each(&floats) {
+            break Err(e);
+        }
+        if n < buf.len() {
+            break Ok(());
+        }
+    };
+    if fed.is_err() {
+        let _ = child.kill();
+    }
+    drop(stdout);
+    let status = child.wait().map_err(|e| err(format!("decoding audio: {e}")));
+    let text = errors.join().unwrap_or_default();
+    fed?;
+    if !status?.success() {
+        return Err(err(format!("decoding audio failed: {}", text.trim())));
+    }
+    Ok(())
+}
+
 /// Decode source samples `first .. end` (per channel, zero-based, in decode
 /// order) to interleaved stereo floats. Mono is copied to both channels.
 /// Samples before the start and past the end of the stream are silence.

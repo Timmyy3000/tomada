@@ -20,7 +20,7 @@ use crate::watch::Watches;
 use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{audio, export, image, media, resample, shape, store, svg, text, timing};
+use crate::{audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -499,6 +499,9 @@ pub struct Workspace {
     watches: Watches,
     /// The job the current call runs under.
     job: Job,
+    /// The last peaks made or read, by cache key, so a call that follows
+    /// on the same media reads no file, with or without a cache.
+    peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -890,7 +893,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1256,6 +1259,224 @@ impl Workspace {
             out.push(check);
         }
         Ok(MediaVerified { media: out })
+    }
+
+    /// The media a request names: its SHA-256, or its file name when
+    /// exactly one media of the project has that name.
+    fn media_named(library: &Library, media: &str) -> Result<MediaInfo> {
+        if let Some(found) = library.get(media) {
+            return Ok(found.info.clone());
+        }
+        let named: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| m.name == media).collect();
+        match named[..] {
+            [one] => Ok(one.clone()),
+            [] => Err(Error::new(Code::NotFound, format!("no media {media:?} in this project: give the SHA-256 media_import returned, or the file name; project_status lists the media"))),
+            _ => Err(Error::new(Code::InvalidRequest, format!("{} media are named {media:?}; give the SHA-256 of the one you mean: {}", named.len(), named.iter().map(|m| m.hash.as_str()).collect::<Vec<_>>().join(", ")))),
+        }
+    }
+
+    /// Names a media file's peaks: its content and the decoder that reads it.
+    fn peaks_key(hash: &str, decoder: &str) -> Key {
+        let mut h = Sha256::new();
+        field(&mut h, "tomada peaks", &[peaks::VERSION]);
+        field(&mut h, "decoder", decoder.as_bytes());
+        field(&mut h, "media", hash.as_bytes());
+        h.finalize().into()
+    }
+
+    /// The peak levels of a media file's whole sound, and whether they were
+    /// already made. Kept in the cache by the file's content and the
+    /// decoder, so a second call reads them; made by one decode of the whole
+    /// sound otherwise, after the file is checked against its stamp
+    /// (decision 0044). The decode follows the job: it reports progress and
+    /// stops when cancelled.
+    fn peaks_of(&mut self, info: &MediaInfo, audio: &AudioInfo) -> Result<(Arc<Vec<i16>>, bool)> {
+        let key = Self::peaks_key(&info.hash, &self.decoder_noted()?);
+        if let Some((_, bins)) = self.peaks_memo.as_ref().filter(|(k, _)| *k == key) {
+            return Ok((bins.clone(), true));
+        }
+        if let Some(bins) = self.cache.as_mut().and_then(|c| c.get_peaks(&key)) {
+            let bins = Arc::new(bins);
+            self.peaks_memo = Some((key, bins.clone()));
+            return Ok((bins, true));
+        }
+        let file = self.locate(info)?;
+        // About to decode: the decoder names itself, not a note of it.
+        let key = Self::peaks_key(&info.hash, &self.decoder_id()?);
+        let job = self.job.clone();
+        let total = audio.samples.max(1) as f64;
+        let mut binner = peaks::Binner::new(audio.sample_rate, audio.channels, peaks::bin_count(audio.samples, audio.sample_rate));
+        job.check()?;
+        job.progress(0.0, "reading sound");
+        media::stream_audio(&file, audio.channels, |pcm| {
+            job.check()?;
+            binner.feed(pcm);
+            job.progress(binner.samples() as f64 / total, "reading sound");
+            Ok(())
+        })?;
+        let bins = Arc::new(binner.finish());
+        if let Some(cache) = self.cache.as_mut() {
+            cache.put_peaks(&key, &bins);
+        }
+        self.peaks_memo = Some((key, bins.clone()));
+        Ok((bins, false))
+    }
+
+    /// The bins `start_s .. end_s` covers, of `total`: from the bin that
+    /// holds the start to the one that holds the last instant before the end.
+    fn peak_range(total: usize, start_s: Option<f64>, end_s: Option<f64>) -> Result<(usize, usize)> {
+        let bad = |m: String| Err(Error::new(Code::InvalidRequest, m));
+        let per = peaks::BINS_PER_SECOND as f64;
+        let length = total as f64 / per;
+        let (start, end) = (start_s.unwrap_or(0.0), end_s.unwrap_or(length));
+        if !start.is_finite() || !end.is_finite() || start < 0.0 {
+            return bad("start_s and end_s are seconds from the start of the sound: numbers, start_s at least 0".into());
+        }
+        if end <= start {
+            return bad(format!("end_s ({end}) must be after start_s ({start})"));
+        }
+        // A thousandth of a bin of slack, so 0.3 s is bin 300 and not 301 after rounding.
+        let first = (start * per + 1e-6).floor() as usize;
+        if first >= total {
+            return bad(format!("start_s {start} is at or after the end of the sound, which lasts {length} s"));
+        }
+        let end = ((end * per - 1e-6).ceil().max(0.0) as usize).clamp(first + 1, total);
+        Ok((first, end))
+    }
+
+    /// A media file's sound as peak levels: mixed to mono at its own rate,
+    /// one per millisecond, each the largest absolute sample in it, from 0
+    /// to 32767. `columns` makes fewer, each the largest of an even share of
+    /// the range. A file without sound is an answer that says so, not an
+    /// error. Reads only.
+    pub fn media_peaks(&mut self, project: &str, media: &str, start_s: Option<f64>, end_s: Option<f64>, columns: Option<u32>, format: Option<PeaksFormat>) -> Result<MediaPeaks> {
+        if columns == Some(0) {
+            return Err(Error::new(Code::InvalidRequest, "columns must be 1 or more"));
+        }
+        let format = format.unwrap_or(PeaksFormat::Base64);
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let info = Self::media_named(&library, media)?;
+        let mut out = MediaPeaks {
+            media: info.hash.clone(),
+            name: info.name.clone(),
+            has_audio: false,
+            note: None,
+            sample_rate: None,
+            channels: None,
+            source_start: None,
+            duration_s: 0.0,
+            start_s: 0.0,
+            end_s: 0.0,
+            bins_per_second: peaks::BINS_PER_SECOND as u32,
+            count: 0,
+            seconds_per_value: 1.0 / peaks::BINS_PER_SECOND as f64,
+            cached: false,
+            peaks: None,
+            values: None,
+        };
+        let Some(audio) = info.audio.clone() else {
+            out.note = Some(format!("{} has no sound, only picture, so it has no levels to show", info.name));
+            return Ok(out);
+        };
+        // Refuse an array too long to read before decoding anything.
+        let (first, end) = Self::peak_range(peaks::bin_count(audio.samples, audio.sample_rate), start_s, end_s)?;
+        let too_many = |n: usize| (format == PeaksFormat::Array && n > PEAKS_ARRAY_MAX).then(|| Error::new(Code::InvalidRequest, format!("that range is {n} values, and format array returns at most {PEAKS_ARRAY_MAX}: pass columns, such as 200, or use format base64")));
+        if let Some(e) = too_many(columns.map_or(end - first, |c| (c as usize).min(end - first))) {
+            return Err(e);
+        }
+        let (bins, cached) = self.peaks_of(&info, &audio)?;
+        // The decode may count a few samples more or fewer than the import did.
+        let (first, end) = Self::peak_range(bins.len(), start_s, end_s)?;
+        let values = peaks::downsample(&bins[first..end], columns.map_or(0, |c| c as usize));
+        if let Some(e) = too_many(values.len()) {
+            return Err(e);
+        }
+        let per = peaks::BINS_PER_SECOND as f64;
+        out.has_audio = true;
+        out.sample_rate = Some(audio.sample_rate);
+        out.channels = Some(audio.channels);
+        out.source_start = Some(audio.start);
+        out.duration_s = audio.samples as f64 / audio.sample_rate as f64;
+        out.start_s = first as f64 / per;
+        out.end_s = end as f64 / per;
+        out.count = values.len();
+        out.seconds_per_value = (end - first) as f64 / per / values.len().max(1) as f64;
+        out.cached = cached;
+        match format {
+            PeaksFormat::Base64 => out.peaks = Some(audio::base64(&values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())),
+            PeaksFormat::Array => out.values = Some(values),
+        }
+        Ok(out)
+    }
+
+    /// The quiet stretches of a media file's sound: runs of milliseconds
+    /// whose peak is at or under `threshold_db` dBFS (default -40), at least
+    /// `min_duration_s` long (default 0.3), from the same peaks as
+    /// [`Workspace::media_peaks`]. Reads only.
+    pub fn media_silences(&mut self, project: &str, media: &str, start_s: Option<f64>, end_s: Option<f64>, threshold_db: Option<f64>, min_duration_s: Option<f64>) -> Result<MediaSilences> {
+        let threshold_db = threshold_db.unwrap_or(-40.0);
+        let min_duration_s = min_duration_s.unwrap_or(0.3);
+        if !threshold_db.is_finite() || !(-120.0..=0.0).contains(&threshold_db) {
+            return Err(Error::new(Code::InvalidRequest, "threshold_db must be between -120 and 0 (dBFS)"));
+        }
+        if !min_duration_s.is_finite() || !(0.001..=3600.0).contains(&min_duration_s) {
+            return Err(Error::new(Code::InvalidRequest, "min_duration_s must be between 0.001 and 3600 seconds"));
+        }
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let info = Self::media_named(&library, media)?;
+        let mut out = MediaSilences {
+            media: info.hash.clone(),
+            name: info.name.clone(),
+            has_audio: false,
+            summary: format!("{} has no sound, only picture, so it has no quiet stretches to find", info.name),
+            source_start: None,
+            duration_s: 0.0,
+            start_s: 0.0,
+            end_s: 0.0,
+            threshold_db,
+            min_duration_s,
+            count: 0,
+            total_s: 0.0,
+            longest_s: 0.0,
+            silences: Vec::new(),
+            cached: false,
+        };
+        let Some(audio) = info.audio.clone() else { return Ok(out) };
+        Self::peak_range(peaks::bin_count(audio.samples, audio.sample_rate), start_s, end_s)?;
+        let (bins, cached) = self.peaks_of(&info, &audio)?;
+        let (first, end) = Self::peak_range(bins.len(), start_s, end_s)?;
+        let per = peaks::BINS_PER_SECOND as f64;
+        let min_bins = ((min_duration_s * per - 1e-6).ceil() as usize).max(1);
+        let runs = peaks::silences(&bins[first..end], peaks::silent_level(threshold_db), min_bins);
+        out.silences = runs.iter().map(|(a, b)| Silence { start_s: (first + a) as f64 / per, end_s: (first + b) as f64 / per }).collect();
+        let longest = runs.iter().max_by_key(|(a, b)| (b - a, std::cmp::Reverse(*a))).copied();
+        out.has_audio = true;
+        out.source_start = Some(audio.start);
+        out.duration_s = audio.samples as f64 / audio.sample_rate as f64;
+        out.start_s = first as f64 / per;
+        out.end_s = end as f64 / per;
+        out.count = runs.len();
+        out.total_s = runs.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / per;
+        out.longest_s = longest.map_or(0.0, |(a, b)| (b - a) as f64 / per);
+        out.cached = cached;
+        let under = format!("of {min_duration_s} s or more at or under {threshold_db} dBFS");
+        out.summary = match (runs.len(), longest) {
+            (_, None) => format!("No quiet stretch {under} between {} s and {} s", out.start_s, out.end_s),
+            (n, Some((a, _))) => format!(
+                "{n} quiet stretch{} {under} between {} s and {} s, {} s in all; the longest is {} s, from {} s",
+                if n == 1 { "" } else { "es" },
+                out.start_s,
+                out.end_s,
+                out.total_s,
+                out.longest_s,
+                (first + a) as f64 / per
+            ),
+        };
+        Ok(out)
     }
 
     /// A project's media, with their stamps ready for [`Workspace::locate`].
@@ -2955,6 +3176,8 @@ impl Workspace {
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
+            Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)

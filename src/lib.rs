@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod media;
 pub mod motion;
 mod paths;
+mod peaks;
 pub mod render;
 pub mod resample;
 pub mod session;
