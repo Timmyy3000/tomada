@@ -2,3 +2,5 @@
 /gen/schemas
 /binaries/tomada-mcp-*
 /binaries/tomada-agent-*
+/binaries/ffmpeg-*
+/binaries/ffprobe-*

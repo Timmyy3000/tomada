@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::process::{Command, CommandChild, CommandEvent};
 use tauri_plugin_fs::FsExt;
 use tauri_plugin_shell::ShellExt;
 
@@ -137,6 +137,22 @@ fn take_lines(out: &mut Vec<u8>) -> Vec<String> {
     lines
 }
 
+/// The engine runs ffmpeg and ffprobe (`TOMADA_FFMPEG`, `TOMADA_FFPROBE`, else PATH). The installer ships them beside
+/// the app (tauri.release.conf.json), and a release build always uses those, whatever PATH or the environment says.
+/// A development build keeps the developer's own.
+fn with_bundled_ffmpeg(engine: Command) -> Command {
+    if cfg!(debug_assertions) {
+        return engine;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return engine };
+    let exe = std::env::consts::EXE_SUFFIX;
+    let (ffmpeg, ffprobe) = (dir.join(format!("ffmpeg{exe}")), dir.join(format!("ffprobe{exe}")));
+    if !ffmpeg.is_file() || !ffprobe.is_file() {
+        return engine;
+    }
+    engine.env("TOMADA_FFMPEG", ffmpeg).env("TOMADA_FFPROBE", ffprobe)
+}
+
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
@@ -150,7 +166,8 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
         "engine" => {
             work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
-            app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"])
+            let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
+            with_bundled_ffmpeg(engine)
         }
         "agent" => {
             let folder = agent_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
