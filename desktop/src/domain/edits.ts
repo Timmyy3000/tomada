@@ -1,8 +1,8 @@
 import { applyEffectOp, effectsOf } from "./effects";
-import { cropKeyframes, editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
+import { clearKeyframes, cropKeyframes, editValue, effectOfProp, isEffectProp, moveKeyframe, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
-import type { AnimatedProp, Clip, Easing, Effect, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
+import type { AnimatedProp, Clip, Easing, Effect, KeyProp, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
  * Manual edit operations a client can request. The engine is the authority;
@@ -34,7 +34,11 @@ export type EditOp =
   /** Type a value: sets a keyframe at `frame` when the property is animated, else the stored value. */
   | { type: "value"; clipIds: Id[]; prop: AnimatedProp; value: number; frame: Frames }
   /** Add or replace (value/easing) or remove a keyframe; `at` is frames from the clip's start. */
-  | { type: "keyframe"; clipId: Id; prop: AnimatedProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
+  | { type: "keyframe"; clipId: Id; prop: KeyProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
+  /** Retime a key, keeping its value and easing (17H); one per completed drag. */
+  | { type: "moveKeyframe"; clipId: Id; prop: KeyProp; from: Frames; to: Frames }
+  /** Remove every key of a property: the first op of a confirmed "Replace N keyframes?" (17E). */
+  | { type: "clearKeyframes"; clipId: Id; prop: KeyProp }
   | { type: "reset"; clipIds: Id[]; section: "transform" | "sound" | "text" }
   /** Effects (17A/B), one-to-one with the contract's add_effect / update_effect / remove_effect. */
   | { type: "addEffect"; clipId: Id; effect: Effect; index?: number }
@@ -276,12 +280,19 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       return mapClips(seq, op.clipIds, (c) => patchClip(c, op.patch));
     case "addEffect":
     case "updateEffect":
-    case "removeEffect":
       return mapClips(seq, [op.clipId], (c) => withEffects(c, applyEffectOp(effectsOf(c), op)));
+    case "removeEffect":
+      // Its keyframes go with it, as remove_effect does.
+      return mapClips(seq, [op.clipId], (c) => clearKeyframes(withEffects(c, applyEffectOp(effectsOf(c), op)), `fx:${op.id}`));
     case "value":
       return mapClips(seq, op.clipIds, (c) => editValue(c, op.prop, op.value, op.frame));
+    case "moveKeyframe":
+      return mapClips(seq, [op.clipId], (c) => moveKeyframe(c, op.prop, op.from, op.to));
+    case "clearKeyframes":
+      return mapClips(seq, [op.clipId], (c) => clearKeyframes(c, op.prop));
     case "keyframe":
       return mapClips(seq, [op.clipId], (c) => {
+        if (isEffectProp(op.prop) && !effectOfProp(c, op.prop)) return c;
         if (op.remove) return removeKeyframe(c, op.prop, op.at);
         if (!op.set || op.at < 0 || op.at >= c.duration) return c;
         return setKeyframe(c, op.prop, op.at, op.set.value, op.set.easing);

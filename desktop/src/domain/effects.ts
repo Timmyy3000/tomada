@@ -29,7 +29,8 @@ export const BLUR_LIMIT = "This clip's blur is already at its limit.";
 const stacked = (effects: Effect[]) => Math.sqrt(effects.reduce((sum, e) => sum + e.radius * e.radius, 0));
 
 /** The blur the clip shows, in frame pixels: blurs in one stack draw as one, σ = √(σ₁² + σ₂²); bypassed ones don't count. */
-export const blurOf = (effects: Effect[]): number => stacked(effects.filter((e) => e.effect === "blur" && !e.bypass));
+export const blurOf = (effects: Effect[], radiusOf: (e: Effect) => number = (e) => e.radius): number =>
+  stacked(effects.filter((e) => e.effect === "blur" && !e.bypass).map((e) => ({ ...e, radius: radiusOf(e) })));
 
 /** The largest radius effect `id` may take (a new one when absent) with the rest of the stack as it is. */
 export const maxRadius = (effects: Effect[], id?: Id): number =>
