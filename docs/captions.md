@@ -1,6 +1,6 @@
 # Captions (contract preview)
 
-**Status: slice 1 shipped in contract 0.34.0; slices 2 and 3 are a
+**Status: slice 1 shipped in contract 0.35.0; slices 2 and 3 are a
 preview.** This page fixes the shapes of captions so an app and an agent can
 be built against them while the engine is written. It ships in three slices:
 1. the caption track, its ops, captions burned into rendered frames, and
