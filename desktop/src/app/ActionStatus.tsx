@@ -87,7 +87,7 @@ export function ActionStatus() {
         }}
       >
         <span key={toast.id} className={styles.status} data-leaving={leaving || undefined}>
-          <span className={styles.text} title={toast.text}>
+          <span className={styles.text} title={toast.text} data-working={toast.startedAt !== undefined || undefined}>
             {toast.text}
           </span>
           {toast.startedAt !== undefined && progress && <ProgressText progress={progress} then=" ·" />}
@@ -134,12 +134,17 @@ export function ActionStatus() {
   );
 }
 
-/** "Drawing frames · 42%", hidden from screen readers like the time (the progressbar carries it). */
+/**
+ * "Drawing frames · 42%", hidden from screen readers like the time (the progressbar carries it).
+ * When the top bar is short of room the stage gives way first (L17), so the status stays on one line.
+ */
 function ProgressText({ progress, then = "" }: { progress: ExportProgress; then?: string }) {
   return (
-    <span className={styles.elapsed} aria-hidden data-testid="export-progress">
-      {progress.stage ? `${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · ` : ""}
-      {progress.percent}%{then}
+    <span className={styles.progress} aria-hidden data-testid="export-progress">
+      {progress.stage && <span className={styles.stage}>{`${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · `}</span>}
+      <span className={styles.percent}>
+        {progress.percent}%{then}
+      </span>
     </span>
   );
 }

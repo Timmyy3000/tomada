@@ -33,6 +33,17 @@
   color: var(--color-text);
 }
 
+/* Work in progress (an export) stays on one line: its stage gives way first, then the text, cut with an ellipsis (L17). */
+.text[data-working] {
+  display: block;
+  flex: 0 1 auto;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.progress { display: contents; }
+.stage { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
+.percent { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 .action {
   flex: none;
   height: 28px;
