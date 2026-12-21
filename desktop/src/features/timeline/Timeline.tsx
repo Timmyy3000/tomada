@@ -1460,9 +1460,15 @@ function ClipView({
     ro.observe(el);
     return () => ro.disconnect();
   }, [name]);
+  // The box as drawn: a sound clip's side padding keeps it at least 16 px wide, however short (sfx-pop at Fit: 2.78 px
+  // of time in a 16 px box). Its name and waveform go across the box, the waveform's time spread to match.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(width);
+  useLayoutEffect(() => setBoxW(boxRef.current?.offsetWidth || width), [width]);
+  const drawW = audio ? Math.max(width, boxW) : width;
   // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
   // waveform shows, across the clip, and the name stays in the clip's label and title.
-  const lay = soundLayout(width, nameW, name.length);
+  const lay = soundLayout(drawW, nameW, name.length);
   const nameHidden = audio && lay.nameHidden;
   const waveStart = lay.waveStart;
   // Track colour, or the role's automatic colour. Never changes the video.
@@ -1471,6 +1477,7 @@ function ClipView({
   const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
   return (
     <div
+      ref={boxRef}
       className={styles.clip}
       style={style}
       role="button"
@@ -1501,7 +1508,7 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} width={width} ppf={ppf} fps={fps} height={height} start={waveStart} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} start={waveStart} />
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}

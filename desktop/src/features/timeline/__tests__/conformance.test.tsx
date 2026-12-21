@@ -101,6 +101,36 @@ describe("timeline matches 10D", () => {
     expect(soundLayout(16, 50, 11)).toEqual({ nameHidden: true, waveStart: 1 });
   });
 
+  it("draws a very short sound across the box it shows, not the few pixels of its time (sfx-pop at Fit)", () => {
+    // 5 frames at Fit: 2.85 px of time, in a box its 8 px side padding keeps 16 px wide.
+    const project = conformanceProject();
+    project.sequence.clips = project.sequence.clips.map((c) => (c.id === "c-whoosh" ? { ...c, duration: 5 } : c));
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!;
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset.clipId === "c-whoosh" ? 16 : 0;
+      },
+    });
+    try {
+      const store = createEditorStore(new FixtureClient(), { project, frame: PLAYHEAD, selectedClipIds: SELECTED });
+      render(
+        <StoreContext.Provider value={store}>
+          <Timeline />
+        </StoreContext.Provider>,
+      );
+      expect(parseFloat(clipEl("c-whoosh").style.width)).toBeCloseTo((5 / FPS) * PPS - 2, 1);
+      const wave = clipEl("c-whoosh").querySelector("svg[data-wave]")!;
+      expect(wave.getAttribute("width")).toBe("16");
+      // From 1 px in across the box (a point every 3 px), not the first 2.85 px.
+      const xs = [...wave.querySelector("path")!.getAttribute("d")!.matchAll(/[MQL](-?[\d.]+)/g)].map((m) => Number(m[1]));
+      expect(Math.min(...xs)).toBe(1);
+      expect(Math.max(...xs)).toBeGreaterThan(12);
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, "offsetWidth", real);
+    }
+  });
+
   it("draws the waveform behind the name on a short clip, and the name stays above it", async () => {
     const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
     const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
