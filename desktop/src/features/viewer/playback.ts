@@ -1,4 +1,4 @@
-import { clipsAt } from "../../domain/edits";
+import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
@@ -39,6 +39,25 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
 
 /** Topmost picture under the playhead on a visible track, or null for a gap. */
 export const pictureAt = (seq: Sequence, media: MediaAsset[], frame: Frames): Layer | null => picturesAt(seq, media, frame).at(-1) ?? null;
+
+/** How far ahead (seconds) the standby element loads the next top picture. */
+export const LOOKAHEAD_S = 2;
+
+/**
+ * The next top picture that is a real cut from the one shown now, within the lookahead, at the media time it
+ * starts at: what the standby element loads and seeks before the cut. At or past the end play restarts from
+ * the top, so what's at frame 0 is next. Null when nothing cuts in time, or the next picture is a still.
+ */
+export function nextPicture(seq: Sequence, media: MediaAsset[], frame: Frames, total: Frames): Layer | null {
+  const now = shownOf(pictureAt(seq, media, frame));
+  const within = frame + Math.round(LOOKAHEAD_S * seq.fps);
+  const edges = frame >= total ? [0] : [...new Set(seq.clips.flatMap((c) => [c.start, clipEnd(c)]))].filter((e) => e > frame && e <= within).sort((a, b) => a - b);
+  for (const e of edges) {
+    const p = pictureAt(seq, media, e);
+    if (p && isCut(now, shownOf(p))) return p.asset.kind === "video" ? p : null;
+  }
+  return null;
+}
 
 /**
  * What to hear: every heard sound clip under the playhead at the level the

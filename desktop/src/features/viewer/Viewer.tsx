@@ -8,7 +8,7 @@ import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { assignSlots, isCut, MAX_LAYERS, mediaErrorMessage, picturesAt, shouldSeek, shownOf, sourceRange, voicesAt, type Layer, type Shown } from "./playback";
+import { assignSlots, continues, isCut, MAX_LAYERS, mediaErrorMessage, nextPicture, picturesAt, shouldSeek, shownOf, sourceRange, voicesAt, type Layer, type Shown } from "./playback";
 import { MAX_VOICES } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -198,7 +198,9 @@ function ViewerBody({ project }: { project: Project }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
-  const layerIds = useRef<(string | null)[]>(Array<string | null>(MAX_LAYERS).fill(null));
+  /** Picture elements: one per decoded layer, and one standby that loads the next top picture before its cut. */
+  const layerIds = useRef<(string | null)[]>(Array<string | null>(MAX_LAYERS + 1).fill(null));
+  const layerShown = useRef<(Shown | undefined)[]>([]);
   const slotIds = useRef<(string | null)[]>(Array<string | null>(MAX_VOICES).fill(null));
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -231,10 +233,21 @@ function ViewerBody({ project }: { project: Project }) {
   const shownLayers = layers.slice(-MAX_LAYERS);
   const hiddenLayers = layers.length - shownLayers.length;
   const picture = shownLayers.at(-1) ?? null;
-  // An element per track: a clip running on across a split keeps its element, and one above coming or going moves nothing.
-  const layerKey = (l: ShownLayer) => (onTimeline(l) ? l.clip.trackId : "source");
-  layerIds.current = assignSlots(layerIds.current, shownLayers.map(layerKey));
-  const layerSlots = layerIds.current.map((id) => shownLayers.find((l) => layerKey(l) === id));
+  // An element per clip: a layer coming or going moves nothing else. The next top picture loads and seeks in the
+  // standby element before its cut, so the cut shows an element that already has its frame instead of a reload.
+  const next = forward && !isSource ? nextPicture(seq, project.media, frame, total) : null;
+  const layerKey = (l: ShownLayer) => (onTimeline(l) ? l.clip.id : "source");
+  const wanted = [...shownLayers, ...(next && !shownLayers.some((l) => layerKey(l) === next.clip.id) ? [next] : [])];
+  const keys = wanted.map(layerKey);
+  // A clip running on from the one an element shows (a split joint) takes that element over, never a reload.
+  const prevIds = layerIds.current.map((id, i) => {
+    if (id === null || keys.includes(id)) return id;
+    const heir = wanted.find((l) => !layerIds.current.includes(layerKey(l)) && continues(layerShown.current[i], shownOf(l)));
+    return heir ? layerKey(heir) : id;
+  });
+  layerIds.current = assignSlots(prevIds, keys);
+  const layerSlots = layerIds.current.map((id) => wanted.find((l) => layerKey(l) === id));
+  layerShown.current = layerSlots.map((l) => shownOf(l));
   // What to hear: every heard sound at the engine's level. The picture element carries its own file's sound.
   const mix: { carried: { gain: number } | null; others: SlotVoice[]; dropped: number } = isSource
     ? {
@@ -369,9 +382,10 @@ function ViewerBody({ project }: { project: Project }) {
               key={i}
               layer={l}
               z={l ? shownLayers.indexOf(l) : 0}
+              standby={!!l && !shownLayers.includes(l)}
               seq={seq}
               frame={frame}
-              forward={forward}
+              forward={forward && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !mix.carried}
               gain={l === picture ? (mix.carried?.gain ?? 0) : 0}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
@@ -520,9 +534,10 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number): CSSProperties {
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean): CSSProperties {
   if (!onTimeline(layer)) return { zIndex: z };
-  const p = placedAt(seq.frame, layer.clip, layer.asset, frame);
+  // Standby: placed where it will show, but invisible and under everything until its cut.
+  const p = placedAt(seq.frame, layer.clip, layer.asset, standby ? layer.clip.start : frame);
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   return {
     left: pct(p.left, seq.frame.width),
@@ -530,8 +545,8 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number):
     width: pct(p.width, seq.frame.width),
     height: pct(p.height, seq.frame.height),
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
-    opacity: p.opacity,
-    zIndex: z,
+    opacity: standby ? 0 : p.opacity,
+    zIndex: standby ? -1 : z,
   };
 }
 
@@ -542,6 +557,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number):
 function PictureLayer({
   layer,
   z,
+  standby,
   seq,
   frame,
   forward,
@@ -552,6 +568,8 @@ function PictureLayer({
 }: {
   layer: ShownLayer | undefined;
   z: number;
+  /** Loads and holds the next top picture's first frame, unseen and paused, until its cut. */
+  standby: boolean;
   seq: Sequence;
   frame: Frames;
   forward: boolean;
@@ -572,7 +590,7 @@ function PictureLayer({
   usePlayWatch(ref, video, url, forward, "picture");
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
-  const style = layer ? layerStyle(layer, seq, frame, z) : undefined;
+  const style = layer ? layerStyle(layer, seq, frame, z, standby) : undefined;
   return (
     <>
       <video
@@ -590,6 +608,7 @@ function PictureLayer({
           if (v && video) reportUnplayable(video, v);
         }}
         onLoadedData={() => onLoaded(assetUrl)}
+        data-standby={standby || undefined}
         aria-hidden
       />
       {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" />}

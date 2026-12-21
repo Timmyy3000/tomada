@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { assignSlots, isCut, MAX_LAYERS, pictureAt, picturesAt, shouldSeek, sourceRange, voicesAt } from "../playback";
+import { assignSlots, isCut, MAX_LAYERS, nextPicture, pictureAt, picturesAt, shouldSeek, sourceRange, voicesAt } from "../playback";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -205,6 +205,21 @@ describe("picture layers", () => {
     expect(videos().find((v) => v.getAttribute("src")!.includes("interview"))).toBe(before);
   });
 
+  it("looks 2 s ahead for the next top picture that cuts, at the time it starts; never a still", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const { sequence: seq, media } = store.getState().project!;
+    const total = 32 * FPS;
+    const next = (s: number) => nextPicture(seq, media, Math.round(s * FPS), total);
+    expect(next(3)).toBeNull(); // the interview is 3 s away
+    expect(next(4.5)?.clip.id).toBe("c-interview");
+    expect(next(4.5)?.time).toBeCloseTo(10); // its source in
+    expect(next(10.5)?.clip.id).toBe("c-product"); // the inset becomes the top picture
+    expect(next(18.5)?.clip.id).toBe("c-interview"); // and when it ends, the interview is on top again
+    expect(next(25)).toBeNull(); // c-still: an image, nothing to decode ahead
+    expect(next(32)?.clip.id).toBe("c-street"); // at the end, play restarts from the top
+  });
+
   it(`decodes the top ${MAX_LAYERS} layers and says the rest are in the export`, async () => {
     const store = await setup();
     act(() =>
@@ -320,35 +335,51 @@ describe("review fix: playback across cuts", () => {
         frame: 260,
       })),
     );
-    const video = document.querySelector("video")!;
-    let now = 0;
-    const seeks: number[] = [];
-    Object.defineProperty(video, "currentTime", {
+    // Every picture element's seeks: at a real cut the standby element, already seeked, takes over.
+    const proto = HTMLMediaElement.prototype;
+    const real = Object.getOwnPropertyDescriptor(proto, "currentTime")!;
+    const now = new WeakMap<HTMLMediaElement, number>();
+    const seeks = new Map<HTMLMediaElement, number[]>();
+    Object.defineProperty(proto, "currentTime", {
       configurable: true,
-      get: () => now,
-      set: (v: number) => {
-        seeks.push(v);
-        now = v;
+      get(this: HTMLMediaElement) {
+        return now.get(this) ?? 0;
+      },
+      set(this: HTMLMediaElement, v: number) {
+        seeks.set(this, [...(seeks.get(this) ?? []), v]);
+        now.set(this, v);
       },
     });
-    act(() => store.setState({ playing: true, frame: 261 }));
-    seeks.length = 0;
-    now = 13.0 - 0.01; // the element has played up to just before the joint
-    act(() => store.setState({ frame: 270 }));
-    vi.restoreAllMocks();
-    return seeks;
+    try {
+      act(() => store.setState({ playing: true, frame: 261 }));
+      const playing = [...document.querySelectorAll("video")].find((v) => v.getAttribute("src") && !v.dataset.standby)!;
+      const standby = document.querySelector<HTMLVideoElement>("video[data-standby]");
+      seeks.delete(playing); // its catch-up seek on starting to play; the standby keeps its pre-seek
+      now.set(playing, 13.0 - 0.01); // the element has played up to just before the joint
+      act(() => store.setState({ frame: 270 }));
+      const shown = [...document.querySelectorAll("video")].find((v) => v.getAttribute("src") && !v.dataset.standby)!;
+      return { seeks: seeks.get(shown) ?? [], fromStandby: !!standby && shown === standby };
+    } finally {
+      Object.defineProperty(proto, "currentTime", real);
+      vi.restoreAllMocks();
+    }
   }
 
   it("does not seek at a razor joint over contiguous source", async () => {
-    expect(await playAcross(0)).toEqual([]);
+    const r = await playAcross(0);
+    expect(r.seeks).toEqual([]);
+    expect(r.fromStandby).toBe(false); // the same element carries on
   });
 
   it("seeks past a removed stretch shorter than the drift tolerance", async () => {
-    expect(await playAcross(3)).toEqual([13.1]);
+    const r = await playAcross(3);
+    expect(r.seeks).toEqual([13.1]);
+    expect(r.fromStandby).toBe(true); // seeked before the cut, so the cut shows a ready element
   });
 
   it("seeks past a single removed frame", async () => {
-    const seeks = await playAcross(1);
+    const { seeks, fromStandby } = await playAcross(1);
+    expect(fromStandby).toBe(true);
     expect(seeks).toHaveLength(1);
     expect(seeks[0]).toBeCloseTo(391 / 30, 5);
   });
