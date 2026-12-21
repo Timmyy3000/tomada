@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.32.2";
+pub const CONTRACT_VERSION: &str = "0.33.0";
 
 // ------------------------------------------------------------------ errors
 
