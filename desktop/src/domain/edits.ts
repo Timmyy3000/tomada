@@ -2,7 +2,7 @@ import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, cropKeyframes, editValue, effectOfProp, isEffectProp, moveKeyframe, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
-import type { AnimatedProp, Clip, Easing, Effect, KeyProp, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
+import type { Clip, Easing, Effect, KeyProp, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
  * Manual edit operations a client can request. The engine is the authority;
@@ -32,7 +32,7 @@ export type EditOp =
   /** Change clip properties (demo-only; see domain/properties.ts). Locked tracks are skipped. */
   | { type: "props"; clipIds: Id[]; patch: ClipPatch }
   /** Type a value: sets a keyframe at `frame` when the property is animated, else the stored value. */
-  | { type: "value"; clipIds: Id[]; prop: AnimatedProp; value: number; frame: Frames }
+  | { type: "value"; clipIds: Id[]; prop: KeyProp; value: number; frame: Frames }
   /** Add or replace (value/easing) or remove a keyframe; `at` is frames from the clip's start. */
   | { type: "keyframe"; clipId: Id; prop: KeyProp; at: Frames; set?: { value: number; easing?: Easing }; remove?: true }
   /** Retime a key, keeping its value and easing (17H); one per completed drag. */

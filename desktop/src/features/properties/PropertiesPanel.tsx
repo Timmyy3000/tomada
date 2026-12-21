@@ -10,6 +10,7 @@ import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
 import { isPictureClip } from "../effects/EffectsPanel";
+import { TransformSection } from "./TransformSection";
 import { CutProperties, TransitionProperties } from "./TransitionProperties";
 
 export function PropertiesPanel() {
@@ -88,6 +89,8 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
           {locked && " · locked"}
         </span>
       </header>
+
+      {picture && <TransformSection project={project} clip={clip} name={name} locked={locked} />}
 
       <section className={styles.section} aria-labelledby="props-timeline">
         <h3 id="props-timeline" className={styles.sectionTitle}>
