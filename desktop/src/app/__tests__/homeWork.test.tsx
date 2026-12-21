@@ -122,4 +122,34 @@ describe("an export or copy seen from Home (20 review)", () => {
     await act(async () => store.getState().goHome());
     expect(within(document.body).queryByText("Deleted street.mov")).toBeNull();
   });
+
+  it("keeps the copy's status, then its outcome, when an edit left behind in the editor lands on Home (review)", async () => {
+    const client = new WorkClient();
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Screens />
+      </StoreContext.Provider>,
+    );
+    // An edit whose answer comes only after the user has left.
+    const apply = client.applyEdit.bind(client);
+    let land!: () => void;
+    const held = new Promise<void>((r) => (land = r));
+    vi.spyOn(client, "applyEdit").mockImplementation(async (...a) => (await held, apply(...a)));
+    let copy!: Promise<void>;
+    let edit!: Promise<boolean>;
+    act(() => {
+      copy = store.getState().copyProject("Hand off");
+      edit = store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov");
+    });
+    await act(async () => store.getState().goHome());
+    await act(async () => (land(), void (await edit)));
+    expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-street")).toBe(false);
+    expect(screen.getByText("Copying First walkthrough.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    await act(async () => (client.finish(COPY), void (await copy)));
+    act(() => store.getState().notify("Late news."));
+    expect(screen.getByRole("status")).toHaveTextContent("Made an editable copy of First walkthrough: Hand off.");
+  });
 });

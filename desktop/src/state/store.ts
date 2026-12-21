@@ -491,7 +491,17 @@ export function settingsRefusal(p: Project, message: string): string | null {
 const fileStem = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.toma$/i, "");
 
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
-  const store = createStore<EditorStore>()((set, get) => {
+  const store = createStore<EditorStore>()((put, get) => {
+    /**
+     * Home shows only an export's or copy's status, so there an editor status that lands late (an edit that was still
+     * in flight, a refusal) doesn't replace one: its Cancel, or an outcome nobody has read, would go with it.
+     */
+    const set = (change: Partial<EditorStore> | ((s: EditorStore) => Partial<EditorStore>)) =>
+      put((s) => {
+        const next = typeof change === "function" ? change(s) : change;
+        const isWork = (t: Toast) => t.startedAt !== undefined || !!t.outcome;
+        return (next.screen ?? s.screen) === "home" && next.toast && !isWork(next.toast) && s.toast && isWork(s.toast) ? { ...next, toast: s.toast } : next;
+      });
     let toastId = 0;
     /**
      * Bumped whenever a project is entered. Async results started under an
