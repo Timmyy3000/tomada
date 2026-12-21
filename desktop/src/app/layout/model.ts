@@ -149,11 +149,15 @@ function moveTab(layout: Layout, panel: PanelId, dest: DockDest): Layout {
 
   // 1. Take the panel out. Keep the stack's slot as a placeholder so dest indices stay valid.
   const removedTabs = fromStack.tabs.filter((t) => t !== panel);
+  // The tab that takes over: one the strip shows (never a hidden one, which would surface), by the moved tab's place there.
+  const strip = stripTabs(layout.hidden, fromStack);
+  const shown = strip.filter((t) => t !== panel);
+  const nextActive = shown.length ? shown[Math.min(strip.indexOf(panel), shown.length - 1)] : removedTabs[Math.min(from.tabIndex, removedTabs.length - 1)];
   const placeholder = Symbol("removed");
   type Slot = Stack | typeof placeholder;
   const slots: Record<Side, Slot[]> = { left: [...layout.left.stacks], right: [...layout.right.stacks] };
   slots[from.side][from.stackIndex] = removedTabs.length
-    ? { ...fromStack, tabs: removedTabs, active: fromStack.active === panel ? removedTabs[Math.min(from.tabIndex, removedTabs.length - 1)]! : fromStack.active }
+    ? { ...fromStack, tabs: removedTabs, active: fromStack.active === panel ? nextActive! : fromStack.active }
     : placeholder;
 
   // 2. Put it at the destination.

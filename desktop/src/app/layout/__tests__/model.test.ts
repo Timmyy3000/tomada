@@ -223,6 +223,17 @@ describe("setActive, focusPanel, hidePanel", () => {
     expect(validateLayout(JSON.stringify(back), DEFAULT_LAYOUT).hidden).toBeUndefined();
   });
 
+  it("hands a moved-out active tab's place to a shown tab, never a hidden one (L17 review)", () => {
+    const three = { ...DEFAULT_LAYOUT, left: { ...DEFAULT_LAYOUT.left, stacks: [] }, right: { ...DEFAULT_LAYOUT.right, stacks: [{ tabs: ["properties", "agent", "media"] as PanelId[], active: "media" as PanelId }] } };
+    // As View > Hide Agent leaves it (hidePanel on this exact stack).
+    const hidden: Layout = { ...three, hidden: ["agent"] };
+    expect(stripTabs(hidden.hidden, hidden.right.stacks[0]!)).toEqual(["properties", "media"]);
+    const moved = movePanel(hidden, "media", { kind: "column", side: "left" });
+    ok(moved);
+    expect(moved.right.stacks[0]).toMatchObject({ tabs: ["properties", "agent"], active: "properties" });
+    expect(moved.hidden).toEqual(["agent"]);
+  });
+
   it("unhideShown keeps a hidden active tab hidden only while its column is collapsed", () => {
     const l = hidePanel(hidePanel(DEFAULT_LAYOUT, "agent"), "properties");
     expect(unhideShown(l)).toBe(l);
