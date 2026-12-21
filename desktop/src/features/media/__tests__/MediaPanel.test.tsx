@@ -486,6 +486,9 @@ describe("MediaPanel: add at the playhead", () => {
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });
     });
     expect(row("harbor.mp4")).toHaveTextContent(why);
+    // On a grid tile it wraps to three lines at most; the whole sentence is its tooltip.
+    expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
+    expect(within(row("harbor.mp4")).getByTitle(why)).toHaveTextContent(why);
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBeGreaterThan(before);

@@ -198,6 +198,9 @@
 .tile:hover .tileThumb { filter: brightness(1.08); }
 .tile[aria-selected="true"] { background: var(--color-selected); }
 .tile .rowText { padding: 0 2px 2px; }
+/* What's wrong with a tile's file: wrapped (a path breaks anywhere), at most three lines, the rest in its tooltip. */
+.tileProblem { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.tileProblem > svg { display: inline; vertical-align: -2px; margin-right: var(--space-4); }
 .tileThumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: var(--radius-control); }
 .tileThumb > svg:not(.tileWave) { width: 20px; height: 20px; }
 .waveWait { display: inline-flex; }

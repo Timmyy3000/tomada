@@ -593,7 +593,11 @@ function MediaRow({
       <Thumb asset={asset} duration={formatDuration(asset.duration, fps)} grid={grid} fps={fps} used={used} />
       <span className={styles.rowText}>
         {compact ? <OneLineName name={asset.name} /> : <span className={styles.rowName}>{asset.name}</span>}
-        <span className={[styles.rowMeta, problem && styles.rowError].filter(Boolean).join(" ")}>
+        <span
+          className={[styles.rowMeta, problem && styles.rowError, grid && problem && styles.tileProblem].filter(Boolean).join(" ")}
+          // A tile clamps what's wrong to three lines (UX grid frame); the whole of it is here.
+          title={grid && problem ? meta : undefined}
+        >
           {problem && <CircleAlert size={12} aria-hidden />}
           {grid && !problem ? <span className="visually-hidden">{meta}</span> : meta}
           <UnplayableMark asset={asset} className={styles.unplayable} />
