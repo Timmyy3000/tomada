@@ -232,7 +232,6 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
     // Only heard tracks with a named role count.
     for (ops, why) in [
         (vec![Op::SetTrack { track: VOICE, role: None, muted: Some(true), solo: None }], "the voice is muted"),
-        (vec![Op::SetTrack { track: EFFECTS, role: None, muted: None, solo: Some(true) }, Op::SetTrack { track: MUSIC, role: None, muted: None, solo: Some(true) }], "others are soloed, the voice is not"),
         (vec![Op::SetTrack { track: VOICE, role: Some(Role::Effects), muted: None, solo: None }], "the voice track has another role"),
     ] {
         let off = ws.edit_apply(P, head, &ops, None, None).unwrap();
@@ -242,10 +241,7 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
         head = ws.edit_undo(P, off.revision).unwrap().revision;
         assert!(same(&track(&mut ws, MUSIC), &expected), "back when it is undone: {why}");
     }
-    // The music soloed with the voice still ducks; a role the effect has ducks under the effect too.
-    let both = ws.edit_apply(P, head, &[Op::SetTrack { track: VOICE, role: None, muted: None, solo: Some(true) }, Op::SetTrack { track: MUSIC, role: None, muted: None, solo: Some(true) }], None, None).unwrap();
-    assert!(same(&track(&mut ws, MUSIC), &expected));
-    head = ws.edit_undo(P, both.revision).unwrap().revision;
+    // A role the effect has ducks under the effect too.
     let wider = ws.edit_apply(P, head, &[duck(&[Role::Effects, Role::Voiceover], -12.0, t(1, 5), t(1, 2))], None, None).unwrap();
     let mut with_hit = spans.clone();
     with_hit.push((144_000, 158_400));

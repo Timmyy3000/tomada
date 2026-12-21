@@ -1137,7 +1137,11 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
             }
             if role.is_none() && muted.is_none() && solo.is_none() {
-                return Err(invalid("set_track needs role, muted or solo"));
+                return Err(invalid("set_track needs role or muted"));
+            }
+            // An old history replays as it was written; a new edit cannot store a solo.
+            if check.is_some() && *solo == Some(true) {
+                return Err(invalid("solo is no longer stored: it is for listening in the app, and never changes a mix, render or export. To hear some tracks alone, pass tracks to render_audio, render_range or audio_measure. solo false clears a solo an older Tomada stored"));
             }
             let before = audio_track(tl, *track);
             let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), duck: before.duck.clone() };

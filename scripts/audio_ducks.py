@@ -82,7 +82,7 @@ class Model:
         return self.tracks.get(t, {"role": "audio", "muted": False, "solo": False, "duck": None})[key]
 
     def heard(self, t):
-        return not self.get(t, "muted") and (not any(v["solo"] for v in self.tracks.values()) or self.get(t, "solo"))
+        return not self.get(t, "muted")  # solo is not stored and changes nothing
 
     def span(self, k):
         return ceil(k.start * self.rate), ceil((k.start + k.duration) * self.rate)
@@ -455,10 +455,6 @@ def short_checks(c, server, root, record):
         v1 = slice(*m.span(m.clips["v1"]))
         c.add("under a muted voice clip the music is bit for bit what it was without a duck", same_bits(alone[v1], kept["bare"][M][v1]))
         s.undo(); m.setting(V)["muted"] = False
-        alone = expect("music soloed: no voice is heard, so nothing ducks", s.set_track(M, solo=True))
-        c.add("the soloed music is bit for bit the music without a duck", same_bits(alone, kept["bare"][M]))
-        expect("music and dialogue soloed: the music ducks under the dialogue only", s.set_track(D, solo=True))
-        s.undo(); s.undo(); m.setting(M)["solo"] = False; m.setting(D)["solo"] = False
         alone = expect("the effects track given the role dialogue: the music ducks under its clip too", s.set_track(FX, role="dialogue"))
         f0 = slice(*m.span(m.clips["f0"]))
         c.add("under that clip the music changed", not same_bits(alone[f0], kept["duck_alone"][M][f0]))

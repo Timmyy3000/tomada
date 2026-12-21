@@ -127,7 +127,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             set.push("mute");
         }
         if t.solo {
-            set.push("solo");
+            set.push("a solo an older Tomada stored");
         }
         if t.duck.is_some() {
             set.push("its duck");

@@ -106,7 +106,7 @@ struct Mixed {
     /// Clips with a fade that are in the run.
     fades: Vec<FadeTiming>,
     ducks: Vec<DuckTiming>,
-    /// Tracks with a clip in the run that mute or solo left out.
+    /// Tracks with a clip in the run that mute left out.
     silent_tracks: Vec<u32>,
     sources: AudioReuse,
 }
@@ -1319,7 +1319,7 @@ impl Workspace {
     fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
-        // `tracks` narrows the mix; mute and solo decide what is heard among them.
+        // `tracks` narrows the mix; mute decides what is heard among them.
         let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
         let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);

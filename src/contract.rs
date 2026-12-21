@@ -605,9 +605,9 @@ pub enum Edge {
 /// What is set on one audio track. A track is a number; it needs no clips to
 /// have settings and keeps them when its clips go.
 ///
-/// A track is heard when it is not muted and either no audio track is
-/// soloed or it is soloed itself. Mute wins over solo. This holds for every
-/// mix, whichever tracks a request names.
+/// A track is heard when it is not muted. This holds for every mix, render
+/// and export, whichever tracks a request names. `solo` is only a solo an
+/// engine older than contract 0.17.0 stored; it changes nothing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AudioTrack {
     pub track: u32,
@@ -649,8 +649,7 @@ pub const MAX_DUCK_RAMP: i64 = 10;
 ///
 /// A duck depends on the timeline alone, never on which tracks a mix was
 /// asked for, so a track rendered alone is ducked exactly as in the full mix.
-/// Muting the tracks it ducks under, or soloing others, ends the duck with
-/// them. `timeline_inspect` lists every duck with its samples.
+/// Muting the tracks it ducks under ends the duck with them. `timeline_inspect` lists every duck with its samples.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Duck {
     /// The roles of the tracks to duck under. Sorted, each once.
@@ -860,14 +859,18 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
     },
-    /// Sets the role of an audio track, mutes it or solos it. Only the fields
-    /// given change. See [`AudioTrack`] for which tracks are then heard.
+    /// Sets the role of an audio track or mutes it. Only the fields given
+    /// change. See [`AudioTrack`] for which tracks are then heard.
     SetTrack {
         track: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         muted: Option<bool>,
+        /// Only `false`, to clear a solo an engine older than contract
+        /// 0.17.0 stored. Solo is for listening in the app: to hear some
+        /// tracks alone, pass `tracks` to `render_audio`, `render_range` or
+        /// `audio_measure`. A new `true` is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<bool>,
     },
@@ -899,7 +902,7 @@ pub enum Op {
     /// least one of the three. Where it lands must be free on that track, or
     /// nothing moves.
     ///
-    /// A track's role, mute, solo and duck belong to the track, not to its
+    /// A track's role, mute and duck belong to the track, not to its
     /// clips: a clip that changes track is heard, or ducked under, as its
     /// new track is.
     ///
@@ -1900,8 +1903,10 @@ pub struct TrackState {
     pub track: u32,
     pub role: Role,
     pub muted: bool,
+    /// A solo stored by an engine older than contract 0.17.0. It changes
+    /// nothing; see [`Op::SetTrack`].
     pub solo: bool,
-    /// False when the track is muted, or another track is soloed and this one is not.
+    /// False when the track is muted.
     pub heard: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
@@ -1978,7 +1983,7 @@ pub struct Loudness {
     pub end_sample: i64,
     pub master_gain_db: f64,
     pub levels: Levels,
-    /// Tracks with a clip in this range that were left out by mute or solo.
+    /// Tracks with a clip in this range that were left out because they are muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
@@ -2031,7 +2036,7 @@ pub struct AudioRender {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ducks: Vec<DuckTiming>,
     /// Tracks with a clip in this range that were left out because they are
-    /// muted or another track is soloed. Only among `tracks` when that is given.
+    /// muted. Only among `tracks` when that is given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
@@ -2098,7 +2103,7 @@ pub struct RangeRender {
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
     /// Audio tracks with a clip in this range that are not in the sound
-    /// because they are muted or another track is soloed.
+    /// because they are muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
     pub warnings: Vec<String>,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check clip fades and track roles, mute and solo against a real tomada-mcp
+"""Check clip fades and track roles and mute against a real tomada-mcp
 process, in under a minute.
 
     cargo build --release
@@ -22,10 +22,11 @@ The rules it holds the engine to:
     64-bit factor, (fade in * fade out) * level, and the product with the
     sample is rounded to 32 bits once. One unit in the last place is allowed,
     because the factor can be formed in more than one correct order;
-  - a track is heard when it is not muted and either no audio track is
-    soloed or it is soloed. That holds for every mix, also one narrowed with
-    `tracks`. The heard tracks are summed in the order they always were;
-  - a role never changes a sample.
+  - a track is heard when it is not muted. That holds for every mix, also one
+    narrowed with `tracks`. The heard tracks are summed in the order they
+    always were;
+  - a role never changes a sample;
+  - solo is not stored: set_track refuses solo true.
 
 It prints one line per check and exits 1 if any failed.
 """
@@ -389,7 +390,7 @@ def fade_checks(c, server, root, sources, record):
     s.mcp.close()
 
 
-# ------------------------------------------------------------------ roles, mute and solo
+# ------------------------------------------------------------------ roles and mute
 
 DEFAULT = ("audio", False, False)
 
@@ -412,7 +413,7 @@ def track_checks(c, server, root, sources, record):
         return {"op": "set_track", "track": t, **kw}
 
     def heard(t):
-        return not get(t)[1] and (not any(v[2] for v in settings.values()) or get(t)[2])
+        return not get(t)[1]
 
     def want_mix(only=None):
         key = tuple(t for t in with_clips if heard(t) and (only is None or t in only))
@@ -477,18 +478,19 @@ def track_checks(c, server, root, sources, record):
         c.add("every role back at its default: the field is gone and the state hash is the first one", made["state_hash"] == kept["base_hash"] and "audio_tracks" not in status["state"]["timeline"], engine=state_of(status))
 
     def combinations():
-        """Mute and solo on tracks 0, 1 and 2 in all 64 combinations, one field per edit (Gray code); track 3 is never set."""
-        fields = [(t, f) for t in (0, 1, 2) for f in ("muted", "solo")]
+        """Mute on tracks 0, 1 and 2 in all 8 combinations, one track per edit (Gray code); track 3 is never set."""
+        fields = [(t, "muted") for t in (0, 1, 2)]
+        count = 1 << len(fields)
         wrong = {"mix": [], "silent": [], "listed": [], "stored": [], "narrowed": [], "narrowed_silent": [], "heard_alone": []}
         bits_off, previous = 0, 0
-        for i in range(64):
+        for i in range(count):
             code = i ^ (i >> 1)
             if i:
                 bit = (code ^ previous).bit_length() - 1
                 t, f = fields[bit]
                 s.edit(put(t, **{f: bool(code >> bit & 1)}))
             previous = code
-            name = " ".join(f"{t}:{'M' if get(t)[1] else '-'}{'S' if get(t)[2] else '-'}" for t in (0, 1, 2))
+            name = " ".join(f"{t}:{'M' if get(t)[1] else '-'}" for t in (0, 1, 2))
             r, full = s.render()
             want = want_mix()
             if not same_bits(full, want):
@@ -499,7 +501,7 @@ def track_checks(c, server, root, sources, record):
                 wrong["silent"].append({name: r.get("silent_tracks")})
             if not listed_ok(s.call("timeline_inspect"))[0]:
                 wrong["listed"].append(name)
-            if i % 8 == 0 and not stored_ok(s.call("project_status")):
+            if i % 2 == 0 and not stored_ok(s.call("project_status")):
                 wrong["stored"].append(name)
             # `tracks` narrows and never un-mutes: two tracks, one of them rotating through all four.
             only = [i % 4, (i // 4 + 1 + i % 4) % 4]
@@ -511,23 +513,23 @@ def track_checks(c, server, root, sources, record):
                 wrong["narrowed_silent"].append({name: [only, rn.get("silent_tracks")]})
             if len(only) == 1 and heard(only[0]) and not same_bits(part, kept["alone"][only[0]]):
                 wrong["heard_alone"].append({name: only})
-        c.add("64 combinations of mute and solo on 3 tracks: the mix is the numpy sum of the heard tracks, in the same order", not wrong["mix"], wrong=wrong["mix"], note=f"{64 - bits_off} of 64 bit-identical")
-        c.add("64 combinations: silent_tracks names the tracks with clips left out, and is absent when there are none", not wrong["silent"], wrong=wrong["silent"][:8])
-        c.add("64 combinations: timeline_inspect.tracks gives role, muted, solo and heard for every track", not wrong["listed"], wrong=wrong["listed"][:8])
-        c.add("8 of the combinations: audio_tracks holds exactly the tracks that are not at their defaults", not wrong["stored"], wrong=wrong["stored"])
-        c.add("64 combinations, narrowed with `tracks`: the sum of the named tracks that are heard; a muted track stays silent", not wrong["narrowed"], wrong=wrong["narrowed"][:8])
-        c.add("64 combinations, narrowed: silent_tracks names only the named tracks left out", not wrong["narrowed_silent"], wrong=wrong["narrowed_silent"][:8])
+        c.add(f"{count} combinations of mute on 3 tracks: the mix is the numpy sum of the heard tracks, in the same order", not wrong["mix"], wrong=wrong["mix"], note=f"{count - bits_off} of {count} bit-identical")
+        c.add(f"{count} combinations: silent_tracks names the tracks with clips left out, and is absent when there are none", not wrong["silent"], wrong=wrong["silent"][:8])
+        c.add(f"{count} combinations: timeline_inspect.tracks gives role, muted, solo and heard for every track", not wrong["listed"], wrong=wrong["listed"][:8])
+        c.add(f"{count // 2} of the combinations: audio_tracks holds exactly the tracks that are not at their defaults", not wrong["stored"], wrong=wrong["stored"])
+        c.add(f"{count} combinations, narrowed with `tracks`: the sum of the named tracks that are heard; a muted track stays silent", not wrong["narrowed"], wrong=wrong["narrowed"][:8])
+        c.add(f"{count} combinations, narrowed: silent_tracks names only the named tracks left out", not wrong["narrowed_silent"], wrong=wrong["narrowed_silent"][:8])
         c.add("a heard track rendered alone is bit-identical to itself before any setting", not wrong["heard_alone"], wrong=wrong["heard_alone"])
-        record["tracks"] = {"combinations": 64, "wrong": wrong}
-        # The Gray code ends with only track 2 soloed. Clear it.
-        s.edit(*[put(t, muted=False, solo=False) if get(t)[1] and get(t)[2] else put(t, muted=False) if get(t)[1] else put(t, solo=False) for t in list(settings)])
+        record["tracks"] = {"combinations": count, "wrong": wrong}
+        # The Gray code ends with only track 2 muted. Clear it.
+        s.edit(*[put(t, muted=False) for t in list(settings)])
         c.add("all settings cleared: the first state hash again", s.call("project_status")["state_hash"] == kept["base_hash"] and not settings)
 
     def rules():
-        made = s.edit(put(1, muted=True, solo=True), put(2, solo=True))
+        made = s.edit(put(0, muted=True), put(1, muted=True), put(3, muted=True))
         kept["rule_hash"] = made["state_hash"]
         r, full = s.render()
-        c.add("mute wins over solo: track 1 muted and soloed is silent, track 2 soloed is the whole mix", same_bits(full, kept["alone"][2]) and r.get("silent_tracks") == [0, 1, 3], silent_tracks=r.get("silent_tracks"))
+        c.add("tracks 0, 1 and 3 muted: track 2 is the whole mix", same_bits(full, kept["alone"][2]) and r.get("silent_tracks") == [0, 1, 3], silent_tracks=r.get("silent_tracks"))
         level = s.call("audio_measure")["levels"].get("sample_peak_dbfs")
         want = 20 * np.log10(float(np.abs(kept["alone"][2]).max()))
         c.add("audio_measure hears the same tracks", level is not None and abs(level - want) < 1e-6, engine=level, expected=want)
@@ -543,12 +545,8 @@ def track_checks(c, server, root, sources, record):
         u = s.undo()
         settings.clear()
         r, full = s.render()
-        c.add("undo restores all three values on both tracks: first state hash, first PCM", u["state_hash"] == kept["base_hash"] and r["audio_sha256"] == kept["sha"])
-        s.edit(put(40, solo=True))
-        r, full = s.render()
-        ok, want = listed_ok(s.call("timeline_inspect"))
-        c.add("solo on a track with no clips still counts: every track with clips is silent", not full.any() and r.get("silent_tracks") == with_clips and ok, silent_tracks=r.get("silent_tracks"))
-        s.edit(put(40, solo=False), put(1, muted=True, solo=True), put(2, solo=True), put(0, role="dialogue"))
+        c.add("undo restores all three tracks: first state hash, first PCM", u["state_hash"] == kept["base_hash"] and r["audio_sha256"] == kept["sha"])
+        s.edit(put(0, muted=True, role="dialogue"), put(1, muted=True), put(3, muted=True))
         kept["set_hash"] = s.call("project_status")["state_hash"]
         kept["set_sha"] = s.render()[0]["audio_sha256"]
         s.restart()
@@ -561,7 +559,8 @@ def track_checks(c, server, root, sources, record):
             "set_track on track 64": {"op": "set_track", "track": 64, "muted": True},
             "an unknown role": {"op": "set_track", "track": 0, "role": "foley"},
             "set_track with no field": {"op": "set_track", "track": 0},
-            "set_track that changes nothing (values it already has)": {"op": "set_track", "track": 1, "muted": True, "solo": True},
+            "set_track that changes nothing (values it already has)": {"op": "set_track", "track": 1, "muted": True},
+            "solo true (solo is not stored)": {"op": "set_track", "track": 2, "solo": True},
             "set_track that changes nothing (defaults on an unset track)": {"op": "set_track", "track": 5, "role": "audio", "muted": False},
         }
         head, state = s.head, s.call("project_status")["state_hash"]

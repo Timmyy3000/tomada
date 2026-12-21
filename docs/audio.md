@@ -64,7 +64,7 @@ What does not change: every sample of that clip outside the interval, and every 
 
 `timeline_inspect` and `render_audio` list the samples under each fade in `fades`.
 
-## Tracks: roles, mute and solo
+## Tracks: roles and mute
 
 ```json
 { "op": "set_track", "track": 1, "role": "music", "muted": true }
@@ -72,10 +72,18 @@ What does not change: every sample of that clip outside the interval, and every 
 
 - An audio track is a number from 0 to 63. It needs no clips to have settings, and keeps them when its clips go. Only the fields given change.
 - `role` says what the track is for: `dialogue`, `voiceover`, `music`, `effects`, or `audio`, which is the default and means nothing in particular. A role is a label. Setting one changes no sample and no pixel.
-- A track is heard when it is not muted and either no track is soloed or it is soloed itself. **Mute wins over solo.** Solo on a track with no clips still counts as a solo.
-- That holds for every mix: `render_audio`, `audio_measure`, `render_range` and `render_compare`. Naming tracks in a request narrows the mix and never un-mutes one: a muted track that is named gives silence. `silent_tracks` in the result of `render_audio`, `audio_measure` and `render_range` lists the tracks that had a clip in the requested range and were left out; `render_compare` reports only whether the sound differs.
+- A track is heard when it is not muted.
+- That holds for every mix and every export: `render_audio`, `audio_measure`, `render_range` and `render_compare`. Naming tracks in a request narrows the mix and never un-mutes one: a muted track that is named gives silence. `silent_tracks` in the result of `render_audio`, `audio_measure` and `render_range` lists the tracks that had a clip in the requested range and were left out; `render_compare` reports only whether the sound differs.
 - `timeline_inspect` lists every track that has a clip or a setting, with `heard`.
 - A track with nothing set is not stored, so a project that sets nothing is the same project it was before tracks had settings.
+
+### Solo is for listening, not stored
+
+Solo is how someone listens to a few tracks alone while editing. It is not part of the project, and it never changes a mix, a render or an export.
+
+- To hear some tracks alone, name them: `render_audio`, `render_range` and `audio_measure` take `tracks`. The app does the same for its previews.
+- `set_track` with `"solo": true` is refused. `"solo": false` is accepted only to clear a solo that an older Tomada stored.
+- A project saved by an engine older than contract 0.17.0 may hold a solo. It replays as it was written, undo and redo treat it as before, and `timeline_inspect` lists it on the track as `solo: true`, but every track is heard unless it is muted. `timeline_inspect` warns about it, and `timeline_export` names it in its report. Such a project sounds different in this engine than it did in the one that saved it: tracks that the solo left out are now heard.
 
 ## Ducking: music under a voice
 
@@ -87,7 +95,7 @@ A ducking track goes quieter while other tracks play. Give the tracks roles with
 
 **A duck is a rule for a whole track, not a mark on one clip.** It answers to every clip on every heard track with a named role, now and after later edits: add a voice clip and the music dips under it with no further step. It cannot be pointed at one chosen clip. To take the music down under a single clip and no other, do not use a duck: put a level change on the music with `set_gain` over that clip's interval, with a ramp. To leave one voice clip out of a duck, it has to sit on a track with a role the duck does not name. `move_clip` with `track` puts it there in one step and keeps its level changes and fades.
 
-- The track ducks under every clip on another audio track whose role is in `by`, as long as that track is heard. Mute the voice, or solo other tracks, and the duck ends with it.
+- The track ducks under every clip on another audio track whose role is in `by`, as long as that track is heard. Mute the voice and the duck ends with it.
 - **It is where those clips sit that counts, not what they sound like.** The engine does not listen to the voice. A pause inside a voice clip still holds the music down; cut the pause out and the music comes up in the gap.
 - For each such clip the track falls over the `attack` before the clip's first sample, so it is already down when the voice starts. It stays `depth_db` down while the clip lasts, and comes back over the `recovery` after its last sample. `attack` defaults to 1/5 s and `recovery` to 1/2 s; 0 is a step. Each is at most 10 s.
 - An attack or recovery of s seconds is floor(s × rate) samples. The fall and the return are straight lines of amplitude. With the clip on samples `first .. end`, an attack of a samples and a recovery of r, the weight of the duck is
@@ -161,10 +169,10 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels of clips and of parts of clips, linear fades, mute and solo by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
+- Levels of clips and of parts of clips, linear fades, mute by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
 - Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
-- Level changes, fades, roles, mute, solo and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
+- Level changes, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
 - A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.

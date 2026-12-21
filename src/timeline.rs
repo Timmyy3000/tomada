@@ -239,9 +239,10 @@ pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
 }
 
 /// Every audio track that has a clip or a setting, in order, and whether it
-/// is heard: not muted, and soloed if any track is.
+/// is heard: whether it is not muted. A solo stored by an engine older than
+/// contract 0.17.0 is reported and changes nothing: solo is for listening in
+/// the app, which narrows its previews with `tracks`.
 pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
-    let any_solo = tl.audio_tracks.iter().any(|t| t.solo);
     let mut numbers: Vec<u32> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| c.track).chain(tl.audio_tracks.iter().map(|t| t.track)).collect();
     numbers.sort();
     numbers.dedup();
@@ -250,7 +251,7 @@ pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
         .map(|track| {
             let set = tl.audio_tracks.iter().find(|t| t.track == track);
             let (role, muted, solo) = set.map_or((Role::Audio, false, false), |t| (t.role, t.muted, t.solo));
-            TrackState { track, role, muted, solo, heard: !muted && (!any_solo || solo), duck: set.and_then(|t| t.duck.clone()) }
+            TrackState { track, role, muted, solo, heard: !muted, duck: set.and_then(|t| t.duck.clone()) }
         })
         .collect()
 }
@@ -322,6 +323,9 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
     for t in timings.iter().filter(|t| !t.on_grid) {
         let unit = if t.stream == Stream::Video { "frames" } else { "samples" };
         out.push(format!("clip {:?} starts or ends between output {unit}; it covers {unit} {} .. {}", t.id, t.first, t.end_index));
+    }
+    for t in tl.audio_tracks.iter().filter(|t| t.solo) {
+        out.push(format!("audio track {} holds a solo stored by an older Tomada; solo no longer changes any mix, render or export, so the track is heard unless it is muted. Clear it with set_track and solo false", t.track));
     }
     for s in spans.iter().filter(|s| s.clip.is_none()) {
         out.push(format!("no video clip covers frames {} .. {}; the still background or black is shown", s.first_frame, s.end_frame));
