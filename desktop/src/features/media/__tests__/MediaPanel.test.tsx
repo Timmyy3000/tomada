@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -7,20 +7,24 @@ import { cancelPointer, clearHover, fileDrag, moveTo, pressOn } from "../../../t
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { MEDIA_VIEW_KEY, MediaPanel, mediaLayout } from "../MediaPanel";
 import { ToolRail } from "../ToolRail";
+import { peaksCache, peaksKey } from "../peaks";
 
 let store: ReturnType<typeof createEditorStore>;
 let client: FixtureClient;
 
-beforeEach(async () => {
-  client = new FixtureClient();
-  store = createEditorStore(client);
-  await store.getState().openProject("p-walkthrough");
+const mount = () =>
   render(
     <StoreContext.Provider value={store}>
       <ToolRail />
       <MediaPanel />
     </StoreContext.Provider>,
   );
+
+beforeEach(async () => {
+  client = new FixtureClient();
+  store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  mount();
 });
 
 const options = () => screen.getAllByRole("option");
@@ -108,6 +112,68 @@ describe("MediaPanel", () => {
     expect(localStorage.getItem(MEDIA_VIEW_KEY)).toBe("list");
     await user.click(screen.getByRole("button", { name: "Show as grid" }));
     expect(localStorage.getItem(MEDIA_VIEW_KEY)).toBe("grid");
+  });
+
+  it("opens in the stored view, and in the grid when storage can't be read", () => {
+    cleanup();
+    localStorage.setItem(MEDIA_VIEW_KEY, "list");
+    mount();
+    expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "list");
+    cleanup();
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      mount();
+      expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("in the grid, Up and Down stay put on the first and last row", async () => {
+    const user = userEvent.setup();
+    const ids = () => options().map((o) => o.getAttribute("data-asset-id")!);
+    const at = () => store.getState().selectedAssetId;
+    await user.click(options()[1]!); // first row, middle
+    await user.keyboard("{ArrowUp}");
+    expect(at()).toBe(ids()[1]);
+    await user.click(options()[4]!); // 7 items in 3 columns: nothing below index 4
+    await user.keyboard("{ArrowDown}");
+    expect(at()).toBe(ids()[4]);
+    await user.keyboard("{ArrowUp}");
+    expect(at()).toBe(ids()[1]);
+    await user.click(options()[6]!); // last row
+    await user.keyboard("{ArrowDown}");
+    expect(at()).toBe(ids()[6]);
+  });
+
+  it("an audio tile decodes its waveform only once on screen, behind the timeline's", () => {
+    cleanup();
+    peaksCache.reset();
+    const seen: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+          seen.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      mount();
+      const audio = store.getState().project!.media.find((m) => m.kind === "audio")!;
+      const key = peaksKey(audio)!;
+      expect(key).toBeTruthy();
+      expect(peaksCache.peek(key)).toBeUndefined();
+      act(() => seen.forEach((cb) => cb([{ isIntersecting: true }])));
+      expect(peaksCache.peek(key)).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+      peaksCache.reset();
+    }
   });
 
   it("three columns from 456 px, two from 220 px, a list below that keeps the preferred view for when it widens", () => {

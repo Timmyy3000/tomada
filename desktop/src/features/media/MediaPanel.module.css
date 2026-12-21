@@ -185,6 +185,7 @@
 .tile .rowText { padding: 0 2px 2px; }
 .tileThumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: var(--radius-control); }
 .tileThumb > svg:not(.tileWave) { width: 20px; height: 20px; }
+.waveWait { display: inline-flex; }
 .tileWave { position: absolute; inset: 0; width: 100%; height: 100%; }
 .tileWave path { fill: var(--tint-audio); }
 .durationBadge {

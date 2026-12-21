@@ -255,8 +255,9 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     if (!visible.length) return;
     const idx = Math.max(0, visible.findIndex((m) => m.id === selectedAssetId));
     let next: number | null = null;
-    if (e.key === "ArrowDown") next = Math.min(visible.length - 1, idx + columns);
-    else if (e.key === "ArrowUp") next = Math.max(0, idx - columns);
+    // Up and Down stay put on the first and last row rather than move sideways.
+    if (e.key === "ArrowDown") next = idx + columns < visible.length ? idx + columns : idx;
+    else if (e.key === "ArrowUp") next = idx - columns >= 0 ? idx - columns : idx;
     else if (e.key === "ArrowRight" && columns > 1) next = Math.min(visible.length - 1, idx + 1);
     else if (e.key === "ArrowLeft" && columns > 1) next = Math.max(0, idx - 1);
     else if (e.key === "Home") next = 0;
@@ -629,10 +630,24 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
 const WAVE_W = 160;
 const WAVE_H = 90;
 const WAVE_POINTS = 40;
-/** An audio tile's real waveform (the timeline's envelope, whole file), or a note until its peaks are decoded. */
+/**
+ * An audio tile's real waveform (the timeline's envelope, whole file), or a note until its peaks are decoded.
+ * Decoded only once the tile has been on screen, and after any the timeline is waiting for.
+ */
 function TileWave({ asset, fps }: { asset: MediaAsset; fps: number }) {
-  const peaks = usePeaks(asset, fps);
-  if (!peaks) return <Music size={20} />;
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = mark.current?.parentElement;
+    if (seen || !el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setSeen(true);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [seen]);
+  const peaks = usePeaks(seen ? asset : undefined, fps, true);
+  if (!peaks) return <span ref={mark} className={styles.waveWait}><Music size={20} /></span>;
   const seconds = asset.duration / fps;
   const left = 14;
   const step = (WAVE_W - 2 * left) / (WAVE_POINTS - 1);

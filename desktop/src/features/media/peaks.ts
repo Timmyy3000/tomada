@@ -92,11 +92,11 @@ export function peaksKey(asset: MediaAsset | undefined): string | null {
   return asset.url;
 }
 
-/** Real peaks for `asset`, decoded once per session in the background. Null until they exist. */
-export function usePeaks(asset: MediaAsset | undefined, fps?: number): Peaks | null {
+/** Real peaks for `asset`, decoded once per session in the background. Null until they exist. `low`: after the timeline's. */
+export function usePeaks(asset: MediaAsset | undefined, fps?: number, low = false): Peaks | null {
   const key = peaksKey(asset);
   if (key && fps) lengths.set(key, asset!.duration / fps);
-  const e: Entry<Peaks> | null = cache.use(key);
+  const e: Entry<Peaks> | null = cache.use(key, low);
   return e?.state === "ready" ? e.value : null;
 }
 

@@ -13,6 +13,7 @@ export const WORK_TIMEOUT_MS = 120_000;
  * A failure is asked again after `retryAfterMs`, doubling with each failure in a
  * row (a moved file put back, without redoing a file that never works every few
  * seconds), or at once through `retry`; without `retryAfterMs` only `retry` asks again.
+ * A `low` ask waits behind every other one (a Media tile behind the timeline), and moves up when asked normally.
  */
 export function asyncCache<T>(
   work: (key: string) => Promise<T>,
@@ -23,14 +24,15 @@ export function asyncCache<T>(
   const entries = new Map<string, Entry<T>>();
   const listeners = new Set<() => void>();
   const queue: string[] = [];
+  const lowQueue: string[] = [];
   /** Failures in a row per key: each one doubles the wait before the next timed ask. */
   const fails = new Map<string, number>();
   let running = 0;
 
   const notify = () => listeners.forEach((l) => l());
   const pump = () => {
-    while (running < concurrency && queue.length) {
-      const key = queue.shift()!;
+    while (running < concurrency && (queue.length || lowQueue.length)) {
+      const key = queue.shift() ?? lowQueue.shift()!;
       running++;
       // Let the caller's render and the import finish first.
       setTimeout(() => {
@@ -57,13 +59,17 @@ export function asyncCache<T>(
     }
   };
 
-  const get = (key: string): Entry<T> => {
+  const get = (key: string, low = false): Entry<T> => {
     const hit = entries.get(key);
     const stale =
       hit?.state === "failed" && retryAfterMs !== undefined && Date.now() - (hit.at ?? 0) >= retryAfterMs * 2 ** ((fails.get(key) ?? 1) - 1);
-    if (hit && !stale) return hit;
+    if (hit && !stale) {
+      const waiting = low ? -1 : lowQueue.indexOf(key);
+      if (waiting >= 0) queue.push(...lowQueue.splice(waiting, 1));
+      return hit;
+    }
     entries.set(key, LOADING);
-    queue.push(key);
+    (low ? lowQueue : queue).push(key);
     pump();
     return LOADING;
   };
@@ -90,11 +96,11 @@ export function asyncCache<T>(
   };
 
   /** The entry for `key`, starting its work if needed; null key: nothing to do. */
-  const use = (key: string | null): Entry<T> | null =>
+  const use = (key: string | null, low = false): Entry<T> | null =>
     useSyncExternalStore(
       subscribe,
-      () => (key ? get(key) : null),
-      () => (key ? get(key) : null),
+      () => (key ? get(key, low) : null),
+      () => (key ? get(key, low) : null),
     );
 
   /** Forget a failure for `key`, so the next ask does the work again. Nothing for a value or work in flight. */
@@ -110,6 +116,7 @@ export function asyncCache<T>(
     entries.clear();
     fails.clear();
     queue.length = 0;
+    lowQueue.length = 0;
     notify();
   };
 
