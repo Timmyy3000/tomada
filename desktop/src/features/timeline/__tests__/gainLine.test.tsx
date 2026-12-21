@@ -29,7 +29,8 @@ describe("10D clip volume line", () => {
   it("measures the readout: 8 px above the dragged point, inside the clip's right edge, never above its top", () => {
     // jsdom lays nothing out; give the pill a size so the placement runs as in the app.
     const W = 120;
-    const H = 18;
+    // Not 18: the unmeasured fallback sits 26 px up, which an 18 px pill + 8 would match.
+    const H = 24;
     const sizes = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(W);
     const heights = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(H);
     try {
