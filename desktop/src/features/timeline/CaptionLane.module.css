@@ -1,0 +1,68 @@
+/* 18C/18E CC lane: 26 px, cues of radius 6 with a 2 px accent outline when selected. */
+.icon {
+  position: absolute;
+  top: 50%;
+  left: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  color: var(--color-text-muted);
+}
+.lane[data-hidden] .cue { opacity: 0.45; }
+.cue {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 6px;
+  background: var(--color-raised);
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+}
+.cue[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
+.body {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-8);
+  overflow: hidden;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 24px;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.cue[data-selected] .body { font-weight: 500; }
+.edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.edge[data-edge="start"] { left: -2px; }
+.edge[data-edge="end"] { right: -2px; }
+.readout {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 6;
+  padding: 2px var(--space-8);
+  transform: translateX(-50%);
+  border-radius: var(--radius-tag);
+  background: var(--color-text);
+  color: var(--color-canvas);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}

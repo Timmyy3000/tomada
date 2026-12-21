@@ -26,6 +26,7 @@ import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, 
 import { posterCache } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
+import { CaptionOverlay } from "../captions/CaptionOverlay";
 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
@@ -672,6 +673,7 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
+          {!isSource && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
               <Music size={32} aria-hidden />

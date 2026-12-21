@@ -103,3 +103,9 @@
 .segment { height: 28px; border: 0; border-radius: var(--radius-small); background: transparent; color: var(--color-text-muted); font: inherit; font-size: var(--type-meta-size); cursor: pointer; }
 .segment[aria-checked="true"] { background: var(--color-raised); color: var(--color-text); font-weight: var(--weight-semibold); }
 .segment:disabled { cursor: default; opacity: 0.5; }
+
+/* 18F Caption style: label left, a 182 px field right, on the 46 px pitch of the design. */
+.plain { display: flex; flex-direction: column; gap: var(--space-12); min-width: 0; margin: 0; padding: 0; border: 0; }
+.rowLabel { color: var(--color-text-muted); font-size: var(--type-meta-size); }
+.styleSelect { width: 182px; }
+.captionTitle { margin: 0; font-size: 15px; line-height: 20px; font-weight: var(--weight-semibold); color: var(--color-text); }

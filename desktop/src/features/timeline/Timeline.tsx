@@ -98,6 +98,7 @@ import { GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 import { ClipFxBadge } from "../effects/ClipFxBadge";
 import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
+import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
 
 const ROW_GAP = 6;
@@ -1010,7 +1011,9 @@ function TimelineBody({ project }: { project: Project }) {
   const slotRows = slot ? Object.values(slot.placement.rows) : [];
   const dragged = drag?.kind === "move" ? seq.clips.find((c) => c.id === drag.draggedId) : undefined;
   const moveText = drag?.kind === "move" && drag.plan && dragged ? moveReadout(project, drag.plan, drag.draggedId) : "";
-  let y = RULER_HEIGHT;
+  // 18C: captions sit in their own lane above the tracks once there are any.
+  const ccLane = !!seq.captions?.cues.length && seq.clips.length > 0;
+  let y = RULER_HEIGHT + (ccLane ? CC_LANE + ROW_GAP : 0);
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
   const extent = (t: Track) => rowHeight(t) + keyLanesHeight(seq, t, keyLanes);
@@ -1394,6 +1397,7 @@ function TimelineBody({ project }: { project: Project }) {
               hasMedia={project.media.length > 0}
             />
           )}
+          {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;

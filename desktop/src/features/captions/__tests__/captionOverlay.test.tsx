@@ -1,0 +1,34 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { captionTrack } from "../../../domain/captions";
+import type { Sequence } from "../../../domain/types";
+import { CaptionOverlay } from "../CaptionOverlay";
+
+const seq = (captions: Sequence["captions"]) => ({ fps: 30, frame: { width: 1920, height: 1080 }, tracks: [], clips: [], captions }) as unknown as Sequence;
+const track = captionTrack([
+  { id: "q1", start: 0, end: 30, text: "We started with a sketch." },
+  { id: "q2", start: 30, end: 60, text: "This is our first pour.", style: { position: "top", background: "box" } },
+]);
+
+describe("Viewer caption (18C, 18F)", () => {
+  it("shows the cue under the playhead in the track style, sized in project pixels", () => {
+    render(<CaptionOverlay seq={seq(track)} frame={12} />);
+    const box = screen.getByTestId("viewer-caption");
+    expect(box).toHaveTextContent("We started with a sketch.");
+    expect(box).toHaveAttribute("data-position", "bottom");
+    const text = box.firstElementChild as HTMLElement;
+    expect(text).toHaveAttribute("data-background", "none");
+    expect(text.style.fontSize).toBe("calc(3.75cqw)");
+    expect(text.style.fontWeight).toBe("600");
+  });
+
+  it("uses a cue's own style over the track's, and nothing between cues or when hidden", () => {
+    const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
+    expect(screen.getByTestId("viewer-caption")).toHaveAttribute("data-position", "top");
+    expect(screen.getByTestId("viewer-caption").firstElementChild).toHaveAttribute("data-background", "box");
+    rerender(<CaptionOverlay seq={seq(track)} frame={60} />);
+    expect(screen.queryByTestId("viewer-caption")).toBeNull();
+    rerender(<CaptionOverlay seq={seq({ ...track, hidden: true })} frame={12} />);
+    expect(screen.queryByTestId("viewer-caption")).toBeNull();
+  });
+});

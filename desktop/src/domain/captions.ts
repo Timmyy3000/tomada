@@ -176,3 +176,19 @@ export function audioStamp(seq: Sequence, trackId: Id): string {
 
 /** Whether the audio the captions came from has changed since. */
 export const audioChanged = (seq: Sequence): boolean => !!seq.captions?.source && audioStamp(seq, seq.captions.source.trackId) !== seq.captions.source.stamp;
+
+/** Where a dragged cue edge may sit: on a frame, a frame from its other edge, never over a neighbour or before 0. */
+export function clampCueEdge(cues: Cue[], cueId: Id, edge: "start" | "end", frame: number): Frames {
+  const i = cues.findIndex((c) => c.id === cueId);
+  const c = cues[i]!;
+  const f = Math.round(frame);
+  if (edge === "start") return Math.min(Math.max(f, cues[i - 1]?.end ?? 0), c.end - 1);
+  return Math.max(Math.min(f, cues[i + 1]?.start ?? Number.MAX_SAFE_INTEGER), c.start + 1);
+}
+
+/** A drag readout to a tenth of a second: "0:15.5". */
+export function formatTenths(f: Frames, fps: number): string {
+  const tenths = Math.floor((f / fps) * 10 + 1e-6);
+  const s = Math.floor(tenths / 10);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}.${tenths % 10}`;
+}

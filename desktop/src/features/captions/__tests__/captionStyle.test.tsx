@@ -1,0 +1,68 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { captionTrack, DEFAULT_CAPTION_STYLE } from "../../../domain/captions";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { PropertiesPanel } from "../../properties/PropertiesPanel";
+
+async function setup(locked = false) {
+  const store = createEditorStore(new FixtureClient());
+  await store.getState().openProject("p-walkthrough");
+  const track = captionTrack([
+    { id: "q1", start: 240, end: 360, text: "Then we made a sample." },
+    { id: "q2", start: 360, end: 480, text: "This is our first pour." },
+  ]);
+  await act(() => store.getState().edit({ type: "setCaptions", captions: { ...track, locked } }, "x"));
+  act(() => store.getState().selectClips(["c-interview-a"]));
+  act(() => store.getState().selectCue("q2"));
+  render(
+    <StoreContext.Provider value={store}>
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  const user = userEvent.setup({ delay: null });
+  const pick = async (field: string, option: string) => {
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${field}`) }));
+    await user.click(screen.getByRole("option", { name: option }));
+  };
+  return { store, user, pick, captions: () => store.getState().project!.sequence.captions! };
+}
+
+describe("Properties → Caption style (18F)", () => {
+  it("shows the style of all captions for a selected cue, which takes over from a clip", async () => {
+    const { store } = await setup();
+    expect(store.getState().selectedClipIds).toEqual([]);
+    expect(screen.getByRole("heading", { name: "Caption style" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "All captions" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: /^Font/ })).toHaveTextContent("DM Sans");
+    expect(screen.getByRole("button", { name: /^Weight/ })).toHaveTextContent("Semibold");
+    expect(screen.getByRole("button", { name: /^Size/ })).toHaveTextContent("72 px");
+    expect(screen.getByRole("button", { name: /^Position/ })).toHaveTextContent("Bottom centre");
+    expect(screen.getByRole("button", { name: /^Background/ })).toHaveTextContent("None");
+    expect(screen.getByRole("button", { name: "Reset the style of all captions" })).toBeDisabled();
+  });
+
+  it("changes all captions or only this one, and each Reset clears only its scope", async () => {
+    const { user, pick, captions } = await setup();
+    await pick("Size", "64 px");
+    expect(captions().style.size).toBe(64);
+    await user.click(screen.getByRole("radio", { name: "This caption" }));
+    await pick("Position", "Top centre");
+    expect(captions().cues[1]!.style).toEqual({ position: "top" });
+    expect(captions().style.position).toBe("bottom");
+    expect(screen.getByRole("button", { name: /^Size/ })).toHaveTextContent("64 px");
+    await user.click(screen.getByRole("button", { name: "Reset the style of the caption at 0:12" }));
+    expect(captions().cues[1]!.style).toBeUndefined();
+    expect(captions().style.size).toBe(64);
+    await user.click(screen.getByRole("radio", { name: "All captions" }));
+    await user.click(screen.getByRole("button", { name: "Reset the style of all captions" }));
+    expect(captions().style).toEqual(DEFAULT_CAPTION_STYLE);
+  });
+
+  it("can't change a locked track's style, and says why", async () => {
+    await setup(true);
+    expect(screen.getByRole("button", { name: /^Size/ })).toBeDisabled();
+    expect(screen.getByRole("region", { name: "Caption style" })).toHaveAttribute("title", "The captions track is locked.");
+  });
+});

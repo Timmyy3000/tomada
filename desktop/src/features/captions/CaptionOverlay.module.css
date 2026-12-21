@@ -1,0 +1,28 @@
+/* Viewer captions: well text with a contrast backing, the same in both app themes. */
+.place {
+  position: absolute;
+  inset: var(--cap-pad) 6%;
+  z-index: 50;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.place[data-position="bottom"] { align-items: flex-end; }
+.place[data-position="middle"] { align-items: center; }
+.place[data-position="top"] { align-items: flex-start; }
+.text {
+  max-width: 100%;
+  color: var(--color-viewer-label);
+  line-height: 1.25;
+  text-align: center;
+  white-space: pre-line;
+  text-wrap: balance;
+  text-shadow: 0 0.04em 0.16em color-mix(in srgb, var(--color-viewer-black) 80%, transparent);
+}
+.text[data-background="box"] {
+  padding: 0.12em 0.45em;
+  border-radius: 0.14em;
+  background: color-mix(in srgb, var(--color-viewer-black) 64%, transparent);
+  text-shadow: none;
+  box-decoration-break: clone;
+}

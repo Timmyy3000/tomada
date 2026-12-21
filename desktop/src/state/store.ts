@@ -1062,7 +1062,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ captionJob: null });
       },
       dismissCaptionJob: () => set((s) => (s.captionJob?.status === "running" ? {} : { captionJob: null })),
-      selectCue: (selectedCueId) => set({ selectedCueId }),
+      selectCue: (selectedCueId) =>
+        set({
+          selectedCueId,
+          ...(selectedCueId ? { selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
+        }),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
@@ -1076,8 +1080,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
           ...(s.motionPreview && !clipIds.includes(s.motionPreview.clipId) && !additive ? { motionPreview: null } : {}),
-          // One selection at a time: clips, a cut or a transition.
-          ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null } : {}),
+          // One selection at a time: clips, a cut, a transition or a caption.
+          ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedCueId: null } : {}),
           // A selected key belongs to its clip.
           ...(s.selectedKey && !clipIds.includes(s.selectedKey.clipId) ? { selectedKey: null } : {}),
           selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
@@ -1122,9 +1126,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),
