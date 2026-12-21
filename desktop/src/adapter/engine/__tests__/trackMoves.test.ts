@@ -27,7 +27,7 @@ function engine(clips: EngineClip[]) {
   /** What the next undo returns: the revision it undoes and the timeline after. */
   const next = { undone: 0, redone: 0, diff: undefined as TimelineDiff | undefined };
   const status = (): EngineStatus => ({
-    contract: "0.35.0",
+    contract: "0.35.1",
     revision: head,
     head_revision: head,
     state_hash: String(head),

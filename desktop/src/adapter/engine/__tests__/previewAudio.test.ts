@@ -13,7 +13,7 @@ describe("preview audio warm", () => {
       { sources: { reused: 0, decoded: 3 } },
     ];
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift()) : undefined);
-    const r = await new PreviewAudio(async () => t, "0.31.0").prewarm(pin, 0, 480_000);
+    const r = await new PreviewAudio(async () => t, "0.35.1").prewarm(pin, 0, 480_000);
     const warms = t.sent.filter((m) => m.method === "tools/call").map((m) => m.params!.arguments as { start_sample: number; n_samples: number });
     expect(warms.map((w) => [w.start_sample, w.n_samples])).toEqual([
       [0, 480_000],
@@ -27,7 +27,7 @@ describe("preview audio warm", () => {
     const t = new FakeTransport();
     const replies = [{ yielded: true, end_sample: 0 }];
     t.responder = (m) => (m.method === "initialize" ? initResult(m.id!) : m.method === "tools/call" ? toolResult(m.id!, replies.shift() ?? { yielded: true, end_sample: 480_000 }) : undefined);
-    await new PreviewAudio(async () => t, "0.31.0").prewarm(pin, 0, 480_000);
+    await new PreviewAudio(async () => t, "0.35.1").prewarm(pin, 0, 480_000);
     expect(t.sent.filter((m) => m.method === "tools/call")).toHaveLength(1);
   });
 });

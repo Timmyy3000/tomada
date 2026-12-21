@@ -49,7 +49,7 @@ export const toolResult = (id: number, body: unknown, isError = false) => ({
   result: { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError },
 });
 
-export const initResult = (id: number, contract = "0.35.0") => ({
+export const initResult = (id: number, contract = "0.35.1") => ({
   jsonrpc: "2.0",
   id,
   result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "0.0.1", contract } },
