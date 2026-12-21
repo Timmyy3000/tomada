@@ -3,9 +3,11 @@
 **Status: preview.** This page fixes the shapes of captions so an app and an
 agent can be built against them while the engine is written. It ships in
 three slices:
-1. the caption track, its ops and sidecar files (`.srt`, `.vtt`);
-2. captions burned into rendered frames;
-3. `transcribe_track`, local speech recognition.
+1. the caption track, its ops, captions burned into rendered frames, and
+   sidecar files (`.srt`, `.vtt`);
+2. `transcribe_track`, local speech recognition, with progress and cancel;
+3. helpers for turning words or an SRT file into cues, if the app should not
+   own them (*open*).
 
 Each slice takes the next minor contract version when it ships. The new
 timeline field and ops are a format change: an older engine opening a
@@ -56,7 +58,8 @@ until something makes one.
 **Track**
 - `hidden` keeps the cues and leaves them out of renders. Sidecar files still
   hold them.
-- `locked` refuses every cue and style edit until it is unlocked.
+- `locked` refuses every cue edit, every style edit and `set_captions` until
+  it is unlocked. `set_caption_track` always works, for the eye and the lock.
 - `source` names the audio track a transcription came from, and a stamp of
   what that track played then. The engine stores it; `timeline_inspect`
   reports `captions_stale: true` when the track now plays something else
@@ -90,12 +93,18 @@ until something makes one.
 These ops are refused with `invalid_op` when any of the following holds:
 - a cue has no text (only spaces counts as none), more than 1000 characters,
   or a start before 0;
+- a cue's text has a character that none of its fonts has. The fonts are the
+  cue's `font`, then the track's, then the bundled DM Sans, then the
+  engine's bundled fallbacks (*open*: which scripts they cover). The message
+  names the character, as for `add_text`. A style change that changes a font
+  checks every cue it reaches;
 - a cue's end is not after its start;
 - a cue would overlap another;
 - a cue id is not 1 to 64 of `a-z A-Z 0-9 - _`, or is in use;
 - a cue named does not exist, or there is no caption track;
-- the track is locked (except `set_caption_track` with `locked: false`, and
-  `set_captions`, which replaces the track whole);
+- the track is locked and the op is not `set_caption_track`. To replace or
+  remove a locked track, unlock it first: a lock protects hand-corrected
+  cues. The track `set_captions` gives carries its own `hidden` and `locked`;
 - a style field is out of range;
 - the track would hold more than 20,000 cues;
 - the op changes nothing.
@@ -122,7 +131,9 @@ notices that the audio under them changed.
 ```
 
 - SRT times round each start down and each end up to the millisecond, so a
-  cue never shows outside its frames. WebVTT does the same.
+  cue covers every one of its frames. Where that makes a cue end after the
+  next one starts, its end is the next one's start, so touching cues still
+  touch and never overlap. WebVTT does the same.
 - Hidden tracks are written too. Styles are not.
 - `timeline_export` (OpenTimelineIO) notes the caption track as dropped and
   names the sidecar to use.
@@ -132,7 +143,8 @@ notices that the audio under them changed.
 When the track is not hidden, `render_png`, `render_range` and every preview
 draw each cue on the frames from its start to its end, above every clip and
 layer. A cue's text is shaped like a text layer's: right-to-left and joined
-scripts, font fallback, and a refusal naming any character no font has.
+scripts, and font fallback. Every character has a glyph, because the ops
+refuse text that does not.
 Lines break at `\n` and wrap to 90% of the canvas width. The block is centred
 horizontally. With `bottom` and `top` it sits 8% of the canvas height from
 that edge; with `middle` it is centred.
