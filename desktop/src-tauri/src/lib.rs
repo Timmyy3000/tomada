@@ -1,12 +1,13 @@
 //! Tomada native host. A thin shell around the web UI in `desktop/src`.
 //!
-//! The UI starts the local `tomada-mcp` engine as a sidecar through the shell
-//! plugin and speaks MCP to it over stdio (see `src/adapter/host`). Files,
-//! dialogs and media playback also go through official plugins. The only
-//! custom commands report what the app shows to the session record
-//! (`session.rs`), which agents' engines read, and `allow_media`, which lets the
-//! viewer play one media file outside the workspace. Sidecars the webview may not start itself (the agent host)
-//! start here, in `sidecar.rs`. Permissions live in `capabilities/`.
+//! The UI asks this side to start the local `tomada-mcp` engine and speaks MCP to
+//! it over stdio (see `src/adapter/host` and `sidecar.rs`). Files,
+//! dialogs and media playback also go through official plugins. The custom
+//! commands report what the app shows to the session record (`session.rs`),
+//! which agents' engines read; `allow_media` lets the viewer play one media file
+//! outside the workspace; and the sidecar commands start, feed and stop the
+//! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
+//! Permissions live in `capabilities/`.
 
 mod session;
 mod sidecar;

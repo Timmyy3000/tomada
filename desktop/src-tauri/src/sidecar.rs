@@ -1,4 +1,4 @@
-//! Sidecars the webview can't start itself. The webview asks for one by what it is for; this side checks the folder,
+//! The sidecars (the tomada-mcp engine and the tomada-agent host), which the webview can't start itself. The webview asks for one by what it is for; this side checks the folder,
 //! builds the arguments and the environment, and streams the child's stdout lines back over a channel. A script in
 //! the webview can't pick the program, its arguments, its folder or its environment.
 
@@ -132,11 +132,18 @@ fn take_lines(out: &mut Vec<u8>) -> Vec<String> {
 }
 
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
+/// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
+///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the allow-listed environment.
 #[tauri::command]
 pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, path: String, on_event: Channel<SidecarEvent>) -> Result<u32, String> {
     let (home, os) = (home_folder(), os_folders());
     let command = match kind.as_str() {
+        "engine" => {
+            work_folder(Path::new(&path), home.as_deref(), &os)?;
+            // The folder as the webview names it: the engine's paths must match the ones the webview builds.
+            app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"])
+        }
         "agent" => {
             let folder = agent_folder(Path::new(&path), home.as_deref(), &os)?;
             app.shell()

@@ -23,9 +23,8 @@ vi.mock("@tauri-apps/api/core", () => ({
     return undefined;
   },
 }));
-vi.mock("@tauri-apps/plugin-shell", () => ({ Command: class {} }));
 
-const { spawnAgentHost, EngineSpawnError } = await import("../tauriTransport");
+const { spawnAgentHost, spawnEngine, EngineSpawnError } = await import("../tauriTransport");
 
 beforeEach(() => {
   native.calls = [];
@@ -62,5 +61,19 @@ describe("the agent host, started natively", () => {
     native.fail = "C:\\Users\\me is the home folder or holds it";
     await expect(spawnAgentHost("C:/Users/me/cut.toma")).rejects.toBeInstanceOf(EngineSpawnError);
     await expect(spawnAgentHost("C:/Users/me/cut.toma")).rejects.toThrow(/home folder/);
+  });
+});
+
+describe("the engine, started natively", () => {
+  it("asks for the engine on the workspace folder, in its plain form", async () => {
+    const t = await spawnEngine("\\\\?\\C:\\Users\\me\\Tomada Test");
+    expect(native.calls[0]).toMatchObject({ cmd: "sidecar_start", args: { kind: "engine", path: "C:\\Users\\me\\Tomada Test" } });
+    native.channel!.onmessage({ type: "exit", code: null, stderr: "" });
+    await expect(t.send("x")).rejects.toThrow("The Tomada engine has stopped.");
+  });
+
+  it("points at link-engine when it can't start", async () => {
+    native.fail = "program not found";
+    await expect(spawnEngine("/w")).rejects.toThrow(/Couldn't start the Tomada engine\. Build it and run scripts\/link-engine/);
   });
 });
