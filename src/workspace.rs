@@ -1205,11 +1205,28 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("media must be one of {:?}", media::EXTENSIONS)));
         }
         let file = self.root.existing(path, &extension)?;
-        let hash = self.hash_of(&file)?;
         let relative = self.root.short(&file);
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
+        // Read the whole file for its hash while FFmpeg indexes it: the import
+        // takes as long as the slower of the two, not both.
+        let known = self.known_hash(&file)?;
+        let stamp = Self::size_and_time(&file)?;
+        let hashing = known.is_none().then(|| {
+            let file = file.clone();
+            std::thread::spawn(move || file_sha256(&file))
+        });
+        let probed = media::probe(&file, "", &name, &relative, bytes);
+        let hash = match (known, hashing) {
+            (Some(hash), _) => hash,
+            (None, Some(hashing)) => {
+                let hashed = hashing.join().map_err(|_| Error::new(Code::Io, format!("hashing {path:?} failed")))?;
+                self.hashed_now(&file, stamp, hashed)?
+            }
+            (None, None) => unreachable!(),
+        };
+        let (mut info, index) = probed?;
+        info.hash = hash;
         store::import_media(&mut conn, &info, &index)?;
         // What the file looks like now, so a later process need not read it all.
         if let Ok(meta) = std::fs::metadata(&file) {
@@ -1297,16 +1314,34 @@ impl Workspace {
     }
 
     fn hash_of(&mut self, file: &Path) -> Result<String> {
-        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
-        let meta = std::fs::metadata(file).map_err(io)?;
-        let stamp = (meta.len(), meta.modified().map_err(io)?);
-        if let Some((len, modified, hash)) = self.hashed.get(file) {
-            if (*len, *modified) == stamp {
-                return Ok(hash.clone());
+        match self.known_hash(file)? {
+            Some(hash) => Ok(hash),
+            None => {
+                let stamp = Self::size_and_time(file)?;
+                let hashed = file_sha256(file);
+                self.hashed_now(file, stamp, hashed)
             }
         }
+    }
+
+    /// The hash of a file already read whole by this workspace, while its
+    /// size and modified time are unchanged.
+    fn known_hash(&self, file: &Path) -> Result<Option<String>> {
+        let stamp = Self::size_and_time(file)?;
+        Ok(self.hashed.get(file).filter(|(len, modified, _)| (*len, *modified) == stamp).map(|(_, _, hash)| hash.clone()))
+    }
+
+    fn size_and_time(file: &Path) -> Result<(u64, SystemTime)> {
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+        let meta = std::fs::metadata(file).map_err(io)?;
+        Ok((meta.len(), meta.modified().map_err(io)?))
+    }
+
+    /// Remember a hash just read whole, under the size and modified time
+    /// the file had before it was read.
+    fn hashed_now(&mut self, file: &Path, stamp: (u64, SystemTime), hashed: std::io::Result<String>) -> Result<String> {
         self.full_hashes += 1;
-        let hash = file_sha256(file).map_err(io)?;
+        let hash = hashed.map_err(|e| Error::new(Code::Io, format!("reading {}: {e}", file.display())))?;
         self.hashed.insert(file.to_path_buf(), (stamp.0, stamp.1, hash.clone()));
         Ok(hash)
     }

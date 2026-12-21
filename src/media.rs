@@ -108,8 +108,60 @@ fn rational(v: &Value) -> Option<Time> {
     Time::parse(&v.as_str()?.replace(':', "/"))
 }
 
-/// Read a file's streams and index its video timestamps. Decodes the whole
-/// file once: video to list frame times, audio to count samples.
+/// Codecs whose every packet the decoder turns into exactly one frame, with
+/// the packet's own timestamp, so the video's frame times can be read from
+/// its packets without decoding a picture. A codec not listed here, such as
+/// VP8 with its hidden frames or MPEG-4 Part 2 with packed B-frames, is
+/// decoded to list its frames.
+const ONE_FRAME_PER_PACKET: &[&str] = &["h264", "hevc", "prores", "ffv1", "mjpeg", "dnxhd", "png", "qtrle"];
+
+/// Every video frame's timestamp in display order, by decoding the whole
+/// stream: what the decoder gives is what is listed. Slow: as long as
+/// decoding every picture.
+#[doc(hidden)]
+pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"]).arg(file);
+    let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
+    let mut pts = Vec::new();
+    for line in listing.lines().map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
+        pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
+    }
+    Ok(pts)
+}
+
+/// Every video frame's timestamp in display order, read from the packets
+/// the container holds, without decoding: the timestamps of the packets
+/// not marked to be discarded, sorted. `None` when that cannot be trusted
+/// to equal [`frame_times`]: a packet without a timestamp, two with the
+/// same one, or none at all. A demux pass: about a second for ten minutes of 720p.
+#[doc(hidden)]
+pub fn packet_times(file: &Path) -> Result<Option<Vec<i64>>> {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0"]).arg(file);
+    let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
+    let mut pts = Vec::new();
+    for line in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (time, flags) = line.split_once(',').unwrap_or((line, ""));
+        if flags.contains('D') {
+            continue;
+        }
+        match time.parse::<i64>() {
+            Ok(t) => pts.push(t),
+            Err(_) => return Ok(None),
+        }
+    }
+    pts.sort_unstable();
+    if pts.is_empty() || pts.windows(2).any(|w| w[1] == w[0]) {
+        return Ok(None);
+    }
+    Ok(Some(pts))
+}
+
+/// Read a file's streams and index its video timestamps. The video's frame
+/// times come from its packets when its codec allows (see
+/// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
+/// decoded to count its samples, side by side with the video.
 pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
     let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
     c.args(["-v", "error", "-show_streams", "-of", "json"]).arg(file);
@@ -120,17 +172,24 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
     let mut warnings = Vec::new();
     let mut index = Index::default();
 
+    // Count the sound's samples while the video is indexed.
+    let counting = first("audio").and_then(|s| s["channels"].as_u64().filter(|c| *c > 0)).map(|channels| {
+        let file = file.to_path_buf();
+        std::thread::spawn(move || count_samples(&file, channels as u32))
+    });
+
     let video = match first("video") {
         None => None,
         Some(s) => {
             let tb = rational(&s["time_base"]).filter(|t| t.is_positive()).ok_or_else(|| err("the video stream has no time base"))?;
-            let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-            c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"]).arg(file);
-            let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
-            let mut pts = Vec::new();
-            for line in listing.lines().map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
-                pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
-            }
+            let from_packets = match ONE_FRAME_PER_PACKET.contains(&s["codec_name"].as_str().unwrap_or("")) && !packets_off() {
+                true => packet_times(file)?,
+                false => None,
+            };
+            let pts = match from_packets {
+                Some(pts) => pts,
+                None => frame_times(file)?,
+            };
             if pts.is_empty() {
                 return Err(err("the video stream has no frames"));
             }
@@ -181,7 +240,10 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 (Some(pts), Some(tb)) => Time::int(pts).times(tb)?,
                 _ => Time::ZERO,
             };
-            let samples = count_samples(file, channels)?;
+            let samples = match counting {
+                Some(counting) => counting.join().map_err(|_| err("counting audio samples failed"))??,
+                None => count_samples(file, channels)?,
+            };
             Some(AudioInfo { sample_rate, channels, samples, codec: text(s, "codec_name"), start, end: start.plus(Time::new(samples as i64, sample_rate as i64).unwrap())? })
         }
     };
@@ -199,6 +261,12 @@ fn audio_command(file: &Path, filter: Option<String>) -> Command {
     }
     c.args(["-f", "f32le", "-"]);
     c
+}
+
+/// `TOMADA_INDEX=decode` lists every video's frames by decoding it, as
+/// before packets were read. For comparing the two.
+fn packets_off() -> bool {
+    std::env::var("TOMADA_INDEX").is_ok_and(|v| v == "decode")
 }
 
 fn count_samples(file: &Path, channels: u32) -> Result<u64> {
