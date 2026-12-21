@@ -1,0 +1,231 @@
+# Effects, keyframes and transitions (contract preview)
+
+**Status: preview. Nothing here is implemented yet.** This page fixes the
+shapes so an app can be built against a fake while the engine is written.
+The engine that ships it takes the next minor contract version. Its new ops
+and clip fields are a format change: an older engine opening a project that
+uses them answers `newer_format`.
+
+Names and JSON forms below are what will ship. Behaviour marked *open* may
+still change, and the change will be noted here.
+
+## Where it lives in the state
+
+Effects and keyframes belong to a video clip. Transitions belong to the
+timeline. `project_status` returns them inside the state it already returns.
+`timeline_diff` reports them as follows:
+
+- A clip whose effects or keyframes change is in `clips.changed`, whole, as
+  any other clip change is.
+- A change to any transition adds `"transitions"` to `sections`. Read
+  `timeline.transitions` again whole.
+
+```jsonc
+// A clip, as project_status and timeline_diff return it (new fields only)
+{
+  "id": "product",
+  "stream": "video",
+  "transform": { "x": 0, "y": 0, "scale": 0.3, "rotation": 0, "opacity": 1 },
+  "effects": [
+    { "id": "fx1", "effect": "blur", "radius": 12 },
+    { "id": "fx2", "effect": "blur", "radius": 4, "bypass": true }
+  ],
+  "keyframes": [
+    { "property": "scale", "keys": [
+      { "at": "1/5", "value": 0.3, "ease": "linear" },
+      { "at": "21/5", "value": 0.38, "ease": "smooth" } ] },
+    { "property": "effect", "effect": "fx1", "param": "radius", "keys": [
+      { "at": "6/5", "value": 12, "ease": "linear" },
+      { "at": "26/5", "value": 0, "ease": "ease_out" } ] },
+    { "property": "position", "keys": [
+      { "at": 0, "value": { "x": 0, "y": 0 }, "ease": "linear" },
+      { "at": 2, "value": { "x": 120, "y": -40 }, "ease": "ease_in" } ] }
+  ]
+}
+
+// The timeline (new field only)
+{
+  "transitions": [
+    { "id": "tr1", "transition": "dissolve", "from": "street", "to": "interview-b",
+      "before": "1/5", "after": "1/5" }
+  ]
+}
+```
+
+Both fields are left out when empty, as `gains` is. Times are exact, like
+every time in the contract: an integer or a fraction string.
+
+## Effects
+
+`effects` is an ordered stack on a video clip. The first effect applies
+first. The stack applies to the clip's picture after framing and before the
+transform, so a blurred clip scales and moves with its blur. Each effect has
+an id that is stable for its life. An id is unique within its clip.
+
+| effect | parameters | range |
+| --- | --- | --- |
+| `blur` | `radius`: pixels | 0 to 100 |
+
+- **Radius:** counted in canvas pixels at the size the clip's framing gives
+  (transform scale 1). A clip scaled to 30% shows its blur scaled by the
+  same amount. Radius 0 changes nothing.
+- **Blur kernel:** a Gaussian with σ = radius / 3, with edge pixels repeated
+  past the picture's edge.
+- **Bypass:** `bypass: true` keeps the effect, its values and its keyframes,
+  and skips it when drawing. It is left out when false.
+
+Ops (inside `edit_apply`, like every op):
+
+```jsonc
+{ "op": "add_effect", "clip": "product", "effect": "blur", "radius": 12,
+  "id": "fx1",        // optional; the engine assigns one when omitted
+  "index": 0 }        // optional; place in the stack, default the end
+{ "op": "update_effect", "clip": "product", "id": "fx1",
+  "radius": 8, "bypass": true, "index": 1 }   // only the fields given change
+{ "op": "remove_effect", "clip": "product", "id": "fx1" }   // also removes its keyframes
+```
+
+These ops are refused with `invalid_op` when any of the following holds:
+- the clip is an audio clip;
+- the effect name is unknown;
+- a value is out of range;
+- an id is already used, or does not exist;
+- an index is past the end of the stack.
+
+## Keyframes
+
+A property with keys takes its value from them. The static value (the
+transform field, or the effect's parameter) is not used while keys exist. It
+comes back when the last key is removed.
+
+Animatable properties, with the same units as their static form:
+
+| `property` | value | static form |
+| --- | --- | --- |
+| `position` | `{ "x": px, "y": px }` from the canvas centre | `transform.x`, `transform.y` |
+| `scale` | 1 = the framed size (0.38 is 38%) | `transform.scale` |
+| `rotation` | degrees clockwise | `transform.rotation` |
+| `opacity` | 0 to 1 | `transform.opacity` |
+| `effect` + `effect` id + `param` | that parameter's value (`radius`) | the effect's field |
+
+**Timing**
+- `at` is seconds on the clip, from its first frame, like a gain's `offset`.
+  A key stays on the same picture when the clip moves.
+- When a clip's start is trimmed, its keys shift so that each stays on the
+  same source frame.
+- A key that ends up outside the clip is kept and still shapes the values
+  inside it. Adding a key requires `0 ≤ at ≤ duration`.
+
+**Values between and around keys**
+- Before the first key, the property holds the first key's value.
+- After the last key, it holds the last key's value.
+- Between two keys, `ease` on the later key shapes the change: it is the
+  key's *incoming* easing. The first key's `ease` is stored and unused.
+- The value at a frame is read at that frame's time.
+
+Each easing curve gives the progress p from 0 to 1 over the segment:
+
+| `ease` | curve |
+| --- | --- |
+| `linear` | p |
+| `ease_in` | p² |
+| `ease_out` | 1 − (1 − p)² |
+| `smooth` | 3p² − 2p³ |
+
+A new key's default is `linear`.
+
+Ops. `property` takes the same tagged form everywhere. An effect parameter
+is written `"property": "effect", "effect": "fx1", "param": "radius"`.
+
+```jsonc
+// Adds a key at `at`, or changes the key already there. Only the fields given
+// change; a new key needs `value`.
+{ "op": "set_keyframe", "clip": "product", "property": "scale",
+  "at": 4, "value": 0.38, "ease": "smooth" }
+// Retimes a key and keeps its value and easing. Refused when `to` already has a key.
+{ "op": "move_keyframe", "clip": "product", "property": "scale", "from": 4, "to": "59/15" }
+{ "op": "remove_keyframe", "clip": "product", "property": "scale", "at": 4 }
+// Removes every key of one property, for "Replace N keyframes?".
+{ "op": "clear_keyframes", "clip": "product", "property": "scale" }
+```
+
+**Undo**
+- One `edit_apply` is one undo entry.
+- During a drag, show the moved key locally and send one `move_keyframe`
+  when the drag ends.
+- A cancelled preview sends nothing.
+
+### Zoom in and other motion presets
+
+Presets are not engine ops. A preset is a set of keyframe ops in one
+`edit_apply`, so it is one undo entry, and the app or the agent chooses its
+numbers. The worked Zoom in example on a clip from 11.8 s to 17.8 s is:
+
+```jsonc
+{ "op": "edit_apply", "ops": [
+  { "op": "clear_keyframes", "clip": "product", "property": "scale" },   // only after "Replace"
+  { "op": "set_keyframe", "clip": "product", "property": "scale", "at": "1/5",  "value": 0.30 },
+  { "op": "set_keyframe", "clip": "product", "property": "scale", "at": "21/5", "value": 0.38, "ease": "smooth" } ] }
+```
+
+Other properties are untouched.
+
+## Transitions
+
+A transition sits on a cut. A cut is two clips on the same video track where
+the first ends exactly where the second starts. `from` is the clip before
+the cut and `to` the clip after it.
+
+The transition runs over `cut − before … cut + after`. The cut and both
+clips' timing stay fixed. Sound is unchanged: a transition is video only.
+
+`dissolve` is the only transition in this version. At output time t, it is
+`to` drawn over `from` with opacity w, where:
+
+```
+w = clamp((t − (cut − before)) / (before + after), 0, 1)
+```
+
+Each clip keeps its own effects, keyframes and transform.
+
+To show past the cut:
+- `from` uses its source after its out point.
+- `to` uses its source before its in point.
+
+Where the source has no frames there, the clip holds its last frame
+(`from`) or first frame (`to`) (*open*: this may become a refusal or a
+status note).
+
+```jsonc
+{ "op": "add_transition", "transition": "dissolve", "from": "street", "to": "interview-b",
+  "before": "1/5", "after": "1/5", "id": "tr1" }      // id optional
+{ "op": "update_transition", "id": "tr1", "before": "3/10" }   // only the fields given change
+{ "op": "remove_transition", "id": "tr1" }
+```
+
+The example above is 6 frames on each side of the cut at 30 fps. Dragging
+the start 3 frames earlier is
+`{ "op": "update_transition", "id": "tr1", "before": "3/10" }`, which makes
+9 before and 6 after.
+
+These ops are refused when any of the following holds:
+- the clips are not on one video track with no gap between them;
+- either side is negative, or both are 0;
+- `before` is longer than `from`, or `after` is longer than `to`;
+- the cut already has a transition.
+
+**When an edit separates the clips**
+- An edit that moves, trims, splits or removes either clip so that they no
+  longer meet removes the transition in the same commit, with a note in the
+  commit's `notes`.
+- A side that no longer fits its clip is shortened to fit, also with a note.
+
+## Not in this version
+
+The following are not part of this version:
+- other transitions in the catalogue;
+- the other looks (Warm, Cool, …);
+- volume keyframes;
+- keyframes on text layers or captions;
+- automatic audio crossfades;
+- crop, speed and grading.
