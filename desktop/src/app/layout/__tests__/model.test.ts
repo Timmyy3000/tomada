@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, stripTabs, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
+import { checkInvariants, setShares, focusPanel, hidePanel, isVisible, stripTabs, unhideShown, locate, movePanel, normalizeShares, setActive, validateLayout, type DockDest } from "../model";
 import { DEFAULT_LAYOUT, defaultLayout, LIMITS, type Layout, type PanelId } from "../types";
 
 const ok = (l: Layout) => expect(checkInvariants(l)).toEqual([]);
@@ -208,6 +208,27 @@ describe("setActive, focusPanel, hidePanel", () => {
     expect(l.right.collapsed).toBe(true);
     expect(l.hidden).toEqual(["agent", "properties"]);
     expect(stripTabs(l.hidden, l.right.stacks[0]!)).toEqual(["properties"]);
+  });
+
+  it("unhides a hidden tab a move leaves active, so moving back doesn't lose it (L17 review)", () => {
+    const hidden = hidePanel(DEFAULT_LAYOUT, "agent");
+    // Properties leaves; Agent is the only tab left, so it shows and is no longer hidden.
+    const moved = movePanel(hidden, "properties", { kind: "column", side: "left" });
+    expect(moved.right.stacks[0]).toMatchObject({ tabs: ["agent"], active: "agent" });
+    expect(moved.hidden).toBeUndefined();
+    // Properties comes back into that stack: Agent keeps its tab, and a save keeps it too.
+    const back = movePanel(moved, "properties", { kind: "tab", side: "right", stackIndex: 0 });
+    ok(back);
+    expect(stripTabs(back.hidden, back.right.stacks[0]!)).toEqual(expect.arrayContaining(["agent", "properties"]));
+    expect(validateLayout(JSON.stringify(back), DEFAULT_LAYOUT).hidden).toBeUndefined();
+  });
+
+  it("unhideShown keeps a hidden active tab hidden only while its column is collapsed", () => {
+    const l = hidePanel(hidePanel(DEFAULT_LAYOUT, "agent"), "properties");
+    expect(unhideShown(l)).toBe(l);
+    const opened = unhideShown({ ...l, right: { ...l.right, collapsed: false } });
+    expect(opened.hidden).toEqual(["agent"]);
+    expect(unhideShown(DEFAULT_LAYOUT)).toBe(DEFAULT_LAYOUT);
   });
 
   it("keeps hidden panels across a save, dropping unknown names", () => {
