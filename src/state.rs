@@ -1021,7 +1021,18 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
         _ => unreachable!("caption_op is called for caption ops"),
     };
     if let Some(c) = tl.captions.as_mut() {
-        crate::captions::valid(c, valid_id, check.is_some())?;
+        // Live edits bound the cues they give times or text to.
+        let touched: Option<Vec<&str>> = match op {
+            _ if check.is_none() => Some(Vec::new()),
+            Op::SetCaptions { .. } => None,
+            Op::AddCue { .. } => match &stored {
+                Op::AddCue { id: Some(id), .. } => Some(vec![id.as_str()]),
+                _ => Some(Vec::new()),
+            },
+            Op::UpdateCue { id, .. } => Some(vec![id.as_str()]),
+            _ => Some(Vec::new()),
+        };
+        crate::captions::valid(c, valid_id, |q| touched.as_ref().is_none_or(|ids| ids.contains(&q.id.as_str())))?;
         if let Some(check) = check {
             crate::captions::check_glyphs(c, |q| checked.as_ref().is_none_or(|ids| ids.contains(&q.id)), check)?;
         }
@@ -2296,6 +2307,57 @@ mod tests {
             opacity: 1.0,
             tracking_px: 0.0,
         }
+    }
+
+    /// Every asset is a font with every glyph.
+    struct Fonts;
+    impl AssetCheck for Fonts {
+        fn kind(&self, _: &str) -> Result<Option<AssetKind>> {
+            Ok(Some(AssetKind::Font))
+        }
+        fn missing_glyphs(&self, _: &str, _: &str) -> Result<Vec<char>> {
+            Ok(Vec::new())
+        }
+        fn media(&self, _: &str) -> Result<Option<MediaInfo>> {
+            Ok(None)
+        }
+        fn shape_text(&self, _: &Text) -> Result<()> {
+            Ok(())
+        }
+        fn svg_paths(&self, _: &str) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn place_vector(&self, _: &Vector) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A cue time past the bound that an earlier engine stored replays,
+    /// undoes and redoes; a live edit is refused it, and a live edit of
+    /// another part of the track still works.
+    #[test]
+    fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl) };
+        let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
+        let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None };
+        let stored = Op::SetCaptions { captions: Some(Captions { cues: vec![big], locked: true, ..Default::default() }) };
+        let empty = s.clone();
+        let (_, undo) = apply(&mut s, &stored, 1, 0, None).unwrap();
+        let replayed = s.clone();
+        apply(&mut s, &undo, 2, 0, None).unwrap();
+        assert_eq!(state_hash(&s), state_hash(&empty));
+        apply(&mut s, &stored, 3, 0, None).unwrap();
+        assert_eq!(state_hash(&s), state_hash(&replayed));
+
+        // Live: the same op is refused, and the locked track can still be unlocked and edited.
+        let e = apply(&mut empty.clone(), &stored, 4, 0, Some(&Fonts)).unwrap_err();
+        assert!(e.message.contains("at most 1000000 s"), "{}", e.message);
+        apply(&mut s, &Op::SetCaptionTrack { hidden: None, locked: Some(false) }, 4, 0, Some(&Fonts)).unwrap();
+        let add = Op::AddCue { start: Time::ZERO, end: Time::int(1), text: "x".into(), id: Some("a".into()) };
+        assert!(apply(&mut s.clone(), &add, 5, 0, Some(&Fonts)).unwrap_err().message.contains("overlap"));
+        apply(&mut s, &Op::UpdateCue { id: "big".into(), start: None, end: Some(Time::int(5)), text: None }, 5, 0, Some(&Fonts)).unwrap();
+        apply(&mut s, &Op::AddCue { start: Time::int(5), end: Time::int(6), text: "y".into(), id: Some("b".into()) }, 6, 0, Some(&Fonts)).unwrap();
     }
 
     #[test]

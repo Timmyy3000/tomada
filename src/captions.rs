@@ -77,9 +77,10 @@ fn valid_cue_style(s: &CueStyle) -> Result<()> {
 
 /// The caption track as it may be stored: cues in time order that do not
 /// overlap, each with text, and styles in range. Sorts the cues by time.
-/// `live` is an edit being made, not one replayed: only it is held to
-/// [`MAX_CUE_TIME`], so a revision an earlier engine stored still replays.
-pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, live: bool) -> Result<()> {
+/// Only the cues `bounded` picks are held to [`MAX_CUE_TIME`]: those a live
+/// edit gives times or text to. A replayed revision and a cue an edit does
+/// not touch keep the times an earlier engine stored.
+pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn(&Cue) -> bool) -> Result<()> {
     if c.cues.len() > MAX_CUES {
         return Err(invalid(format!("a caption track holds at most {MAX_CUES} cues")));
     }
@@ -110,7 +111,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, live: bool) -> R
         if cue.start.is_negative() {
             return Err(invalid(format!("cue {:?} starts at {} s, before the timeline", cue.id, cue.start)));
         }
-        for t in [cue.start, cue.end].into_iter().filter(|_| live) {
+        for t in [cue.start, cue.end].into_iter().filter(|_| bounded(cue)) {
             if t.num() > MAX_CUE_TIME.saturating_mul(t.den()) || t.den() > MAX_CUE_TIME {
                 return Err(invalid(format!("cue {:?}: a cue time is at most {MAX_CUE_TIME} s, as a fraction whose denominator is at most {MAX_CUE_TIME}; {t} s is not", cue.id)));
             }
