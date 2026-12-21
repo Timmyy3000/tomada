@@ -212,9 +212,21 @@ frames again.
 **Models**
 
 Models are not in the engine. They are downloaded once, on request, into
-the models folder: `TOMADA_MODELS`, or by default the user's data folder
-(`%LOCALAPPDATA%\Tomada\models` on Windows, `~/.local/share/tomada/models`
-elsewhere). Nothing is downloaded without a call that asks for it.
+the models folder, the first of:
+- `TOMADA_MODELS`;
+- `models` in `TOMADA_HOME`, so a run isolated with `TOMADA_HOME` keeps its
+  own models;
+- the per-user data folder: `%LOCALAPPDATA%\Tomada\models` on Windows,
+  `~/Library/Application Support/Tomada/models` on macOS, and
+  `$XDG_DATA_HOME/tomada/models` (default `~/.local/share/tomada/models`)
+  on Linux.
+
+On Windows and Linux this is not the folder of the session records
+([engine-process.md](engine-process.md)): models are gigabytes of data that
+can be downloaded again, so they go to the local data folder, which is not
+copied between machines (`%APPDATA%` roams) or kept with settings. The app
+and the server find the same folder by these rules. Nothing is downloaded
+without a call that asks for it.
 
 ```jsonc
 { "tool": "speech_models" }
