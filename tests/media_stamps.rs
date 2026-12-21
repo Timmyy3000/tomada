@@ -84,10 +84,10 @@ fn a_new_process_finds_imported_media_without_reading_it_whole() {
     touch(&root.file(), Duration::from_secs(60));
     let (ws, w) = play(&root, revision);
     w.unwrap();
-    assert_eq!(ws.media_full_hashes(), 0, "a moved time is settled by the fingerprint");
+    assert_eq!((ws.media_full_hashes(), ws.media_fingerprints()), (0, 1), "a moved time is settled by the fingerprint");
     let (ws, w) = play(&root, revision);
     w.unwrap();
-    assert_eq!(ws.media_full_hashes(), 0);
+    assert_eq!((ws.media_full_hashes(), ws.media_fingerprints()), (0, 0), "the new time was kept, so the stamp matches outright");
 }
 
 #[test]
@@ -127,6 +127,11 @@ fn media_verify_reads_whole_files_and_catches_what_the_stamp_cannot() {
     let found = ws.media_verify(P, Some(&[media.clone()])).unwrap();
     assert_eq!(found.media[0].status, MediaCheckStatus::Changed);
     assert!(found.media[0].found_sha256.as_ref().is_some_and(|h| *h != media));
+    // Proven changed, it is refused from then on, here and in a new process.
+    let e = ws.render_pcm_window(P, revision, R, 4800, None, None, false).unwrap_err();
+    assert!(e.message.contains("has changed since it was imported"), "{}", e.message);
+    let e = play(&root, revision).1.unwrap_err();
+    assert!(e.message.contains("has changed since it was imported"), "{}", e.message);
 
     std::fs::remove_file(root.file()).unwrap();
     assert_eq!(ws.media_verify(P, None).unwrap().media[0].status, MediaCheckStatus::Missing);

@@ -468,8 +468,10 @@ pub struct Workspace {
     /// The project whose library was loaded last, and its media stamps by
     /// hash: how [`Workspace::locate`] knows a file without reading it all.
     stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
-    /// Media files read whole to hash them. For tests.
+    /// Media files read whole to hash them, and sampled for a fingerprint
+    /// on use. For tests.
     full_hashes: u64,
+    fingerprints: u64,
     /// Decoders left part-way through a file by the last request, newest
     /// last, by file and frame size. The next request for frames just ahead
     /// of one reads on from it. Each is a waiting FFmpeg process.
@@ -885,7 +887,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1174,6 +1176,13 @@ impl Workspace {
         self.full_hashes
     }
 
+    /// How many times this workspace sampled a media file's fingerprint
+    /// because its modified time had moved. For tests.
+    #[doc(hidden)]
+    pub fn media_fingerprints(&self) -> u64 {
+        self.fingerprints
+    }
+
     /// How many sound decoders are waiting for a request that reads on. For tests.
     #[doc(hidden)]
     pub fn kept_sound_decoders(&self) -> usize {
@@ -1233,6 +1242,10 @@ impl Workspace {
                     self.stamps.1.insert(hash.clone(), stamp);
                     self.hashed.insert(file, (size, modified, found));
                 } else {
+                    // Proven different: no stamp may pass it again, so its next use is refused.
+                    store::clear_media_stamp(&conn, hash)?;
+                    self.stamps.1.remove(hash);
+                    self.hashed.remove(&file);
                     check.status = MediaCheckStatus::Changed;
                     check.found_sha256 = Some(found);
                 }
@@ -1288,6 +1301,7 @@ impl Workspace {
                 return Err(changed(format!("{size} bytes, not {}", stamp.size)));
             }
             if stamp.modified_ns != modified_ns {
+                self.fingerprints += 1;
                 if media::sampled_fingerprint(&file, size).map_err(io)? != stamp.sample {
                     return Err(changed("its sampled content differs".into()));
                 }

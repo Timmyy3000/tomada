@@ -839,6 +839,13 @@ pub fn media_stamps(conn: &Connection) -> Result<HashMap<String, Stamp>> {
     Ok(out)
 }
 
+/// Forget a media file's stamp, so its next use reads it whole.
+pub fn clear_media_stamp(conn: &Connection, hash: &str) -> Result<()> {
+    conn.execute_batch(STAMPS).map_err(db)?;
+    conn.execute("DELETE FROM media_stamps WHERE hash = ?1", [hash]).map_err(db)?;
+    Ok(())
+}
+
 /// Record a media file's stamp after its content was checked.
 pub fn set_media_stamp(conn: &Connection, hash: &str, stamp: &Stamp) -> Result<()> {
     conn.execute_batch(STAMPS).map_err(db)?;
