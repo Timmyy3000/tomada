@@ -16,6 +16,8 @@ export interface PlainError {
   text: string;
   /** The engine's own words, when they differ from `text`. */
   detail?: string;
+  /** `text` is this client's own complete sentence (EngineError.own), not a rewording of the engine's. */
+  own?: true;
 }
 
 /** `ops[2]: ` at the start of a batch refusal. */
@@ -132,8 +134,9 @@ export function plainEngineError(code: string, message: string): PlainError {
 
 /** Anything thrown by a client: engine-shaped errors are rephrased, others keep their message. */
 export function plainError(e: unknown): PlainError {
-  const err = (e ?? {}) as { code?: unknown; message?: unknown };
+  const err = (e ?? {}) as { code?: unknown; message?: unknown; own?: unknown };
   const message = typeof err.message === "string" ? err.message : typeof e === "string" ? e : "";
+  if (err.own === true && message.trim()) return { text: message.trim(), own: true };
   if (typeof err.code === "string") return plainEngineError(err.code, message);
   return { text: message.trim() || "That didn't work." };
 }

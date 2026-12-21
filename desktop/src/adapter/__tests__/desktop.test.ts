@@ -348,7 +348,7 @@ describe("DesktopEngineClient.exportVideo", () => {
     const client = new DesktopEngineClient(t, ROOT, os, exportEngine);
     await client.openProject("Cut.toma");
     vi.mocked(os.fileExists).mockResolvedValue(false);
-    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
     expect(os.fileExists).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
     expect(exportEngine).not.toHaveBeenCalled();
   });

@@ -266,6 +266,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     let session = 0;
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
+    /** The running export's status, put back when a status that replaced it is dismissed. */
+    let exportToast: Toast | null = null;
     const sameSession = (s: number, projectId: Id) => s === session && get().project?.id === projectId;
     /** Add imported media to the project, if it's still the one open (even if reopened meanwhile). */
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
@@ -695,8 +697,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (added && get().playTarget === "source") get().backToTimeline();
         return added;
       },
-      // A running export's status stays until the export ends.
-      dismissToast: () => set((s) => (s.toast?.startedAt !== undefined && s.exporting ? {} : { toast: null })),
+      // A running export's status stays until the export ends, and comes back when a status that replaced it goes.
+      dismissToast: () => set((s) => (s.exporting && exportToast ? (s.toast === exportToast ? {} : { toast: exportToast }) : { toast: null })),
       exportVideo: async () => {
         const s = get();
         const p = s.project;
@@ -711,12 +713,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const apart = !!client.backgroundExport;
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
-        set({
-          exporting: true,
-          toast: apart
-            ? { id: ++toastId, text: `Exporting ${p.name} as it is now. Keep editing; later changes aren't in this export.`, undoable: false, startedAt: Date.now(), cancellable: true }
-            : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() },
-        });
+        exportToast = apart
+          ? { id: ++toastId, text: `Exporting ${p.name} as it is now. Keep editing; later changes aren't in this export.`, undoable: false, startedAt: Date.now(), cancellable: true }
+          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
+        set({ exporting: true, toast: exportToast });
         try {
           const r = await client.exportVideo!(p.id, abort ? { signal: abort.signal } : undefined);
           if (mine !== session) return r;
@@ -738,12 +738,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const code = (e as { code?: unknown } | null)?.code;
             // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
             const words = apart ? EXPORT_FAILED_APART : EXPORT_FAILED;
-            const text = typeof code === "string" && code in words ? words[code]! : `Couldn't export. ${plain.text}`;
+            const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn't export. ${plain.text}`;
             set({ toast: { id: ++toastId, text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
           }
           return null;
         } finally {
           if (exportAbort === abort) exportAbort = null;
+          exportToast = null;
           set({ exporting: false });
         }
       },

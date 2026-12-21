@@ -72,6 +72,37 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast?.cancellable).toBeUndefined();
   });
 
+  it("keeps Cancel: an edit's status during the export gives way to the export's again", async () => {
+    const client = new BackgroundClient();
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const run = store.getState().exportVideo();
+    const progress = store.getState().toast!;
+    store.getState().notify("Moved product.mp4.");
+    expect(store.getState().toast?.text).toBe("Moved product.mp4.");
+    // The edit's status fades (ActionStatus calls dismissToast): the export's comes back, same start, with Cancel.
+    store.getState().dismissToast();
+    expect(store.getState().toast).toBe(progress);
+    expect(store.getState().toast).toMatchObject({ cancellable: true, startedAt: progress.startedAt });
+    store.getState().cancelExport();
+    await run;
+    store.getState().dismissToast();
+    expect(store.getState().toast).toBeNull();
+  });
+
+  it("shows a refusal the app wrote (a missing original) as it is: no \"Couldn't export.\" prefix, no engine Details", async () => {
+    const client = new ExportingClient();
+    const said = "a.mp4 is missing, so it can't be exported. Put it back at C:\\ws\\media\\a.mp4, or import it again from its new place.";
+    client.render = async () => {
+      throw EngineError.own("media", said);
+    };
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().toast?.text).toBe(said);
+    expect(store.getState().toast?.detail).toBeUndefined();
+  });
+
   it("in an engine of its own, says a timed-out export was stopped, not that it may still finish", async () => {
     const client = new BackgroundClient();
     client.exportVideo = async () => {

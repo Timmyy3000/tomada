@@ -367,10 +367,10 @@ export class EngineClient implements TomadaClient {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
-      if (isAbsolute(m.path)) throw new EngineError("media", `${m.name} can't be exported. ${outsideRoot(stripVerbatim(this.root))}`);
+      if (isAbsolute(m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${outsideRoot(stripVerbatim(this.root))}`);
       if (!this.options.mediaPresent) continue;
       const abs = mediaPath(this.root, m.path);
-      if (!(await this.options.mediaPresent(abs))) throw new EngineError("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
+      if (!(await this.options.mediaPresent(abs))) throw EngineError.own("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();

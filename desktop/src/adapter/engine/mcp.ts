@@ -32,6 +32,15 @@ export class EngineError extends Error {
   readonly code: EngineErrorCode | (string & {});
   /** Set on stale_revision: the head to plan the next edit against. */
   readonly headRevision?: number;
+  /** Words this client wrote for people (not the engine's): shown as they are, with no Details. */
+  own?: true;
+
+  /** A refusal this client words itself, under an engine code. */
+  static own(code: EngineErrorCode | (string & {}), message: string): EngineError {
+    const e = new EngineError(code, message);
+    e.own = true;
+    return e;
+  }
 
   constructor(code: EngineErrorCode | (string & {}), message: string, headRevision?: number) {
     super(message);
