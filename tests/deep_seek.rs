@@ -151,19 +151,19 @@ fn deep_pcm_flac_and_mp3_start_from_a_seek_and_are_exact() {
         let mut ws = Workspace::new(&root.0).unwrap();
         let revision = build(&mut ws, file);
         let first = 12 * R + 77;
+        // A start a second past the run, asked right after it, reads on from its decoder.
+        let ahead = first + 96_000 + R;
+        // The references first, so nothing slow sits between the windows and the kept decoder expires.
+        let (want, want_ahead) = (reference(&mut ws, first, 96_000), reference(&mut ws, ahead, 24_000));
         let before = ws.sound_decoders_started();
         let (got, exact) = play(&mut ws, revision, first, 4);
-        assert_eq!(ws.sound_decoders_started() - before, 1, "{file}: one seek for the whole play run");
+        let w = ws.render_pcm_window(P, revision, ahead, 24_000, None, None, false).unwrap();
+        assert_eq!(ws.sound_decoders_started() - before, 1, "{file}: one seek for the whole play run and the skip ahead");
         assert_eq!(ws.play_runs(), 1, "{file}: started from a seek, not from the start");
         assert_eq!(exact, [true; 4], "{file}");
-        assert_eq!(got, reference(&mut ws, first, 96_000), "{file}: the samples of a decode from the start");
-        // A start a second past the run reads on from its decoder.
-        let ahead = first + 96_000 + R;
-        let before = ws.sound_decoders_started();
-        let w = ws.render_pcm_window(P, revision, ahead, 24_000, None, None, false).unwrap();
-        assert_eq!(ws.sound_decoders_started(), before, "{file}: a skip ahead reads on, no new seek");
+        assert_eq!(got, want, "{file}: the samples of a decode from the start");
         assert!(w.exact, "{file}");
-        assert_eq!(base64_decode(&w.pcm), reference(&mut ws, ahead, 24_000), "{file}: exact after the skip");
+        assert_eq!(base64_decode(&w.pcm), want_ahead, "{file}: exact after the skip");
     }
 }
 
