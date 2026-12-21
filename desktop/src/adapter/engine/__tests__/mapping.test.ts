@@ -552,6 +552,14 @@ describe("keyframes (contract 0.31.0)", () => {
     ]);
   });
 
+  it("round-trips a key's time and value exactly: frame 10 at 30 fps is \"1/3\" and reads back as 10", () => {
+    const [out] = toEngineOps({ type: "keyframe", clipId: "p", target: { property: "scale" }, at: 10, set: { value: 33.3 } }, ctx([keyed]));
+    expect(out).toEqual({ op: "set_keyframe", clip: "p", property: "scale", at: "1/3", value: 0.333 });
+    const { op: _o, clip: _c, ...key } = out as { op: string; clip: string; property: "scale"; at: string; value: number };
+    const back = ctx([{ ...keyed, keyframes: [{ property: key.property, keys: [{ at: key.at, value: key.value, ease: "linear" }] }] }]);
+    expect(back.seq.clips[0]!.keyframes).toEqual([{ property: "scale", keys: [{ at: 10, value: 33.3, ease: "linear" }] }]);
+  });
+
   it("sends a Properties value as a key while the property has keys, else as its static value", () => {
     const c = ctx([keyed]);
     // Opacity is keyed: frame 45 of the sequence is 1/2 s into the clip, where a key already is.

@@ -171,6 +171,13 @@ export function levelsOf(c: EngineClip): ClipLevels {
  * them one value at a time (see valueOps); props stays unsupported. Scale and opacity
  * become percentages; "stretch" is the engine default and is left out.
  */
+/**
+ * % <-> 0–1 without float residue: 33.3 / 100 is 0.33299999999999996 in a double; 15 significant digits gives 0.333
+ * back, and 0.333 * 100 gives 33.3. A double holds 15 of them exactly, so no value the app writes changes.
+ */
+export const fromPercent = (v: number) => +(v / 100).toPrecision(15);
+export const toPercent = (v: number) => +(v * 100).toPrecision(15);
+
 export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
   const out: Pick<Clip, "transform" | "framing"> = {};
   const t = c.transform;
@@ -178,9 +185,9 @@ export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
     const tr: Partial<Transform> = {};
     if (t.x !== undefined) tr.x = t.x;
     if (t.y !== undefined) tr.y = t.y;
-    if (t.scale !== undefined) tr.scale = t.scale * 100;
+    if (t.scale !== undefined) tr.scale = toPercent(t.scale);
     if (t.rotation !== undefined) tr.rotation = t.rotation;
-    if (t.opacity !== undefined) tr.opacity = t.opacity * 100;
+    if (t.opacity !== undefined) tr.opacity = toPercent(t.opacity);
     if (Object.keys(tr).length) out.transform = tr;
   }
   if (c.framing === "fit" || c.framing === "fill") out.framing = c.framing; // stretch is the default, left out
@@ -290,8 +297,8 @@ export function transitionOp(op: Extract<EditOp, { type: "addTransition" | "upda
 /* Keyframes (contract 0.31.0): `at` is seconds on the clip; scale and opacity are 0–1 there and % in the app. */
 
 const PERCENT = new Set(["scale", "opacity"]);
-const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? v / 100 : v);
-const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? v * 100 : v);
+const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
+const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
 /** A clip's key lanes as the app's tracks, empty ones left out. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
