@@ -22,7 +22,7 @@ engine didn't do.
 
 ```ts
 const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
-await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.16.0)
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.18.0)
 ```
 
 `serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version
@@ -55,6 +55,18 @@ uses that path as it is, without the prefix (`mediaPath`).
 **Clip level.** Since 0.16.0 an audio clip may carry `gain_db` (set with
 `set_clip_gain`, absent at 0). The client reads it into `Clip.levels.gainDb` and
 the preview mixer plays it; the app has no control to set it yet.
+
+**Track and master levels.** Since 0.18.0 an audio track may carry `gain_db`
+(its fader) and the timeline `master_gain_db`, each absent at 0. The client reads
+them into `Track.gainDb` and `Sequence.masterGainDb`; the Mixer's faders send
+`set_track gain_db` and `set_master_gain` as undoable edits when let go or on
+Enter. The preview applies a track's level per clip (`levelAt`) and the master
+level once on the mix's master node, as the engine does.
+
+**Solo.** Solo is the app's, for listening (held per session, never sent). From
+0.17.0 the engine refuses `set_track solo:true` and hears every unmuted track; a
+project an older engine saved may still hold a solo. The app shows it, and
+turning it off sends `set_track solo:false`, which clears it.
 
 **Projects.** A project's id is its `.toma` path relative to the workspace
 root. New projects are 1920×1080 at 30 fps (`NEW_PROJECT`). A project must sit
@@ -102,8 +114,9 @@ The engine commits all of it or none of it, and one undo reverses it.
 | `trim` | `trim_clip` with `edge` and `delta_frames`. |
 | `delete` | `remove_clip`. |
 | `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
-| `track` | `set_track` for audio mute, solo and role. |
-| `removeTrack` | `remove_clip` for each clip on the track. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, solo or role isn't the default. A linked partner on another track keeps its clip; links come from ids, so it is unlinked. |
+| `track` | `set_track` for audio mute, role and level (`gain_db`), and `solo:false` only to clear a stored solo. Hidden, locked, colour and a new solo are held by the client. |
+| `master` | `set_master_gain`. |
+| `removeTrack` | `remove_clip` for each clip on the track. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, level or role isn't the default. A linked partner on another track keeps its clip; links come from ids, so it is unlinked. |
 | `batch` | All of the ops above, flattened into one `edit_apply`. |
 
 The engine refuses edits rather than clamping them. For example, it refuses

@@ -1,4 +1,4 @@
-import { levelAt, MAX_VOICES, mixAt } from "../mix";
+import { levelAt, masterAmp, MAX_VOICES, mixAt } from "../mix";
 import type { Clip, MediaAsset, Sequence, Track, TrackRole } from "../types";
 
 // 10 frames and 10 samples a second: frame n is sample n, so every edge is easy to count.
@@ -38,6 +38,14 @@ describe("preview mix levels, as the engine mixes (docs/audio.md)", () => {
     // Last sample is 19: the fade out of 3 samples ends 1/4 of the way up.
     expect([16, 17, 18, 19].map((n) => levelAt(s, c, at(n), RATE))).toEqual([1, 3 / 4, 2 / 4, 1 / 4]);
     expect(levelAt(s, c, at(20), RATE)).toBe(0);
+  });
+
+  it("multiplies in the track's level per clip; the master level is one factor on the sum (0.18)", () => {
+    const c = sound("a", "A1", 0, 10, { ...flat, gainDb: -6 });
+    const s = { ...seqOf([track("A1", "audio", { gainDb: -9 })], [c]), masterGainDb: -3 };
+    expect(levelAt(s, c, at(5), RATE)).toBeCloseTo(amp(-6) * amp(-9), 12);
+    expect(masterAmp(s)).toBeCloseTo(amp(-3), 12);
+    expect(masterAmp(seqOf([], []))).toBe(1);
   });
 
   it("ramps a level change inside its interval, and multiplies it with a fade and the clip gain", () => {

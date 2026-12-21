@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { AlertTriangle, ArrowLeft, Headphones, PanelRightClose, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -49,17 +49,70 @@ function Meter({ db, label }: { db: number | undefined; label: string }) {
   );
 }
 
+/** The faders' range in dB. The engine takes -120..+24; the mixer offers the useful part. */
+export const FADER_MIN = -60;
+export const FADER_MAX = 12;
+const clampDb = (v: number) => Math.min(FADER_MAX, Math.max(FADER_MIN, Math.round(v * 2) / 2));
+export const formatDb = (v: number) => (v > 0 ? `+${v}` : String(v === 0 ? 0 : v));
+/** "-6", "+3", "-6.5 dB" → dB, or null. */
+export const parseDb = (text: string): number | null => {
+  const m = /^\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:db)?\s*$/i.exec(text);
+  return m ? Number(m[1]!.replace(",", ".")) : null;
+};
+
 /**
- * A level that the engine can't store yet (track gain, master level): shown at 0 dB and disabled, so the layout
- * is the one that ships. Each clip's own volume is set in Properties.
+ * A fader and its dB box (engine 0.18 track and master levels). Dragging moves only this control; the level is
+ * set, as one undoable edit, when the slider is let go or a typed value is entered. The box reverts on Escape or blur.
  */
-function Fader({ label }: { label: string }) {
+function Fader({ label, db, onCommit }: { label: string; db: number; onCommit: (db: number) => void }) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const shown = draft ?? db;
+  const commit = (v: number | null) => {
+    setDraft(null);
+    if (v === null) return;
+    const next = clampDb(v);
+    if (next !== db) onCommit(next);
+  };
+  const fill = ((shown - FADER_MIN) / (FADER_MAX - FADER_MIN)) * 100;
   return (
     <div className={styles.fader}>
-      <input className={styles.slider} type="range" min={-60} max={12} step={0.5} value={0} disabled aria-label={label} readOnly />
-      <output className={styles.db} aria-label={`${label} value`}>
-        0<span className={styles.unit}>dB</span>
-      </output>
+      <input
+        className={styles.slider}
+        style={{ "--fill": `${fill}%` } as CSSProperties}
+        type="range"
+        min={FADER_MIN}
+        max={FADER_MAX}
+        step={0.5}
+        value={shown}
+        aria-label={label}
+        aria-valuetext={`${formatDb(shown)} dB`}
+        onChange={(e) => setDraft(Number(e.currentTarget.value))}
+        onPointerUp={() => commit(draft)}
+        onKeyUp={() => commit(draft)}
+        onBlur={() => commit(draft)}
+      />
+      <label className={styles.db}>
+        <input
+          className={styles.dbInput}
+          inputMode="decimal"
+          aria-label={`${label} in dB`}
+          value={text ?? formatDb(shown)}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setText(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              commit(text === null ? null : parseDb(text));
+              setText(null);
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              setText(null);
+            }
+          }}
+          onBlur={() => setText(null)}
+        />
+        <span className={styles.unit}>dB</span>
+      </label>
     </div>
   );
 }
@@ -80,6 +133,19 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
     void api.getState().edit({ type: "track", trackId: t.id, patch: { [key]: on } }, `${done} ${t.ref}`, `${doing} ${t.ref}`);
   };
   const clipping = peak !== null && peak >= 0;
+  const masterDb = project.sequence.masterGainDb ?? 0;
+  const setLevel = (t: Track, db: number) =>
+    void api.getState().edit({ type: "track", trackId: t.id, patch: { gainDb: db } }, `${name(t)} level ${formatDb(db)} dB`, `Set ${name(t)} level`);
+  const levelled = tracks.filter((t) => (t.gainDb ?? 0) !== 0);
+  const resetLevels = () =>
+    void api.getState().edit(
+      {
+        type: "batch",
+        ops: [...levelled.map((t) => ({ type: "track" as const, trackId: t.id, patch: { gainDb: 0 } })), ...(masterDb !== 0 ? [{ type: "master" as const, gainDb: 0 }] : [])],
+      },
+      "Levels reset",
+      "Reset levels",
+    );
 
   return (
     <section className={styles.mixer} aria-label="Audio mixer">
@@ -96,11 +162,10 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
         <div className={styles.section}>
           <div className={styles.sectionHead}>
             <h3 className={styles.sectionTitle}>Tracks</h3>
-            <Button variant="quiet" compact disabled title="Track levels come with the next engine update">
+            <Button variant="quiet" compact disabled={levelled.length === 0 && masterDb === 0} onClick={resetLevels} title="Set every track and the master back to 0 dB">
               Reset levels
             </Button>
           </div>
-          <p className={styles.note}>Track and master levels come with the next engine update. Set a clip's volume in Properties.</p>
           {tracks.length === 0 && <p className={styles.note}>No sound tracks yet.</p>}
           {tracks.map((t) => (
             <div key={t.id} className={styles.track} data-track={t.id}>
@@ -116,14 +181,14 @@ export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
                   <Headphones size={16} />
                 </IconButton>
               </div>
-              <Fader label={`${name(t)} level`} />
+              <Fader label={`${name(t)} level`} db={t.gainDb ?? 0} onCommit={(db) => setLevel(t, db)} />
               <Meter db={trackPeaks.get(t.id)} label={`${name(t)} meter`} />
             </div>
           ))}
         </div>
         <div className={styles.section + " " + styles.master}>
           <h3 className={styles.sectionTitle}>Master</h3>
-          <Fader label="Master level" />
+          <Fader label="Master level" db={masterDb} onCommit={(db) => void api.getState().edit({ type: "master", gainDb: db }, `Master level ${formatDb(db)} dB`, "Set master level")} />
           <div className={styles.masterMeters}>
             <Meter db={master[0]} label="Master meter, left" />
             <Meter db={master[1]} label="Master meter, right" />

@@ -1,4 +1,4 @@
-import { levelAt, MIX_RATE } from "../../../domain/mix";
+import { levelAt, masterAmp, MIX_RATE } from "../../../domain/mix";
 import type { Project } from "../../../domain/types";
 import { EngineClient } from "../engineClient";
 import { McpClient } from "../mcp";
@@ -102,6 +102,9 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
         // 0.16.0: the whole clip's level, on top of its fade.
         { op: "set_clip_gain", clip: "whoosh", gain_db: -9 },
         { op: "set_duck", track: 1, by: ["dialogue"], depth_db: -12, attack: "1/5", recovery: "1/2" },
+        // 0.18.0: a track's fader and the master level, on top of everything above.
+        { op: "set_track", track: 1, gain_db: -4.5 },
+        { op: "set_master_gain", gain_db: -2 },
       ],
     });
 
@@ -109,6 +112,10 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
     const project: Project = await client.openProject(created.id);
     const seq = project.sequence;
     expect(seq.clips.find((c) => c.id === "whoosh")!.levels?.gainDb).toBe(-9);
+    expect(seq.tracks.find((t) => t.id === "A2")!.gainDb).toBe(-4.5);
+    expect(seq.masterGainDb).toBe(-2);
+    // The viewer puts the master level on its master node: the same one factor on every stem.
+    const master = masterAmp(seq);
     const source = wavLeft(await fs.readFile(`${root}/media/voice.wav`));
     const tone = rms(source, 0, source.length);
 
@@ -121,7 +128,7 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
       const clip = seq.clips.find((c) => c.id === clipId)!;
       for (let from = 0; from + WINDOW <= stem.length; from += WINDOW) {
         let sq = 0;
-        for (let n = from; n < from + WINDOW; n++) sq += levelAt(seq, clip, (n + 0.5) / MIX_RATE) ** 2;
+        for (let n = from; n < from + WINDOW; n++) sq += (levelAt(seq, clip, (n + 0.5) / MIX_RATE) * master) ** 2;
         const want = db(tone * Math.sqrt(sq / WINDOW));
         const got = db(rms(stem, from, from + WINDOW));
         if (want < -80 && got < -80) continue;

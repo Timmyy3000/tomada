@@ -28,6 +28,7 @@
 .db { width: 72px; height: 32px; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-4); padding: 0 var(--space-12); border-radius: var(--radius-control); background: var(--color-hover); font-variant-numeric: tabular-nums; flex: none; }
 .fader:has(:disabled) .db { color: var(--color-text-muted); }
 .unit { color: var(--color-text-muted); font-size: var(--type-meta-size); }
+.dbInput { width: 100%; min-width: 0; border: 0; padding: 0; background: transparent; text-align: right; font: inherit; font-variant-numeric: tabular-nums; }
 
 /* Meters: a fixed gradient revealed up to the level, so colours stay where the scale puts them. */
 .meter { position: relative; height: 4px; border-radius: 2px; background: var(--color-pressed); overflow: hidden; }

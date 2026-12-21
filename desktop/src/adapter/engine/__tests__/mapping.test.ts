@@ -194,6 +194,21 @@ describe("UI edits -> engine ops", () => {
     expect(toEngineOps({ type: "track", trackId: "V1", patch: { role: "video", color: null } }, c)).toEqual([]);
   });
 
+  it("reads track and master levels (0.18) and sends them as set_track gain_db and set_master_gain", () => {
+    const c = ctx([clip("a", "audio", 0, "0", "1")], { audio_tracks: [{ track: 0, role: "audio", muted: false, solo: false, gain_db: -6 }], master_gain_db: -3 });
+    expect(c.seq.tracks.find((t) => t.id === "A1")!.gainDb).toBe(-6);
+    expect(c.seq.masterGainDb).toBe(-3);
+    expect(toEngineOps({ type: "track", trackId: "A1", patch: { gainDb: 2.5 } }, c)).toEqual([{ op: "set_track", track: 0, gain_db: 2.5 }]);
+    expect(toEngineOps({ type: "track", trackId: "A1", patch: { gainDb: -6 } }, c)).toEqual([]);
+    expect(toEngineOps({ type: "master", gainDb: 0 }, c)).toEqual([{ op: "set_master_gain", gain_db: 0 }]);
+    expect(toEngineOps({ type: "master", gainDb: -3 }, c)).toEqual([]);
+    // Unset is 0: setting 0 on a track with no level asks for nothing.
+    const plain = ctx([clip("a", "audio", 0, "0", "1")]);
+    expect(plain.seq.masterGainDb).toBeUndefined();
+    expect(toEngineOps({ type: "track", trackId: "A1", patch: { gainDb: 0 } }, plain)).toEqual([]);
+    expect(() => toEngineOps({ type: "track", trackId: "V1", patch: { gainDb: -6 } }, plain)).toThrow(expect.objectContaining({ code: "unsupported" }));
+  });
+
   it("refuses property edits", () => {
     const ops: EditOp[] = [
       { type: "props", clipIds: ["x"], patch: {} },
@@ -298,7 +313,9 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
 
   it("refuses the bottom sound track while the engine holds its settings", () => {
     const c = ctx(clips, { audio_tracks: [{ track: 1, role: "music", muted: false, solo: false }] });
-    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute and role/);
+    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute, level and role/);
+    const levelled = ctx(clips, { audio_tracks: [{ track: 1, role: "audio", muted: false, solo: false, gain_db: -6 }] });
+    expect(removeTrackUnsupported(levelled.seq, "A2")).toMatch(/mute, level and role/);
   });
 });
 

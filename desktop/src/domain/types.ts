@@ -75,6 +75,8 @@ export interface Track {
   color: TrackColor | null;
   /** Engine only: this track goes down under clips on tracks with these roles. See domain/mix.ts. */
   duck?: TrackDuck;
+  /** The track's fader in dB (engine 0.18 set_track gain_db). Absent is 0: the clips as they are. */
+  gainDb?: number;
 }
 
 /** Named clip tints. The client maps each to a theme-aware swatch. */
@@ -172,6 +174,8 @@ export interface Sequence {
   /** Top-to-bottom display order. */
   tracks: Track[];
   clips: Clip[];
+  /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
+  masterGainDb?: number;
 }
 
 export interface Project {

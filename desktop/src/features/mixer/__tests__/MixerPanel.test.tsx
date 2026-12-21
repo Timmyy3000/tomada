@@ -52,7 +52,7 @@ describe("Audio mixer (group 19)", () => {
     expect(panels).toBeVisible();
   });
 
-  it("lists each sound track with mute (saved) and solo (listening only); levels wait for the engine", async () => {
+  it("lists each sound track with mute (saved) and solo (listening only)", async () => {
     const store = await setup();
     act(() => store.getState().setMixerOpen(true));
     expect(within(track("t-a1")).getByText("Audio")).toBeInTheDocument();
@@ -69,9 +69,63 @@ describe("Audio mixer (group 19)", () => {
     expect(store.getState().project!.sequence.tracks.find((t) => t.id === "t-a1")!.soloed).toBe(true);
     expect(solo).toHaveAttribute("aria-pressed", "true");
 
-    for (const name of ["Audio level", "Music level", "Master level"]) expect(screen.getByRole("slider", { name })).toBeDisabled();
+    for (const name of ["Audio level", "Music level", "Master level"]) expect(screen.getByRole("slider", { name })).toBeEnabled();
+    // Nothing to reset yet.
     expect(within(mixer()).getByRole("button", { name: "Reset levels" })).toBeDisabled();
-    expect(within(mixer()).getByText(/levels come with the next engine update/)).toBeInTheDocument();
+  });
+
+  it("sets a track level when the fader is let go, one undo step, and not while it moves", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    const music = () => store.getState().project!.sequence.tracks.find((t) => t.id === "t-a2")!;
+    const fader = screen.getByRole("slider", { name: "Music level" });
+    fireEvent.change(fader, { target: { value: "-10" } });
+    fireEvent.change(fader, { target: { value: "-6" } });
+    expect(music().gainDb ?? 0).toBe(0);
+    expect(screen.getByRole("textbox", { name: "Music level in dB" })).toHaveValue("-6");
+    await act(async () => fireEvent.pointerUp(fader));
+    expect(music().gainDb).toBe(-6);
+    await act(async () => store.getState().undo());
+    expect(music().gainDb ?? 0).toBe(0);
+  });
+
+  it("sets a typed level on Enter, clamped to the fader; Escape and blur put the shown value back", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    const box = screen.getByRole("textbox", { name: "Master level in dB" });
+    fireEvent.change(box, { target: { value: "-4.5 dB" } });
+    await act(async () => fireEvent.keyDown(box, { key: "Enter" }));
+    expect(store.getState().project!.sequence.masterGainDb).toBe(-4.5);
+    expect(box).toHaveValue("-4.5");
+    fireEvent.change(box, { target: { value: "+40" } });
+    await act(async () => fireEvent.keyDown(box, { key: "Enter" }));
+    expect(store.getState().project!.sequence.masterGainDb).toBe(12);
+    fireEvent.change(box, { target: { value: "-20" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box).toHaveValue("+12");
+    fireEvent.change(box, { target: { value: "nonsense" } });
+    await act(async () => fireEvent.keyDown(box, { key: "Enter" }));
+    expect(store.getState().project!.sequence.masterGainDb).toBe(12);
+    fireEvent.change(box, { target: { value: "-1" } });
+    fireEvent.blur(box);
+    expect(box).toHaveValue("+12");
+    expect(store.getState().project!.sequence.masterGainDb).toBe(12);
+  });
+
+  it("Reset levels puts every track and the master back to 0 dB as one step", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    const seq = () => store.getState().project!.sequence;
+    await act(async () => store.getState().edit({ type: "batch", ops: [{ type: "track", trackId: "t-a1", patch: { gainDb: -3 } }, { type: "master", gainDb: 2 }] }, "Levels"));
+    const reset = within(mixer()).getByRole("button", { name: "Reset levels" });
+    expect(reset).toBeEnabled();
+    await act(async () => fireEvent.click(reset));
+    expect(seq().tracks.find((t) => t.id === "t-a1")!.gainDb).toBe(0);
+    expect(seq().masterGainDb).toBe(0);
+    expect(reset).toBeDisabled();
+    await act(async () => store.getState().undo());
+    expect(seq().tracks.find((t) => t.id === "t-a1")!.gainDb).toBe(-3);
+    expect(seq().masterGainDb).toBe(2);
   });
 
   it("meters each track and the mix, and says when the mix clips", async () => {

@@ -55,6 +55,8 @@ export interface EngineAudioTrack {
   role: AudioRole;
   muted: boolean;
   solo: boolean;
+  /** 0.18.0: the track's fader, when not 0. */
+  gain_db?: number;
   /** Present when the track ducks (set_duck). */
   duck?: { by: AudioRole[]; depth_db: number; attack: Time; recovery: Time };
 }
@@ -64,6 +66,8 @@ export interface EngineTimeline {
   audio_rate: number;
   clips: EngineClip[];
   audio_tracks?: EngineAudioTrack[];
+  /** 0.18.0: the master level, when not 0. */
+  master_gain_db?: number;
 }
 
 export interface EngineMedia {
@@ -122,7 +126,8 @@ export type EngineOp =
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
   | { op: "remove_clip"; id: string }
   | { op: "split_clip"; id: string; frame: number; new_id: string }
-  | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole };
+  | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
+  | { op: "set_master_gain"; gain_db: number };
 
 /** render_range's answer (the parts this client reads). */
 export interface EngineRangeRender {

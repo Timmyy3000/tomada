@@ -35,6 +35,7 @@ function context(): AudioContext | null {
   }
   if (ctx) {
     master = ctx.createGain();
+    master.gain.value = masterLevel;
     master.connect(ctx.destination);
     // The splitter takes channels as they are ("discrete"): a mono source would reach L only. Up-mix to stereo
     // first, as the speakers hear it, so mono shows on both meters.
@@ -92,6 +93,13 @@ export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
     route.bus = track;
   }
   route.node.gain.setTargetAtTime(gain, c.currentTime, SMOOTHING);
+}
+
+let masterLevel = 1;
+/** The master fader (linear), on the sum of every track, as the engine applies it. The master meters read after it. */
+export function setMasterLevel(gain: number) {
+  masterLevel = gain;
+  if (ctx && master) master.gain.setTargetAtTime(gain, ctx.currentTime, SMOOTHING);
 }
 
 /** The context starts suspended until the page has had a gesture; play is one. */

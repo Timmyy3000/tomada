@@ -95,6 +95,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
     // A solo an older client stored is shown: on engine 0.16 it still solos the export. Turning it off clears
     // it in the engine (see "track" in toEngineOps); a new solo stays the app's (monitoring only).
     const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
+    if (s?.gain_db) t.gainDb = s.gain_db;
     if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
     tracks.push(t);
   }
@@ -116,7 +117,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
     };
   });
   const frame: FrameSettings = { width: canvas.width, height: canvas.height, backdrop: BACKDROP };
-  return { fps: toNumber(fps), frame, tracks, clips };
+  return { fps: toNumber(fps), frame, tracks, clips, ...(timeline.master_gain_db ? { masterGainDb: timeline.master_gain_db } : {}) };
 }
 
 const seconds = (t: string | undefined) => (t === undefined ? 0 : toNumber(parseTime(t)));
@@ -234,8 +235,8 @@ export function removeTrackUnsupported(seq: Sequence, trackId: Id): string | nul
   if (ref.track !== last) return "The engine can't remove a track between others yet";
   const t = seq.tracks.find((x) => x.id === trackId);
   // Sound settings live on the engine track and would keep the row after its clips are gone.
-  if (t && ref.stream === "audio" && (t.muted || t.role !== "audio")) {
-    return `The engine keeps ${t.ref}'s mute and role. Set them back to the defaults first.`;
+  if (t && ref.stream === "audio" && (t.muted || t.role !== "audio" || (t.gainDb ?? 0) !== 0)) {
+    return `The engine keeps ${t.ref}'s mute, level and role. Set them back to the defaults first.`;
   }
   return null;
 }
@@ -447,7 +448,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const ref = parseTrackId(op.trackId);
       const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
       if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
-      const out: { muted?: boolean; solo?: boolean; role?: AudioRole } = {};
+      const out: { muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
         if (value === current[key]) continue; // already so; nothing to ask for
         if (key === "soloed" && value === false && ctx.storedSolo?.has(op.trackId)) {
@@ -464,10 +465,16 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
           plan.local.set(op.trackId, { ...local, [key]: value } as LocalTrack);
         } else if (ref.stream === "audio" && key === "muted" && typeof value === "boolean") out.muted = value;
         else if (ref.stream === "audio" && key === "role" && AUDIO_ROLES.includes(value as AudioRole)) out.role = value as AudioRole;
+        else if (ref.stream === "audio" && key === "gainDb" && typeof value === "number") {
+          if ((current.gainDb ?? 0) !== value) out.gain_db = value;
+        }
         else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
       }
       return Object.keys(out).length ? [{ op: "set_track", track: ref.track, ...out }] : [];
     }
+
+    case "master":
+      return (ctx.seq.masterGainDb ?? 0) === op.gainDb ? [] : [{ op: "set_master_gain", gain_db: op.gainDb }];
 
     case "removeTrack": {
       // Only the edge rows: removing their clips removes the row, and no other track is renumbered.

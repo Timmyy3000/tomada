@@ -30,7 +30,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   };
 }
 
-function engine(contract = "0.16.0") {
+function engine(contract = "0.18.0") {
   const t = new FakeTransport();
   t.responder = (m) => (m.method === "initialize" ? initResult(m.id!, contract) : undefined);
   return t;
@@ -97,7 +97,7 @@ describe("startDesktopEngine", () => {
 
   it("stops the engine and explains when its contract doesn't match the pin", async () => {
     const t = engine("0.9.0");
-    await expect(startDesktopEngine(fakeHost(), async () => t, null)).rejects.toThrow(/needs engine contract 0\.16\.0.*reports 0\.9\.0/);
+    await expect(startDesktopEngine(fakeHost(), async () => t, null)).rejects.toThrow(/needs engine contract 0\.18\.0.*reports 0\.9\.0/);
     expect(t.closed).toBe(true);
   });
 
@@ -195,7 +195,7 @@ describe("DesktopEngineClient", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.16.0",
+          contract: "0.18.0",
           revision: head,
           head_revision: head,
           state_hash: String(head),
@@ -245,7 +245,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.16.0",
+          contract: "0.18.0",
           revision: 1,
           head_revision: 1,
           state_hash: "1",
@@ -332,7 +332,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.16.0",
+          contract: "0.18.0",
           revision: 1,
           head_revision: 1,
           state_hash: "1",

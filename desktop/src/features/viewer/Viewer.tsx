@@ -10,8 +10,8 @@ import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
 import { assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
-import { levelAt, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
-import { resumeMix, setLevel } from "./mixer";
+import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
+import { resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
@@ -321,6 +321,8 @@ function ViewerBody({ project }: { project: Project }) {
   useEffect(() => {
     if (forward) resumeMix();
   }, [forward]);
+  const master = masterAmp(seq);
+  useEffect(() => setMasterLevel(master), [master]);
 
   // Only what is shown or heard now: a standby's failure is said when it plays, not up to 2 s before.
   const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.filter((v) => v && !v.standby).map((v) => v!.asset)].find((a) => a?.url && a.url === failedUrl);

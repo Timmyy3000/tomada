@@ -380,25 +380,51 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(p.sequence.clips).toEqual(project.sequence.clips);
   });
 
-  it("shows a solo another client stored, and turning it off clears it in the engine as one undoable edit", async () => {
+  it("solo stays the app's: 0.18 refuses to store one, and the app never sends it", async () => {
     const t = await spawnEngine(BIN!, root);
     procs.push(t);
     const mcp = new McpClient(t);
     await mcp.initialize();
-    const stored = async () => (await mcp.callTool<EngineStatus>("project_status", { project: project.id })).state.timeline!.audio_tracks?.find((x) => x.track === 0)?.solo ?? false;
-    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
-    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, batch_id: "integration-solo", ops: [{ op: "set_track", track: 0, solo: true }] });
-    const a1 = (p: Project) => p.sequence.tracks.find((x) => x.id === "A1")!;
-    expect(a1(await a.openProject(project.id)).soloed).toBe(true);
-    const off = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { soloed: false } });
-    expect(off.sequence.tracks.find((x) => x.id === "A1")!.soloed).toBe(false);
-    // The export reads the engine's state: no solo left there.
-    expect(await stored()).toBe(false);
+    const status = () => mcp.callTool<EngineStatus>("project_status", { project: project.id });
+    const { head_revision } = await status();
+    await expect(
+      mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, batch_id: "integration-solo", ops: [{ op: "set_track", track: 0, solo: true }] }),
+    ).rejects.toBeInstanceOf(EngineError);
+    const on = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { soloed: true } });
+    expect(on.sequence.tracks.find((x) => x.id === "A1")!.soloed).toBe(true);
+    const after = await status();
+    expect(after.head_revision).toBe(head_revision);
+    expect(after.state.timeline!.audio_tracks?.some((x) => x.solo) ?? false).toBe(false);
+    await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { soloed: false } });
+    mcp.close();
+  });
+
+  it("sets a track level and the master level as undoable edits another client sees", async () => {
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const timeline = async () => (await mcp.callTool<EngineStatus>("project_status", { project: project.id })).state.timeline!;
+    await a.openProject(project.id);
+    const track = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { gainDb: -6 } });
+    expect(track.sequence.tracks.find((x) => x.id === "A1")!.gainDb).toBe(-6);
+    const master = await a.applyEdit(project.id, { type: "master", gainDb: -3 });
+    expect(master.sequence.masterGainDb).toBe(-3);
+    let tl = await timeline();
+    expect(tl.audio_tracks?.find((x) => x.track === 0)?.gain_db).toBe(-6);
+    expect(tl.master_gain_db).toBe(-3);
+    // Reset levels is one step.
+    await a.applyEdit(project.id, { type: "batch", ops: [{ type: "track", trackId: "A1", patch: { gainDb: 0 } }, { type: "master", gainDb: 0 }] });
+    tl = await timeline();
+    expect(tl.audio_tracks?.find((x) => x.track === 0)?.gain_db ?? 0).toBe(0);
+    expect(tl.master_gain_db ?? 0).toBe(0);
     await a.undo(project.id);
-    expect(await stored()).toBe(true);
-    expect(a1(await a.openProject(project.id)).soloed).toBe(true);
+    tl = await timeline();
+    expect([tl.audio_tracks?.find((x) => x.track === 0)?.gain_db, tl.master_gain_db]).toEqual([-6, -3]);
     await a.undo(project.id);
-    expect(await stored()).toBe(false);
+    await a.undo(project.id);
+    tl = await timeline();
+    expect([tl.audio_tracks?.find((x) => x.track === 0)?.gain_db ?? 0, tl.master_gain_db ?? 0]).toEqual([0, 0]);
     mcp.close();
   });
 

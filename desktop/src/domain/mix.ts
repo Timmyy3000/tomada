@@ -46,6 +46,8 @@ export const MIX_RATE = 48_000;
 export const MAX_VOICES = 8;
 
 const amp = (db: number) => 10 ** (db / 20);
+/** The master fader as a linear factor on the sum of the heard tracks (1 when not set). */
+export const masterAmp = (seq: Sequence) => (seq.masterGainDb ? amp(seq.masterGainDb) : 1);
 
 const SOUND_ROLES: TrackRole[] = ["audio", "dialogue", "voiceover", "music", "effects"];
 const isSoundTrack = (t: Track | undefined): t is Track => !!t && SOUND_ROLES.includes(t.role) && !t.hidden;
@@ -112,6 +114,8 @@ export function levelAt(seq: Sequence, c: Clip, t: number, rate = MIX_RATE): num
   f *= amp(lv.gainDb);
 
   const track = seq.tracks.find((x) => x.id === c.trackId)!;
+  // The track's fader, beside the clip's level (engine 0.18). The master level is on the sum: masterAmp.
+  if (track.gainDb) f *= amp(track.gainDb);
   if (track.duck) {
     const w = duckWeight(seq, track, track.duck, n, rate);
     if (w > 0) f *= 1 + (amp(track.duck.depthDb) - 1) * w;

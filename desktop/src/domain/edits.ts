@@ -19,7 +19,9 @@ export type EditOp =
   | { type: "split"; clipIds: Id[]; at: Frames }
   | { type: "delete"; clipIds: Id[] }
   | { type: "insert"; clip: Omit<Clip, "id">; id: Id }
-  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked" | "soloed" | "role" | "color">> }
+  | { type: "track"; trackId: Id; patch: Partial<Pick<Track, "hidden" | "muted" | "locked" | "soloed" | "role" | "color" | "gainDb">> }
+  /** The master fader in dB. */
+  | { type: "master"; gainDb: number }
   /** Change clip properties (demo-only; see domain/properties.ts). Locked tracks are skipped. */
   | { type: "props"; clipIds: Id[]; patch: ClipPatch }
   /** Type a value: sets a keyframe at `frame` when the property is animated, else the stored value. */
@@ -186,6 +188,8 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
     case "track":
       return { ...seq, tracks: seq.tracks.map((t) => (t.id === op.trackId ? { ...t, ...op.patch } : t)) };
+    case "master":
+      return { ...seq, masterGainDb: op.gainDb };
     case "props":
       return mapClips(seq, op.clipIds, (c) => patchClip(c, op.patch));
     case "value":
