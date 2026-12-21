@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { McpBridge } from "../bridge";
 import { FakeProvider } from "../fake";
 import { AgentHost, type HostOutput } from "../host";
 
@@ -84,5 +85,47 @@ describe("agent host over a fake provider", () => {
     await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
     await host.handle({ cmd: "send", chatId: "c1", text: "go" });
     expect(out.at(-1)).toMatchObject({ type: "turn.done", status: "failed", error: "Claude isn't signed in." });
+  });
+});
+
+describe("agent host wired to Tomada's MCP bridge", () => {
+  it("gives each session its own endpoint, stops the chat's calls on Stop, and revokes its token on close and reopen", async () => {
+    const bridge = new McpBridge(() => {});
+    await bridge.listen();
+    try {
+      const cancelChat = vi.spyOn(bridge, "cancelChat");
+      const claude = new FakeProvider("claude", []);
+      const host = new AgentHost({ claude, codex: new FakeProvider("codex", []) }, () => {}, fixed, bridge);
+      type Url = { url: string; headers: Record<string, string> };
+      const ping = (e: Url) => fetch(e.url, { method: "POST", headers: { "Content-Type": "application/json", ...e.headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) });
+      const endpoint = (i: number) => claude.opened[i]!.mcp as Url;
+
+      await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
+      await host.handle({ cmd: "open", chatId: "c2", provider: "claude", options });
+      expect(endpoint(0).url).toBe(endpoint(1).url);
+      expect(endpoint(0).headers.Authorization).not.toBe(endpoint(1).headers.Authorization);
+      expect((await ping(endpoint(0))).status).toBe(200);
+
+      cancelChat.mockClear();
+      await host.handle({ cmd: "interrupt", chatId: "c1" });
+      expect(cancelChat.mock.calls).toEqual([["c1"]]);
+      expect((await ping(endpoint(0))).status).toBe(200);
+
+      // A second open of the same chat: the old session's token stops working, the new one has its own.
+      cancelChat.mockClear();
+      await host.handle({ cmd: "open", chatId: "c1", provider: "claude", options });
+      expect(cancelChat.mock.calls).toEqual([["c1", true]]);
+      expect(endpoint(2).headers.Authorization).not.toBe(endpoint(0).headers.Authorization);
+      expect((await ping(endpoint(0))).status).toBe(401);
+      expect((await ping(endpoint(2))).status).toBe(200);
+
+      cancelChat.mockClear();
+      await host.handle({ cmd: "close", chatId: "c1" });
+      expect(cancelChat.mock.calls).toEqual([["c1", true]]);
+      expect((await ping(endpoint(2))).status).toBe(401);
+      expect((await ping(endpoint(1))).status).toBe(200);
+    } finally {
+      bridge.close();
+    }
   });
 });
