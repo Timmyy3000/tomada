@@ -489,6 +489,8 @@ describe("MediaPanel: add at the playhead", () => {
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
     expect(within(row("harbor.mp4")).getByTitle(why)).toHaveTextContent("Outside workspace");
     expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
+    // Never clamped: only an unclassified error is.
+    expect(within(row("harbor.mp4")).getByTitle(why).className).not.toMatch(/tileProblem/);
     expect(row("harbor.mp4").querySelector('[data-state="failed"]')).toHaveTextContent("No preview");
     const gone = "Not found at D:\\Footage\\street.mov. Put it back, or choose Locate… to show where it is now.";
     act(() => {

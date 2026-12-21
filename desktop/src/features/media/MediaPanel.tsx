@@ -599,8 +599,8 @@ function MediaRow({
       <span className={styles.rowText}>
         {compact ? <OneLineName name={asset.name} /> : <span className={styles.rowName}>{asset.name}</span>}
         <span
-          className={[styles.rowMeta, problem && styles.rowError, grid && problem && styles.tileProblem].filter(Boolean).join(" ")}
-          // A tile clamps what's wrong to three lines (UX grid frame); the whole of it is here.
+          className={[styles.rowMeta, problem && styles.rowError, grid && problem && !short && styles.tileProblem].filter(Boolean).join(" ")}
+          // A tile clamps an unclassified error to three lines (UX grid frame); a recovery state's short status never is.
           title={problem ? detail : undefined}
         >
           {problem && <CircleAlert size={12} aria-hidden />}
