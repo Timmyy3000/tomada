@@ -93,6 +93,10 @@ describe("small helpers", () => {
   it("makes names safe on Windows", () => {
     expect(safeFileName('a:b?"c.mp4')).toBe("a_b__c.mp4");
     expect(safeFileName("CON.mp4")).toBe("_CON.mp4");
+    // A device name followed by any extension is still the device on Windows.
+    expect(safeFileName("CON.final.mp4")).toBe("_CON.final.mp4");
+    expect(safeFileName("aux.cut")).toBe("_aux.cut");
+    expect(safeFileName("console.mp4")).toBe("console.mp4");
     expect(safeFileName("name. ")).toBe("name");
     expect(safeFileName("")).toBe("file");
   });

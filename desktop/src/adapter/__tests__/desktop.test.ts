@@ -446,6 +446,10 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "evil.mp4");
     await client.exportVideo("cuts/Cut.toma", { name: "CON" });
     expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "_CON.mp4");
+    for (const [typed, file] of [["CON.final", "_CON.final.mp4"], ["aux.cut.mp4", "_aux.cut.mp4"], ["com1.take2", "_com1.take2.mp4"], ["Conference", "Conference.mp4"]] as const) {
+      await client.exportVideo("cuts/Cut.toma", { name: typed });
+      expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", file);
+    }
     await client.exportVideo("cuts/Cut.toma", { name: "a:b?.mp4" });
     expect(os.prepareExport).toHaveBeenLastCalledWith(ROOT, "exports", "a_b_.mp4");
     await client.exportVideo("cuts/Cut.toma", { name: "..\\" });

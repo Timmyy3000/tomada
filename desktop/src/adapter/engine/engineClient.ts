@@ -27,7 +27,8 @@ function safeStem(name: string): string {
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
     .replace(/[. ]+$/, "")
     .trim();
-  return stem && /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem) ? `_${stem}` : stem;
+  // Windows treats a device name with any extension as the device: CON, CON.final, aux.cut.
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(stem) ? `_${stem}` : stem;
 }
 
 /** "cuts/First cut.toma" -> "First cut.mp4", safe on every desktop OS. */

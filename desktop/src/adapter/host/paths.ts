@@ -146,9 +146,8 @@ const UNSAFE = /[<>:"/\\|?*\u0000-\u001f]/g;
 /** Make a file name safe on every desktop OS. */
 export function safeFileName(name: string): string {
   const cleaned = name.replace(UNSAFE, "_").replace(/[. ]+$/, "");
-  const [stem] = splitExt(cleaned);
-  // Reserved device names on Windows, with or without an extension.
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem)) return `_${cleaned}`;
+  // Reserved device names on Windows, with any extension: the part before the first dot counts (CON.final.mp4).
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(cleaned)) return `_${cleaned}`;
   return cleaned || "file";
 }
 
