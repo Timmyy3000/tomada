@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CodexProvider, type CodexProcess } from "../codex";
+import { CodexProvider, LOCKED_FEATURES, type CodexProcess } from "../codex";
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
@@ -10,6 +10,7 @@ function fakeCodex() {
   let killed = false;
   const results: Record<string, unknown> = {
     initialize: { userAgent: "codex", codexHome: "/h", platformFamily: "windows", platformOs: "windows" },
+    "config/read": { config: { mcp_servers: { node_repl: { command: "node" }, pencil: { url: "http://x" } } }, origins: {} },
     "thread/start": { thread: { id: "th-1" } },
     "thread/resume": { thread: { id: "th-old" } },
     "turn/start": { turn: { id: "tu-1" } },
@@ -40,17 +41,22 @@ const flush = async () => {
 };
 
 describe("Codex through codex app-server", () => {
-  it("starts a read-only thread on the workspace with Tomada's MCP, and maps a turn to the event stream", async () => {
+  it("starts a read-only thread with no shell and only Tomada's MCP, and maps a turn to the event stream", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", model: "gpt-5.5", mcp: { command: "tomada-mcp", args: ["--root", "C:/work"] } });
-    expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "thread/start"]);
-    expect(codex.sent[2]!.params).toEqual({
-      cwd: "C:/work",
-      approvalPolicy: "on-request",
-      sandbox: "read-only",
-      model: "gpt-5.5",
-      config: { "mcp_servers.tomada": { command: "tomada-mcp", args: ["--root", "C:/work"] } },
+    expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "config/read", "thread/start"]);
+    expect(codex.sent[2]!.params).toEqual({ cwd: "C:/work" });
+    const { config, ...thread } = codex.sent[3]!.params as { config: Record<string, unknown> };
+    expect(thread).toEqual({ cwd: "C:/work", approvalPolicy: "on-request", sandbox: "read-only", model: "gpt-5.5" });
+    expect(config).toMatchObject({
+      "features.shell_tool": false,
+      "features.unified_exec": false,
+      "features.view_image": false,
+      "mcp_servers.node_repl.enabled": false,
+      "mcp_servers.pencil.enabled": false,
+      "mcp_servers.tomada": { command: "tomada-mcp", args: ["--root", "C:/work"] },
     });
+    expect(Object.keys(config)).toHaveLength(LOCKED_FEATURES.length + 3);
 
     const events: ProviderEvent[] = [];
     const done = session.send("Cut the pause", (e) => events.push(e));
@@ -110,7 +116,7 @@ describe("Codex through codex app-server", () => {
   it("fails a turn when app-server goes away, and resumes a thread by id", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", resume: "th-old", mcp: { url: "http://127.0.0.1:7000/mcp" } });
-    expect(codex.sent[2]).toMatchObject({ method: "thread/resume", params: { threadId: "th-old", config: { "mcp_servers.tomada": { url: "http://127.0.0.1:7000/mcp" } } } });
+    expect(codex.sent[3]).toMatchObject({ method: "thread/resume", params: { threadId: "th-old", config: { "mcp_servers.tomada": { url: "http://127.0.0.1:7000/mcp" } } } });
     const events: ProviderEvent[] = [];
     const done = session.send("Go", (e) => events.push(e));
     await flush();

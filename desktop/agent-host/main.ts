@@ -26,12 +26,13 @@ export function onPath(names: string[], path = process.env.PATH ?? ""): string |
 const windows = process.platform === "win32";
 
 /** The installed Claude: TOMADA_CLAUDE, or claude on PATH. Never the SDK's own copy. */
-const claudeExe = process.env.TOMADA_CLAUDE ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+const claudeExe = process.env.TOMADA_CLAUDE || onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
 
 function startCodex(): CodexProcess {
-  const exe = process.env.TOMADA_CODEX ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]) ?? "codex";
-  // An npm install is a .cmd shim, which only a shell runs; the arguments are fixed.
-  const child = spawn(exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: windows && exe.endsWith(".cmd"), windowsHide: true });
+  const exe = process.env.TOMADA_CODEX || onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]) || "codex";
+  // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
+  const shim = windows && exe.toLowerCase().endsWith(".cmd");
+  const child = spawn(shim ? `"${exe}"` : exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: shim, windowsHide: true });
   const closers: ((reason: string) => void)[] = [];
   let closed = false;
   const close = (reason: string) => {
@@ -40,8 +41,12 @@ function startCodex(): CodexProcess {
     closers.forEach((f) => f(reason));
   };
   child.on("error", (e) => close(`Codex couldn't start: ${e.message}`));
-  child.on("exit", (code) => close(`Codex stopped (exit ${code ?? "signal"}).`));
-  child.stderr.resume();
+  // The last thing Codex said on stderr says why it stopped.
+  let lastErr = "";
+  createInterface({ input: child.stderr }).on("line", (l) => {
+    if (l.trim()) lastErr = l.trim();
+  });
+  child.on("exit", (code) => close(`Codex stopped (exit ${code ?? "signal"})${lastErr ? `: ${lastErr}` : "."}`));
   const lines = createInterface({ input: child.stdout });
   return {
     write: (line) => {
@@ -54,7 +59,7 @@ function startCodex(): CodexProcess {
 }
 
 const host = new AgentHost(
-  { claude: new ClaudeProvider(query, claudeExe ?? undefined), codex: new CodexProvider(startCodex) },
+  { claude: new ClaudeProvider(query, process.env.TOMADA_CLAUDE_BUNDLED === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex) },
   (o) => process.stdout.write(`${JSON.stringify(o)}\n`),
 );
 

@@ -68,6 +68,8 @@ class ClaudeSession implements AgentSession {
   private readonly tools = new Map<string, { server?: string; name: string }>();
   private readonly approvals = new Map<string, (allow: boolean) => void>();
   private nextApproval = 1;
+  /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
+  private dead: string | null = null;
 
   constructor(run: QueryFn, options: SessionOptions, executable: string | undefined) {
     const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
@@ -113,6 +115,7 @@ class ClaudeSession implements AgentSession {
       this.turn = turn;
       if (this.sessionId && !this.sessionSent) this.sendSession(turn);
       emit({ type: "turn.started", turnId: turn.id });
+      if (this.dead) return this.finish(turn, "failed", this.dead);
       this.inbox.push(text);
     });
   }
@@ -130,6 +133,7 @@ class ClaudeSession implements AgentSession {
 
   close(): void {
     for (const answer of [...this.approvals.values()]) answer(false);
+    this.dead = "This chat's agent session is closed.";
     if (this.turn) this.finish(this.turn, "interrupted");
     this.inbox.end();
     this.query.close?.();
@@ -149,13 +153,15 @@ class ClaudeSession implements AgentSession {
   }
 
   private async pump(): Promise<void> {
+    let reason = "Claude stopped.";
     try {
       for await (const m of this.query) this.receive(m);
-      if (this.turn) this.finish(this.turn, "failed", "Claude stopped.");
     } catch (e) {
-      if (this.turn?.interrupted) this.finish(this.turn, "interrupted");
-      else if (this.turn) this.finish(this.turn, "failed", e instanceof Error ? e.message : String(e));
+      reason = e instanceof Error ? e.message : String(e);
     }
+    this.dead ??= reason;
+    if (this.turn?.interrupted) this.finish(this.turn, "interrupted");
+    else if (this.turn) this.finish(this.turn, "failed", this.dead);
   }
 
   private receive(m: SDKMessage): void {
@@ -197,8 +203,10 @@ class ClaudeSession implements AgentSession {
         return;
       }
       case "result":
-        if (m.subtype === "success") this.finish(turn, turn.interrupted ? "interrupted" : "completed");
-        else if (turn.interrupted) this.finish(turn, "interrupted");
+        if (turn.interrupted) this.finish(turn, "interrupted");
+        // A success can still be an error, as when Claude is signed out: its result is then the error's text.
+        else if (m.subtype === "success" && m.is_error) this.finish(turn, "failed", m.result || "Claude couldn't answer.");
+        else if (m.subtype === "success") this.finish(turn, "completed");
         else this.finish(turn, "failed", m.errors?.join("\n") || m.subtype);
         return;
     }
@@ -209,11 +217,13 @@ export class ClaudeProvider implements AgentProvider {
   readonly id = "claude" as const;
   constructor(
     private readonly run: QueryFn,
-    /** The installed Claude to run; absent, the SDK's own lookup. */
-    private readonly executable?: string,
+    /** The installed Claude to run. Null when it isn't installed; undefined only in tests, for the SDK's own copy. */
+    private readonly executable?: string | null,
   ) {}
 
   async open(options: SessionOptions): Promise<AgentSession> {
+    // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.
+    if (this.executable === null) throw new Error("Claude isn't installed (not found on PATH).");
     return new ClaudeSession(this.run, options, this.executable);
   }
 }

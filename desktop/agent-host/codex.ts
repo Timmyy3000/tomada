@@ -3,8 +3,9 @@ import { RpcPeer, type LineIO } from "./jsonRpc";
 
 /*
  * Codex through the installed `codex app-server` (JSON-RPC over stdio), signed in as the user already is. One
- * app-server per session. Read-only sandbox: Codex reads the workspace, edits only through Tomada's MCP, and any
- * command or file change it wants beyond that comes to the user as an approval.
+ * app-server per session. Read-only sandbox, and no shell: Codex's read-only sandbox still lets a command read any
+ * file on the disk without asking, so Tomada sessions turn the shell off along with the user's own MCP servers, apps,
+ * plugins and browser. What's left is Tomada's MCP and a patch tool whose writes come to the user as an approval.
  */
 
 /** A started `codex app-server`: its stdio as lines, and a way to stop it. */
@@ -12,10 +13,16 @@ export type CodexProcess = LineIO & { kill(): void };
 
 const VERSION = "0.1.0";
 
-/** Codex's `mcp_servers.<name>` config for Tomada's MCP. */
-function mcpConfig(mcp: McpEndpoint | null): Record<string, unknown> {
-  if (!mcp) return {};
-  return { [`mcp_servers.${TOMADA_SERVER}`]: "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}) } : { command: mcp.command, args: mcp.args } };
+/** Codex features that reach past the workspace. Checked against codex 0.179 app-server: with these off, a turn asked to read C:/Windows/win.ini, through sub-agents too, has no way to. */
+export const LOCKED_FEATURES = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
+
+/** A thread's config: the features above off, every MCP server the user has configured off, and Tomada's MCP on. */
+export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): Record<string, unknown> {
+  const config: Record<string, unknown> = {};
+  for (const f of LOCKED_FEATURES) config[`features.${f}`] = false;
+  for (const name of userServers) if (name !== TOMADA_SERVER) config[`mcp_servers.${name}.enabled`] = false;
+  if (mcp) config[`mcp_servers.${TOMADA_SERVER}`] = "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}) } : { command: mcp.command, args: mcp.args };
+  return config;
 }
 
 interface Turn {
@@ -189,12 +196,14 @@ export class CodexProvider implements AgentProvider {
     try {
       await peer.request("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
       peer.notify("initialized");
+      // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
+      const read = await peer.request<{ config: { mcp_servers?: Record<string, unknown> | null } }>("config/read", { cwd: options.cwd });
       const thread = {
         cwd: options.cwd,
         approvalPolicy: "on-request",
         sandbox: "read-only",
         ...(options.model ? { model: options.model } : {}),
-        config: mcpConfig(options.mcp),
+        config: sessionConfig(options.mcp, Object.keys(read.config.mcp_servers ?? {})),
       };
       const r = options.resume
         ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })

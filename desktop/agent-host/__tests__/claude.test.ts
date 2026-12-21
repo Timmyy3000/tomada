@@ -136,6 +136,40 @@ describe("Claude through the Agent SDK", () => {
     expect(events.filter((e) => e.type === "turn.done").map((e) => e.turnId)).toEqual(["t1", "t2"]);
   });
 
+  it("fails a turn on a signed-out Claude, whose result is a success marked as an error", async () => {
+    const { run } = fakeQuery(async function* () {
+      yield { type: "result", subtype: "success", is_error: true, result: "Invalid API key · Run /login" } as unknown as SDKMessage;
+    });
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    await session.send("hi", (e) => events.push(e));
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Invalid API key · Run /login" });
+  });
+
+  it("fails every turn at once after the query has died, instead of waiting on it", async () => {
+    const run: QueryFn = () => {
+      async function* dies(): AsyncGenerator<SDKMessage, void> {
+        throw new Error("Claude Code process exited with code 1");
+      }
+      return dies() as Query;
+    };
+    const session = await new ClaudeProvider(run).open({ cwd: "C:/work", mcp: null });
+    await Promise.resolve();
+    for (const turnId of ["t1", "t2"]) {
+      const events: ProviderEvent[] = [];
+      await session.send("hi", (e) => events.push(e));
+      expect(events).toEqual([
+        { type: "turn.started", turnId },
+        { type: "turn.done", turnId, status: "failed", error: "Claude Code process exited with code 1" },
+      ]);
+    }
+  });
+
+  it("won't open without an installed Claude, rather than fall back to the SDK's own", async () => {
+    const { run } = fakeQuery(async function* () {});
+    await expect(new ClaudeProvider(run, null).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Claude isn't installed (not found on PATH).");
+  });
+
   it("names tools by server", () => {
     expect(splitToolName("mcp__tomada__edit_apply")).toEqual({ server: "tomada", name: "edit_apply" });
     expect(splitToolName("Read")).toEqual({ name: "Read" });
