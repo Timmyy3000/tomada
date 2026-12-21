@@ -14,10 +14,11 @@ const base64 = (values: number[]) => btoa(String.fromCharCode(...new Uint8Array(
 function engine(peaks: Record<string, unknown>) {
   const t = new FakeTransport();
   const asked: unknown[] = [];
+  let head = 1;
   const status = (): EngineStatus => ({
     contract: "0.28.0",
-    revision: 1,
-    head_revision: 1,
+    revision: head,
+    head_revision: head,
     state_hash: "1",
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] } },
     media: [{ hash: M, name: "voice.wav", path: "media/voice.wav", bytes: 1, audio: { sample_rate: 48000, channels: 1, samples: 4800, start: "0", end: "1/10", codec: "pcm_s16le" } }],
@@ -27,6 +28,10 @@ function engine(peaks: Record<string, unknown>) {
     if (msg.method === "initialize") return initResult(msg.id!);
     const name = msg.params?.name as string;
     if (name === "project_status") return toolResult(msg.id!, status());
+    if (name === "edit_apply") {
+      head++;
+      return toolResult(msg.id!, { revision: head, parent: head - 1, state_hash: String(head), retried: false });
+    }
     if (name === "media_peaks") {
       asked.push(msg.params?.arguments);
       return toolResult(msg.id!, peaks);
@@ -57,5 +62,28 @@ describe("waveform levels from the engine (media_peaks)", () => {
     const client = new EngineClient(t, "/ws", { mediaUrl: (abs) => `asset://${abs}` });
     const project = await client.openProject("p.toma");
     await expect(enginePeaks.get(project.media[0]!.url!)!()).rejects.toMatchObject({ message: "No audio stream." });
+  });
+
+  it("decodes in an engine of its own, so an edit issued while a decode runs is not held behind it", async () => {
+    const { t } = engine({});
+    const side = new FakeTransport();
+    side.responder = (msg) => (msg.method === "initialize" ? initResult(msg.id!) : undefined); // the decode never ends
+    const client = new EngineClient(t, "/ws", { mediaUrl: (abs) => `asset://${abs}`, exportEngine: async () => side });
+    const project = await client.openProject("p.toma");
+    const decoding = enginePeaks.get(project.media[0]!.url!)!();
+    await vi.waitFor(() => expect(side.sent.some((m) => m.params?.name === "media_peaks")).toBe(true));
+    await client.applyEdit(project.id, { type: "master", gainDb: 3 });
+    expect(t.sent.some((m) => m.params?.name === "edit_apply")).toBe(true);
+    expect(t.sent.some((m) => m.params?.name === "media_peaks")).toBe(false);
+    void decoding.catch(() => {});
+    client.close();
+    await vi.waitFor(() => expect(side.closed).toBe(true));
+  });
+
+  it("draws nothing before the file's first sample", () => {
+    const peaks = { rate: 1000, peak: Int16Array.from([32767, 32767]), start: 0.16 };
+    expect(levelAt(peaks, 0.1, 0.15)).toBe(0);
+    expect(levelAt(peaks, 0.1, 0.16)).toBe(0);
+    expect(levelAt(peaks, 0.15, 0.1605)).toBeCloseTo(1, 6);
   });
 });

@@ -207,9 +207,40 @@ export class EngineClient implements TomadaClient {
   /** Called when the shown project or its shown revision changes. The desktop client writes the session record. */
   protected reportShown(_shown: { path: string; revision: number } | null): void {}
 
+  private peaksEngine: Promise<McpClient> | null = null;
+
+  /**
+   * The engine media_peaks runs in. A whole-file decode can take seconds, and the engine answers one call at a time,
+   * so with the export spawner it gets a read-only engine of its own (started on first use, again after it stops) and
+   * edits never wait behind it. Without one, this client's engine.
+   */
+  private peaksMcp(): Promise<McpClient> {
+    const spawn = this.options.exportEngine;
+    if (!spawn) return this.connect().then(() => this.mcp);
+    if (this.peaksEngine) return this.peaksEngine;
+    const started: Promise<McpClient> = (async () => {
+      const mcp = new McpClient(await spawn(), { clientName: "tomada-desktop-peaks" });
+      void mcp.exitedPromise.then(() => {
+        if (this.peaksEngine === started) this.peaksEngine = null;
+      });
+      const info = await mcp.initialize();
+      if (info.contract !== ENGINE_CONTRACT) {
+        mcp.close();
+        throw new EngineError("unsupported", `The waveform engine reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
+      }
+      return mcp;
+    })();
+    this.peaksEngine = started;
+    started.catch(() => {
+      if (this.peaksEngine === started) this.peaksEngine = null;
+    });
+    return started;
+  }
+
   close(): void {
     this.closing = true;
     this.preview?.close();
+    void this.peaksEngine?.then((m) => m.close(), () => {});
     this.mcp.close();
   }
 
@@ -826,8 +857,8 @@ export class EngineClient implements TomadaClient {
 
   /** A media file's sound as 1000 peak levels a second, read by the engine (0.26 media_peaks): the whole file, cached there. */
   async mediaPeaks(rel: string, hash: string): Promise<Peaks> {
-    await this.connect();
-    const r = await this.mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash }, PEAKS_TIMEOUT_MS);
+    const mcp = await this.peaksMcp();
+    const r = await mcp.callTool<EnginePeaks>("media_peaks", { project: rel, media: hash }, PEAKS_TIMEOUT_MS);
     if (!r.has_audio || !r.peaks) throw new EngineError("unsupported", r.note ?? "This file has no sound.");
     const bytes = Uint8Array.from(atob(r.peaks), (ch) => ch.charCodeAt(0));
     // Little-endian 16-bit, as every platform the app runs on stores them.

@@ -55,6 +55,8 @@ export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, 
  */
 export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
   const from = fromSec - (p.start ?? 0);
+  // Before the file's first sample there is no sound to show.
+  if (toSec <= (p.start ?? 0)) return 0;
   const a = Math.max(0, Math.floor(from * p.rate));
   const b = Math.min(p.peak.length, Math.max(a + 1, Math.ceil((toSec - (p.start ?? 0)) * p.rate)));
   let v = 0;
