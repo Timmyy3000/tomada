@@ -1875,7 +1875,7 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} x={start * ppf} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} top={lay.waveTop} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} x={start * ppf} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
@@ -1885,12 +1885,13 @@ function ClipView({
             clipId={clip.id}
             levels={levelsOf(clip, fps, 0)}
             duration={dur / fps}
-            pps={((ppf * (drawW + 2)) / (width + 2)) * fps}
+            pps={(drawW / dur) * fps}
             width={drawW}
             top={lay.waveTop}
             bottom={height - 2}
             editable={!t.locked && !picking && tool === "select"}
             onCommit={onGain}
+            onSelect={onSelect}
           />
         </>
       ) : (

@@ -12,6 +12,8 @@ const MAX_DB = 24;
 const SNAP_DB = 0.5;
 /** Bands shorter than this drag at half speed, for fine control in small lanes. */
 const FINE_BELOW = 30;
+/** Pixels a press travels before it drags the line; a shorter press is a click on the clip. */
+const CLICK_SLOP = 4;
 
 type Kind = "clip" | "level" | "start" | "end" | "ramp";
 interface Drag {
@@ -22,6 +24,8 @@ interface Drag {
   /** Where on the line the press landed, in the line's own pixels: the whole-clip readout sits above it. */
   px: number;
   lv: ClipLevels;
+  /** Past the click slop: the press is a drag. */
+  moved?: boolean;
 }
 
 const fmt = (db: number) => {
@@ -44,6 +48,7 @@ export function GainLine({
   bottom,
   editable,
   onCommit,
+  onSelect,
 }: {
   clipId: Id;
   levels: ClipLevels;
@@ -56,6 +61,8 @@ export function GainLine({
   bottom: number;
   editable: boolean;
   onCommit: (op: EditOp, label: string) => void;
+  /** A plain click on the line selects the clip, as a click anywhere else on it does. */
+  onSelect?: () => void;
 }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const cancelled = useRef(false);
@@ -93,6 +100,8 @@ export function GainLine({
 
   const move = (e: ReactPointerEvent<SVGElement>) => {
     if (!drag) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < CLICK_SLOP) return;
+    drag.moved = true;
     const band = bottom - top;
     const change = levels.gains.find((g) => g.id === drag.id);
     if (drag.kind === "clip" || drag.kind === "level") {
@@ -118,6 +127,7 @@ export function GainLine({
     const d = drag;
     setDrag(null);
     if (!d || cancelled.current) return;
+    if (!d.moved) return onSelect?.();
     if (d.kind === "clip") {
       if (d.lv.gainDb !== levels.gainDb) onCommit({ type: "clipGain", clipId, gainDb: d.lv.gainDb }, `Change clip volume to ${fmt(d.lv.gainDb)}`);
       return;
@@ -164,7 +174,7 @@ export function GainLine({
 
   return (
     <>
-    <svg className={styles.gain} width={width} height={bottom + 2} data-automated={automated || undefined} data-dragging={drag ? "" : undefined} aria-hidden>
+    <svg className={styles.gain} width={width} height={bottom + 2} data-automated={automated || undefined} data-editable={editable || undefined} data-dragging={drag ? "" : undefined} aria-hidden>
       <path className={styles.gainHalo} d={path} />
       <path className={styles.gainPath} d={path} />
       {editable &&

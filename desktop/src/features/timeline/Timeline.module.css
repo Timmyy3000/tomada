@@ -590,6 +590,7 @@
 .gainPath { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-linejoin: round; }
 .gainHit { stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: ns-resize; }
 .gainKey { fill: var(--color-accent); stroke: var(--color-raised); stroke-width: 1.5; pointer-events: all; cursor: ew-resize; }
+.gain:not([data-editable]) .gainKey { cursor: default; } /* locked, picking or another tool: nothing to drag */
 .gainReadout {
   position: absolute;
   z-index: 5; /* above the playhead, which draws in the ruler band (z 4) */

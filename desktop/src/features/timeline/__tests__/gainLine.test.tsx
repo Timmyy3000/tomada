@@ -136,11 +136,21 @@ describe("10D clip volume line", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("a press and release without a move commits nothing", () => {
-    const { at, onCommit } = setup();
-    drag(at("level"), 0, 0);
+  it("a plain click on the line selects the clip; only a move past 4 px changes the volume", () => {
+    const onCommit = vi.fn();
+    const onSelect = vi.fn();
+    const { container } = render(<GainLine clipId="s1" levels={levels} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={onCommit} onSelect={onSelect} />);
+    const at = (gain: string) => container.querySelector(`[data-gain="${gain}"]`)!;
+    // Still, or a 3 px jitter: a click, on the flat line, the plateau or a diamond.
     drag(at("clip"), 0, 0);
+    drag(at("level"), 2, -2);
+    drag(at("start"), 3, 0);
+    expect(onSelect).toHaveBeenCalledTimes(3);
     expect(onCommit).not.toHaveBeenCalled();
+    // A real drag edits and leaves the selection alone.
+    drag(at("level"), 0, -20);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
   it("on a locked track the line shows but nothing can be dragged", () => {
@@ -148,5 +158,9 @@ describe("10D clip volume line", () => {
     expect(container.querySelector("path")).not.toBeNull();
     expect(container.querySelector('[data-gain="clip"]')).toBeNull();
     expect(container.querySelector('[data-gain="level"]')).toBeNull();
+    // The diamonds still show, without the resize cursor (CSS keys it on data-editable).
+    expect(container.querySelector('[data-gain="start"]')).not.toBeNull();
+    expect(container.querySelector("svg")!.hasAttribute("data-editable")).toBe(false);
+    expect(setup().container.querySelector("svg")!.hasAttribute("data-editable")).toBe(true);
   });
 });
