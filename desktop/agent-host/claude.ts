@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { CanUseTool, McpServerConfig, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { landedRevision, resultText, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
+import { landedRevision, resultText, signInError, TOMADA_SERVER, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -15,6 +18,22 @@ const BUILT_IN = ["Read", "Glob", "Grep"];
 const INSTRUCTIONS =
   "You are the editing agent inside Tomada, a video editor. Change the project only through the tomada MCP tools " +
   "(edit_apply, edit_undo and the rest); the user's open timeline shows each edit as it lands. Read files only inside the workspace.";
+
+/**
+ * The environment Claude runs with: the process's, then the `env` block of the user's Claude settings over it, as the
+ * CLI applies it itself. That block is where a gateway or cloud sign-in lives. Only that block is read: the file's
+ * hooks, MCP servers and permissions stay off (settingSources is empty). A missing or unreadable file adds nothing.
+ */
+export function claudeEnv(env: Record<string, string | undefined> = process.env, home = homedir()): Record<string, string | undefined> {
+  let block: unknown;
+  try {
+    block = JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json"), "utf8")).env;
+  } catch {
+    block = undefined;
+  }
+  if (!block || typeof block !== "object" || Array.isArray(block)) return { ...env };
+  return { ...env, ...Object.fromEntries(Object.entries(block).filter((e): e is [string, string] => typeof e[1] === "string")) };
+}
 
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
@@ -73,7 +92,7 @@ class ClaudeSession implements AgentSession {
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
   private dead: string | null = null;
 
-  constructor(run: QueryFn, options: SessionOptions, executable: string | undefined) {
+  constructor(run: QueryFn, options: SessionOptions, executable: string | undefined, env: Record<string, string | undefined>) {
     const canUseTool: CanUseTool = (toolName, input, { signal, title, displayName }) =>
       new Promise((resolve) => {
         const turn = this.turn;
@@ -96,6 +115,7 @@ class ClaudeSession implements AgentSession {
         ...(options.effort ? { effort: options.effort as NonNullable<Options["effort"]> } : {}),
         ...(options.resume ? { resume: options.resume } : {}),
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+        env,
         includePartialMessages: true,
         permissionMode: "default",
         tools: BUILT_IN,
@@ -151,7 +171,7 @@ class ClaudeSession implements AgentSession {
     if (this.turn !== turn) return;
     this.turn = null;
     this.tools.clear();
-    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? { error } : {}) });
+    turn.emit({ type: "turn.done", turnId: turn.id, status, ...(error ? { error: signInError("claude", error) } : {}) });
     turn.done();
   }
 
@@ -230,11 +250,13 @@ export class ClaudeProvider implements AgentProvider {
     private readonly run: QueryFn,
     /** The installed Claude to run. Null when it isn't installed; undefined only in tests, for the SDK's own copy. */
     private readonly executable?: string | null,
+    /** Read at each open, so a sign-in the user changes is picked up by the next chat. */
+    private readonly env: () => Record<string, string | undefined> = claudeEnv,
   ) {}
 
   async open(options: SessionOptions): Promise<AgentSession> {
     // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.
     if (this.executable === null) throw new Error("Claude isn't installed (not found on PATH).");
-    return new ClaudeSession(this.run, options, this.executable);
+    return new ClaudeSession(this.run, options, this.executable, this.env());
   }
 }

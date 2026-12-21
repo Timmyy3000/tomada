@@ -128,6 +128,17 @@ describe("Codex through codex app-server", () => {
     await done;
   });
 
+  it("says only that Codex isn't signed in, never the config its error names", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("hi", (e) => events.push(e));
+    await flush();
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "failed", error: { message: "Missing environment variable: `FLEET_PROXY_KEY`." } } });
+    await done;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex isn't signed in. Sign in with the codex CLI, then try again." });
+  });
+
   it("keeps a Stop that comes before Codex has given the turn an id, and sends it once it has", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
