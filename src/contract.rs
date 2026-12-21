@@ -1267,7 +1267,7 @@ pub enum Op {
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
-    /// `project_status`, change it and send it back.
+    /// `project_status` with `detail: "full"`, change it and send it back.
     SetMotion {
         layer: String,
         motion: Option<Motion>,
@@ -2664,7 +2664,7 @@ pub enum WatchEvent {
 }
 
 /// What changed between two revisions of a project, in the shape
-/// `project_status` uses, so a client can apply it to what it shows.
+/// returned by `project_status` with `detail: "full"`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TimelineDiff {
     pub from: i64,
@@ -2673,7 +2673,7 @@ pub struct TimelineDiff {
     /// itself against it.
     pub state_hash: String,
     /// True when `from` is not a revision of this file: nothing else is
-    /// filled in, and the client reloads everything with `project_status`.
+    /// filled in. Reload with `project_status` using `detail: "full"`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
     pub clips: ClipChanges,

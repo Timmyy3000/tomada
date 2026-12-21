@@ -417,3 +417,29 @@ fn an_edit_racing_a_new_watch_is_never_lost() {
     assert!(worst < Duration::from_millis(150), "first notice after {worst:?}");
     agent.stop();
 }
+
+/// Only the OS callback can wake this workspace after registration. There
+/// is no polling thread here and the writer owns a separate watch list.
+#[test]
+fn an_outside_commit_wakes_the_watcher_without_polling() {
+    let root = Root::new("filesystem-wake");
+    let mut app = Workspace::without_cache(&root.0).unwrap();
+    let mut writer = Workspace::without_cache(&root.0).unwrap();
+    app.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    app.project_watch(P, None).unwrap();
+    let watches = app.watches();
+    assert!(watches.wait(Duration::ZERO), "consume the registration wake");
+    assert!(watches.poll().is_empty());
+
+    std::fs::write(root.0.join("other.toma"), b"unrelated").unwrap();
+    assert!(!watches.wait(tomada::watch::INTERVAL), "unrelated files cannot wake this watch");
+
+    let edit = Op::SetProjectName { name: Some("New title".into()) };
+    let made = writer.edit_apply(P, 0, &[edit], None, None).unwrap();
+    assert!(watches.wait(Duration::from_secs(3)), "expected a filesystem wake, not a timeout");
+    let events = watches.poll();
+    assert_eq!(events.len(), 1);
+    let note = revision(&events[0]);
+    assert_eq!((note.revision, note.own), (made.revision, false));
+    assert!(watches.poll().is_empty());
+}
