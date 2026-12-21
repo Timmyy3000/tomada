@@ -115,6 +115,22 @@ describe("Action status (decision 0037)", () => {
     expect(screen.queryByTestId("export-progress")).toBeNull();
   });
 
+  it("keeps an export's status on one line, its stage giving way first, and an edit's free to wrap (L17)", async () => {
+    const client = new BackgroundClient();
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    act(() => void store.getState().exportVideo());
+    act(() => client.progress!({ percent: 42, stage: "drawing frames" }));
+    const text = within(status()).getByText("Later edits won't be included.");
+    expect(text).toHaveAttribute("data-working");
+    const progress = screen.getByTestId("export-progress");
+    expect(progress.querySelector(".stage")).toHaveTextContent("Drawing frames ·");
+    expect(progress.querySelector(".percent")).toHaveTextContent("42%");
+    await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
+    expect(within(status()).getByText("Deleted street.mov")).not.toHaveAttribute("data-working");
+    act(() => store.getState().cancelExport());
+  });
+
   it("keeps the export's Cancel at the end while an edit's status covers it (L15)", async () => {
     const { store } = await setup(new BackgroundClient());
     vi.spyOn(console, "warn").mockImplementation(() => {});
