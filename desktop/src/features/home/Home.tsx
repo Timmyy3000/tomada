@@ -6,7 +6,8 @@ import { Popover } from "../../components/Popover";
 import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
-import { useEditor, useEditorApi } from "../../state/store";
+import { useEditor, useEditorApi, type Toast } from "../../state/store";
+import { ProgressText, useWork, WorkBar } from "../../app/ActionStatus";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
@@ -24,6 +25,8 @@ export function Home() {
   const recents = useEditor((s) => s.recents);
   const busy = useEditor((s) => s.busy);
   const homeError = useEditor((s) => s.homeError);
+  // A video export or project copy going on behind Home, or how it ended (20); other statuses are the editor's.
+  const work = useEditor((s) => (s.toast?.startedAt !== undefined || s.toast?.outcome ? s.toast : null));
   const mode = useEditor((s) => s.client.mode);
   const defaultFolder = useEditor((s) => s.client.defaultFolder);
 
@@ -346,8 +349,9 @@ export function Home() {
                 </div>
               </section>
 
-              {(busy || errorText || removed) && (
+              {(busy || errorText || removed || work) && (
                 <div className={styles.statusRow}>
+                  {work && <WorkStatus toast={work} />}
                   {busy && (
                     <p role="status" className={styles.busy}>
                       {busy}
@@ -642,5 +646,35 @@ function SettingsButton() {
     <IconButton label="Settings" aria-keyshortcuts="Control+Comma" aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
       <Settings size={18} aria-hidden />
     </IconButton>
+  );
+}
+
+/** The export or copy running behind Home, with its percent and Cancel, or how it ended, until it's dismissed. */
+function WorkStatus({ toast }: { toast: Toast }) {
+  const api = useEditorApi();
+  const { cancellable, progress, cancel, cancelTitle } = useWork();
+  const failed = toast.outcome === "failed";
+  return (
+    <div className={failed ? `${styles.error} selectable` : styles.undo}>
+      {failed && <CircleAlert size={16} aria-hidden />}
+      <span key={toast.id} role={failed ? "alert" : "status"}>
+        {toast.text}
+      </span>
+      {toast.outcome ? (
+        <IconButton label="Dismiss status" className={styles.dismiss} onClick={() => api.getState().dismissToast()}>
+          <X size={14} aria-hidden />
+        </IconButton>
+      ) : (
+        <>
+          {progress && <ProgressText progress={progress} />}
+          {cancellable && (
+            <Button compact variant="quiet" onClick={cancel} title={cancelTitle}>
+              Cancel
+            </Button>
+          )}
+          <WorkBar />
+        </>
+      )}
+    </div>
   );
 }

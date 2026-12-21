@@ -255,8 +255,7 @@ describe("Action status (decision 0037)", () => {
 
     it("can be cancelled from another project, where it still shows", async () => {
       const { store, ended } = await start();
-      act(() => store.getState().goHome());
-      expect(store.getState().toast?.text).toBe("Copying First walkthrough. Later edits won't be included.");
+      // Home shows it too: homeWork.test.tsx.
       await act(() => store.getState().openProject("p-launch"));
       expect(store.getState().project!.id).toBe("p-launch");
       expect(status()).toHaveTextContent("Copying First walkthrough.");

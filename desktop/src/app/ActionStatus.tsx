@@ -20,11 +20,8 @@ export function ActionStatus() {
   const api = useEditorApi();
   const toast = useEditor((s) => s.toast);
   const projectId = useEditor((s) => s.project?.id);
-  // What runs in the background: a video export or an Editable project copy (20), of whichever project it's from.
-  const copying = useEditor((s) => s.projectCopy?.status === "running");
   // Work that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
-  const workCancel = useEditor((s) => (s.exporting ? !!s.client.backgroundExport : s.projectCopy?.status === "running"));
-  const progress = useEditor((s) => (s.projectCopy?.status === "running" ? s.projectCopy.progress : s.exportProgress));
+  const { copying, cancellable: workCancel, progress, cancel, cancelTitle } = useWork();
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -48,18 +45,7 @@ export function ActionStatus() {
     return () => clearTimeout(t);
   }, [toast, held, details, leaving, api]);
 
-  // The percent as a value screen readers can ask for, outside the live region so it isn't read out as it changes.
-  const bar = progress && (
-    <span
-      role="progressbar"
-      aria-label={copying ? "Editable copy" : "Export"}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={progress.percent}
-      aria-valuetext={`${progress.percent}%${progress.stage ? `, ${progress.stage}` : ""}`}
-      className="visually-hidden"
-    />
-  );
+  const bar = <WorkBar />;
   if (!toast)
     return (
       <>
@@ -68,8 +54,6 @@ export function ActionStatus() {
       </>
     );
   const s = api.getState();
-  const cancel = () => (copying ? s.cancelProjectCopy() : s.cancelExport());
-  const cancelTitle = copying ? "Stop the copy. Nothing is saved." : "Stop the export. Nothing is saved.";
   return (
     <>
       <span
@@ -138,11 +122,42 @@ export function ActionStatus() {
   );
 }
 
+/** What runs in the background: a video export or an Editable project copy (20), of whichever project it's from. */
+export function useWork() {
+  const api = useEditorApi();
+  const copying = useEditor((s) => s.projectCopy?.status === "running");
+  const cancellable = useEditor((s) => (s.exporting ? !!s.client.backgroundExport : s.projectCopy?.status === "running"));
+  const progress = useEditor((s) => (s.projectCopy?.status === "running" ? s.projectCopy.progress : s.exportProgress));
+  return {
+    copying,
+    cancellable,
+    progress,
+    cancel: () => (copying ? api.getState().cancelProjectCopy() : api.getState().cancelExport()),
+    cancelTitle: copying ? "Stop the copy. Nothing is saved." : "Stop the export. Nothing is saved.",
+  };
+}
+
+/** Its percent as a value screen readers can ask for, outside any live region so it isn't read out as it changes. */
+export function WorkBar() {
+  const { copying, progress } = useWork();
+  return progress ? (
+    <span
+      role="progressbar"
+      aria-label={copying ? "Editable copy" : "Export"}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={progress.percent}
+      aria-valuetext={`${progress.percent}%${progress.stage ? `, ${progress.stage}` : ""}`}
+      className="visually-hidden"
+    />
+  ) : null;
+}
+
 /**
  * "Drawing frames · 42%", hidden from screen readers like the time (the progressbar carries it).
  * When the top bar is short of room the stage gives way first (L17), so the status stays on one line.
  */
-function ProgressText({ progress, then = "" }: { progress: ExportProgress; then?: string }) {
+export function ProgressText({ progress, then = "" }: { progress: ExportProgress; then?: string }) {
   return (
     <span className={styles.progress} aria-hidden data-testid="export-progress">
       {progress.stage && <span className={styles.stage}>{`${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · `}</span>}
