@@ -1,9 +1,8 @@
 import { memo, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { EditOp } from "../../domain/edits";
-import { isEffectProp, keyframesOf } from "../../domain/properties";
+import { keyframesOf, sameTarget, targetKey } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
-import type { Clip, Id, Keyframe, KeyProp, Sequence, Track } from "../../domain/types";
+import type { Clip, Id, Keyframe, KeyTarget, KeyValue, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./KeyLanes.module.css";
 
@@ -15,18 +14,18 @@ import styles from "./KeyLanes.module.css";
 
 export const LANE_HEIGHT = 36;
 
-/** A lane: Position's X and Y keys move together, so they share one. */
+/** A lane: one animated property, in the contract's tagged form. */
 interface Lane {
-  props: KeyProp[];
+  target: KeyTarget;
   label: string;
   unit: string;
 }
 
 const ORDER: Lane[] = [
-  { props: ["x", "y"], label: "Position", unit: " px" },
-  { props: ["scale"], label: "Scale", unit: "%" },
-  { props: ["rotation"], label: "Rotation", unit: "°" },
-  { props: ["opacity"], label: "Opacity", unit: "%" },
+  { target: { property: "position" }, label: "Position", unit: " px" },
+  { target: { property: "scale" }, label: "Scale", unit: "%" },
+  { target: { property: "rotation" }, label: "Rotation", unit: "°" },
+  { target: { property: "opacity" }, label: "Opacity", unit: "%" },
 ];
 
 const onTrack = (seq: Sequence, track: Track) => seq.clips.filter((c) => c.trackId === track.id);
@@ -34,9 +33,9 @@ const onTrack = (seq: Sequence, track: Track) => seq.clips.filter((c) => c.track
 /** The lanes a track has: its clips' animated properties, in Properties' order, then each Blur's radius. */
 export function lanesOf(seq: Sequence, track: Track): Lane[] {
   const clips = onTrack(seq, track);
-  const keyed = (p: KeyProp) => clips.some((c) => keyframesOf(c, p).length > 0);
-  const fx = [...new Set(clips.flatMap((c) => Object.keys(c.keyframes ?? {}).filter((p) => isEffectProp(p as KeyProp) && keyed(p as KeyProp))))] as KeyProp[];
-  return [...ORDER.filter((l) => keyed(l.props[0]!)), ...fx.map((p) => ({ props: [p], label: "Blur · Radius", unit: " px" }))];
+  const keyed = (t: KeyTarget) => clips.some((c) => keyframesOf(c, t).length > 0);
+  const radii = new Map(clips.flatMap((c) => (c.keyframes ?? []).filter((k) => k.property === "effect" && k.keys.length).map((k) => [targetKey(k), k] as const)));
+  return [...ORDER.filter((l) => keyed(l.target)), ...[...radii.values()].map((k) => ({ target: k, label: "Blur · Radius", unit: " px" }))];
 }
 
 /** Room the open lanes take under a track, for Timeline's row layout; 0 when closed or not animated. */
@@ -71,9 +70,9 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
   return (
     <div className={styles.lanes} style={{ top, height: lanes.length * LANE_HEIGHT }} role="group" aria-label={`Keyframes on ${track.ref}`}>
       {lanes.map((lane) => {
-        const picked = !!selected && lane.props.includes(selected.prop);
+        const picked = !!selected && sameTarget(lane.target, selected.target);
         return (
-          <div key={lane.props[0]} className={styles.lane} data-picked={picked || undefined}>
+          <div key={targetKey(lane.target)} className={styles.lane} data-picked={picked || undefined}>
             <span className={styles.label} style={{ width: headerWidth }}>
               {lane.label}
             </span>
@@ -90,30 +89,28 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
 });
 
 function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; lane: Lane; ppf: number; fps: number; locked: boolean; selectedAt: number | null }) {
-  const keys = keyframesOf(clip, lane.props[0]!);
+  const keys = keyframesOf(clip, lane.target);
   // The key being dragged and where it is now; saved once, on release.
   const [drag, setDrag] = useState<{ from: number; at: number; x: number; moved: boolean } | null>(null);
   const api = useEditorApi();
   if (!keys.length) return <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf }} aria-hidden />;
-  const where = (k: Keyframe) => (drag?.from === k.at ? drag.at : k.at);
+  const where = (k: Keyframe<KeyValue>) => (drag?.from === k.at ? drag.at : k.at);
   const ats = keys.map(where);
   const when = (at: number) => formatCompact(clip.start + at, fps);
-  const valueText = (k: Keyframe) =>
-    lane.props.length === 2 ? `${keyframesOf(clip, "x").find((x) => x.at === k.at)?.value ?? 0}, ${keyframesOf(clip, "y").find((y) => y.at === k.at)?.value ?? 0} px` : `${Math.round(k.value)}${lane.unit}`;
+  const valueText = ({ value }: Keyframe<KeyValue>) => (typeof value === "number" ? `${Math.round(value)}${lane.unit}` : `${Math.round(value.x)}, ${Math.round(value.y)}${lane.unit}`);
   const select = (at: number) => {
     api.getState().selectClips([clip.id]);
-    api.getState().selectKey({ clipId: clip.id, prop: lane.props[0]!, at });
+    api.getState().selectKey({ clipId: clip.id, target: lane.target, at });
   };
   const move = async (from: number, to: number) => {
     if (to === from) return;
     if (keys.some((k) => k.at === to)) return api.getState().notify(`There's already a ${lane.label} keyframe at ${when(to)}.`);
-    const ops: EditOp[] = lane.props.map((prop) => ({ type: "moveKeyframe", clipId: clip.id, prop, from, to }));
-    const ok = await api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `Moved the ${lane.label} keyframe to ${when(to)}`, `Move ${lane.label} keyframe`);
+    const ok = await api.getState().edit({ type: "moveKeyframe", clipId: clip.id, target: lane.target, from, to }, `Moved the ${lane.label} keyframe to ${when(to)}`, `Move ${lane.label} keyframe`);
     if (ok) select(to);
   };
   const clampAt = (at: number) => Math.min(clip.duration - 1, Math.max(0, at));
 
-  const down = (k: Keyframe) => (e: PointerEvent<HTMLElement>) => {
+  const down = (k: Keyframe<KeyValue>) => (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     select(k.at);
@@ -134,7 +131,7 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     if (!drag.moved) api.getState().seek(clip.start + drag.from);
     else void move(drag.from, at);
   };
-  const key = (k: Keyframe) => (e: KeyboardEvent<HTMLElement>) => {
+  const key = (k: Keyframe<KeyValue>) => (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();

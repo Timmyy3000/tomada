@@ -4,7 +4,9 @@ import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Clip, Effect, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
-import { keyframesOf, placedAt, valueAt } from "../../domain/properties";
+import { keyframesOf, placedAt, radiusTarget, valueAt, withTrack } from "../../domain/properties";
+
+const SCALE = { property: "scale" } as const;
 import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../../state/store";
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
@@ -257,7 +259,7 @@ function ViewerBody({ project }: { project: Project }) {
   const motion = useEditor((s) => s.motionPreview);
   const motionClip = motion && project.sequence.clips.find((c) => c.id === motion.clipId);
   // A motion preset shows the Scale it draws at the playhead, as the frame does (60298).
-  const motionLabel = motionClip && `${motion.label} · ${Math.round(valueAt({ ...motionClip, keyframes: { scale: motion.keys } }, "scale", frame))}%`;
+  const motionLabel = motionClip && `${motion.label} · ${Math.round(valueAt(withTrack(motionClip, SCALE, motion.keys), SCALE, frame))}%`;
   const previewLabel = useEditor((s) => s.effectPreview?.label) ?? motionLabel;
   const transitionPreview = useEditor((s) => s.transitionPreview);
   /** Where Play preview stops: the end of the dissolve it plays. Any other stop or start forgets it. */
@@ -727,7 +729,7 @@ const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "cli
 function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview, fade = 1, motion: MotionPreview = null): CSSProperties {
   if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
   // A motion preset being tried (17E) draws with its Scale keys in place of the clip's own.
-  if (motion?.clipId === layer.clip.id) layer = { ...layer, clip: { ...layer.clip, keyframes: { ...layer.clip.keyframes, scale: motion.keys } } };
+  if (motion?.clipId === layer.clip.id) layer = { ...layer, clip: withTrack(layer.clip, SCALE, motion.keys) };
   // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
   // showed, under the late picture that replaces it.
   // Past its ends (a dissolve) it keeps the placement it has at that end.
@@ -755,7 +757,7 @@ type MotionPreview = EditorState["motionPreview"];
  */
 export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview, frame = clip.start): string | undefined {
   // A keyed radius (17F) reads its keys at the frame; the static radius is used only without keys.
-  const radiusOf = (e: Effect) => (keyframesOf(clip, `fx:${e.id}`).length ? valueAt(clip, `fx:${e.id}`, frame) : e.radius);
+  const radiusOf = (e: Effect) => (keyframesOf(clip, radiusTarget(e.id)).length ? valueAt(clip, radiusTarget(e.id), frame) : e.radius);
   const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip), radiusOf);
   // The engine's kernel is a Gaussian with σ = radius / 3; CSS blur() takes σ.
   return radius > 0 ? `blur(calc(${radius / 3 / seq.frame.width} * 100cqw))` : undefined;

@@ -13,6 +13,7 @@ const ZOOM = 1.25;
 /** It starts a moment in (0.2 s) and runs 4 s, or what the clip leaves of that. */
 const LEAD_S = 0.2;
 const RUN_S = 4;
+const SCALE = { property: "scale" } as const;
 
 /**
  * Zoom in on a clip: two Scale keys, from a quarter smaller up to the clip's own scale, the second Smooth.
@@ -22,21 +23,21 @@ export function zoomIn(c: Clip, fps: number): Keyframe[] | null {
   const lead = Math.round(LEAD_S * fps);
   const run = Math.min(Math.round(RUN_S * fps), c.duration - 1 - 2 * lead);
   if (run < 1) return null;
-  const end = baseValue(c, "scale");
+  const end = baseValue(c, SCALE);
   return [
-    { at: lead, value: clamp("scale", Math.round(end / ZOOM)), easing: "linear" },
-    { at: lead + run, value: end, easing: "smooth" },
+    { at: lead, value: clamp(SCALE, Math.round(end / ZOOM)), ease: "linear" },
+    { at: lead + run, value: end, ease: "smooth" },
   ];
 }
 
 /** The keys Zoom in would replace: its Scale keys. Other properties are never touched. */
-export const replacedBy = (c: Clip) => keyframesOf(c, "scale").length;
+export const replacedBy = (c: Clip) => keyframesOf(c, SCALE).length;
 
 /** The preset as one edit: clear Scale only after "Replace keyframes", then its keys. */
 export const zoomInEdit = (c: Clip, keys: Keyframe[]): EditOp => ({
   type: "batch",
   ops: [
-    ...(replacedBy(c) ? [{ type: "clearKeyframes" as const, clipId: c.id, prop: "scale" as const }] : []),
-    ...keys.map((k) => ({ type: "keyframe" as const, clipId: c.id, prop: "scale" as const, at: k.at, set: { value: k.value, easing: k.easing } })),
+    ...(replacedBy(c) ? [{ type: "clearKeyframes" as const, clipId: c.id, target: SCALE }] : []),
+    ...keys.map((k) => ({ type: "keyframe" as const, clipId: c.id, target: SCALE, at: k.at, set: { value: k.value, ease: k.ease } })),
   ],
 });

@@ -16,7 +16,7 @@ import type {
   ContextReference,
   Effect,
   Keyframe,
-  KeyProp,
+  KeyTarget,
   Transition,
   Frames,
   Id,
@@ -165,7 +165,7 @@ export interface EditorState {
   /** A transition the viewer shows before Apply, or while its edge is dragged (17C/I); never saved. */
   transitionPreview: Transition | null;
   /** The keyframe Properties and the timeline lanes show as selected (17F–H); `at` is frames from the clip's start. */
-  selectedKey: { clipId: Id; prop: KeyProp; at: Frames } | null;
+  selectedKey: { clipId: Id; target: KeyTarget; at: Frames } | null;
   /** Tracks whose keyframe lanes are open (17G). */
   keyLanes: Id[];
 

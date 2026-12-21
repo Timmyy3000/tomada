@@ -1,5 +1,5 @@
 import { BLUR_RANGE, effectsOf } from "./effects";
-import type { AnimatedProp, Clip, ClipSound, Easing, FrameSettings, Frames, Framing, Keyframe, KeyProp, TextStyle, Transform } from "./types";
+import type { AnimatedProp, Clip, ClipSound, Ease, FrameSettings, Frames, Framing, Id, Keyframe, KeyTarget, KeyTrack, KeyValue, Point, TextStyle, Transform } from "./types";
 
 /*
  * Clip properties as the Properties panel and viewer see them. Defaults live
@@ -39,37 +39,69 @@ export const transformOf = (c: Clip): Transform => ({ ...DEFAULT_TRANSFORM, ...c
 export const soundOf = (c: Clip): ClipSound => ({ ...DEFAULT_SOUND, ...c.sound, duck: { ...DEFAULT_SOUND.duck, ...c.sound?.duck } });
 export const framingOf = (c: Clip): Framing => c.framing ?? "stretch";
 
-/** The effect an `fx:<id>` property animates, if it is one. */
-export const effectOfProp = (c: Clip, prop: KeyProp) => (prop.startsWith("fx:") ? effectsOf(c).find((e) => `fx:${e.id}` === prop) : undefined);
-export const isEffectProp = (prop: KeyProp): prop is `fx:${string}` => prop.startsWith("fx:");
-export const rangeOf = (prop: KeyProp) => (isEffectProp(prop) ? BLUR_RANGE : RANGE[prop]);
+/** A target that holds a number: anything but position. */
+export type NumberTarget = Exclude<KeyTarget, { property: "position" }>;
+type AnyKey = Keyframe<KeyValue>;
+
+export const POSITION = { property: "position" } as const;
+/** An effect's radius as keys name it (the contract's tagged form). */
+export const radiusTarget = (effect: Id) => ({ property: "effect", effect, param: "radius" }) as const;
+export const sameTarget = (a: KeyTarget, b: KeyTarget) =>
+  a.property === b.property && (a.property !== "effect" || (b.property === "effect" && a.effect === b.effect && a.param === b.param));
+/** A string for a target, for React keys and sets only: the model and ops keep the tagged form. */
+export const targetKey = (t: KeyTarget) => (t.property === "effect" ? `effect:${t.effect}:${t.param}` : t.property);
+/** Just the tag, without keys or anything else riding along. */
+const tagOf = (t: KeyTarget): KeyTarget => (t.property === "effect" ? { property: "effect", effect: t.effect, param: t.param } : { property: t.property });
+
+/** The effect a target animates, if it is an effect's parameter. */
+export const effectOfTarget = (c: Clip, t: KeyTarget) => (t.property === "effect" ? effectsOf(c).find((e) => e.id === t.effect) : undefined);
+export const rangeOf = (t: NumberTarget) => (t.property === "effect" ? BLUR_RANGE : RANGE[t.property]);
 
 /** The stored (un-animated) value of a property. */
-export function baseValue(c: Clip, prop: KeyProp): number {
-  if (isEffectProp(prop)) return effectOfProp(c, prop)?.radius ?? 0;
-  switch (prop) {
+export function baseValue(c: Clip, t: NumberTarget): number {
+  switch (t.property) {
+    case "effect":
+      return effectOfTarget(c, t)?.radius ?? 0;
     case "volume":
       return soundOf(c).volumeDb;
     case "size":
       return (c.text ?? DEFAULT_TEXT).size;
     default:
-      return transformOf(c)[prop];
+      return transformOf(c)[t.property];
   }
 }
+export const basePosition = (c: Clip): Point => ({ x: transformOf(c).x, y: transformOf(c).y });
+const baseOf = (c: Clip, t: KeyTarget): KeyValue => (t.property === "position" ? basePosition(c) : baseValue(c, t));
 
-export const keyframesOf = (c: Clip, prop: KeyProp): Keyframe[] => c.keyframes?.[prop] ?? [];
+export function keyframesOf(c: Clip, t: typeof POSITION): Keyframe<Point>[];
+export function keyframesOf(c: Clip, t: NumberTarget): Keyframe[];
+export function keyframesOf(c: Clip, t: KeyTarget): AnyKey[];
+export function keyframesOf(c: Clip, t: KeyTarget): AnyKey[] {
+  return c.keyframes?.find((k) => sameTarget(k, t))?.keys ?? [];
+}
 
-const EASE: Record<Easing, (t: number) => number> = {
+/** A clip with a property's keys replaced; no keys drops its track, and no tracks drops `keyframes`. */
+export function withTrack(c: Clip, t: KeyTarget, keys: AnyKey[]): Clip {
+  const all = c.keyframes ?? [];
+  const track = { ...tagOf(t), keys } as KeyTrack;
+  const tracks = keys.length ? (all.some((k) => sameTarget(k, t)) ? all.map((k) => (sameTarget(k, t) ? track : k)) : [...all, track]) : all.filter((k) => !sameTarget(k, t));
+  const { keyframes: _old, ...clip } = c;
+  return tracks.length ? { ...clip, keyframes: tracks } : clip;
+}
+
+const EASE: Record<Ease, (t: number) => number> = {
   linear: (t) => t,
-  easeIn: (t) => t * t,
-  easeOut: (t) => 1 - (1 - t) * (1 - t),
+  ease_in: (t) => t * t,
+  ease_out: (t) => 1 - (1 - t) * (1 - t),
   smooth: (t) => t * t * (3 - 2 * t),
 };
 
-/** A property's value at a timeline frame: keyframes hold before the first and after the last. */
-export function valueAt(c: Clip, prop: KeyProp, frame: Frames): number {
-  const keys = keyframesOf(c, prop);
-  if (keys.length === 0) return baseValue(c, prop);
+const lerp = (a: KeyValue, b: KeyValue, p: number): KeyValue =>
+  typeof a === "number" ? a + ((b as number) - a) * p : { x: a.x + ((b as Point).x - a.x) * p, y: a.y + ((b as Point).y - a.y) * p };
+
+function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
+  const keys = keyframesOf(c, t);
+  if (keys.length === 0) return baseOf(c, t);
   const at = frame - c.start;
   const first = keys[0]!;
   const last = keys[keys.length - 1]!;
@@ -78,12 +110,16 @@ export function valueAt(c: Clip, prop: KeyProp, frame: Frames): number {
   const i = keys.findIndex((k) => k.at > at);
   const a = keys[i - 1]!;
   const b = keys[i]!;
-  return a.value + (b.value - a.value) * eased(b, (at - a.at) / (b.at - a.at));
+  return lerp(a.value, b.value, eased(b, (at - a.at) / (b.at - a.at)));
 }
 
+/** A property's value at a timeline frame: keyframes hold before the first and after the last. */
+export const valueAt = (c: Clip, t: NumberTarget, frame: Frames) => keyValueAt(c, t, frame) as number;
+export const positionAt = (c: Clip, frame: Frames) => keyValueAt(c, POSITION, frame) as Point;
+
 /** Progress 0..1 along a segment ending at `b`, after its easing (and the part of the curve it uses). */
-function eased(b: Keyframe, t: number): number {
-  const ease = EASE[b.easing];
+function eased(b: AnyKey, t: number): number {
+  const ease = EASE[b.ease];
   const [u0, u1] = b.span ?? [0, 1];
   const e0 = ease(u0);
   const e1 = ease(u1);
@@ -91,15 +127,18 @@ function eased(b: Keyframe, t: number): number {
 }
 
 /** Where an offset inside the segment ending at `b` falls on its easing curve. */
-function curvePos(a: Keyframe, b: Keyframe, at: Frames): number {
+function curvePos(a: AnyKey, b: AnyKey, at: Frames): number {
   const [u0, u1] = b.span ?? [0, 1];
   return u0 + ((u1 - u0) * (at - a.at)) / (b.at - a.at);
 }
 
-export const keyframeAt = (c: Clip, prop: KeyProp, frame: Frames): Keyframe | undefined =>
-  keyframesOf(c, prop).find((k) => k.at === frame - c.start);
+export const keyframeAt = (c: Clip, t: KeyTarget, frame: Frames): AnyKey | undefined => keyframesOf(c, t).find((k) => k.at === frame - c.start);
 
-export const clamp = (prop: KeyProp, v: number) => Math.min(rangeOf(prop).max, Math.max(rangeOf(prop).min, v));
+const within = (r: { min: number; max: number }, v: number) => Math.min(r.max, Math.max(r.min, v));
+export const clamp = (t: NumberTarget, v: number) => within(rangeOf(t), v);
+/** A value in its property's range; a position clamps each axis. */
+export const clampValue = (t: KeyTarget, v: KeyValue): KeyValue =>
+  t.property === "position" ? { x: within(RANGE.x, (v as Point).x), y: within(RANGE.y, (v as Point).y) } : clamp(t, v as number);
 
 /**
  * The engine's `Framing::size`: a picture's size in frame pixels before its transform. A source of the
@@ -137,14 +176,15 @@ export interface Placed {
 /** Where `c` draws at timeline `frame` (keyframes included). */
 export function placedAt(seqFrame: { width: number; height: number }, c: Clip, asset: { width?: number; height?: number } | undefined, frame: Frames): Placed {
   const size = framedSize(seqFrame, asset, framingOf(c));
-  const v = (p: "x" | "y" | "scale" | "rotation" | "opacity") => valueAt(c, p, frame);
+  const v = (property: "scale" | "rotation" | "opacity") => valueAt(c, { property }, frame);
+  const { x, y } = positionAt(c, frame);
   return {
-    left: seqFrame.width / 2 + v("x") - size.width / 2,
-    top: seqFrame.height / 2 + v("y") - size.height / 2,
+    left: seqFrame.width / 2 + x - size.width / 2,
+    top: seqFrame.height / 2 + y - size.height / 2,
     width: size.width,
     height: size.height,
-    x: v("x"),
-    y: v("y"),
+    x,
+    y,
     scale: v("scale") / 100,
     rotation: v("rotation"),
     opacity: v("opacity") / 100,
@@ -177,76 +217,66 @@ export function patchClip(c: Clip, patch: ClipPatch): Clip {
 
 /** Restore the defaults of one panel section. */
 export function resetSection(c: Clip, section: "transform" | "sound" | "text"): Clip {
-  const next: Clip = { ...c };
-  const keys = { ...c.keyframes };
-  if (section === "transform") {
-    delete next.transform;
-    for (const p of ["x", "y", "scale", "rotation", "opacity"] as const) delete keys[p];
-  } else if (section === "sound") {
-    delete next.sound;
-    delete keys.volume;
-  } else if (c.text) {
-    next.text = { ...DEFAULT_TEXT, words: c.text.words };
-    delete keys.size;
-  }
-  if (Object.keys(keys).length) next.keyframes = keys;
-  else delete next.keyframes;
-  return next;
+  const { keyframes: _old, ...next }: Clip = { ...c };
+  const owned: string[] = section === "transform" ? ["position", "scale", "rotation", "opacity"] : section === "sound" ? ["volume"] : c.text ? ["size"] : [];
+  if (section === "transform") delete next.transform;
+  else if (section === "sound") delete next.sound;
+  else if (c.text) next.text = { ...DEFAULT_TEXT, words: c.text.words };
+  const tracks = (c.keyframes ?? []).filter((k) => !owned.includes(k.property));
+  return tracks.length ? { ...next, keyframes: tracks } : next;
 }
 
-const withoutSpan = ({ span: _span, ...k }: Keyframe): Keyframe => k;
+const withoutSpan = ({ span: _span, ...k }: AnyKey): AnyKey => k;
 
-/** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. */
-export function setKeyframe(c: Clip, prop: KeyProp, at: Frames, value: number, easing?: Easing): Clip {
-  const prev = keyframesOf(c, prop).find((k) => k.at === at);
+/** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. A new key eases linearly, as the contract's set_keyframe does. */
+export function setKeyframe(c: Clip, t: KeyTarget, at: Frames, value: KeyValue, ease?: Ease): Clip {
+  const prev = keyframesOf(c, t).find((k) => k.at === at);
   // A new key splits a segment, and a new easing replaces the curve: either way the following
   // key's (or this key's) curve part no longer applies.
   // Only the key ending the split segment changes; later segments are untouched.
-  const next = prev ? undefined : keyframesOf(c, prop).find((k) => k.at > at);
-  const keys = keyframesOf(c, prop)
+  const next = prev ? undefined : keyframesOf(c, t).find((k) => k.at > at);
+  const keys = keyframesOf(c, t)
     .filter((k) => k.at !== at)
     .map((k) => (k === next && k.span ? withoutSpan(k) : k));
-  const key: Keyframe = { at, value: clamp(prop, value), easing: easing ?? prev?.easing ?? "smooth" };
-  if (prev?.span && (easing === undefined || easing === prev.easing)) key.span = prev.span;
+  const key: AnyKey = { at, value: clampValue(t, value), ease: ease ?? prev?.ease ?? "linear" };
+  if (prev?.span && (ease === undefined || ease === prev.ease)) key.span = prev.span;
   keys.push(key);
   keys.sort((a, b) => a.at - b.at);
-  return { ...c, keyframes: { ...c.keyframes, [prop]: keys } };
+  return withTrack(c, t, keys);
 }
 
 /** Remove a keyframe; removing the last one keeps its value as the stored value so nothing jumps. */
-export function removeKeyframe(c: Clip, prop: KeyProp, at: Frames): Clip {
-  const all = keyframesOf(c, prop);
+export function removeKeyframe(c: Clip, t: KeyTarget, at: Frames): Clip {
+  const all = keyframesOf(c, t);
   const gone = all.find((k) => k.at === at);
   if (!gone) return c;
   // The key after the removed one now ends a longer segment: its remembered curve part no longer applies.
   const after = all.find((k) => k.at > at);
   const keys = all.filter((k) => k !== gone).map((k) => (k === after && k.span ? withoutSpan(k) : k));
-  const keyframes = { ...c.keyframes };
-  if (keys.length) keyframes[prop] = keys;
-  else delete keyframes[prop];
-  let next: Clip = { ...c, keyframes };
-  if (!Object.keys(keyframes).length) delete next.keyframes;
-  if (!keys.length) next = withBase(next, prop, gone.value);
-  return next;
+  const next = withTrack(c, t, keys);
+  return keys.length ? next : withBase(next, t, gone.value);
 }
 
 /** Set a property's stored value. */
-export function withBase(c: Clip, prop: KeyProp, value: number): Clip {
-  const v = clamp(prop, value);
-  if (isEffectProp(prop)) return { ...c, effects: effectsOf(c).map((e) => (`fx:${e.id}` === prop ? { ...e, radius: v } : e)) };
-  if (prop === "volume") return patchClip(c, { sound: { volumeDb: v } });
-  if (prop === "size") return patchClip(c, { text: { size: v } });
-  return patchClip(c, { transform: { [prop]: v } });
+export function withBase(c: Clip, t: KeyTarget, value: KeyValue): Clip {
+  if (t.property === "position") return patchClip(c, { transform: clampValue(t, value) as Point });
+  const v = clamp(t, value as number);
+  if (t.property === "effect") return { ...c, effects: effectsOf(c).map((e) => (e.id === t.effect ? { ...e, radius: v } : e)) };
+  if (t.property === "volume") return patchClip(c, { sound: { volumeDb: v } });
+  if (t.property === "size") return patchClip(c, { text: { size: v } });
+  return patchClip(c, { transform: { [t.property]: v } });
 }
 
 /**
  * Typing a value: with keyframes on the property it sets a keyframe at the
- * playhead (as editors do), otherwise it changes the stored value.
+ * playhead (as editors do), otherwise it changes the stored value. For
+ * position, `axis` names the one typed; the other keeps its value there.
  */
-export function editValue(c: Clip, prop: KeyProp, value: number, frame: Frames): Clip {
-  if (keyframesOf(c, prop).length === 0) return withBase(c, prop, value);
+export function editValue(c: Clip, t: KeyTarget, value: number, frame: Frames, axis?: "x" | "y"): Clip {
+  const typed: KeyValue = t.property === "position" ? { ...positionAt(c, frame), [axis ?? "x"]: value } : value;
+  if (keyframesOf(c, t).length === 0) return withBase(c, t, typed);
   const at = Math.min(Math.max(frame - c.start, 0), c.duration - 1);
-  return setKeyframe(c, prop, at, value);
+  return setKeyframe(c, t, at, typed);
 }
 
 /**
@@ -258,12 +288,12 @@ export function editValue(c: Clip, prop: KeyProp, value: number, frame: Frames):
  */
 export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframes"] {
   if (!c.keyframes) return undefined;
-  const out: NonNullable<Clip["keyframes"]> = {};
+  const out: KeyTrack[] = [];
   const last = to - from - 1;
-  for (const prop of Object.keys(c.keyframes) as AnimatedProp[]) {
-    const keys = keyframesOf(c, prop);
+  for (const track of c.keyframes) {
+    const keys: AnyKey[] = track.keys;
     if (!keys.length) continue;
-    const valueAtOffset = (at: Frames) => valueAt(c, prop, c.start + at);
+    const valueAtOffset = (at: Frames) => keyValueAt(c, track, c.start + at);
     /** The segment strictly containing an offset, if any. */
     const segment = (at: Frames) => {
       const i = keys.findIndex((k) => k.at > at);
@@ -271,26 +301,26 @@ export function cropKeyframes(c: Clip, from: Frames, to: Frames): Clip["keyframe
     };
     const head = segment(from);
     const tail = segment(from + last);
-    const kept: Keyframe[] = keys
+    const kept: AnyKey[] = keys
       .filter((k) => k.at >= from && k.at <= from + last)
       .map((k) => {
-        const moved: Keyframe = { ...k, at: k.at - from };
+        const moved: AnyKey = { ...k, at: k.at - from };
         // The first kept key's incoming segment now starts at the new edge.
         if (head && k === head.b) moved.span = [curvePos(head.a, head.b, from), head.b.span?.[1] ?? 1];
         return moved;
       });
-    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from)) kept.unshift({ at: 0, value: valueAtOffset(from), easing: "linear" });
+    if (from > 0 && !kept.some((k) => k.at === 0) && keys.some((k) => k.at < from)) kept.unshift({ at: 0, value: valueAtOffset(from), ease: "linear" });
     if (!kept.some((k) => k.at === last) && keys.some((k) => k.at > from + last)) {
-      const end: Keyframe = { at: last, value: valueAtOffset(from + last), easing: tail?.b.easing ?? "linear" };
+      const end: AnyKey = { at: last, value: valueAtOffset(from + last), ease: tail?.b.ease ?? "linear" };
       if (tail) {
         const start = head && head.b === tail.b ? curvePos(head.a, head.b, from) : (tail.b.span?.[0] ?? 0);
         end.span = [start, curvePos(tail.a, tail.b, from + last)];
       }
       kept.push(end);
     }
-    out[prop] = kept;
+    out.push({ ...tagOf(track), keys: kept } as KeyTrack);
   }
-  return Object.keys(out).length ? out : undefined;
+  return out.length ? out : undefined;
 }
 
 /** Linear amplitude for decibels. */
@@ -300,8 +330,8 @@ export const dbToGain = (db: number) => Math.pow(10, db / 20);
  * Retime a key and keep its value and easing (the contract's move_keyframe). Nothing changes when there is no key
  * at `from`, `to` already has one, or `to` is outside the clip. The curves around both places start whole again.
  */
-export function moveKeyframe(c: Clip, prop: KeyProp, from: Frames, to: Frames): Clip {
-  const all = keyframesOf(c, prop);
+export function moveKeyframe(c: Clip, t: KeyTarget, from: Frames, to: Frames): Clip {
+  const all = keyframesOf(c, t);
   const key = all.find((k) => k.at === from);
   if (!key || from === to || all.some((k) => k.at === to) || to < 0 || to >= c.duration) return c;
   const near = new Set([all.find((k) => k.at > from), all.find((k) => k.at > to)]);
@@ -310,13 +340,8 @@ export function moveKeyframe(c: Clip, prop: KeyProp, from: Frames, to: Frames): 
     .map((k) => (near.has(k) && k.span ? withoutSpan(k) : k))
     .concat({ ...withoutSpan(key), at: to })
     .sort((a, b) => a.at - b.at);
-  return { ...c, keyframes: { ...c.keyframes, [prop]: keys } };
+  return withTrack(c, t, keys);
 }
 
 /** Remove every key of a property (the contract's clear_keyframes); its stored value takes over again. */
-export function clearKeyframes(c: Clip, prop: KeyProp): Clip {
-  if (!keyframesOf(c, prop).length) return c;
-  const { [prop]: _gone, ...rest } = c.keyframes ?? {};
-  const { keyframes: _k, ...clip } = c;
-  return Object.keys(rest).length ? { ...clip, keyframes: rest } : clip;
-}
+export const clearKeyframes = (c: Clip, t: KeyTarget): Clip => (keyframesOf(c, t).length ? withTrack(c, t, []) : c);

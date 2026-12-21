@@ -1926,6 +1926,6 @@ function ClipView({
 /** Times (frames from the clip start) that hold a keyframe on any property. */
 function keyframeTimes(clip: Clip): Frames[] {
   const at = new Set<Frames>();
-  for (const list of Object.values(clip.keyframes ?? {})) for (const k of list ?? []) if (k.at >= 0 && k.at <= clip.duration) at.add(k.at);
+  for (const { keys } of clip.keyframes ?? []) for (const k of keys) if (k.at >= 0 && k.at <= clip.duration) at.add(k.at);
   return [...at].sort((a, b) => a - b);
 }

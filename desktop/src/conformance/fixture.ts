@@ -68,7 +68,7 @@ export function conformanceProject(): Project {
           sourceIn: 0,
           duration: s(6),
           text: { ...DEFAULT_TEXT, words: "First walkthrough" },
-          keyframes: { opacity: [{ at: s(0.5), value: 0, easing: "linear" }, { at: s(1.4), value: 100, easing: "linear" }] },
+          keyframes: [{ property: "opacity", keys: [{ at: s(0.5), value: 0, ease: "linear" }, { at: s(1.4), value: 100, ease: "linear" }] }],
         },
         { id: "c-product", trackId: "t-v2", assetId: "m-product", start: s(12), sourceIn: 0, duration: s(8) },
         { id: "c-street", trackId: "t-v1", assetId: "m-street", start: 0, sourceIn: 0, duration: s(8) },

@@ -63,7 +63,7 @@ export function heard(seq: Sequence, trackId: Id): boolean {
 export function levelsOf(c: Clip, fps: number, frame: Frames): ClipLevels {
   if (c.levels) return c.levels;
   const s = soundOf(c);
-  return { gains: [], fadeIn: s.fadeIn / fps, fadeOut: s.fadeOut / fps, gainDb: valueAt(c, "volume", frame) };
+  return { gains: [], fadeIn: s.fadeIn / fps, fadeOut: s.fadeOut / fps, gainDb: valueAt(c, { property: "volume" }, frame) };
 }
 
 /** First sample and the sample after the last, on the timeline. */
