@@ -85,21 +85,22 @@ describe("peaks", () => {
     vi.restoreAllMocks();
   });
 
-  it("the 10D envelope follows the real sound: full scale fills its band, silence pinches flat", async () => {
+  it("the 10D envelope follows the real sound edge to edge: full scale fills its band from the first pixel, silence is flat", async () => {
     // One second at full scale, then one second of silence, decoded at 1000 Hz.
     const rate = 1000;
     const samples = Float32Array.from({ length: 2 * rate }, (_, i) => (i < rate ? (i % 2 ? 1 : -1) : 0));
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
-    // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 42, its middle at 29.
+    // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 44, its middle at 30.
     const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} top={16} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
-    expect(top[0]).toEqual([4, 29]);
-    expect(top.at(-1)).toEqual([596, 29]);
-    expect(top.filter(([x]) => x > 5 && x < 299).every(([, y]) => y === 17.5)).toBe(true);
-    expect(top.filter(([x]) => x > 301).every(([, y]) => y === 29)).toBe(true);
+    // Sound that starts at the cut shows at the cut: no forced zero, no side gap.
+    expect(top[0]).toEqual([0, 17.5]);
+    expect(top.at(-1)).toEqual([600, 30]);
+    expect(top.filter(([x]) => x < 299).every(([, y]) => y === 17.5)).toBe(true);
+    expect(top.filter(([x]) => x > 301).every(([, y]) => y === 30)).toBe(true);
     vi.restoreAllMocks();
   });
 
@@ -114,11 +115,11 @@ describe("peaks", () => {
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
-    // A point at each pixel centre from 4.5 to 29.5, between the pinched ends at 4 and 30.
-    expect(top.map(([x]) => x)).toEqual([4, ...Array.from({ length: 26 }, (_, i) => 4.5 + i), 30]);
+    // A point at each pixel centre from 0.5 to 33.5, reaching the clip's edges at 0 and 34.
+    expect(top.map(([x]) => x)).toEqual([0, ...Array.from({ length: 34 }, (_, i) => 0.5 + i), 34]);
     // Pixels 12 and 13 (300 to 350 ms) are the gap: they pinch to the middle, the words either side do not.
     const y = new Map(top);
-    expect([y.get(12.5), y.get(13.5)]).toEqual([18, 18]);
+    expect([y.get(12.5), y.get(13.5)]).toEqual([19, 19]);
     expect(y.get(11.5)).toBeLessThan(10);
     expect(y.get(14.5)).toBeLessThan(10);
     vi.restoreAllMocks();
@@ -150,7 +151,7 @@ describe("peaks", () => {
       await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
       const xs = () => points(container).map(([x]) => x);
       // On screen 0 to 800 px: tiles 0 and 1, and one spare after.
-      expect(Math.min(...xs())).toBe(4);
+      expect(Math.min(...xs())).toBe(0);
       expect(Math.max(...xs())).toBe(3 * TILE);
       scrolled = 3000;
       act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));

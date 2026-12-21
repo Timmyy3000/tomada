@@ -1588,11 +1588,31 @@ function ClipView({
   const keyTimes = audio ? [] : keyframeTimes(clip);
   // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
-  const [nameW, setNameW] = useState(() => name.length * 6.5);
+  // The least a shown name takes: its first three characters and "…" (decision 04), measured where the browser can.
+  const [shortest, setShortest] = useState(() => Math.min(3, name.length) * 6.5 + 8);
   useLayoutEffect(() => {
     const el = nameRef.current;
     if (!el) return;
-    const measure = () => setNameW(el.scrollWidth || name.length * 6.5);
+    const measure = () => {
+      const whole = el.scrollWidth;
+      const text = el.firstChild;
+      let w = whole ? (whole / Math.max(1, name.length)) * Math.min(3, name.length) + 8 : Math.min(3, name.length) * 6.5 + 8;
+      if (text && typeof document.createRange === "function") {
+        // The first three characters, and a "…" briefly appended so it's measured in the same font (about 10 px, not one character).
+        const dots = el.appendChild(document.createTextNode("\u2026"));
+        const width = (node: Node, from: number, to: number) => {
+          const r = document.createRange();
+          r.setStart(node, from);
+          r.setEnd(node, to);
+          return typeof r.getBoundingClientRect === "function" ? r.getBoundingClientRect().width : 0;
+        };
+        const prefix = width(text, 0, Math.min(3, name.length));
+        const ellipsis = width(dots, 0, 1);
+        dots.remove();
+        if (prefix > 0 && ellipsis > 0) w = prefix + ellipsis;
+      }
+      setShortest(w);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
@@ -1607,7 +1627,7 @@ function ClipView({
   const drawW = audio ? Math.max(width, boxW) : width;
   // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
   // waveform shows, across the clip, and the name stays in the clip's label and title.
-  const lay = soundLayout(drawW, nameW, name.length);
+  const lay = soundLayout(drawW, height, shortest);
   const nameHidden = audio && lay.nameHidden;
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;

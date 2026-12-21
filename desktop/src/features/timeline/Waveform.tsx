@@ -7,21 +7,23 @@ import styles from "./Timeline.module.css";
 export const TILE = 512;
 /** Tiles kept per decoded sound: 2 KB each. */
 const MAX_TILES = 1000;
-/** Height of the name's own top line (10D): the waveform goes below it. */
-const NAME_LINE = 16;
+/** The name's own top row (10D): 14 px of 12 px type, 6 px in from the left. The waveform fills the height below. */
+export const NAME_ROW = 14;
+const NAME_INSET = 6;
+/** Lanes lower than this have no name row: the waveform takes the full height, the name shows on hover and focus. */
+export const NAME_ROW_MIN_HEIGHT = 36;
 /** Gap between the wave band and the loudest peak, top and bottom. */
 const BAND_PAD = 1.5;
-/** Gap at each end of the clip: 4 px (10D), 1 px on a clip too narrow to spare it. */
-const waveInset = (width: number) => (width < 24 ? 1 : 4);
 
 /**
- * Where a sound clip's name and waveform go (10D full-width sound). The name sits on its own top line and
- * ellipsises while three characters and "…" fit (decision 04); below that it hides. The waveform always runs
- * across the clip, inset at each end, under the name line, or the full height when the name is hidden.
+ * Where a sound clip's name and waveform go (10D full-width sound). The waveform always spans the whole clip, left
+ * edge to right edge, whatever the name's width. On lanes 36 px and taller the name sits on its own 14 px top row and
+ * ellipsises while three characters and "…" fit (decision 04); otherwise it hides and the waveform takes the height.
  */
-export function soundLayout(width: number, nameW: number, chars: number): { nameHidden: boolean; waveTop: number } {
-  const nameHidden = width - 16 < (nameW / Math.max(1, chars)) * 3 + 8;
-  return { nameHidden, waveTop: nameHidden ? 2 : NAME_LINE };
+/** `shortest`: the width of the name's first three characters and "…", as rendered. */
+export function soundLayout(width: number, height: number, shortest: number): { nameHidden: boolean; waveTop: number } {
+  const nameHidden = height < NAME_ROW_MIN_HEIGHT || width - 2 * NAME_INSET < shortest;
+  return { nameHidden, waveTop: nameHidden ? 0 : NAME_ROW };
 }
 
 const tiles = new WeakMap<Peaks, Map<string, Float32Array>>();
@@ -103,19 +105,20 @@ export function Waveform({
   const peaks = usePeaks(asset, fps);
   const ref = useRef<SVGSVGElement>(null);
   const vis = useVisible(ref);
-  const start = waveInset(width);
-  const end = width - start;
+  const start = 0;
+  const end = width;
   if (!peaks || end - start < 2) return null;
   const pps = ppf * fps;
   const offset = sourceIn * ppf;
   const from = Math.max(start, vis?.[0] ?? start);
   const to = Math.min(end, vis?.[1] ?? end);
-  const bottom = height - 2;
+  const bottom = height;
   const mid = (top + bottom) / 2;
   const scale = Math.max(0, (bottom - top) / 2 - BAND_PAD);
-  // Column j covers source px [j, j + 1), drawn at its centre j + 0.5 - offset.
-  const xs: number[] = [from];
-  const half: number[] = [0];
+  // Column j covers source px [j, j + 1), drawn at its centre j + 0.5 - offset; the first and last columns reach the
+  // clip's edges. No forced zero at the ends: sound that starts at the cut shows at the cut.
+  const xs: number[] = [];
+  const half: number[] = [];
   if (to > from) {
     let tile: Float32Array | null = null;
     let tileIndex = -1;
@@ -129,11 +132,13 @@ export function Waveform({
       xs.push(j + 0.5 - offset);
       half.push(tile![j - k * TILE]! * scale);
     }
-    xs.push(to);
-    half.push(0);
+    if (xs.length > 0) {
+      xs.unshift(from);
+      half.unshift(half[0]!);
+      xs.push(to);
+      half.push(half[half.length - 1]!);
+    }
   }
-  // Off-screen cut ends pinch too; only a clip's real ends are ever seen.
-  half[half.length - 1] = 0;
   return (
     <svg ref={ref} className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
       {xs.length > 2 && <path d={linePath(xs, half, mid)} />}
