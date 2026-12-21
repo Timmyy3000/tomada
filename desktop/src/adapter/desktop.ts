@@ -1,5 +1,5 @@
 import type { MediaAsset, RecentProject } from "../domain/types";
-import type { ExportResult, ImportResult } from "./client";
+import type { ExportProgress, ExportResult, ImportResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileName } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
@@ -101,8 +101,8 @@ export class DesktopEngineClient extends EngineClient {
    * Export to the workspace's exports folder, made if needed, under a name no
    * other file has: an earlier export is never replaced.
    */
-  override async exportVideo(projectId: string, { output, signal }: { output?: string; signal?: AbortSignal } = {}): Promise<ExportResult> {
-    return super.exportVideo(projectId, { output: output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))), ...(signal ? { signal } : {}) });
+  override async exportVideo(projectId: string, options: { output?: string; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
+    return super.exportVideo(projectId, { ...options, output: options.output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileName(projectId))) });
   }
 
   /** Native Import: null when the dialog was cancelled. */

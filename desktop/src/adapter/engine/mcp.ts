@@ -61,6 +61,20 @@ export interface ServerInfo {
 export const PROTOCOL_VERSION = "2025-06-18";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** One progress notice for a call (contract 0.20.0): a percent, and what the engine is doing now. */
+export interface Progress {
+  percent: number;
+  stage: string;
+}
+
+/** Per-call extras: progress notices, and a signal that asks the engine to stop the call. */
+export interface CallOptions {
+  timeoutMs?: number;
+  onProgress?: (p: Progress) => void;
+  /** Aborting sends notifications/cancelled; the call still settles with the engine's `cancelled` error. */
+  signal?: AbortSignal;
+}
+
 interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: EngineError) => void;
@@ -77,6 +91,7 @@ const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && 
 export class McpClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
+  private progress = new Map<number, (p: Progress) => void>();
   private exited: EngineError | null = null;
   private info: ServerInfo | null = null;
   private protocol: string | null = null;
@@ -127,8 +142,9 @@ export class McpClient {
    * Call a tool and return its structured result. A tool error becomes an
    * EngineError with the engine's code; nothing is retried.
    */
-  async callTool<T = unknown>(name: string, args: Json, timeoutMs?: number): Promise<T> {
-    const result = await this.request("tools/call", { name, arguments: args }, timeoutMs);
+  async callTool<T = unknown>(name: string, args: Json, options: number | CallOptions = {}): Promise<T> {
+    const opts = typeof options === "number" ? { timeoutMs: options } : options;
+    const result = await this.request("tools/call", { name, arguments: args }, opts);
     if (!isObj(result)) throw new EngineError("protocol", `${name}: the engine sent no result.`);
     let body: unknown = result.structuredContent;
     if (body === undefined) {
@@ -155,8 +171,8 @@ export class McpClient {
    * each is sent when the previous one has settled. The timeout runs from
    * the moment a call is sent.
    */
-  private request(method: string, params: Json, timeoutMs?: number): Promise<unknown> {
-    const run = this.queue.then(() => this.send(method, params, timeoutMs));
+  private request(method: string, params: Json, opts: CallOptions = {}): Promise<unknown> {
+    const run = this.queue.then(() => this.send(method, params, opts));
     this.queue = run.then(
       () => undefined,
       () => undefined,
@@ -164,18 +180,27 @@ export class McpClient {
     return run;
   }
 
-  private send(method: string, params: Json, timeoutMs?: number): Promise<unknown> {
+  private send(method: string, params: Json, { timeoutMs, onProgress, signal }: CallOptions): Promise<unknown> {
     if (this.exited) return Promise.reject(this.exited);
+    // Cancelled while it waited its turn: never sent, so there's nothing for the engine to stop.
+    if (signal?.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled before it started."));
     const id = this.nextId++;
     const ms = timeoutMs ?? this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    return new Promise((resolve, reject) => {
+    const cancel = () => this.write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "The user cancelled." } });
+    const done = () => {
+      this.progress.delete(id);
+      signal?.removeEventListener("abort", cancel);
+    };
+    return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new EngineError("timeout", `The engine didn't answer ${method === "tools/call" ? String(params.name) : method} within ${Math.round(ms / 1000)} s.`));
       }, ms);
       this.pending.set(id, { resolve, reject, timer });
-      this.write({ jsonrpc: "2.0", id, method, params });
-    });
+      if (onProgress) this.progress.set(id, onProgress);
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.write({ jsonrpc: "2.0", id, method, params: onProgress ? { ...params, _meta: { progressToken: id } } : params });
+    }).finally(done);
   }
 
   private write(msg: Json) {
@@ -192,6 +217,12 @@ export class McpClient {
       return; // not ours to interpret; stdout carries only protocol messages
     }
     if (isObj(msg) && typeof msg.method === "string" && msg.id === undefined) {
+      if (msg.method === "notifications/progress" && isObj(msg.params)) {
+        const { progressToken, progress, total, message } = msg.params;
+        const to = typeof progressToken === "number" ? this.progress.get(progressToken) : undefined;
+        if (to && typeof progress === "number") to({ percent: Math.round((progress / (typeof total === "number" && total > 0 ? total : 100)) * 100), stage: typeof message === "string" ? message : "" });
+        return;
+      }
       this.onNotification?.(msg.method, msg.params);
       return;
     }

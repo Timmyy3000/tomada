@@ -4,7 +4,7 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportResult, ImportResult } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult } from "../adapter/client";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
 import { sequenceDuration, withLinked, type EditOp } from "../domain/edits";
@@ -113,6 +113,8 @@ export interface EditorState {
   busy: string | null;
   /** An export is running. Only one at a time. */
   exporting: boolean;
+  /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
+  exportProgress: ExportProgress | null;
 
   /* Project */
   project: Project | null;
@@ -581,6 +583,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lastImport: null,
       busy: null,
       exporting: false,
+      exportProgress: null,
       project: null,
       saveState: { kind: "unsaved" },
       canUndo: false,
@@ -852,9 +855,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         exportToast = apart
           ? { id: ++toastId, text: `Exporting ${p.name} as it is now. Keep editing; later changes aren't in this export.`, undoable: false, startedAt: Date.now(), cancellable: true }
           : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
-        set({ exporting: true, toast: exportToast });
+        set({ exporting: true, exportProgress: null, toast: exportToast });
         try {
-          const r = await client.exportVideo!(p.id, abort ? { signal: abort.signal } : undefined);
+          const onProgress = (progress: ExportProgress) => mine === session && set({ exportProgress: progress });
+          const r = await client.exportVideo!(p.id, { onProgress, ...(abort ? { signal: abort.signal } : {}) });
           if (mine !== session) return r;
           const notes = r.warnings.length ? `\n\nNotes from the engine:\n${r.warnings.join("\n")}` : "";
           set({
@@ -881,7 +885,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } finally {
           if (exportAbort === abort) exportAbort = null;
           exportToast = null;
-          set({ exporting: false });
+          set({ exporting: false, exportProgress: null });
         }
       },
       cancelExport: () => exportAbort?.abort(),

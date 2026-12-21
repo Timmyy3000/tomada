@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
-import type { Capability } from "../../adapter/client";
+import type { Capability, ExportProgress } from "../../adapter/client";
 import { EngineError } from "../../adapter/engine/mcp";
 import { createEditorStore, StoreContext } from "../../state/store";
 import { FADE_MS, STATUS_MS } from "../ActionStatus";
@@ -25,7 +25,9 @@ class BackgroundClient extends FixtureClient {
   override unsupported(cap: Capability) {
     return cap === "export" ? null : super.unsupported(cap);
   }
-  exportVideo(_id: string, options?: { signal?: AbortSignal }) {
+  progress: ((p: ExportProgress) => void) | undefined;
+  exportVideo(_id: string, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }) {
+    this.progress = options?.onProgress;
     return new Promise<never>((_, reject) => options?.signal?.addEventListener("abort", () => reject(new EngineError("cancelled", "cancelled"))));
   }
 }
@@ -87,6 +89,21 @@ describe("Action status (decision 0037)", () => {
     // A status that outlived a switch (it can't now; this is the guard behind it): no Undo on another project.
     act(() => store.setState((s) => ({ toast: { ...s.toast!, projectId: "p-launch" } })));
     expect(within(status()).queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("shows the export's stage and percent as the engine reports them, and nothing once it ends", async () => {
+    const client = new BackgroundClient();
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let run!: Promise<unknown>;
+    act(() => void (run = store.getState().exportVideo()));
+    expect(screen.queryByTestId("export-progress")).toBeNull();
+    act(() => client.progress!({ percent: 42, stage: "drawing frames" }));
+    expect(screen.getByTestId("export-progress")).toHaveTextContent("Drawing frames · 42%");
+    fireEvent.click(within(status()).getByRole("button", { name: "Cancel" }));
+    await act(() => run);
+    expect(store.getState().exportProgress).toBeNull();
+    expect(screen.queryByTestId("export-progress")).toBeNull();
   });
 
   it("keeps the export's Cancel at the end while an edit's status covers it (L15)", async () => {

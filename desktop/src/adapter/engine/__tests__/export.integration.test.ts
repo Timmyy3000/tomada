@@ -84,7 +84,8 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     const other = await head();
     const pinned = (await other.status()).head_revision;
     let rendered = false;
-    const running = a.exportVideo(project.id, { output: "exports/background.mp4" }).finally(() => (rendered = true));
+    const progress: { percent: number; stage: string }[] = [];
+    const running = a.exportVideo(project.id, { output: "exports/background.mp4", onProgress: (p) => progress.push(p) }).finally(() => (rendered = true));
     // An edit through the app's own engine, while the export renders: it lands before the render ends.
     const m = project.media[0]!;
     const plan = insertOps(project.sequence, m, project.sequence.clips.reduce((e, c) => Math.max(e, c.start + c.duration), 0), 0, 30, "V1");
@@ -94,6 +95,11 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     expect((await other.status()).head_revision).toBeGreaterThan(pinned);
     const r = await running;
     expect(r.frames).toBe(20 * 30);
+    // Contract 0.20.0 progress: it only goes up, names what it's doing, and ends at 100.
+    expect(progress.length).toBeGreaterThan(2);
+    expect(progress.every((p, i) => i === 0 || p.percent >= progress[i - 1]!.percent)).toBe(true);
+    expect(progress.at(-1)!.percent).toBe(100);
+    expect(progress.map((p) => p.stage)).toContain("drawing frames");
     // The same revision rendered on its own, with nothing editing meanwhile: the same bytes.
     await other.mcp.callTool("render_range", { project: project.id, output: "exports/clean.mp4", revision: pinned, overwrite: false }, 600_000);
     expect(sha256(await fs.readFile(`${exportsDir()}/background.mp4`))).toBe(sha256(await fs.readFile(`${exportsDir()}/clean.mp4`)));
@@ -122,6 +128,62 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     expect(left.filter((e) => e === "cancelled.mp4" || isRenderScrap(e, "cancelled.mp4"))).toEqual([]);
     project = await a.openProject(project.id);
     expect(project.sequence.clips.length).toBeGreaterThan(0);
+  });
+
+  /** A client of its own on this workspace, its export engines wrapped by `wrap`, with the project open. */
+  const exporter = async (cancelGraceMs: number, wrap: (t: NodeTransport) => NodeTransport = (t) => t) => {
+    const main = await spawnEngine(BIN!, root);
+    procs.push(main);
+    const apart: NodeTransport[] = [];
+    const c = new EngineClient(main, root, {
+      cancelGraceMs,
+      exportEngine: async () => {
+        const t = await spawnEngine(BIN!, root);
+        procs.push(t);
+        apart.push(t);
+        return wrap({ ...t, close: () => t.kill() });
+      },
+      removeExportScraps: async (output) => {
+        const name = output.slice(output.lastIndexOf("/") + 1);
+        for (const e of await scraps(name)) await fs.rm(`${exportsDir()}/${e}`, { recursive: false, force: true });
+      },
+    });
+    await c.connect();
+    await c.openProject(project.id);
+    return { c, apart };
+  };
+  const writing = async (name: string) => {
+    for (let i = 0; i < 600 && (await scraps(name)).length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+    expect((await scraps(name)).length).toBeGreaterThan(0);
+  };
+
+  it("Cancel asks the export engine to stop, and it does by itself: no file, and its process ends", async () => {
+    // A grace far past the test's own timeout: only the engine's own cancelled reply can end this export in time.
+    const { c, apart } = await exporter(10 * 60_000);
+    const abort = new AbortController();
+    const running = c.exportVideo(project.id, { output: "exports/asked.mp4", signal: abort.signal });
+    await writing("asked.mp4");
+    const t0 = Date.now();
+    abort.abort();
+    await expect(running).rejects.toMatchObject({ code: "cancelled" });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    await apart[0]!.exited;
+    expect((await fs.readdir(exportsDir())).filter((e) => e === "asked.mp4" || isRenderScrap(e, "asked.mp4"))).toEqual([]);
+    c.close();
+  });
+
+  it("an export engine that doesn't answer Cancel is stopped by force after the grace, leaving nothing", async () => {
+    // Its Cancel never arrives: the engine renders on, as one that had hung would.
+    const deaf = (t: NodeTransport): NodeTransport => ({ ...t, send: (line: string) => (line.includes("notifications/cancelled") ? undefined : t.send(line)) });
+    const { c, apart } = await exporter(300, deaf);
+    const abort = new AbortController();
+    const running = c.exportVideo(project.id, { output: "exports/deaf.mp4", signal: abort.signal });
+    await writing("deaf.mp4");
+    abort.abort();
+    await expect(running).rejects.toMatchObject({ code: "cancelled" });
+    await apart[0]!.exited;
+    expect((await fs.readdir(exportsDir())).filter((e) => e === "deaf.mp4" || isRenderScrap(e, "deaf.mp4"))).toEqual([]);
+    c.close();
   });
 
   /** An edit from another client, then undone; resolves once it is in. */

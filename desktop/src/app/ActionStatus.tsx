@@ -21,6 +21,7 @@ export function ActionStatus() {
   const projectId = useEditor((s) => s.project?.id);
   // An export that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
   const exportCancel = useEditor((s) => s.exporting && !!s.client.backgroundExport);
+  const progress = useEditor((s) => s.exportProgress);
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -69,6 +70,13 @@ export function ActionStatus() {
         <span className={styles.text} title={toast.text}>
           {toast.text}
         </span>
+        {toast.startedAt !== undefined && progress && (
+          // Hidden from screen readers like the time: the live region would read it out up to ten times a second.
+          <span className={styles.elapsed} aria-hidden data-testid="export-progress">
+            {progress.stage ? `${progress.stage[0]!.toUpperCase()}${progress.stage.slice(1)} · ` : ""}
+            {progress.percent}% ·
+          </span>
+        )}
         {toast.startedAt !== undefined && <Elapsed since={toast.startedAt} />}
         {toast.cancellable && (
           <button type="button" className={styles.action} onClick={() => s.cancelExport()} title="Stop the export. Nothing is saved.">

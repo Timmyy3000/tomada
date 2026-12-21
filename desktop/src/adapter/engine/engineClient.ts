@@ -3,7 +3,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { AgentConnection, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, TomadaClient } from "../client";
 import { mergeLocal, newPlan, outsideRoot, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
-import { EngineError, McpClient, type ServerInfo } from "./mcp";
+import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, type Rational } from "./time";
 import type { LineTransport } from "./transport";
@@ -45,6 +45,8 @@ export interface EngineClientOptions {
    * close() must stop it at once (a render reads no input). Without it, exports run in this client's engine.
    */
   exportEngine?: () => Promise<LineTransport>;
+  /** How long a cancelled export engine gets to stop by itself before it is stopped by force. Default 2 s. */
+  cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
   removeExportScraps?: (output: string) => Promise<void>;
 }
@@ -465,10 +467,14 @@ export class EngineClient implements TomadaClient {
    * temporary file and renames it at the end, so `output` never holds part of a render.
    *
    * With `exportEngine`, it renders in an engine of its own, so this client's engine keeps answering edits, and
-   * `signal` cancels it: that engine is stopped and its temporary files deleted. Without, it renders here, every
-   * other call waits for it, and it can't be cancelled. The engine reports no progress.
+   * `signal` cancels it (contract 0.20.0: notifications/cancelled; the engine leaves no file). An engine that
+   * doesn't stop within `cancelGraceMs` is stopped by force and its temporary files deleted. Without, it renders
+   * here and every other call waits for it. `onProgress` gets the engine's percent and stage as it goes.
    */
-  async exportVideo(projectId: Id, { output = this.exportPath(projectId), signal }: { output?: string; signal?: AbortSignal } = {}): Promise<ExportResult> {
+  async exportVideo(
+    projectId: Id,
+    { output = this.exportPath(projectId), signal, onProgress }: { output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
+  ): Promise<ExportResult> {
     const p = await this.require(projectId);
     if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
     const revision = p.head;
@@ -487,9 +493,10 @@ export class EngineClient implements TomadaClient {
     const args = { project: p.rel, output, revision, overwrite: false };
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
+    const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
     const r = this.options.exportEngine
-      ? await this.renderApart(this.options.exportEngine, args, timeout, output, signal)
-      : await this.mcp.callTool<EngineRangeRender>("render_range", args, timeout);
+      ? await this.renderApart(this.options.exportEngine, args, call, output)
+      : await this.mcp.callTool<EngineRangeRender>("render_range", args, call);
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
     return {
@@ -506,17 +513,22 @@ export class EngineClient implements TomadaClient {
   }
 
   /** render_range in an engine started for it, closed when it ends; `signal` stops it and deletes its scraps. */
-  private async renderApart(start: () => Promise<LineTransport>, args: { project: string; output: string; revision: number; overwrite: boolean }, timeout: number, output: string, signal?: AbortSignal): Promise<EngineRangeRender> {
+  private async renderApart(start: () => Promise<LineTransport>, args: { project: string; output: string; revision: number; overwrite: boolean }, call: CallOptions, output: string): Promise<EngineRangeRender> {
+    const { signal } = call;
     const cancelled = () => new EngineError("cancelled", "Export cancelled. Nothing was saved.");
     if (signal?.aborted) throw cancelled();
     const mcp = new McpClient(await start(), { clientName: "tomada-desktop-export", ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }) });
-    const stop = () => mcp.close();
+    // Cancel asks the engine first (callTool sends notifications/cancelled); one that doesn't answer is stopped.
+    let force: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      force = setTimeout(() => mcp.close(), this.options.cancelGraceMs ?? 2000);
+    };
     signal?.addEventListener("abort", stop, { once: true });
     try {
       const info = await mcp.initialize();
       if (info.contract !== ENGINE_CONTRACT) throw new EngineError("unsupported", `The export engine reports contract ${info.contract ?? "none"}, not ${ENGINE_CONTRACT}.`);
       if (signal?.aborted) throw cancelled();
-      return await mcp.callTool<EngineRangeRender>("render_range", args, timeout);
+      return await mcp.callTool<EngineRangeRender>("render_range", args, call);
     } catch (e) {
       // Cancelled, timed out or crashed: a stopped engine never renamed its temporary file into place, nor removed
       // it. Once it has exited (Windows keeps an open file), delete it.
@@ -527,6 +539,7 @@ export class EngineClient implements TomadaClient {
       if (e instanceof EngineError && e.code === "timeout") throw new EngineError("timeout", "The export took too long and was stopped. Nothing was saved.");
       throw e;
     } finally {
+      clearTimeout(force);
       signal?.removeEventListener("abort", stop);
       mcp.close();
     }

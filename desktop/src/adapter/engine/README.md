@@ -22,7 +22,7 @@ engine didn't do.
 
 ```ts
 const client = new EngineClient(transport, "/abs/workspace", { mediaPresent, mediaUrl });
-await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (0.18.0)
+await client.connect(); // initialize; refuses any contract other than ENGINE_CONTRACT (engine-pin.json)
 ```
 
 `serverInfo.contract` must equal `ENGINE_CONTRACT` exactly. The crate version

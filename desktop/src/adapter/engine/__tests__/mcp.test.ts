@@ -110,3 +110,49 @@ describe("McpClient", () => {
     await expect(new McpClient(t).initialize()).rejects.toMatchObject({ code: "protocol" });
   });
 });
+
+describe("progress and cancel (contract 0.20.0)", () => {
+  it("asks for progress with the call's id as token, and hands each notice to that call only", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    const seen: unknown[] = [];
+    const call = mcp.callTool("render_range", { project: "a.toma" }, { onProgress: (p) => seen.push(p) });
+    await flush();
+    const sent = t.sent[0]!;
+    expect(sent.params).toMatchObject({ name: "render_range", _meta: { progressToken: sent.id } });
+    t.emit({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: sent.id, progress: 42, total: 100, message: "drawing frames" } });
+    t.emit({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: 999, progress: 7, total: 100, message: "someone else's" } });
+    t.emit(toolResult(sent.id!, { path: "x.mp4" }));
+    await call;
+    t.emit({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: sent.id, progress: 100, total: 100, message: "done" } });
+    expect(seen).toEqual([{ percent: 42, stage: "drawing frames" }]);
+  });
+
+  it("Cancel sends notifications/cancelled for that call, which then settles with the engine's cancelled", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    const abort = new AbortController();
+    const call = mcp.callTool("render_range", {}, { signal: abort.signal }).catch((e: unknown) => e);
+    await flush();
+    const id = t.sent[0]!.id;
+    abort.abort();
+    expect(t.sent[1]).toMatchObject({ method: "notifications/cancelled", params: { requestId: id } });
+    t.emit(toolResult(id!, { error: { code: "cancelled", message: "render_range was cancelled" } }, true));
+    expect(await call).toMatchObject({ code: "cancelled" });
+  });
+
+  it("a call cancelled while it waits its turn is never sent", async () => {
+    const t = new FakeTransport();
+    const mcp = new McpClient(t);
+    const first = mcp.callTool("a", {});
+    const abort = new AbortController();
+    const second = mcp.callTool("b", {}, { signal: abort.signal }).catch((e: unknown) => e);
+    abort.abort();
+    await flush();
+    t.emit(toolResult(t.sent[0]!.id!, {}));
+    await first;
+    expect(await second).toMatchObject({ code: "cancelled" });
+    expect(t.sent.map((m) => m.params?.name ?? m.method)).toEqual(["a"]);
+  });
+});
+

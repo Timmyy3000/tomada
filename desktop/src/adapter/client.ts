@@ -24,6 +24,12 @@ export interface EditResult {
 export type Capability = EditOp["type"] | "redo" | "importFiles" | "createFromFiles" | "importPaths" | "export";
 
 /** A finished export. */
+/** How far an export has got: a percent, and the engine's words for what it's doing ("drawing frames"). */
+export interface ExportProgress {
+  percent: number;
+  stage: string;
+}
+
 export interface ExportResult {
   /** Absolute path of the file written. */
   path: string;
@@ -128,7 +134,7 @@ export interface TomadaClient {
    * workspace's exports folder. Resolves when the file is written. `signal`
    * cancels it where the client can (canCancelExport), leaving no file.
    */
-  exportVideo?(projectId: Id, options?: { signal?: AbortSignal }): Promise<ExportResult>;
+  exportVideo?(projectId: Id, options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void }): Promise<ExportResult>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;
 
