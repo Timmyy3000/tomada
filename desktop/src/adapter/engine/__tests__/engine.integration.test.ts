@@ -223,6 +223,27 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(await a.undo(project.id)).not.toBeNull();
   });
 
+  it("takes a ripple delete with two clips shifting on each track: moves go front first (13E)", async () => {
+    const base = (await a.openProject(project.id)).sequence;
+    const first = await a.applyEdit(project.id, { type: "split", clipIds: base.clips.map((c) => c.id), at: 30 });
+    const right = first.sequence.clips.filter((c) => c.start === 30).map((c) => c.id);
+    const pieces = await a.applyEdit(project.id, { type: "split", clipIds: right, at: 45 });
+    // Each track: 15–30, 30–45, 45–65. Ripple delete the first piece: the other two shift 15 frames earlier.
+    const head = pieces.sequence.clips.find((c) => c.start === 15)!;
+    const plan = ripplePlan(pieces.sequence, "delete", 0, [head.id], project.media);
+    if (!plan.ok) throw new Error(plan.reason);
+    const r = await a.applyEdit(project.id, plan.op, "Ripple delete clip.mp4");
+    expect(r.sequence.clips.map((c) => [c.start, c.duration]).sort((x, y) => x[0]! - y[0]!)).toEqual([
+      [15, 15],
+      [15, 15],
+      [30, 20],
+      [30, 20],
+    ]);
+    for (let i = 0; i < 3; i++) await a.undo(project.id);
+    expect((await a.openProject(project.id)).sequence).toEqual(base);
+    project = await a.openProject(project.id);
+  });
+
   it("mutes an audio track in the engine and keeps lock and colour for the session", async () => {
     let r = await a.applyEdit(project.id, { type: "track", trackId: "A1", patch: { muted: true } });
     expect(r.sequence.tracks.find((t) => t.id === "A1")!.muted).toBe(true);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoProject } from "../../../adapter/fixtures";
 import { applyEdit } from "../../../domain/edits";
+import type { EditOp } from "../../../domain/edits";
 import type { Sequence } from "../../../domain/types";
 import { ripplePlan } from "../editMath";
 
@@ -11,9 +12,18 @@ const s = (sec: number) => sec * FPS;
  * V2 title 0–4, product 12–20, still 26–30; A2 music 0–30.
  */
 const demo = () => demoProject();
+/** No two clips share time on a track. */
+const overlaps = (seq: Sequence) =>
+  seq.clips.some((a) => seq.clips.some((b) => a !== b && a.trackId === b.trackId && a.start < b.start + b.duration && b.start < a.start + a.duration));
+/** Apply a plan op by op, as the engine checks it: every op must leave no overlap, or the whole batch is refused. */
 const apply = (seq: Sequence, plan: ReturnType<typeof ripplePlan>) => {
   if (!plan.ok) throw new Error(plan.reason);
-  return applyEdit(seq, plan.op, () => s(600));
+  const ops: EditOp[] = plan.op.type === "batch" ? plan.op.ops : [plan.op];
+  return ops.reduce((acc, op, i) => {
+    const next = applyEdit(acc, op, () => s(600));
+    if (overlaps(next)) throw new Error(`op ${i} (${op.type}) overlaps: the engine would refuse the batch`);
+    return next;
+  }, seq);
 };
 const at = (seq: Sequence, id: string) => {
   const c = seq.clips.find((x) => x.id === id)!;
@@ -59,6 +69,13 @@ describe("ripple (13E)", () => {
     expect(after.clips.some((c) => c.assetId === "m-interview")).toBe(false);
     expect(at(after, "c-beach").start).toBe(6);
     expect(at(after, "c-street").start).toBe(0);
+  });
+
+  it("moves clips front first, so two shifting on one track never land on each other", () => {
+    const { sequence: seq, media } = demo();
+    // Ripple deleting street alone: interview (6 -> 0) and beach (24 -> 18) both shift on V1.
+    const after = apply(seq, ripplePlan(seq, "delete", 0, ["c-street"], media));
+    expect([at(after, "c-interview").start, at(after, "c-beach").start]).toEqual([0, 18]);
   });
 
   it("is one batch: one undo step", () => {

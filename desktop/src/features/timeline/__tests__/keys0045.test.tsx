@@ -58,6 +58,23 @@ describe("Ripple trim and delete keys (13E)", () => {
     expect(clipOf(store, "c-beach")).toBeUndefined();
   });
 
+  it("a held key ripples once, and a second ripple while one is in flight is dropped", async () => {
+    const store = await setup();
+    act(() => store.getState().selectClips(["c-interview"]));
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: "w" });
+      fireEvent.keyDown(document.body, { key: "w" }); // a fast second tap, before the first lands
+      fireEvent.keyDown(document.body, { key: "w", repeat: true });
+    });
+    await act(async () => {});
+    expect(clipOf(store, "c-interview")!.duration).toBe(4 * FPS);
+    expect(clipOf(store, "c-beach")!.start).toBe(10 * FPS);
+    // Held from the start: only the first press acts.
+    act(() => store.getState().seek(8 * FPS));
+    await key("w", { repeat: true });
+    expect(clipOf(store, "c-interview")!.duration).toBe(4 * FPS);
+  });
+
   it("refuses a ripple onto a locked track and says which", async () => {
     const store = await setup();
     await act(async () => void (await store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1")));
@@ -128,26 +145,41 @@ describe("0045 keys on the timeline", () => {
     expect(store.getState().selectedClipIds).toHaveLength(store.getState().project!.sequence.clips.length);
   });
 
+  /** The marked range in seconds, from where it's drawn. */
+  const markedRange = () => {
+    const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
+    const r = screen.getByTitle("Drag to the Agent to reference this range");
+    const start = parseFloat(r.style.left) / ppf / FPS;
+    return [Math.round(start * 100) / 100, Math.round((start + parseFloat(r.style.width) / ppf / FPS) * 100) / 100];
+  };
+
   it("I and O mark a range on the timeline at the playhead", async () => {
     const store = await setup(4 * FPS);
     await key("i");
     act(() => store.getState().seek(9 * FPS));
     await key("o");
-    expect(screen.getByTitle("Drag to the Agent to reference this range")).toBeInTheDocument();
+    expect(markedRange()).toEqual([4, 9]);
   });
 
-  it("never fires while typing in a field", async () => {
+  it("I with a range already marked moves its start and keeps its end", async () => {
+    const store = await setup(9 * FPS);
+    await key("o"); // 0–9
+    expect(markedRange()).toEqual([0, 9]);
+    act(() => store.getState().seek(3 * FPS));
+    await key("i");
+    expect(markedRange()).toEqual([3, 9]);
+  });
+
+  it("never fires while typing in a field, even one inside the timeline", async () => {
     const store = await setup();
-    const input = document.createElement("input");
-    document.body.append(input);
-    input.focus();
+    const zoom = screen.getByRole("slider", { name: "Zoom" }); // an input in the timeline's own toolbar
+    zoom.focus();
     act(() => store.getState().selectClips(["c-interview"]));
-    fireEvent.keyDown(input, { key: "q" });
-    fireEvent.keyDown(input, { key: "c" });
+    const before = store.getState().project!.sequence;
+    for (const k of ["=", "q", "c", "ArrowRight"]) fireEvent.keyDown(zoom, { key: k });
     await act(async () => {});
-    expect(clipOf(store, "c-interview")!.duration).toBe(18 * FPS);
-    expect(store.getState().tool).toBe("select");
-    input.remove();
+    expect(store.getState().project!.sequence).toBe(before);
+    expect(store.getState()).toMatchObject({ zoom: 1, tool: "select", frame: 10 * FPS });
   });
 });
 

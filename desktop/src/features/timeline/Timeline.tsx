@@ -357,17 +357,27 @@ function TimelineBody({ project }: { project: Project }) {
     await s.edit({ type: "split", clipIds: plan.ids, at: s.frame }, `Split ${who(namesOf(s.project, plan.ids))} at ${formatCompact(s.frame, s.project.sequence.fps)}`, `Split ${who(namesOf(s.project, plan.ids))}`);
   }, [api]);
 
-  /** Q / W / Shift+Delete (13E): one undoable batch, then the playhead parks at the join. */
+  /**
+   * Q / W / Shift+Delete (13E): one undoable batch, then the playhead parks at the join. One at a time: a second
+   * ripple planned while the first is in flight would be planned from the state before it, and over-trim or
+   * over-shift once both land.
+   */
+  const rippling = useRef(false);
   const ripple = useCallback(
     async (kind: RippleKind) => {
       const s = api.getState();
-      if (!s.project) return;
+      if (!s.project || rippling.current) return;
       const plan = ripplePlan(s.project.sequence, kind, s.frame, s.selectedClipIds, s.project.media);
       if (!plan.ok) return s.notify(plan.reason);
       const names = who(namesOf(s.project, plan.ids));
       const [done, doing] =
         kind === "start" ? [`Trimmed the start of ${names} to the playhead`, `Trim start of ${names}`] : kind === "end" ? [`Trimmed the end of ${names} to the playhead`, `Trim end of ${names}`] : [`Ripple deleted ${names}`, `Ripple delete ${names}`];
-      if (!(await s.edit(plan.op, done, doing))) return;
+      rippling.current = true;
+      try {
+        if (!(await s.edit(plan.op, done, doing))) return;
+      } finally {
+        rippling.current = false;
+      }
       s.seek(plan.join);
       if (kind === "delete") s.selectClips([]);
     },
@@ -433,6 +443,8 @@ function TimelineBody({ project }: { project: Project }) {
         void f();
       };
       const arrow = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+      // A held edit key acts once (arrows repeat on purpose: they step and nudge).
+      if (e.repeat && !arrow) return e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return;
         if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);
