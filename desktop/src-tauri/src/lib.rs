@@ -5,7 +5,8 @@
 //! dialogs and media playback also go through official plugins. The custom
 //! commands report what the app shows to the session record (`session.rs`),
 //! which agents' engines read; `allow_media` lets the viewer play one media file
-//! outside the workspace; and the sidecar commands start, feed and stop the
+//! outside the workspace; `pick_project` and `show_workspace` ask for a project file and open the workspace folder,
+//! granting nothing; and the sidecar commands start, feed and stop the
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
@@ -75,6 +76,39 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The one workspace folder: Documents/Tomada Test (the capability's static scope and `src/adapter/host/host.ts` name it too).
+fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada Test"))
+}
+
+/// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
+/// `open` command would also add the picked file to the fs scope for good, and a project outside the workspace is
+/// refused, so it must get nothing.
+#[tauri::command]
+async fn pick_project(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Open project").add_filter("Tomada project", &["toma"]);
+    if let Ok(dir) = workspace(&app) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.to_str().ok_or("the file's name isn't valid text")?.to_owned()))
+}
+
+/// Shows the workspace folder in the file manager. It takes no path: the webview can't have another folder opened.
+#[tauri::command]
+fn show_workspace(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = workspace(&app)?;
+    #[cfg(windows)]
+    let program = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot isn't set")?).join("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let program = "/usr/bin/open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Tauri sets only the small window icon (WM_SETICON ICON_SMALL). Alt+Tab and the taskbar ask for the big one and found
 /// none, so they fell back to a generic or scaled icon. Set Icon B there too, from the exe's own icon resource (the
@@ -134,8 +168,8 @@ pub fn run() {
             // capability's static default (Documents/Tomada Test, keep in sync) goes in it too.
             {
                 use tauri_plugin_fs::FsExt;
-                if let Ok(docs) = app.path().document_dir() {
-                    let _ = app.fs_scope().allow_directory(docs.join("Tomada Test"), true);
+                if let Ok(dir) = workspace(app.handle()) {
+                    let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
             #[cfg(windows)]
@@ -156,6 +190,8 @@ pub fn run() {
             session_projects,
             session_roots,
             allow_media,
+            pick_project,
+            show_workspace,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill

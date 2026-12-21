@@ -68,6 +68,15 @@ export async function pickMedia(): Promise<string[]> {
   return Array.isArray(picked) ? picked : [picked];
 }
 
+/**
+ * Ask for a project file: its path, or null when cancelled. Unlike the media dialog this gives the app no access to
+ * what is picked (src-tauri pick_project): a project outside the workspace can't be opened, so it gets none.
+ */
+export const pickProject = (): Promise<string | null> => invoke("pick_project");
+
+/** Show the workspace folder in Explorer. */
+export const showWorkspace = (): Promise<void> => invoke("show_workspace");
+
 /** `*.toma` files at the top of the workspace, as engine-relative paths, sorted. */
 export async function listProjects(root: string): Promise<string[]> {
   const entries = await readDir(stripVerbatimPrefix(root));
@@ -247,6 +256,8 @@ export interface Host {
   ensureWorkspace(root: string): Promise<void>;
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
+  pickProject(): Promise<string | null>;
+  showWorkspace(): Promise<void>;
   listProjects(root: string): Promise<string[]>;
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
@@ -267,6 +278,8 @@ export const host: Host = {
   ensureWorkspace,
   pickWorkspace,
   pickMedia,
+  pickProject,
+  showWorkspace,
   listProjects,
   ensureInWorkspace,
   prepareExport,

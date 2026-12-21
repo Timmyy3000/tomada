@@ -4,6 +4,7 @@ import type { AgentSendResult, ExportProgress, ExportResult, ImportResult } from
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
+import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
 
@@ -33,7 +34,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -143,6 +144,24 @@ export class DesktopEngineClient extends EngineClient {
   override async exportVideo(projectId: string, options: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
     const { name, ...rest } = options;
     return super.exportVideo(projectId, { ...rest, output: options.output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileNameFor(projectId, name))) });
+  }
+
+  pickMediaPaths(): Promise<string[]> {
+    return this.os.pickMedia();
+  }
+
+  pickProjectPath(): Promise<string | null> {
+    return this.os.pickProject();
+  }
+
+  showWorkspace(): Promise<void> {
+    return this.os.showWorkspace();
+  }
+
+  /** Its path from the workspace, at any depth: an Editable project copy is in exports/<name>/. */
+  projectAt(path: string): string | null {
+    const rel = relativeToRoot(this.workspace, path);
+    return rel === null ? null : toEngineRelative(rel);
   }
 
   /** Native Import: null when the dialog was cancelled. */

@@ -144,6 +144,13 @@ export interface TomadaClient {
   /** A new project; `settings` are its canvas, rates and target (group 23), each left at the default when absent. */
   createProject(input: NewProject): Promise<Project>;
   openProject(id: Id): Promise<Project>;
+  /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
+  pickMediaPaths?(): Promise<string[]>;
+  pickProjectPath?(): Promise<string | null>;
+  /** The project a file is, for openProject; null for one outside the workspace, which this app can't open. */
+  projectAt?(path: string): Id | null;
+  /** Show the workspace folder in the file manager. */
+  showWorkspace?(): Promise<void>;
   /** Start a project from dropped or chosen files. */
   createProjectFromFiles(files: File[]): Promise<{ project: Project; result: ImportResult }>;
 
