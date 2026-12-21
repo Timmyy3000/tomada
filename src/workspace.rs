@@ -512,6 +512,10 @@ pub struct Workspace {
     /// The last frame written as a PNG. See [`PngMemo`].
     png_memo: Option<PngMemo>,
     png_memo_hits: u64,
+    /// Set while one frame is drawn for a PNG: then a frame that is the PNG
+    /// memo's is not copied out at all, and `memo_served` says so.
+    png_request: bool,
+    memo_served: bool,
     decoder_asks: u64,
     /// Media files read whole to hash them, and sampled for a fingerprint
     /// on use. For tests.
@@ -1033,7 +1037,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, png_request: false, memo_served: false, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2124,11 +2128,18 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
         let mut out = None;
+        self.memo_served = false;
         let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
+            timing::count("memo: RGB bytes copied", rgb.len() as u64);
             out = Some(rgb.to_vec());
             Ok(())
         })?;
-        let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
+        // Served from the PNG memo, the frame is not copied out: the caller publishes the memo.
+        let rgb = match out {
+            Some(rgb) => rgb,
+            None if self.memo_served => Vec::new(),
+            None => return Err(Error::new(Code::Render, "the frame was not rendered")),
+        };
         Ok(OneFrame { rgb, reuse: reuse_of(self.mode(clean), frame, &pass.how), composited: pass.composited, key: pass.keys[0] })
     }
 
@@ -2287,7 +2298,14 @@ impl Workspace {
                 let remembered = self.png_memo.as_ref().is_some_and(|m| m.key == key) && self.cache.as_mut().is_some_and(|cache| cache.has(&key));
                 if let Some(m) = self.png_memo.as_ref().filter(|_| remembered) {
                     // The last PNG's frame, still in memory and still in the cache: no need to read it.
+                    if self.png_request && end - first == 1 {
+                        // A PNG of this one frame is the memo's own PNG: nothing to copy.
+                        self.memo_served = true;
+                        (composited, _) = (composited || !direct[offset], how.push(How::Reused));
+                        continue;
+                    }
                     let rgb = m.rgb.clone();
+                    timing::count("memo: RGB bytes copied", rgb.len() as u64);
                     sink(k, &rgb)?;
                     memo = Some((key, rgb));
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
@@ -3441,15 +3459,35 @@ impl Workspace {
         // Layers at rest are one still and are always drawn.
         let (rgb, reuse, drawn, key) = match frame {
             Some(frame) => {
-                let one = self.frame_rgb(&conn, &state, &library, frame, clean)?;
+                self.png_request = true;
+                let one = self.frame_rgb(&conn, &state, &library, frame, clean);
+                self.png_request = false;
+                let one = one?;
                 (one.rgb, Some(one.reuse), one.composited, one.key)
             }
             None => (self.draw(&conn, &state)?, None, true, None),
         };
         let Canvas { width, height } = state.canvas;
+        // The frame was the memo's own, by its key, and was not copied out:
+        // publish the memo's PNG and hashes as they are.
+        if std::mem::take(&mut self.memo_served) {
+            let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k)).ok_or_else(|| Error::new(Code::Render, "the remembered frame was let go"))?;
+            self.png_memo_hits += 1;
+            let clock = timing::start();
+            let written = self.root.write_png(output, &memo.png, overwrite, &self.kept(project, &library));
+            timing::add("output: write the PNG", clock);
+            let (pixels_sha256, file_sha256) = (memo.pixels_sha256.clone(), memo.file_sha256.clone());
+            self.png_memo = Some(memo);
+            let path = written?;
+            let adapter = if drawn { Some(self.renderer()?.adapter().clone()) } else { None };
+            timing::report("png", 1);
+            return Ok(Render { path: path.to_string_lossy().into_owned(), revision, state_hash, width, height, pixels_sha256, file_sha256, adapter, frame, reuse });
+        }
         let clock = timing::start();
         // The same frame as the last PNG: its bytes and hashes are already made.
+        let compare = timing::start();
         let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k) && m.rgb == rgb);
+        timing::add("memo: compare", compare);
         let (png, pixels_sha256, file_sha256) = match memo {
             Some(m) => {
                 self.png_memo_hits += 1;

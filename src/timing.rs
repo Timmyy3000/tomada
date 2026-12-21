@@ -31,6 +31,18 @@ pub fn add(stage: &'static str, since: Option<Instant>) -> Option<Instant> {
     Some(now)
 }
 
+/// Add `n` to what `stage` counts, such as bytes copied, with no time.
+pub fn count(stage: &'static str, n: u64) {
+    if !on() {
+        return;
+    }
+    let mut totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+    match totals.iter_mut().find(|t| t.0 == stage) {
+        Some(t) => t.2 += n,
+        None => totals.push((stage, 0.0, n)),
+    }
+}
+
 /// Print what has been added up since the last report, and start again.
 pub fn report(what: &str, frames: i64) {
     if !on() {

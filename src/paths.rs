@@ -142,12 +142,18 @@ impl Root {
 
     /// Write a whole output file of the given type.
     pub fn write(&self, path: &str, extension: &str, bytes: &[u8], overwrite: bool, kept: &[Kept]) -> Result<PathBuf> {
+        let clock = crate::timing::start();
         let pending = self.begin(path, extension, overwrite, kept)?;
         let io = |e: std::io::Error| Error::new(Code::Io, format!("writing {path:?}: {e}"));
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
+        let clock = crate::timing::add("publish: create and check", clock);
         f.write_all(bytes).map_err(io)?;
+        let clock = crate::timing::add("publish: write", clock);
         f.sync_all().map_err(io)?;
-        pending.commit()
+        let clock = crate::timing::add("publish: sync", clock);
+        let done = pending.commit();
+        crate::timing::add("publish: rename", clock);
+        done
     }
 
     /// Start an output file without ever opening or truncating an existing
