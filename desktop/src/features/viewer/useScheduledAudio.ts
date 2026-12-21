@@ -49,6 +49,8 @@ export interface AudioDriver {
   ended(paintMs: number): boolean;
   /** Whether the first sample of this start has been heard. */
   heard(paintMs: number): boolean;
+  /** Whether the sound is held in an underrun's gap. */
+  stalled(paintMs: number): boolean;
   /** Not started yet: the clock starts it on its next tick. */
   fresh: boolean;
 }
@@ -114,7 +116,7 @@ export function useScheduledAudio(
         s.start(r.pin, frame, primed());
       });
     };
-    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), heard: (ms) => s.heard(ms), fresh: true };
+    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
     return () => {
       driver.current = null;
       const ended = s.ended(performance.now());

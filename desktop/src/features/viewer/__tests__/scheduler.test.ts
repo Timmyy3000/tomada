@@ -182,6 +182,43 @@ describe("scheduled preview audio", () => {
     expect(s.frameAt(P)).toBe(33);
   });
 
+  it("says when the sound is held in an underrun's gap, and only then", async () => {
+    const pin = pinOf(48000, [30n, 1n], 10);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    expect(s.stalled(P)).toBe(false); // nothing scheduled yet: heard() holds the pictures
+    await src.answer();
+    await src.answer();
+    const t0 = ctx.started[0]!.at;
+    ctx.currentTime = t0 - 0.01;
+    expect(s.stalled(P)).toBe(false);
+    ctx.currentTime = t0 + 0.99;
+    expect(s.stalled(P)).toBe(false);
+    // 1 s scheduled, the clock at 1.3 s: the gap.
+    ctx.currentTime = t0 + 1.3;
+    expect(s.stalled(P)).toBe(true);
+    await src.answer();
+    const late = ctx.started[2]!;
+    ctx.currentTime = late.at - 0.01;
+    expect(s.stalled(P)).toBe(true); // placed, not yet sounding
+    ctx.currentTime = late.at + 0.01;
+    expect(s.stalled(P)).toBe(false);
+  });
+
+  it("is never stalled once the timeline's last sample is scheduled", async () => {
+    const pin = pinOf(48000, [30n, 1n], 0.8);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    await src.answer();
+    await src.answer();
+    ctx.currentTime = ctx.started[0]!.at + 2;
+    expect(s.stalled(P)).toBe(false);
+  });
+
   it("paused in the gap after a late window: resumes from what was heard", async () => {
     const pin = pinOf(48000, [30n, 1n], 10);
     const ctx = new FakeCtx(48000);

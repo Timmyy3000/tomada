@@ -55,13 +55,17 @@ export function Viewer() {
 /** Paint is about one display frame after the rAF callback that draws it (ms). */
 const PAINT_AHEAD_MS = 1000 / 60;
 
-/** Runs the playhead while playing. Returns whether the scheduled sound of this start has been heard yet. */
-function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>): boolean {
+/**
+ * Runs the playhead while playing. Returns whether the scheduled sound of this start has been heard yet, and whether
+ * it is held in an underrun's gap.
+ */
+function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>): { heard: boolean; stalled: boolean } {
   const playing = useEditor((s) => s.playing);
   const target = useEditor((s) => s.playTarget);
   // State, not a read at render: a seek, an edit or a live refresh during play starts the sound again on a tick
   // that may not move the playhead, and the pictures must hold again until it is heard.
   const [heard, setHeard] = useState(false);
+  const [stalled, setStalled] = useState(false);
   useEffect(() => {
     if (!playing) return;
     const read = () => {
@@ -103,6 +107,7 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
         last = cur.frame;
       }
       setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
+      setStalled(!!driver?.stalled(now + PAINT_AHEAD_MS));
       if (driver?.ended(now + PAINT_AHEAD_MS)) {
         write(cur.max);
         api.getState().setPlaying(false);
@@ -129,9 +134,10 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
     return () => {
       cancelAnimationFrame(raf);
       setHeard(false);
+      setStalled(false);
     };
   }, [api, playing, target, direction, audio]);
-  return heard;
+  return { heard, stalled };
 }
 
 /**
@@ -235,6 +241,11 @@ function useMediaSync(
   muted: boolean,
   /** What is being shown. A source jump (not a plain split joint) always seeks, even within the drift tolerance. */
   shown: Shown | undefined,
+  /**
+   * Playing, but held a moment (an underrun): paused where it is. Still playing for the seek rule, so it is never
+   * seeked back to the held frame (a decode restart of 0.3-0.5 s on sparse keyframes, for a gap of a few frames).
+   */
+  hold = false,
 ) {
   const last = useRef(shown);
   /** The latest wanted media time, for the one re-seek once metadata arrives. */
@@ -293,14 +304,14 @@ function useMediaSync(
   }, [ref, muted, url]);
   useEffect(() => {
     const el = ref.current;
-    wanted.current = playing && !!url;
+    wanted.current = playing && !hold && !!url;
     if (!el) return;
     if (!url) {
       last.current = undefined;
       unload(el);
       return;
     }
-    if (!playing) {
+    if (!playing || hold) {
       el.pause();
       return;
     }
@@ -314,7 +325,7 @@ function useMediaSync(
       },
       () => {},
     );
-  }, [ref, url, playing]);
+  }, [ref, url, playing, hold]);
   // Pause on unmount. Not unload: React set `src` as a prop and would not set it again after a StrictMode remount.
   useEffect(() => {
     const el = ref.current;
@@ -415,7 +426,7 @@ function ViewerBody({ project }: { project: Project }) {
     });
   }, []);
   const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame);
-  const soundHeard = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
+  const { heard: soundHeard, stalled } = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
   // Scheduled sound starts a little after Play, a seek or an edit (the picture's priming, the first window, the output
   // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
   // screen ran that far ahead for the whole clip, inside the drift tolerance (the skyline's steady +160 ms).
@@ -656,6 +667,7 @@ function ViewerBody({ project }: { project: Project }) {
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
               catchUp={scheduled}
+              hold={scheduled && stalled}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
               onLoaded={loaded}
             />
@@ -864,6 +876,7 @@ function PictureLayer({
   muted,
   carriesSound,
   catchUp = false,
+  hold = false,
   onError,
   onLoaded,
 }: {
@@ -885,6 +898,8 @@ function PictureLayer({
   carriesSound: boolean;
   /** On the scheduled route, where the picture is muted and the sound is the engine's: correct a steady offset. */
   catchUp?: boolean;
+  /** The scheduled sound is held in an underrun's gap: pause where it is, no seek, and go on with the sound. */
+  hold?: boolean;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
 }) {
@@ -895,9 +910,10 @@ function PictureLayer({
   const url = usePlayableUrl(assetUrl);
   // Held: stays where it is. Asking for its last playhead time would seek it back and restart a decode.
   const time = held && ref.current ? ref.current.currentTime : (layer?.time ?? 0);
-  useMediaSync(ref, url, time, forward, muted, shownOf(layer));
+  useMediaSync(ref, url, time, forward, muted, shownOf(layer), hold);
   const key = layer ? (onTimeline(layer) ? layer.clip.id : "source") : null;
-  useCatchUp(ref, time, catchUp && forward && muted && !standby && !held && !!url, key, seq.fps);
+  // After a hold the picture goes on from where it paused: measured again, as a new start.
+  useCatchUp(ref, time, catchUp && forward && !hold && muted && !standby && !held && !!url, key, seq.fps);
   // Before paint: a standby that already has its frame clears the hold in the same commit as its cut.
   useLayoutEffect(() => {
     const el = ref.current;

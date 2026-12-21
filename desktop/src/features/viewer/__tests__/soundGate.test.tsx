@@ -11,7 +11,7 @@ import { Viewer } from "../Viewer";
  * ahead by the sound's start latency for the whole clip. A seek or an edit during play starts the sound again, and
  * the picture holds again until it is heard.
  */
-const fake = vi.hoisted(() => ({ heard: false, seeks: [] as number[] }));
+const fake = vi.hoisted(() => ({ heard: false, stalled: false, seeks: [] as number[] }));
 vi.mock("../useScheduledAudio", async (orig) => ({
   ...(await orig<object>()),
   useScheduledRoute: () => true,
@@ -29,6 +29,7 @@ vi.mock("../useScheduledAudio", async (orig) => ({
         },
         ended: () => false,
         heard: () => fake.heard,
+        stalled: () => fake.stalled,
         fresh: true,
       };
     ref.current = made.current;
@@ -48,6 +49,7 @@ const tick = () =>
 
 beforeEach(() => {
   fake.heard = false;
+  fake.stalled = false;
   fake.seeks = [];
   frames = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((f) => {
@@ -99,5 +101,47 @@ describe("scheduled route: the picture starts with the sound", () => {
     fake.heard = true;
     tick();
     expect(picture().paused).toBe(false);
+  });
+
+  // vC2 runaway (L21+): a window 240 ms late held the playhead while the muted picture played on, +241 ms for good.
+  it("pauses the picture where it is through an underrun's gap, never seeking it back, and goes on with the sound", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Viewer />
+      </StoreContext.Provider>,
+    );
+    act(() => store.setState({ frame: 13 * FPS }));
+    const picture = () => document.querySelector<HTMLVideoElement>("video[data-layer]:not([data-standby])[src]")!;
+    act(() => store.getState().setPlaying(true));
+    tick();
+    fake.heard = true;
+    tick();
+    const el = picture();
+    expect(el.paused).toBe(false);
+    const seeks: number[] = [];
+    const proto = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+    // Played on past the held frame, as in the app: a paused element's rule (over 1 ms off) would seek it back.
+    proto.set!.call(el, el.currentTime + 0.2);
+    vi.spyOn(el, "currentTime", "set").mockImplementation((v: number) => {
+      seeks.push(v);
+      proto.set!.call(el, v);
+    });
+
+    fake.stalled = true;
+    tick();
+    expect(el.paused).toBe(true);
+    // Held for a few frames: still no seek.
+    tick();
+    tick();
+    expect(seeks).toEqual([]);
+
+    fake.stalled = false;
+    tick();
+    expect(picture()).toBe(el);
+    expect(el.paused).toBe(false);
+    expect(seeks).toEqual([]);
+    expect(fake.seeks).toEqual([13 * FPS]); // not a new start of the sound
   });
 });

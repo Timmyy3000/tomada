@@ -188,6 +188,23 @@ export class Scheduler {
     return !!first && this.outputTime(paintMs) >= first.t0;
   }
 
+  /**
+   * Whether the speaker at paint time `paintMs` is in an underrun's gap: past the end of what was scheduled, before
+   * the late window's run starts. The playhead holds there; a picture that played on would run ahead for good.
+   */
+  stalled(paintMs: number): boolean {
+    const pin = this.pin;
+    if (!pin || !this.runs.length || this.cursor >= pin.total) return false;
+    const time = this.outputTime(paintMs);
+    let i = this.runs.length - 1;
+    while (i > 0 && this.runs[i]!.t0 > time) i--;
+    const run = this.runs[i]!;
+    // Before the first sample: heard() holds the pictures.
+    if (time < run.t0) return false;
+    const end = this.runs[i + 1]?.s0 ?? this.cursor;
+    return time >= run.t0 + (end - run.s0) / this.ctx.sampleRate;
+  }
+
   /** Whether everything up to the end of the timeline has been heard. */
   ended(paintMs: number): boolean {
     const pin = this.pin;
