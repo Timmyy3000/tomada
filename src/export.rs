@@ -132,6 +132,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for t in &tl.transitions {
         note(&mut report.dropped, &t.id, format!("the dissolve from \"{}\" to \"{}\" is not part of a cuts-only export; the receiving editor cuts straight between them", t.from, t.to));
     }
+    if let Some(c) = tl.captions.as_ref().filter(|c| !c.cues.is_empty()) {
+        note(&mut report.dropped, "captions", format!("the {} caption cue{} {} not part of a cuts-only export; write them with captions_export as .srt or .vtt", c.cues.len(), if c.cues.len() == 1 { "" } else { "s" }, if c.cues.len() == 1 { "is" } else { "are" }));
+    }
     if tl.master_gain_db != 0.0 {
         note(&mut report.dropped, "master level", format!("the master level of the mix ({} dB) is not part of a cuts-only export; the receiving editor mixes at its own level", tl.master_gain_db));
     }

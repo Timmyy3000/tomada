@@ -18,6 +18,7 @@
 
 pub mod audio;
 pub mod cache;
+pub mod captions;
 pub mod contract;
 pub mod export;
 pub mod image;

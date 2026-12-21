@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
+use crate::contract::{AssetKind, Captions, CaptionStyle, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -911,6 +911,131 @@ fn reconcile_transitions(tl: &mut Timeline) -> Result<()> {
     Ok(())
 }
 
+fn track(tl: &mut Timeline) -> Result<&mut Captions> {
+    tl.captions.as_mut().ok_or_else(|| invalid("the timeline has no caption track"))
+}
+
+/// A caption op. Its inverse puts the whole track back as it was.
+fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    let tl = timeline(state)?;
+    let before = tl.captions.clone();
+    if check.is_some() && before.as_ref().is_some_and(|c| c.locked) && !matches!(op, Op::SetCaptionTrack { .. }) {
+        return Err(invalid("the caption track is locked; unlock it with set_caption_track first"));
+    }
+    let cue_at = |c: &Captions, id: &str| -> Result<usize> { c.cues.iter().position(|q| q.id == id).ok_or_else(|| invalid(format!("there is no cue {id:?}"))) };
+    // The cues whose glyphs to check: by id, or all.
+    let mut checked: Option<Vec<String>> = None;
+    let stored = match op {
+        Op::SetCaptions { captions } => {
+            let mut captions = captions.clone();
+            // Cues given without an id take one, after the ids given.
+            if let Some(c) = captions.as_mut() {
+                let mut n = 0;
+                for i in 0..c.cues.len() {
+                    if c.cues[i].id.is_empty() {
+                        let id = loop {
+                            let id = format!("cue-{rev}-{index_in_batch}-{n}");
+                            n += 1;
+                            if !c.cues.iter().any(|q| q.id == id) {
+                                break id;
+                            }
+                        };
+                        c.cues[i].id = id;
+                    }
+                }
+            }
+            tl.captions = captions;
+            // Stored as it is kept: ids assigned, cues sorted (below).
+            Op::SetCaptions { captions: None }
+        }
+        Op::AddCue { start, end, text, id } => {
+            let id = id.clone().unwrap_or_else(|| format!("cue-{rev}-{index_in_batch}"));
+            let c = tl.captions.get_or_insert_with(Captions::default);
+            if c.cues.iter().any(|q| q.id == id) {
+                return Err(invalid(format!("there is a cue {id:?} already")));
+            }
+            c.cues.push(Cue { id: id.clone(), start: *start, end: *end, text: text.clone(), heard: None, style: None });
+            checked = Some(vec![id.clone()]);
+            Op::AddCue { start: *start, end: *end, text: text.clone(), id: Some(id) }
+        }
+        Op::UpdateCue { id, start, end, text } => {
+            if start.is_none() && end.is_none() && text.is_none() {
+                return Err(invalid("update_cue needs start, end or text"));
+            }
+            let c = track(tl)?;
+            let i = cue_at(c, id)?;
+            let q = &mut c.cues[i];
+            q.start = start.unwrap_or(q.start);
+            q.end = end.unwrap_or(q.end);
+            q.text = text.clone().unwrap_or_else(|| q.text.clone());
+            checked = Some(vec![id.clone()]);
+            op.clone()
+        }
+        Op::RemoveCue { id } => {
+            let c = track(tl)?;
+            let i = cue_at(c, id)?;
+            c.cues.remove(i);
+            checked = Some(Vec::new());
+            op.clone()
+        }
+        Op::SetCaptionStyle { cue, font, weight, size, position, background, reset } => {
+            let c = track(tl)?;
+            if font.is_none() && weight.is_none() && size.is_none() && position.is_none() && background.is_none() && !reset {
+                return Err(invalid("set_caption_style needs a style field or reset"));
+            }
+            match cue {
+                Some(id) => {
+                    let i = cue_at(c, id)?;
+                    let q = &mut c.cues[i];
+                    let mut own = if *reset { CueStyle::default() } else { q.style.clone().unwrap_or_default() };
+                    own.font = font.clone().or(own.font);
+                    own.weight = weight.or(own.weight);
+                    own.size = size.or(own.size);
+                    own.position = position.or(own.position);
+                    own.background = background.or(own.background);
+                    q.style = (own != CueStyle::default()).then_some(own);
+                    checked = Some(vec![id.clone()]);
+                }
+                None => {
+                    let mut st = if *reset { CaptionStyle::default() } else { c.style.clone() };
+                    st.font = font.clone().or(st.font);
+                    st.weight = weight.unwrap_or(st.weight);
+                    st.size = size.unwrap_or(st.size);
+                    st.position = position.unwrap_or(st.position);
+                    st.background = background.unwrap_or(st.background);
+                    c.style = st;
+                }
+            }
+            op.clone()
+        }
+        Op::SetCaptionTrack { hidden, locked } => {
+            if hidden.is_none() && locked.is_none() {
+                return Err(invalid("set_caption_track needs hidden or locked"));
+            }
+            let c = track(tl)?;
+            c.hidden = hidden.unwrap_or(c.hidden);
+            c.locked = locked.unwrap_or(c.locked);
+            checked = Some(Vec::new());
+            op.clone()
+        }
+        _ => unreachable!("caption_op is called for caption ops"),
+    };
+    if let Some(c) = tl.captions.as_mut() {
+        crate::captions::valid(c, valid_id)?;
+        if let Some(check) = check {
+            crate::captions::check_glyphs(c, |q| checked.as_ref().is_none_or(|ids| ids.contains(&q.id)), check)?;
+        }
+    }
+    if tl.captions == before {
+        return Err(invalid("the edit changes nothing in the captions"));
+    }
+    let stored = match stored {
+        Op::SetCaptions { .. } => Op::SetCaptions { captions: tl.captions.clone() },
+        other => other,
+    };
+    Ok((stored, Op::SetCaptions { captions: before }))
+}
+
 fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     match op {
         Op::AddTransition { transition, from, to, before, after, id } => {
@@ -942,6 +1067,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let t = tl.transitions.remove(find_transition(tl, id)?);
             Ok((op.clone(), Op::AddTransition { transition: t.transition, from: t.from, to: t.to, before: t.before, after: t.after, id: Some(t.id) }))
         }
+        Op::SetCaptions { .. } | Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetCaptionStyle { .. } | Op::SetCaptionTrack { .. } => caption_op(state, op, rev, index_in_batch, check),
         Op::RestoreTransitions { transitions, then } => {
             if check.is_some() {
                 return Err(invalid("restore_transitions is what the engine stores to undo an edit; leave it out"));
@@ -2341,7 +2467,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new() }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

@@ -655,6 +655,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             Some(_) => {}
         }
     }
+    for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
+        field(&mut h, "caption", &cue.stored);
+    }
     h.finalize().into()
 }
 
@@ -675,9 +678,45 @@ const MAX_LISTED_PATH_DATA: usize = 1024;
 struct Scene {
     canvas: Canvas,
     layers: Vec<Drawn>,
+    /// The cues of the caption track a range of frames shows, laid out.
+    captions: Vec<CueDrawn>,
     background: Option<image::Rgba>,
     /// The asset hash of `background`.
     still: Option<String>,
+}
+
+fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
+    lines.iter().flat_map(|l| l.glyphs.iter().map(|g| &g.shape)).collect()
+}
+
+/// A cue laid out, on output frames `first .. end`.
+struct CueDrawn {
+    first: i64,
+    end: i64,
+    laid: crate::captions::Laid,
+    /// The cue's text and resolved style: all that decides how it is drawn.
+    stored: Vec<u8>,
+}
+
+impl CueDrawn {
+    fn covers(&self, frame: i64) -> bool {
+        self.first <= frame && frame < self.end
+    }
+
+    /// Its backing (black at 60%) or its shadow (black at 50%, softened),
+    /// then its text, white.
+    fn groups(&self) -> Vec<Group<'_>> {
+        let shade = [0.0, 0.0, 0.0, 0.6];
+        let mut out = Vec::new();
+        if let Some(backing) = &self.laid.backing {
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0 });
+        }
+        if !self.laid.shadow.is_empty() {
+            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size });
+        }
+        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0 });
+        out
+    }
 }
 
 /// A layer laid out in device space.
@@ -845,7 +884,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new() };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -880,6 +919,9 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     }
     if a.transitions != b.transitions {
         sections.push("transitions".to_string());
+    }
+    if a.captions != b.captions {
+        sections.push("captions".to_string());
     }
     TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections }
 }
@@ -1180,7 +1222,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -2018,16 +2060,44 @@ impl Workspace {
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
-        Ok(Scene { canvas: state.canvas, layers, background, still: state.background.clone() })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone() })
+    }
+
+    /// The cues that show on output frames `first .. end`, laid out, unless
+    /// the caption track is hidden.
+    fn lay_captions(conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
+        let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        // Each imported font is read once.
+        let mut read: HashMap<String, Vec<u8>> = HashMap::new();
+        for cue in &track.cues {
+            let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
+            if b <= first || a >= end || a >= b {
+                continue;
+            }
+            let style = crate::captions::style_of(&track.style, cue);
+            if let Some(hash) = style.font.as_ref().filter(|h| !read.contains_key(*h)) {
+                read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+            }
+            let fonts: Vec<&[u8]> = style.font.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
+            let laid = crate::captions::lay(&fonts, cue, &style, canvas)?;
+            let stored = serde_json::to_vec(&(&cue.text, &style)).expect("a cue serialises");
+            out.push(CueDrawn { first: a, end: b, laid, stored });
+        }
+        Ok(out)
     }
 
     /// Composite the scene over `picture`, or over the still background when
     /// there is none, with every picture of `over` drawn on that by its
     /// transform. With a frame, every layer is as its motion has it then;
-    /// without one, every layer is at rest.
+    /// without one, every layer is at rest. With a frame, the cues
+    /// that show on it are drawn over everything.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[(image::Rgba, Placed)], frame: Option<i64>) -> Result<Vec<u8>> {
         let made = scene.made(frame)?;
-        let groups = scene.groups(&made);
+        let mut groups = scene.groups(&made);
+        if let Some(frame) = frame {
+            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(CueDrawn::groups));
+        }
         let plates: Vec<Plate> = over
             .iter()
             .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
@@ -2099,11 +2169,13 @@ impl Workspace {
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
-        let scene = self.scene(conn, state)?;
+        let mut scene = self.scene(conn, state)?;
+        scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
         let Canvas { width, height } = scene.canvas;
         let plain = scene.layers.is_empty();
-        // With a motion in the scene every frame is its own picture.
-        let moving = scene.moving();
+        // With a motion or captions in the scene every frame is its own picture.
+        let moving = scene.moving() || !scene.captions.is_empty();
+        let captioned = |k: i64| scene.captions.iter().any(|c| c.covers(k));
         let at = |k: i64| moving.then_some(k);
         let size_of = |clip: usize| -> Result<(u32, u32)> {
             let info = &library[&tl.clips[clip].media].info;
@@ -2145,7 +2217,7 @@ impl Workspace {
         let direct: Vec<bool> = stacks
             .iter()
             .enumerate()
-            .map(|(offset, stack)| match split(offset, stack) {
+            .map(|(offset, stack)| !captioned(first + offset as i64) && match split(offset, stack) {
                 (None, over) if over.is_empty() => plain && no_still,
                 (Some((clip, _)), over) if over.is_empty() => plain && (files[&clip].1, files[&clip].2) == (width, height),
                 _ => false,
@@ -2951,6 +3023,19 @@ impl Workspace {
         let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(tl)?;
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video);
+        let mut cues = Vec::new();
+        for cue in tl.captions.iter().flat_map(|c| &c.cues) {
+            let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
+            if a < b && a < end_frame && b > first_frame {
+                cues.push(CueTiming { id: cue.id.clone(), start: cue.start, end: cue.end, first_frame: a, end_frame: b });
+            }
+            if a >= b {
+                warnings.push(format!("cue {} is shorter than a frame and is never shown", cue.id));
+            } else if b > frames {
+                warnings.push(format!("cue {} runs past the last clip, at frame {frames}; frames after it are not drawn", cue.id));
+            }
+        }
         Ok(TimelineInspection {
             revision,
             state_hash,
@@ -2961,7 +3046,7 @@ impl Workspace {
             samples: duration.times(Time::int(tl.audio_rate as i64))?.ceil(),
             first_frame,
             end_frame,
-            warnings: timeline::warnings(tl, &library, &clips, &video),
+            warnings,
             clips,
             video,
             audio,
@@ -2969,6 +3054,7 @@ impl Workspace {
             fades: timeline::fade_timings(tl)?,
             ducks: timeline::duck_timings(tl)?,
             tracks: timeline::tracks(tl),
+            cues,
         })
     }
 
@@ -3193,7 +3279,17 @@ impl Workspace {
                 .collect::<Vec<_>>()
         };
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) }).collect();
+        // The cue a frame shows, by its text and resolved style.
+        let shown_cues = |tl: &Timeline| -> Result<Vec<(i64, i64, String, CaptionStyle)>> {
+            let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
+            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, c.text.clone(), crate::captions::style_of(&track.style, c)))).collect()
+        };
+        let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
+        fn cue_at(cues: &[(i64, i64, String, CaptionStyle)], k: i64) -> Option<(&String, &CaptionStyle)> {
+            let i = cues.partition_point(|c| c.0 <= k);
+            i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| (&c.2, &c.3))
+        }
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);
@@ -3260,6 +3356,35 @@ impl Workspace {
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
         let path = pending.commit()?;
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format: "otio".into(), file_sha256: sha256_hex(&bytes), report })
+    }
+
+    /// Write the caption track of a revision as an `.srt` or `.vtt` subtitle
+    /// file, chosen by the extension of `output`. Cue times round outward to
+    /// whole milliseconds without overlapping; styles are not carried. The
+    /// project and its history are not touched.
+    pub fn captions_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Export> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let format = match Path::new(output).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) {
+            Some(e) if e == "srt" || e == "vtt" => e,
+            _ => return Err(Error::new(Code::InvalidRequest, format!("{output:?} must end in .srt or .vtt"))),
+        };
+        let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| Error::new(Code::InvalidRequest, format!("revision {revision} has no captions to export")))?;
+        let text = crate::captions::sidecar(track, format == "vtt")?;
+        let library = self.library(&conn)?;
+        let pending = self.root.begin(output, &format, overwrite, &self.kept(project, &library))?;
+        std::fs::write(pending.tmp(), text.as_bytes()).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        let path = pending.commit()?;
+        let mut report = ExportReport::default();
+        let count = track.cues.len();
+        report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
+        if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position and background) are not part of a subtitle file; the player draws the cues its own way".into() });
+        }
+        if track.hidden {
+            report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
+        }
+        Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format, file_sha256: sha256_hex(text.as_bytes()), report })
     }
 
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
@@ -3605,6 +3730,7 @@ impl Workspace {
             Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
+            Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),

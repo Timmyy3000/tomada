@@ -70,6 +70,7 @@ The server communicates over standard input and output. On Windows, use `tomada-
 | Cut a conversation | Find quiet stretches, trim clips and keep dialogue in sync across cuts. [Audio guide](docs/audio.md) |
 | Mix a soundtrack | Lower music under speech, adjust a single word or measure loudness across the full mix. [Mixing and levels](docs/audio.md) |
 | Animate a shot | Set keyframes for framing, rotation, opacity or blur. Add a dissolve across a cut. [Effects and transitions](docs/effects-keyframes-transitions.md) |
+| Caption a video | Add and style cues, burn them into the picture, export SRT or WebVTT. [Captions](docs/captions.md) |
 | Build titles | Edit [multilingual text and SVG paths](docs/editable-type.md), then [animate individual letters or strokes](docs/motion.md). |
 | Review another cut | Branch from a saved revision, compare frames and audio, or undo a batch of edits. [Project history](docs/history.md) |
 | Hand off an edit | Render a video or export a cuts-only OpenTimelineIO timeline with a report of what changed or was omitted. [Export limitations](docs/reference.md#export) |

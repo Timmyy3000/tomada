@@ -1,0 +1,293 @@
+//! The caption track: cue edits and their refusals, undo, captions burned
+//! into frames with incremental rendering, and .srt/.vtt sidecar files.
+//! Needs ffmpeg.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use tomada::{CacheConfig, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Code, Cue, CueStyle, Op, Stream, Time, Workspace};
+
+const P: &str = "captions.toma";
+const W: usize = 320;
+const H: usize = 180;
+
+struct Root(PathBuf);
+
+impl Root {
+    fn new(name: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!("tomada-captions-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x204060:size=320x180:rate=30:duration=4", "-vf", "format=rgb24", "-c:v", "ffv1"])
+            .arg(dir.join("blue.mkv"))
+            .status()
+            .expect("run ffmpeg");
+        assert!(status.success());
+        Root(dir.canonicalize().unwrap())
+    }
+
+    fn workspace(&self) -> Workspace {
+        Workspace::with_cache(&self.0, CacheConfig { dir: Some(self.0.join("cache")), ..Default::default() }).unwrap()
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn t(n: i64, d: i64) -> Time {
+    Time::new(n, d).unwrap()
+}
+
+fn cue(id: &str, start: Time, end: Time, text: &str) -> Op {
+    Op::AddCue { start, end, text: text.into(), id: Some(id.into()) }
+}
+
+/// A 4 s timeline of one dark blue clip; returns its head revision.
+fn made(ws: &mut Workspace) -> i64 {
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let blue = ws.media_import(P, "blue.mkv").unwrap().hash;
+    let clip = Op::AddClip { id: Some("v".into()), media: blue, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(4), gains: vec![], resampler: None, framing: None };
+    ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision
+}
+
+fn captions(ws: &mut Workspace) -> Option<Captions> {
+    ws.project_status(P, None).unwrap().state.timeline.unwrap().captions
+}
+
+fn refused(ws: &mut Workspace, head: i64, ops: &[Op]) -> String {
+    let e = ws.edit_apply(P, head, ops, None, None).unwrap_err();
+    assert_eq!(e.code, Code::InvalidOp, "{}", e.message);
+    e.message
+}
+
+fn frame(ws: &mut Workspace, revision: i64, k: i64) -> Vec<u8> {
+    let (_, rgb) = ws.render_frame_pixels(P, Some(revision), k).unwrap();
+    let (_, clean) = ws.render_frame_pixels_clean(P, Some(revision), k).unwrap();
+    assert_eq!(rgb, clean, "frame {k}: the cached frame is the frame drawn from the project alone");
+    rgb
+}
+
+/// Pixels in rows y0..y1 that are near white: caption text on dark blue.
+fn white(rgb: &[u8], y0: usize, y1: usize) -> usize {
+    (y0 * W..y1 * W).filter(|i| rgb[i * 3] > 200 && rgb[i * 3 + 1] > 200 && rgb[i * 3 + 2] > 200).count()
+}
+
+#[test]
+fn cue_edits_keep_a_sorted_track_and_undo_puts_it_back() {
+    let root = Root::new("ops");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    // add_cue makes the track in the default style.
+    let one = ws.edit_apply(P, head, &[cue("b", Time::int(2), Time::int(3), "Second"), cue("a", Time::ZERO, Time::int(1), "First")], None, None).unwrap();
+    let c = captions(&mut ws).unwrap();
+    assert_eq!(c.style, CaptionStyle::default());
+    assert_eq!(c.cues.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    // An id is assigned when left out.
+    let two = ws.edit_apply(P, one.revision, &[Op::AddCue { start: t(3, 2), end: Time::int(2), text: "Between".into(), id: None }], None, None).unwrap();
+    let ids: Vec<String> = captions(&mut ws).unwrap().cues.into_iter().map(|q| q.id).collect();
+    assert_eq!((ids.len(), ids[0].as_str(), ids[2].as_str()), (3, "a", "b"));
+    let between = ids[1].clone();
+
+    let three = ws
+        .edit_apply(P, two.revision, &[Op::UpdateCue { id: "a".into(), start: None, end: Some(t(1, 2)), text: Some("First\nline".into()) }, Op::RemoveCue { id: between.clone() }], None, None)
+        .unwrap();
+    let c = captions(&mut ws).unwrap();
+    assert_eq!((c.cues.len(), c.cues[0].end, c.cues[0].text.as_str()), (2, t(1, 2), "First\nline"));
+
+    // Style for every cue, then one cue's own.
+    let four = ws
+        .edit_apply(
+            P,
+            three.revision,
+            &[
+                Op::SetCaptionStyle { cue: None, font: None, weight: Some(700), size: Some(24.0), position: Some(CaptionPosition::Top), background: None, reset: false },
+                Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: Some(CaptionBackground::Box), reset: false },
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+    let c = captions(&mut ws).unwrap();
+    assert_eq!((c.style.weight, c.style.size, c.style.position), (700, 24.0, CaptionPosition::Top));
+    assert_eq!(c.cues[1].style, Some(CueStyle { background: Some(CaptionBackground::Box), ..Default::default() }));
+    // reset on the cue removes its own style.
+    let five = ws.edit_apply(P, four.revision, &[Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: None, reset: true }], None, None).unwrap();
+    assert_eq!(captions(&mut ws).unwrap().cues[1].style, None);
+
+    // Undo walks back each step; the project replays to the same state.
+    let mut rev = five.revision;
+    for want in [&four, &three, &two, &one] {
+        rev = ws.edit_undo(P, rev).unwrap().revision;
+        assert_eq!(ws.project_status(P, None).unwrap().state_hash, ws.project_status(P, Some(want.revision)).unwrap().state_hash);
+    }
+    rev = ws.edit_undo(P, rev).unwrap().revision;
+    assert_eq!(captions(&mut ws), None);
+    let _ = rev;
+    let replay = ws.project_replay(P).unwrap();
+    assert_eq!(replay.state_hash, ws.project_status(P, None).unwrap().state_hash);
+
+    // A diff names the captions section and nothing else.
+    let diff = ws.timeline_diff(P, head, four.revision).unwrap();
+    assert_eq!(diff.sections, ["captions"]);
+}
+
+#[test]
+fn set_captions_assigns_ids_sorts_and_accepts_no_cues() {
+    let root = Root::new("set");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let given = Captions {
+        cues: vec![
+            Cue { id: String::new(), start: Time::int(2), end: Time::int(3), text: "Later".into(), heard: Some("later".into()), style: None },
+            Cue { id: "first".into(), start: Time::ZERO, end: Time::int(1), text: "First".into(), heard: None, style: None },
+        ],
+        source: Some(tomada::CaptionSource { track: 0, stamp: "abc".into() }),
+        ..Default::default()
+    };
+    let one = ws.edit_apply(P, head, &[Op::SetCaptions { captions: Some(given) }], None, None).unwrap();
+    let c = captions(&mut ws).unwrap();
+    assert_eq!(c.cues[0].id, "first");
+    assert!(!c.cues[1].id.is_empty() && c.cues[1].id != "first");
+    assert_eq!(c.cues[1].heard.as_deref(), Some("later"));
+    assert_eq!(c.source.as_ref().map(|s| s.stamp.as_str()), Some("abc"), "the source is stored as given");
+    // The stored op carries the ids, so a replay gives the same track.
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, ws.project_status(P, None).unwrap().state_hash);
+
+    let empty = ws.edit_apply(P, one.revision, &[Op::SetCaptions { captions: Some(Captions::default()) }], None, None).unwrap();
+    assert_eq!(captions(&mut ws).unwrap().cues, vec![]);
+    ws.edit_apply(P, empty.revision, &[Op::SetCaptions { captions: None }], None, None).unwrap();
+    assert_eq!(captions(&mut ws), None);
+}
+
+#[test]
+fn caption_edits_that_break_the_rules_are_refused() {
+    let root = Root::new("refuse");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let head = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "Hello")], None, None).unwrap().revision;
+
+    assert!(refused(&mut ws, head, &[cue("b", t(1, 2), Time::int(2), "Overlap")]).contains("cannot overlap"));
+    assert!(refused(&mut ws, head, &[cue("a", Time::int(2), Time::int(3), "Again")]).contains("already"));
+    assert!(refused(&mut ws, head, &[cue("b", Time::int(2), Time::int(3), " \u{3000}\n")]).contains("no text"));
+    for text in ["Two\n\nparts", "\nLeading", "Trailing\n", "Gap\n \nline"] {
+        assert!(refused(&mut ws, head, &[cue("b", Time::int(2), Time::int(3), text)]).contains("blank line"), "{text:?}");
+    }
+    assert!(refused(&mut ws, head, &[cue("b", Time::int(2), Time::int(3), "Tab\rhere")]).contains("U+000D"));
+    assert!(refused(&mut ws, head, &[cue("b", Time::int(3), Time::int(2), "Backwards")]).contains("not after"));
+    assert!(refused(&mut ws, head, &[cue("b", Time::int(2), Time::int(3), &"x".repeat(1001))]).contains("1000"));
+    // 1000 scalar values pass, however many bytes they take.
+    ws.edit_apply(P, head, &[cue("b", Time::int(2), Time::int(3), &"é".repeat(1000))], None, None).unwrap();
+    let head = ws.project_status(P, None).unwrap().revision;
+    // The bundled fonts have Latin, Greek, Cyrillic and Vietnamese, not CJK.
+    ws.edit_apply(P, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("Ωμέγα и ёж, Tiếng Việt".into()) }], None, None).unwrap();
+    let head = ws.project_status(P, None).unwrap().revision;
+    let msg = refused(&mut ws, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("漢字".into()) }]);
+    assert!(msg.contains("U+6F22"), "{msg}");
+    // A font must be one imported into the project, even with no cue to draw.
+    let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(font.into()), weight: None, size: None, position: None, background: None, reset: false };
+    assert!(refused(&mut ws, head, &[style("0000")]).contains("not a font imported"));
+    let blue = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips[0].media.clone();
+    assert!(refused(&mut ws, head, &[style(&blue)]).contains("not a font imported"));
+    let size = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(4.0), position: None, background: None, reset: false };
+    assert!(refused(&mut ws, head, &[size]).contains("size"));
+    let weight = Op::SetCaptionStyle { cue: None, font: None, weight: Some(650), position: None, size: None, background: None, reset: false };
+    assert!(refused(&mut ws, head, &[weight]).contains("weight"));
+    assert!(refused(&mut ws, head, &[Op::RemoveCue { id: "zz".into() }]).contains("no cue"));
+    assert!(refused(&mut ws, head, &[Op::SetCaptionTrack { hidden: Some(false), locked: None }]).contains("changes nothing"));
+
+    // A locked track refuses every caption op but set_caption_track.
+    let locked = ws.edit_apply(P, head, &[Op::SetCaptionTrack { hidden: None, locked: Some(true) }], None, None).unwrap().revision;
+    for op in [cue("c", Time::int(3), Time::int(4), "Late"), Op::RemoveCue { id: "a".into() }, Op::SetCaptions { captions: None }] {
+        assert!(refused(&mut ws, locked, &[op]).contains("locked"));
+    }
+    let hidden = ws.edit_apply(P, locked, &[Op::SetCaptionTrack { hidden: Some(true), locked: Some(false) }], None, None).unwrap().revision;
+    ws.edit_apply(P, hidden, &[Op::RemoveCue { id: "a".into() }], None, None).unwrap();
+}
+
+#[test]
+fn captions_burn_into_their_frames_only_and_edits_redraw_only_theirs() {
+    let root = Root::new("burn");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let bare = frame(&mut ws, head, 10);
+    assert_eq!(white(&bare, 0, H), 0);
+    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(24.0), position: None, background: None, reset: false };
+    // Cue a covers frames 0..30, b frames 60..90 (2 s to 3 s).
+    let one = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "Hello there"), cue("b", Time::int(2), Time::int(3), "Later"), small], None, None).unwrap().revision;
+    let shown = frame(&mut ws, one, 10);
+    // Bottom: text in the lower part of the frame, none in the upper.
+    assert!(white(&shown, H / 2, H) > 50, "{}", white(&shown, H / 2, H));
+    assert_eq!(white(&shown, 0, H / 2), 0);
+    // Between cues and on a cue's end frame nothing is drawn.
+    assert_eq!(frame(&mut ws, one, 45), bare);
+    assert_eq!(frame(&mut ws, one, 30), bare);
+    assert_ne!(frame(&mut ws, one, 60), bare);
+
+    // Top puts it in the upper half; a box darkens round it.
+    let top = ws.edit_apply(P, one, &[Op::SetCaptionStyle { cue: Some("a".into()), font: None, weight: None, size: None, position: Some(CaptionPosition::Top), background: Some(CaptionBackground::Box), reset: false }], None, None).unwrap().revision;
+    let boxed = frame(&mut ws, top, 10);
+    assert!(white(&boxed, 0, H / 2) > 50);
+    assert_eq!(white(&boxed, H / 2, H), 0);
+    let dark = (0..W * H / 2).filter(|i| boxed[i * 3 + 2] < 0x60 / 2).count();
+    assert!(dark > 200, "the box darkens the picture under it: {dark}");
+
+    // A range render: frames without a caption are direct; an edit of cue b
+    // redraws only b's frames.
+    let range = ws.render_range(P, "a.mkv", Some(top), None, None, false, false).unwrap();
+    assert_eq!(range.reuse.direct, 120 - 60, "{:?}", range.reuse);
+    let edited = ws.edit_apply(P, top, &[Op::UpdateCue { id: "b".into(), start: None, end: None, text: Some("Later on".into()) }], None, None).unwrap().revision;
+    let again = ws.render_range(P, "b.mkv", Some(edited), None, None, false, false).unwrap();
+    assert_eq!(again.reuse.reused_frames.first(), Some(&[0, 30]), "{:?}", again.reuse);
+    assert!(again.reuse.rendered > 0 && again.reuse.rendered_frames.iter().all(|r| r[0] >= 60 && r[1] <= 90), "{:?}", again.reuse);
+    let compared = serde_json::to_value(ws.render_compare(P, top, edited, None, None).unwrap()).unwrap();
+    assert_eq!((&compared["affected_frames"], &compared["unexpected_frames"]), (&serde_json::json!([[60, 90]]), &serde_json::json!([])), "{compared}");
+    let verified = ws.render_verify(P, Some(edited), None, None).unwrap();
+    assert!(verified.identical);
+
+    // A hidden track draws nothing and keeps its cues.
+    let hidden = ws.edit_apply(P, edited, &[Op::SetCaptionTrack { hidden: Some(true), locked: None }], None, None).unwrap().revision;
+    assert_eq!(frame(&mut ws, hidden, 10), bare);
+    assert_eq!(captions(&mut ws).unwrap().cues.len(), 2);
+
+    // timeline_inspect lists the cues in the range and warns about one past the end.
+    let past = ws.edit_apply(P, hidden, &[cue("c", t(7, 2), Time::int(5), "Past the end")], None, None).unwrap().revision;
+    let inspected = ws.timeline_inspect(P, Some(past), Some(Time::int(2)), Some(Time::int(4))).unwrap();
+    assert_eq!(inspected.cues.iter().map(|c| (c.id.as_str(), c.first_frame, c.end_frame)).collect::<Vec<_>>(), [("b", 60, 90), ("c", 105, 150)]);
+    assert!(inspected.warnings.iter().any(|w| w.contains("cue c runs past")), "{:?}", inspected.warnings);
+}
+
+#[test]
+fn captions_export_writes_srt_and_vtt() {
+    let root = Root::new("export");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    assert_eq!(ws.captions_export(P, "none.srt", Some(head), false).unwrap_err().code, Code::InvalidRequest);
+    // Cue b starts in the same millisecond cue a ends in: a's end is brought back to it.
+    let ops = [cue("a", t(1, 3), t(2, 3), "One & <two>"), cue("b", t(2, 3), Time::int(3725), "Line --> one\nline two"), Op::SetCaptionStyle { cue: None, font: None, weight: Some(700), size: None, position: None, background: None, reset: false }];
+    let rev = ws.edit_apply(P, head, &ops, None, None).unwrap().revision;
+
+    let srt = ws.captions_export(P, "out.srt", None, false).unwrap();
+    assert_eq!((srt.revision, srt.format.as_str()), (rev, "srt"));
+    let text = std::fs::read_to_string(&srt.path).unwrap();
+    assert_eq!(text, "1\n00:00:00,333 --> 00:00:00,666\nOne & <two>\n\n2\n00:00:00,666 --> 01:02:05,000\nLine --> one\nline two\n\n");
+    assert!(srt.report.dropped.iter().any(|n| n.note.contains("caption styles")), "{:?}", srt.report);
+
+    let vtt = ws.captions_export(P, "out.vtt", None, false).unwrap();
+    let text = std::fs::read_to_string(&vtt.path).unwrap();
+    assert_eq!(text, "WEBVTT\n\n00:00:00.333 --> 00:00:00.666\nOne &amp; &lt;two>\n\n00:00:00.666 --> 01:02:05.000\nLine --&gt; one\nline two\n\n");
+
+    // An existing file is kept unless overwrite, and then only a subtitle file.
+    assert_eq!(ws.captions_export(P, "out.vtt", None, false).unwrap_err().code, Code::UnsafePath);
+    ws.captions_export(P, "out.vtt", None, true).unwrap();
+    std::fs::write(root.0.join("notes.srt"), "not subtitles").unwrap();
+    assert_eq!(ws.captions_export(P, "notes.srt", None, true).unwrap_err().code, Code::UnsafePath);
+    assert_eq!(ws.captions_export(P, "out.txt", None, false).unwrap_err().code, Code::InvalidRequest);
+
+    // A cuts-only export says the cues are dropped.
+    let otio = serde_json::to_value(ws.timeline_export(P, "cut.otio", None, false, false).unwrap()).unwrap();
+    assert!(otio["report"]["dropped"].as_array().unwrap().iter().any(|n| n["item"] == "captions"), "{otio}");
+}

@@ -521,6 +521,14 @@ def preview1080(server, work, media):
         out["preview_dissolve_1080p_clean_ms"], dissolved = engine.timed("render_png", clean=True, **cut)
         if dissolved["reuse"]["rendered"] != 1 or dissolved["pixels_sha256"] == plain["pixels_sha256"]:
             sys.exit(f"preview_dissolve_1080p_clean_ms: not a dissolve: {dissolved['reuse']}")
+        # A two-line caption over the dissolve, shaped, wrapped and drawn with its soft shadow.
+        engine.call("edit_apply", project=project, expected_revision=5, ops=[
+            dict(op="add_cue", start="149/30", end="151/30",
+                 text="Captions are shaped and drawn on the frame itself, wrapped to the width of the picture")])
+        engine.call("render_png", clean=True, **cut)
+        out["preview_captioned_1080p_clean_ms"], captioned = engine.timed("render_png", clean=True, **cut)
+        if captioned["reuse"]["rendered"] != 1 or captioned["pixels_sha256"] == dissolved["pixels_sha256"]:
+            sys.exit(f"preview_captioned_1080p_clean_ms: not a captioned frame: {captioned['reuse']}")
     return out
 
 

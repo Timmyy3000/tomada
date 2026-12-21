@@ -6,6 +6,7 @@ Significant changes to the Tomada editing engine are collected here. The [intera
 
 ### Timeline and effects
 
+- [Captions on the timeline](docs/captions.md): add, edit and style cues, burn them into previews and renders, and export them as SRT or WebVTT.
 - [Split or trim a clip during a volume ramp](https://github.com/Timmyy3000/tomada/commit/349d1a8) while preserving the original level curve on the remaining audio.
 - [Dissolve between adjacent video clips](https://github.com/Timmyy3000/tomada/commit/03517aa). Set how much of the transition falls on each side of the cut without moving the audio.
 - [Animate position, scale, rotation, opacity and blur](https://github.com/Timmyy3000/tomada/commit/08ad734) with keyframes.

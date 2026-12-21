@@ -1,8 +1,8 @@
 # Captions (contract preview)
 
-**Status: preview.** This page fixes the shapes of captions so an app and an
-agent can be built against them while the engine is written. It ships in
-three slices:
+**Status: slice 1 shipped in contract 0.34.0; slices 2 and 3 are a
+preview.** This page fixes the shapes of captions so an app and an agent can
+be built against them while the engine is written. It ships in three slices:
 1. the caption track, its ops, captions burned into rendered frames, and
    sidecar files (`.srt`, `.vtt`);
 2. `transcribe_track`, local speech recognition, with progress and cancel;
@@ -39,7 +39,8 @@ until something makes one.
   exclusive, like every other time in the engine. An app that works in
   frames sends frame multiples (`k / frame_rate`).
 - Cues are kept in time order and never overlap. A removed cue leaves a gap.
-- `text` is what is shown. It may hold line breaks (`\n`).
+- `text` is what is shown. It may hold line breaks (`\n`), but no blank
+  line and no break at its start or end, and no other control character.
 - `heard` is what recognition produced, kept apart from corrections. It is
   absent for typed or imported cues. The engine stores it and never shows it.
 - `style` holds this cue's own style fields, over the track's. Absent: the
@@ -49,8 +50,8 @@ until something makes one.
 
 | Field | Values | Default |
 |---|---|---|
-| `font` | an imported font's media hash | the engine's bundled DM Sans (*open*: slice 1) |
-| `weight` | 400, 500, 600, 700 | 600 |
+| `font` | the media hash of a font imported with `asset_import` | the engine's bundled DM Sans |
+| `weight` | 400, 500, 600, 700: the weight of the bundled fonts; an imported font is drawn as it is | 600 |
 | `size` | pixels at the canvas size, 8 to 400 | 72 |
 | `position` | `bottom`, `middle`, `top` | `bottom` |
 | `background` | `none` (text with a shadow) or `box` (a contrast backing) | `none` |
@@ -61,15 +62,19 @@ until something makes one.
 - `locked` refuses every cue edit, every style edit and `set_captions` until
   it is unlocked. `set_caption_track` always works, for the eye and the lock.
 - `source` names the audio track a transcription came from, and a stamp of
-  what that track played then. The engine stores it; `timeline_inspect`
-  reports `captions_stale: true` when the track now plays something else
-  (*open*: the stamp is the engine's, so the app compares it rather than
-  computing its own).
+  what that track played then. `set_captions` stores the `source` it is
+  given as it is. In slice 2, `transcribe_track` returns
+  `source: { track, stamp }` taken when its job starts, for the app to pass
+  on, and `timeline_inspect` reports `captions_stale: true` when the track
+  now plays something else. The stamp is the engine's; an app passes it on
+  and never computes its own.
 
 ## Ops
 
 ```jsonc
 // The whole track at once: an import, a transcription, or null to remove it.
+// Cues may come in any order and are stored in time order; a cue without an
+// id takes one. "cues": [] is a track with no cues.
 { "op": "set_captions", "captions": { "cues": [ … ], "style": { … } } }
 { "op": "set_captions", "captions": null }
 
@@ -91,13 +96,17 @@ until something makes one.
 `add_cue` makes the track, in the default style, when there is none.
 
 These ops are refused with `invalid_op` when any of the following holds:
-- a cue has no text (only spaces counts as none), more than 1000 characters,
-  or a start before 0;
+- a cue has no text (no character that is not Unicode White_Space), more
+  than 1000 characters (Unicode scalar values), a blank line, a line break
+  at its start or end, a control character other than `\n`, or a start
+  before 0;
 - a cue's text has a character that none of its fonts has. The fonts are the
-  cue's `font`, then the track's, then the bundled DM Sans, then the
-  engine's bundled fallbacks (*open*: which scripts they cover). The message
-  names the character, as for `add_text`. A style change that changes a font
-  checks every cue it reaches;
+  cue's `font`, then the track's, then the bundled DM Sans, then the bundled
+  Noto Sans, which adds Greek, Cyrillic and Vietnamese. A `\n` needs no
+  glyph. The message names the character, as for `add_text`. A style change
+  that changes a font checks every cue it reaches;
+- a style names a font that is not one imported into the project with
+  `asset_import`, whether or not a cue uses it;
 - a cue's end is not after its start;
 - a cue would overlap another;
 - a cue id is not 1 to 64 of `a-z A-Z 0-9 - _`, or is in use;
@@ -118,9 +127,15 @@ notices that the audio under them changed.
 
 ## Reading
 
-- `project_status` (full) and `timeline_inspect` include `timeline.captions`.
+- `project_status` (full) includes `timeline.captions`.
 - `timeline_diff` names a `captions` section when the track differs.
-- `timeline_inspect` with `start`/`end` lists the cues that overlap the range.
+- `timeline_inspect` lists under `cues` each cue shown on a frame of the
+  range (with `start`/`end`, or the whole timeline): its id, times and
+  `first_frame .. end_frame`. A frame shows a cue when the frame's start is
+  in the cue's `start .. end`. Its `warnings` name a cue shorter than a
+  frame, which is never shown, and a cue that runs past the last clip:
+  frames after the last clip are not drawn, so neither is that part of it.
+- `render_compare` counts a frame whose cue changed as affected.
 
 ## Sidecar files
 
@@ -134,7 +149,13 @@ notices that the audio under them changed.
   cue covers every one of its frames. Where that makes a cue end after the
   next one starts, its end is the next one's start, so touching cues still
   touch and never overlap. WebVTT does the same.
-- Hidden tracks are written too. Styles are not.
+- Hidden tracks are written too. Styles are not; the report lists them as
+  dropped.
+- SRT text is written as it is. WebVTT escapes `&` as `&amp;` and `<` as
+  `&lt;`, and writes `-->` in text as `--&gt;`.
+- A track with no cues is refused with `invalid_request`, as is an output
+  that does not end in `.srt` or `.vtt`. An existing file is replaced only
+  with `overwrite`, and only when it is a subtitle file.
 - `timeline_export` (OpenTimelineIO) notes the caption track as dropped and
   names the sidecar to use.
 
@@ -145,12 +166,19 @@ draw each cue on the frames from its start to its end, above every clip and
 layer. A cue's text is shaped like a text layer's: right-to-left and joined
 scripts, and font fallback. Every character has a glyph, because the ops
 refuse text that does not.
-Lines break at `\n` and wrap to 90% of the canvas width. The block is centred
-horizontally. With `bottom` and `top` it sits 8% of the canvas height from
-that edge; with `middle` it is centred.
+Lines break at `\n` and wrap at spaces to 90% of the canvas width; the
+engine wraps, and a preview is what an export shows. Lines are 1.25 × `size`
+apart. The block is centred horizontally. With `bottom` and `top` it sits 8%
+of the canvas height from that edge; with `middle` it is centred.
 
-*Open*: the shadow's and the box's exact look, and whether wrapping is the
-engine's or only the app's.
+The text is white. With `background: none` a shadow of the text, black at
+50% opacity, softened by 6% of `size` and moved down by 4% of it, is drawn
+under it. With `box` a rectangle, black at 60% opacity, is drawn behind the
+lines, padded by 0.25 × `size` on the left and right.
+
+Frames that show a cue are composited, and the frame cache keys each one by
+its cue's text and resolved style, so editing one cue draws only its
+frames again.
 
 ## Transcription (slice 2)
 

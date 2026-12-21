@@ -764,7 +764,120 @@ pub struct Timeline {
     /// [`Transition`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<Transition>,
+    /// The caption track, when there is one. See [`Captions`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<Captions>,
 }
+
+/// The timeline's caption track: cues on timeline time, in time order and
+/// never overlapping, drawn over everything else unless `hidden`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Captions {
+    #[serde(default)]
+    pub cues: Vec<Cue>,
+    #[serde(default)]
+    pub style: CaptionStyle,
+    /// Kept, and left out of renders. Sidecar files still hold the cues.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Every cue edit, style edit and `set_captions` is refused until it is unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// The audio track a transcription came from, and what it played then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CaptionSource>,
+}
+
+/// One caption: shown from `start` (inclusive) to `end` (exclusive), in
+/// timeline seconds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Cue {
+    /// Unique in the track. In `set_captions` a cue may leave it out, and
+    /// takes one.
+    #[serde(default)]
+    pub id: String,
+    pub start: Time,
+    pub end: Time,
+    /// What is shown. Line breaks (`\n`) are kept.
+    pub text: String,
+    /// What recognition heard, kept apart from corrections. Never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+    /// This cue's own style fields, over the track's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CueStyle>,
+}
+
+/// How captions look. Sizes are pixels at the canvas size.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptionStyle {
+    /// An imported font's media hash, drawn as it is. Absent: the bundled
+    /// DM Sans at `weight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// 400, 500, 600 or 700: the weight of the bundled DM Sans.
+    pub weight: u16,
+    pub size: f64,
+    pub position: CaptionPosition,
+    pub background: CaptionBackground,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> CaptionStyle {
+        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None }
+    }
+}
+
+/// A cue's own style: each field given replaces the track's.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct CueStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<CaptionPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<CaptionBackground>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionPosition {
+    Bottom,
+    Middle,
+    Top,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionBackground {
+    /// The text with a soft shadow.
+    None,
+    /// The text on a dark backing.
+    Box,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionSource {
+    /// An audio track.
+    pub track: u32,
+    pub stamp: String,
+}
+
+/// Most cues a caption track holds.
+pub const MAX_CUES: usize = 20_000;
+/// Most characters in one cue's text.
+pub const MAX_CUE_TEXT: usize = 1000;
+/// The range of a caption's `size`, in pixels.
+pub const CAPTION_SIZE: (f64, f64) = (8.0, 400.0);
 
 /// A transition on a cut: two video clips on one track where `from` ends
 /// exactly where `to` starts. It runs over `cut − before .. cut + after`;
@@ -1208,6 +1321,60 @@ pub enum Op {
     },
     RemoveTransition {
         id: String,
+    },
+    /// Replaces the caption track whole, or removes it with `null`. Refused
+    /// while the track is locked. See [`Captions`].
+    SetCaptions {
+        captions: Option<Captions>,
+    },
+    /// Adds a cue, and the caption track in the default style when there is
+    /// none. `id` is assigned when omitted.
+    AddCue {
+        start: Time,
+        end: Time,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Changes a cue's times or text. Only the fields given change.
+    UpdateCue {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// Removes a cue; it leaves a gap.
+    RemoveCue {
+        id: String,
+    },
+    /// Sets style fields for every cue, or with `cue` for that cue's own
+    /// style. `reset` puts that scope back first: the track's style to the
+    /// defaults, or the cue's own style removed.
+    SetCaptionStyle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cue: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<CaptionPosition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<CaptionBackground>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+    },
+    /// The caption track's eye and lock. Works while locked.
+    SetCaptionTrack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
     },
     /// What the engine stores to undo an edit that removed or shortened
     /// transitions: `then` is undone, and the transitions are put back as
@@ -1808,6 +1975,15 @@ pub enum Request {
         #[serde(default)]
         absolute_media_paths: bool,
     },
+    /// Write the caption track as an `.srt` or `.vtt` subtitle file.
+    CaptionsExport {
+        project: String,
+        output: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        overwrite: bool,
+    },
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`,
     /// cut at exact samples.
     RenderAudio {
@@ -1910,6 +2086,7 @@ pub const TOOLS: &[&str] = &[
     "render_range",
     "render_compare",
     "timeline_export",
+    "captions_export",
     "render_verify",
     "cache_status",
     "cache_clear",
@@ -2810,7 +2987,23 @@ pub struct TimelineInspection {
     /// Every audio track that has a clip or a setting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<TrackState>,
+    /// The caption cues shown on a frame of the inspected range, in time
+    /// order, hidden track or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<CueTiming>,
     pub warnings: Vec<String>,
+}
+
+/// Where a caption cue lands on the output frames.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CueTiming {
+    pub id: String,
+    pub start: Time,
+    pub end: Time,
+    /// The frames that show it, `first_frame .. end_frame`: each frame whose
+    /// start is in `start .. end`. Empty when the cue is shorter than a frame.
+    pub first_frame: i64,
+    pub end_frame: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

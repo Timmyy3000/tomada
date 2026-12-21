@@ -51,6 +51,7 @@
     "preview_blur_1080p_clean_ms": 150,
     "preview_keyed_1080p_clean_ms": 150,
     "preview_dissolve_1080p_clean_ms": 150,
+    "preview_captioned_1080p_clean_ms": 150,
     "export_cold_10s_ms": 1500,
     "export_clean_10s_ms": 1500,
     "export_edited_10s_ms": 1500,
@@ -120,7 +121,8 @@
         "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
         "preview_blur_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs a 1920x1080 framed picture on the CPU; the Windows GPU is the gate",
         "preview_keyed_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs the framed picture on the CPU; the Windows GPU is the gate",
-        "preview_dissolve_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs and mixes two 1920x1080 pictures on the CPU; the Windows GPU is the gate"
+        "preview_dissolve_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs and mixes two 1920x1080 pictures on the CPU; the Windows GPU is the gate",
+        "preview_captioned_1080p_clean_ms": "the VPS draws with a software GPU (llvmpipe), which blurs the dissolve's pictures and the caption's shadow on the CPU; the Windows GPU is the gate"
       },
       "contract": "0.19.0",
       "updated": "2026-12-21",
