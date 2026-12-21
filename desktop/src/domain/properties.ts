@@ -262,13 +262,19 @@ export const shiftKeyframes = (c: Clip, from: Frames): Clip["keyframes"] =>
 export const dbToGain = (db: number) => Math.pow(10, db / 20);
 
 /**
+ * Where a key at `from` may be retimed to: inside the clip, or, for a key kept outside it after a trim, anywhere
+ * between where it is and the clip. It can move toward the clip, never further out.
+ */
+export const retimeRange = (c: Clip, from: Frames, to: Frames): Frames => Math.min(Math.max(c.duration - 1, from), Math.max(Math.min(0, from), to));
+
+/**
  * Retime a key and keep its value and easing (the contract's move_keyframe). Nothing changes when there is no key
- * at `from`, `to` already has one, or `to` is outside the clip.
+ * at `from`, `to` already has one, or `to` is past what retimeRange allows.
  */
 export function moveKeyframe(c: Clip, t: KeyTarget, from: Frames, to: Frames): Clip {
   const all = keyframesOf(c, t);
   const key = all.find((k) => k.at === from);
-  if (!key || from === to || all.some((k) => k.at === to) || to < 0 || to >= c.duration) return c;
+  if (!key || from === to || all.some((k) => k.at === to) || retimeRange(c, from, to) !== to) return c;
   const keys = all
     .filter((k) => k !== key)
     .concat({ ...key, at: to })

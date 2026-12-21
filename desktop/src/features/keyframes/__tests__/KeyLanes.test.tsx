@@ -115,6 +115,30 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(screen.getByRole("slider", { name: "Scale keyframe at 0:16" })).not.toHaveAttribute("data-outside");
   });
 
+  it("moves a key outside the clip by the frame, not to the clip's last frame (review P2)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    // A 140-frame clip: the Blur key at 150 is 10 frames past its end.
+    await act(() => store.getState().edit({ type: "trim", clipId: "c-product", edge: "end", delta: -100 }, "x"));
+    const blurAt = () => keyframesOf(product(store), radiusTarget("fx1")).map((k) => k.at);
+    const k = () => screen.getByRole("slider", { name: /^Blur · Radius keyframe at 0:17/ });
+    const ppf = parseFloat(k().parentElement!.style.left) / 510;
+    // A press that moves a pixel, under half a frame, is a click: the key stays and the playhead goes to it.
+    const nudge = Math.min(1, ppf * 0.4);
+    fireEvent.pointerDown(k(), { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(k(), { pointerId: 1, clientX: 500 + nudge });
+    fireEvent.pointerUp(k(), { pointerId: 1, clientX: 500 + nudge });
+    expect(blurAt()).toEqual([30, 150]);
+    expect(store.getState().frame).toBe(510);
+    // Right would take it further out: nothing. Left steps one frame toward the clip, still outside it.
+    fireEvent.keyDown(k(), { key: "ArrowRight" });
+    expect(blurAt()).toEqual([30, 150]);
+    fireEvent.keyDown(k(), { key: "ArrowLeft" });
+    await waitFor(() => expect(blurAt()).toEqual([30, 149]));
+    expect(screen.getByRole("slider", { name: /^Blur · Radius keyframe at 0:16/ })).toHaveAttribute("data-outside");
+  });
+
   it("is memoised, so playback ticks don't redraw the lanes", () => {
     expect((KeyLanes as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });

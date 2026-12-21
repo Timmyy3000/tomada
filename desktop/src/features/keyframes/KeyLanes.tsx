@@ -1,6 +1,6 @@
 import { memo, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { keyframesOf, sameTarget, targetKey } from "../../domain/properties";
+import { keyframesOf, retimeRange, sameTarget, targetKey } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Id, Keyframe, KeyTarget, KeyValue, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -108,7 +108,12 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     const ok = await api.getState().edit({ type: "moveKeyframe", clipId: clip.id, target: lane.target, from, to }, `Moved the ${lane.label} keyframe to ${when(to)}`, `Move ${lane.label} keyframe`);
     if (ok) select(to);
   };
-  const clampAt = (at: number) => Math.min(clip.duration - 1, Math.max(0, at));
+  // A key kept outside the clip may move toward it, not further out: clamped only on the side it would cross.
+  const clampAt = (from: number, at: number) => retimeRange(clip, from, at);
+  const dragTo = (e: PointerEvent<HTMLElement>, d: NonNullable<typeof drag>) => {
+    const delta = Math.round((e.clientX - d.x) / ppf);
+    return { at: delta ? clampAt(d.from, d.from + delta) : d.from, moved: d.moved || delta !== 0 };
+  };
 
   const down = (k: Keyframe<KeyValue>) => (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
@@ -120,22 +125,22 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
   };
   const moveTo = (e: PointerEvent<HTMLElement>) => {
     if (!drag) return;
-    const at = clampAt(drag.from + Math.round((e.clientX - drag.x) / ppf));
-    if (at !== drag.at || !drag.moved) setDrag({ ...drag, at, moved: drag.moved || e.clientX !== drag.x });
+    const next = dragTo(e, drag);
+    if (next.at !== drag.at || next.moved !== drag.moved) setDrag({ ...drag, ...next });
   };
   const up = (e: PointerEvent<HTMLElement>) => {
     if (!drag) return;
-    const at = clampAt(drag.from + Math.round((e.clientX - drag.x) / ppf));
+    const { at, moved } = dragTo(e, drag);
     setDrag(null);
-    // A press without a move is a click: the playhead goes to the key, as Properties' previous / next do.
-    if (!drag.moved) api.getState().seek(clip.start + drag.from);
+    // A press that moves less than a frame is a click: the playhead goes to the key, as Properties' previous / next do.
+    if (!moved) api.getState().seek(clip.start + drag.from);
     else void move(drag.from, at);
   };
   const key = (k: Keyframe<KeyValue>) => (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     e.stopPropagation();
-    if (!locked) void move(k.at, clampAt(k.at + (e.key === "ArrowLeft" ? -1 : 1)));
+    if (!locked) void move(k.at, clampAt(k.at, k.at + (e.key === "ArrowLeft" ? -1 : 1)));
   };
 
   // The line between keys stays on the clip; a key outside it (kept after a trim) shows dimmed where it is.

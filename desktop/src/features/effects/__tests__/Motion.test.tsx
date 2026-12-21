@@ -35,6 +35,23 @@ const product = (store: Store) => store.getState().project!.sequence.clips.find(
 const layer = () => document.querySelector<HTMLElement>('[data-layer="c-product"]');
 
 describe("Motion: Zoom in (17E)", () => {
+  it("shows one preview at a time: Zoom in drops a Blur preview, and Blur drops Zoom in (review P2)", async () => {
+    const { store, user } = await setup();
+    // A Blur preview that survives onto Motion (leaving Filters drops its own, so set it here): the pick still drops it.
+    act(() => store.getState().setEffectPreview({ clipId: "c-product", effects: [{ id: "fx1", effect: "blur", radius: 12 }], label: "Blur" }));
+    expect(screen.getByText("Preview · Blur")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(store.getState().effectPreview).toBeNull();
+    expect(store.getState().motionPreview).toMatchObject({ label: "Zoom in" });
+    expect(screen.queryByText("Preview · Blur")).toBeNull();
+    expect(screen.getByText("Zoom in · 30%")).toBeInTheDocument();
+    // Leaving Motion drops its preview with its Apply and Cancel; Blur then shows alone.
+    await user.click(screen.getByRole("tab", { name: "Filters" }));
+    expect(store.getState().motionPreview).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Blur" }));
+    expect(store.getState().effectPreview).toMatchObject({ label: "Blur" });
+  });
+
   it("previews Zoom in in the viewer only: 30% at 0:12 up to 38% at 0:16", async () => {
     const { store, user } = await setup();
     expect(screen.getAllByRole("button", { name: /coming soon$/ })).toHaveLength(5);
