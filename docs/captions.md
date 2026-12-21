@@ -49,7 +49,7 @@ until something makes one.
 
 | Field | Values | Default |
 |---|---|---|
-| `font` | an imported font's media hash | the engine's bundled DM Sans (*open*: slice 2) |
+| `font` | an imported font's media hash | the engine's bundled DM Sans (*open*: slice 1) |
 | `weight` | 400, 500, 600, 700 | 600 |
 | `size` | pixels at the canvas size, 8 to 400 | 72 |
 | `position` | `bottom`, `middle`, `top` | `bottom` |
@@ -138,7 +138,7 @@ notices that the audio under them changed.
 - `timeline_export` (OpenTimelineIO) notes the caption track as dropped and
   names the sidecar to use.
 
-## Burned in (slice 2)
+## Burned in (slice 1)
 
 When the track is not hidden, `render_png`, `render_range` and every preview
 draw each cue on the frames from its start to its end, above every clip and
@@ -152,7 +152,7 @@ that edge; with `middle` it is centred.
 *Open*: the shadow's and the box's exact look, and whether wrapping is the
 engine's or only the app's.
 
-## Transcription (slice 3)
+## Transcription (slice 2)
 
 ```jsonc
 { "tool": "transcribe_track", "project": "film.toma", "track": 0, "language": "en" }
