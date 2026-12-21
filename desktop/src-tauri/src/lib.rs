@@ -6,10 +6,12 @@
 //! commands report what the app shows to the session record (`session.rs`),
 //! which agents' engines read; `allow_media` lets the viewer play one media file
 //! outside the workspace; `pick_project` and `show_workspace` ask for a project file and open the workspace folder,
-//! granting nothing; and the sidecar commands start, feed and stop the
+//! granting nothing; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
+//! commands start, feed and stop the
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
+mod reveal;
 mod session;
 mod sidecar;
 
@@ -192,6 +194,8 @@ pub fn run() {
             allow_media,
             pick_project,
             show_workspace,
+            reveal::reveal_path,
+            reveal::play_video,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill

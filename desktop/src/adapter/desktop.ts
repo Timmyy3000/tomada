@@ -34,7 +34,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -156,6 +156,15 @@ export class DesktopEngineClient extends EngineClient {
 
   showWorkspace(): Promise<void> {
     return this.os.showWorkspace();
+  }
+
+  /** An exported video in the default player: the only files this app opens are its MP4s. */
+  openPath(path: string): Promise<void> {
+    return this.os.playVideo(path);
+  }
+
+  revealPath(path: string): Promise<void> {
+    return this.os.revealPath(path);
   }
 
   /** Its path from the workspace, at any depth: an Editable project copy is in exports/<name>/. */

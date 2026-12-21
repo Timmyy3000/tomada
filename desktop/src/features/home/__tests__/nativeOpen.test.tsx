@@ -6,6 +6,7 @@ import { FakeTransport, initResult, toolResult } from "../../../adapter/engine/_
 import type { EngineClip, EngineMedia, EngineOp, EngineStatus } from "../../../adapter/engine/wire";
 import { ensureInWorkspace, type Host } from "../../../adapter/host/host";
 import { createEditorStore, StoreContext } from "../../../state/store";
+import { ExportHost } from "../../export/ExportDialog";
 import { Home } from "../Home";
 
 /*
@@ -60,6 +61,9 @@ function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">)
         for (const o of a.ops as EngineOp[]) if (o.op === "add_clip") clips = [...clips, { id: o.id, media: o.media, stream: o.stream, track: o.track, start: o.start, source_in: o.source_in, duration: o.duration }];
         head++;
         return toolResult(id, { revision: head, parent: head - 1, state_hash: String(head), retried: false });
+      case "render_range":
+        // The engine names what it wrote in Windows' long form.
+        return toolResult(id, { path: `\\\\?\\${ROOT}\\${String(a.output).replace(/\//g, "\\")}`, frame_rate: "30", first_frame: 0, end_frame: 60, width: 1920, height: 1080, warnings: [] });
       default:
         return refuse("invalid_request", `unknown tool ${String(m.params?.name)}`);
     }
@@ -73,6 +77,8 @@ async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> 
     pickMedia: vi.fn(async (): Promise<string[]> => []),
     pickProject: vi.fn(async (): Promise<string | null> => null),
     showWorkspace: vi.fn(async () => {}),
+    revealPath: vi.fn(async (_path: string) => {}),
+    playVideo: vi.fn(async (_path: string) => {}),
     listProjects: vi.fn(async () => Object.keys(projects).filter((p) => !p.includes("/"))),
     // Outside files are copied into media/, inside ones used where they are, as the host does.
     ensureInWorkspace: vi.fn(async (root: string, abs: string) => (abs.startsWith(root) ? abs.slice(root.length + 1).replace(/\\/g, "/") : `media/${abs.split("\\").pop()}`)) as typeof ensureInWorkspace,
@@ -224,5 +230,42 @@ describe("Open project in the desktop app", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("is outside your Tomada workspace");
     drop(`${ROOT}\\exports\\Cut\\Cut.toma`);
     await waitFor(() => expect(s().project?.id).toBe("exports/Cut/Cut.toma"));
+  });
+});
+
+describe("Getting to files in the desktop app", () => {
+  it("Recent says where the projects really are, and Reveal in folder selects the project's file", async () => {
+    const { os, user } = await home({ "cut.toma": "ok" });
+    expect(screen.getByText(ROOT)).toBeInTheDocument();
+    expect(screen.queryByText("Videos › Tomada projects")).toBeNull();
+    const reveal = async () => {
+      await user.click(screen.getByRole("button", { name: "More for cut" }));
+      await user.click(screen.getByRole("button", { name: "Reveal in folder" }));
+    };
+    await reveal();
+    expect(os.revealPath.mock.calls).toEqual([[`${ROOT}\\cut.toma`]]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    os.revealPath.mockRejectedValue("not found");
+    await reveal();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Windows couldn't show cut. It may have been moved or deleted.");
+  });
+
+  it("an exported video plays, and shows in its folder, from the Export dialog", async () => {
+    const { s, os, store, user } = await home();
+    os.pickMedia.mockResolvedValue(["D:\\Camera\\beach & sea, 1.mov"]);
+    await user.click(filesButton());
+    await waitFor(() => expect(s().project?.sequence.clips).toHaveLength(1));
+    render(
+      <StoreContext.Provider value={store}>
+        <ExportHost />
+      </StoreContext.Provider>,
+    );
+    act(() => s().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    const file = `${ROOT}\\exports\\beach & sea, 1.mp4`;
+    await user.click(await screen.findByRole("button", { name: "Play video" }));
+    expect(os.playVideo.mock.calls).toEqual([[file]]);
+    await user.click(screen.getByRole("button", { name: "Show in folder" }));
+    expect(os.revealPath.mock.calls).toEqual([[file]]);
   });
 });

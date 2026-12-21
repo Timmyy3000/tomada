@@ -210,7 +210,7 @@ export interface TomadaClient {
   projectCopySize?(projectId: Id): Promise<number>;
   /** Editable project (20): copy the edit and its original media into a new folder; no chats or credentials. */
   exportProject?(projectId: Id, folderName: string, options?: { signal?: AbortSignal; onProgress?: (percent: number) => void }): Promise<ProjectCopyResult>;
-  /** Open a written file in its app, or show it in its folder. Absent: this client can't. */
+  /** Play a written video in its app, or show a written file or folder in its folder. Absent: this client can't. */
   openPath?(path: string): Promise<void>;
   revealPath?(path: string): Promise<void>;
 

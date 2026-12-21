@@ -299,7 +299,7 @@ export class EngineClient implements TomadaClient {
       case "redo":
         return null;
       case "transcribe":
-        return "Auto captions need the engine's speech model, which isn't built yet.";
+        return "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.";
       case "exportSettings":
         return "The engine exports at the project's own size, frame rate and format for now.";
       case "exportProject":
