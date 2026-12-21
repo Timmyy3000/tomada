@@ -233,6 +233,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// The engine reads what this writes: with TOMADA_MCP set, a real `tomada-mcp` (0.15+) started without
+    /// --no-app and with TOMADA_HOME here lists the project this record shows, at the revision it shows.
+    #[test]
+    fn the_engine_reads_the_record() {
+        use std::io::{BufRead, BufReader, Write};
+        let Some(bin) = std::env::var_os("TOMADA_MCP") else { return };
+        let home = temp_home("engine");
+        let work = home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut engine = std::process::Command::new(bin)
+            .args([std::ffi::OsStr::new("--root"), work.as_os_str()])
+            .env("TOMADA_HOME", &home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = engine.stdin.take().unwrap();
+        let mut lines = BufReader::new(engine.stdout.take().unwrap()).lines();
+        let mut call = |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
+            writeln!(stdin, "{}", serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).unwrap();
+            loop {
+                let msg: serde_json::Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                if msg["id"] == id {
+                    return msg;
+                }
+            }
+        };
+        let tool = |r: serde_json::Value| -> serde_json::Value { serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap() };
+        call(1, "initialize", serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "session-test", "version": "0" } }));
+        tool(call(2, "tools/call", serde_json::json!({ "name": "project_create", "arguments": { "project": "Cut.toma", "width": 64, "height": 64, "frame_rate": 30 } })));
+
+        let s = Session::new(home.clone(), "0.1.0");
+        let path = std::fs::canonicalize(work.join("Cut.toma")).unwrap();
+        s.set_projects(vec![Project { path: path.to_string_lossy().into_owned(), branch: "main".into(), revision: 0 }]).unwrap();
+        let seen = tool(call(3, "tools/call", serde_json::json!({ "name": "app_session", "arguments": {} })));
+        let apps = seen["apps"].as_array().unwrap();
+        let mine = apps.iter().find(|a| a["pid"] == std::process::id()).unwrap_or_else(|| panic!("no record for this pid in {seen}"));
+        let project = &mine["projects"][0];
+        assert_eq!(project["shown_revision"], 0, "{seen}");
+        assert_eq!(project["revision"], 0, "{seen}");
+        assert_eq!(project["branch"], "main", "{seen}");
+        assert!(project["project"].is_string(), "{seen}");
+        // A clean exit takes it off the list.
+        s.remove();
+        let after = tool(call(4, "tools/call", serde_json::json!({ "name": "app_session", "arguments": {} })));
+        assert!(after["apps"].as_array().unwrap().iter().all(|a| a["pid"] != std::process::id()), "{after}");
+        drop(stdin);
+        let _ = engine.kill();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn prunes_other_runs_records_older_than_90_s_only() {
         let home = temp_home("prune");
