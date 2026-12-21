@@ -213,11 +213,7 @@ describe("UI edits -> engine ops", () => {
     const ops: EditOp[] = [
       { type: "props", clipIds: ["x"], patch: {} },
       { type: "frame", patch: { width: 10 } },
-      { type: "keyframe", clipId: "x", target: { property: "position" }, at: 0 },
-      { type: "addEffect", clipId: "x", effect: { id: "fx1", effect: "blur", radius: 12 } },
-      { type: "updateEffect", clipId: "x", id: "fx1", patch: { radius: 8 } },
-      { type: "removeEffect", clipId: "x", id: "fx1" },
-      { type: "removeTransition", id: "tr1" },
+      { type: "keyframe", clipId: "x", target: { property: "volume" }, at: 0, set: { value: -6 } },
     ];
     for (const op of ops) {
       expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported" }));
@@ -480,17 +476,9 @@ describe("effects (group 17 contract preview)", () => {
   it("refuses past the stacked blur cap before sending, as invalid_op in plain words", () => {
     const full = { ...clip("p", "video", 0, "0", "1"), effects: [100, 100, 100].map((radius, i) => ({ id: `fx${i + 1}`, effect: "blur" as const, radius, ...(i === 2 ? { bypass: true } : {}) })) };
     const c = ctx([full]);
-    // As the 0.29 pin bump will: the "no effects yet" lines come out.
-    const kept = { ...UNSUPPORTED_EDITS };
-    delete UNSUPPORTED_EDITS.addEffect;
-    delete UNSUPPORTED_EDITS.removeEffect;
-    try {
     expect(toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 80 } }, c)).toEqual([{ op: "add_effect", clip: "p", effect: "blur", radius: 80, id: "fx4" }]);
     expect(() => toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 92 } }, c)).toThrow("This clip's blur is already at its limit.");
     expect(() => toEngineOps({ type: "removeEffect", clipId: "p", id: "fx9" }, c)).toThrow(expect.objectContaining({ code: "invalid_op", message: "That effect isn't on this clip any more." }));
-    } finally {
-      Object.assign(UNSUPPORTED_EDITS, kept);
-    }
   });
 
   it("maps each effect op to its engine op, one to one", () => {
@@ -520,5 +508,79 @@ describe("transitions (group 17 contract preview)", () => {
     const tl = { frame_rate: "30", audio_rate: 48000, clips: [], transitions: [{ id: "tr1", transition: "dissolve" as const, from: "a", to: "b", before: "3/10", after: "4/15" }] };
     expect(toSequence(tl, { width: 1920, height: 1080 }, fps).transitions).toEqual([{ id: "tr1", transition: "dissolve", from: "a", to: "b", before: 9, after: 8 }]);
     expect(toSequence({ ...tl, transitions: [] }, { width: 1920, height: 1080 }, fps)).not.toHaveProperty("transitions");
+  });
+});
+
+describe("keyframes (contract 0.31.0)", () => {
+  // A clip from 1 s, so clip time (frames from its start) and sequence frames differ.
+  const keyed: EngineClip = {
+    ...clip("p", "video", 0, "1", "4"),
+    transform: { scale: 0.5 },
+    effects: [{ id: "fx1", effect: "blur", radius: 4 }],
+    keyframes: [
+      { property: "position", keys: [{ at: "0", value: { x: 10, y: -20 }, ease: "linear" }] },
+      { property: "opacity", keys: [{ at: "1/2", value: 0.25, ease: "linear" }, { at: "2", value: 1, ease: "smooth" }] },
+      { property: "effect", effect: "fx1", param: "radius", keys: [{ at: "-1", value: 8, ease: "ease_in" }] },
+    ],
+  };
+  const radius = { property: "effect", effect: "fx1", param: "radius" } as const;
+
+  it("reads each lane as a track in frames of clip time and the app's units, a key outside the clip kept", () => {
+    expect(ctx([keyed]).seq.clips[0]!.keyframes).toEqual([
+      { property: "position", keys: [{ at: 0, value: { x: 10, y: -20 }, ease: "linear" }] },
+      { property: "opacity", keys: [{ at: 15, value: 25, ease: "linear" }, { at: 60, value: 100, ease: "smooth" }] },
+      { property: "effect", effect: "fx1", param: "radius", keys: [{ at: -30, value: 8, ease: "ease_in" }] },
+    ]);
+  });
+
+  it("maps key ops one to one, seconds on the clip and 0–1 for scale and opacity", () => {
+    const c = ctx([keyed]);
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target: { property: "scale" }, at: 15, set: { value: 120, ease: "ease_out" } }, c)).toEqual([
+      { op: "set_keyframe", clip: "p", property: "scale", at: "1/2", value: 1.2, ease: "ease_out" },
+    ]);
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target: radius, at: -30, set: { value: 12 } }, c)).toEqual([
+      { op: "set_keyframe", clip: "p", property: "effect", effect: "fx1", param: "radius", at: "-1", value: 12 },
+    ]);
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target: { property: "opacity" }, at: 60, remove: true }, c)).toEqual([
+      { op: "remove_keyframe", clip: "p", property: "opacity", at: "2" },
+    ]);
+    expect(toEngineOps({ type: "moveKeyframe", clipId: "p", target: { property: "position" }, from: 0, to: 6 }, c)).toEqual([
+      { op: "move_keyframe", clip: "p", property: "position", from: "0", to: "1/5" },
+    ]);
+    expect(toEngineOps({ type: "clearKeyframes", clipId: "p", target: radius }, c)).toEqual([
+      { op: "clear_keyframes", clip: "p", property: "effect", effect: "fx1", param: "radius" },
+    ]);
+  });
+
+  it("sends a Properties value as a key while the property has keys, else as its static value", () => {
+    const c = ctx([keyed]);
+    // Opacity is keyed: frame 45 of the sequence is 1/2 s into the clip, where a key already is.
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "opacity" }, value: 40, frame: 45 }, c)).toEqual([
+      { op: "set_keyframe", clip: "p", property: "opacity", at: "1/2", value: 0.4 },
+    ]);
+    // Position is keyed: one axis changes, the other keeps its value there.
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "position" }, axis: "y", value: 5, frame: 30 }, c)).toEqual([
+      { op: "set_keyframe", clip: "p", property: "position", at: "0", value: { x: 10, y: 5 } },
+    ]);
+    // Scale and rotation have no keys: set_transform with that field alone.
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "scale" }, value: 80, frame: 45 }, c)).toEqual([{ op: "set_transform", clip: "p", scale: 0.8 }]);
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "rotation" }, value: -15, frame: 45 }, c)).toEqual([{ op: "set_transform", clip: "p", rotation: -15 }]);
+    // The same value sends nothing: the engine refuses an op that changes nothing.
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "scale" }, value: 50, frame: 45 }, c)).toEqual([]);
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "opacity" }, value: 25, frame: 45 }, c)).toEqual([]);
+  });
+
+  it("sends an unkeyed radius as update_effect, and refuses keys on sound and text", () => {
+    const { keyframes: _k, ...bare } = keyed;
+    const plain = ctx([bare]);
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: radius, value: 9, frame: 45 }, plain)).toEqual([{ op: "update_effect", clip: "p", id: "fx1", radius: 9 }]);
+    expect(toEngineOps({ type: "value", clipIds: ["p"], target: { property: "position" }, axis: "x", value: 7, frame: 45 }, plain)).toEqual([{ op: "set_transform", clip: "p", x: 7, y: 0 }]);
+    expect(() => toEngineOps({ type: "value", clipIds: ["p"], target: { property: "size" }, value: 40, frame: 45 }, plain)).toThrow("The engine has no keys for sound or text yet.");
+  });
+
+  it("no longer refuses effects, transitions or keys", () => {
+    for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes"] as const) {
+      expect(UNSUPPORTED_EDITS[k]).toBeUndefined();
+    }
   });
 });

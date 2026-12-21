@@ -99,9 +99,9 @@ export interface Clip {
   linkId?: Id;
   /*
    * Properties below are absent until set; read them through domain/properties.ts,
-   * which supplies defaults. In engine mode, transform and framing are read from
-   * the engine (0.14.0) but not yet changed; the engine has no per-clip ducking
-   * or clip keyframes (see the desktop README).
+   * which supplies defaults. In engine mode, transform, effects and keyframes are
+   * read from the engine and changed through `value` and the key ops (0.31.0);
+   * the engine has no per-clip ducking (see the desktop README).
    */
   transform?: Partial<Transform>;
   /** How the picture is sized to the frame before the transform. Absent: stretch, as in the engine. */

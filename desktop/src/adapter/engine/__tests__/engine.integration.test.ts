@@ -2,7 +2,8 @@ import { ripplePlan } from "../../../features/timeline/editMath";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { EditorShell } from "../../../app/EditorShell";
-import { sequenceDuration, withLinked } from "../../../domain/edits";
+import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
+import { radiusTarget } from "../../../domain/properties";
 import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
@@ -668,5 +669,40 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const err = (await client.openProject(project.id).catch((e: unknown) => e)) as EngineError;
     expect(err.code).toBe("engine_exited");
     expect(err.message).toContain("[tomada]");
+  });
+  it("saves an effect, keys and a dissolve, and reads them back as the app holds them (0.31.0)", async () => {
+    await fresh();
+    const second = insertOps(project.sequence, clip(), 60, 0, 60, "V1");
+    if (!second.ok) throw new Error(second.reason);
+    const run = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    await run(second.op);
+    const [first, next] = project.sequence.clips.filter((c) => c.trackId === "V1").sort((x, y) => x.start - y.start);
+    const id = first!.id;
+    await run({ type: "addEffect", clipId: id, effect: { id: "fx1", effect: "blur", radius: 6 } });
+    await run({ type: "value", clipIds: [id], target: { property: "scale" }, value: 80, frame: 10 });
+    await run({ type: "keyframe", clipId: id, target: { property: "opacity" }, at: 0, set: { value: 100 } });
+    await run({ type: "keyframe", clipId: id, target: { property: "opacity" }, at: 30, set: { value: 50, ease: "smooth" } });
+    // Opacity has keys now: the Properties value lands on the key at that frame.
+    await run({ type: "value", clipIds: [id], target: { property: "opacity" }, value: 25, frame: 30 });
+    await run({ type: "keyframe", clipId: id, target: radiusTarget("fx1"), at: 15, set: { value: 12 } });
+    await run({ type: "moveKeyframe", clipId: id, target: radiusTarget("fx1"), from: 15, to: 20 });
+    await run({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", from: id, to: next!.id, before: 6, after: 6 } });
+
+    const read = (await a.openProject(project.id)).sequence;
+    const c = read.clips.find((x) => x.id === id)!;
+    expect(c.transform).toMatchObject({ scale: 80 });
+    expect(c.effects).toEqual([{ id: "fx1", effect: "blur", radius: 6 }]);
+    expect(c.keyframes).toEqual([
+      { property: "opacity", keys: [{ at: 0, value: 100, ease: "linear" }, { at: 30, value: 25, ease: "smooth" }] },
+      { property: "effect", effect: "fx1", param: "radius", keys: [{ at: 20, value: 12, ease: "linear" }] },
+    ]);
+    expect(read.transitions).toEqual([{ id: "tr1", transition: "dissolve", from: id, to: next!.id, before: 6, after: 6 }]);
+
+    await run({ type: "clearKeyframes", clipId: id, target: { property: "opacity" } });
+    await run({ type: "keyframe", clipId: id, target: radiusTarget("fx1"), at: 20, remove: true });
+    await run({ type: "removeTransition", id: "tr1" });
+    const after = (await a.openProject(project.id)).sequence;
+    expect(after.clips.find((x) => x.id === id)!.keyframes).toBeUndefined();
+    expect(after.transitions).toBeUndefined();
   });
 });

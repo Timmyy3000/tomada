@@ -1,11 +1,12 @@
 import type { EditOp } from "../../domain/edits";
-import type { Clip, FrameSettings, Id, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
+import type { Clip, FrameSettings, Id, KeyTarget, KeyTrack, KeyValue, MediaAsset, Sequence, Track, TrackRole, Transform } from "../../domain/types";
 import type { ClipLevels } from "../../domain/mix";
 import { effectProblem } from "../../domain/effects";
+import { basePosition, baseValue, editValue, effectOfTarget, keyframesOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineClip, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineClip, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -115,6 +116,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...(link ? { linkId: link } : {}),
       ...placement(c),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
+      ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
   });
@@ -165,8 +167,8 @@ export function levelsOf(c: EngineClip): ClipLevels {
 }
 
 /**
- * The engine's transform and framing (0.14.0) in the app's terms, read only:
- * the app can't change them yet (props stays unsupported). Scale and opacity
+ * The engine's transform and framing (0.14.0) in the app's terms. The app changes
+ * them one value at a time (see valueOps); props stays unsupported. Scale and opacity
  * become percentages; "stretch" is the engine default and is left out.
  */
 export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
@@ -285,20 +287,63 @@ export function transitionOp(op: Extract<EditOp, { type: "addTransition" | "upda
   }
 }
 
+/* Keyframes (contract 0.31.0): `at` is seconds on the clip; scale and opacity are 0–1 there and % in the app. */
+
+const PERCENT = new Set(["scale", "opacity"]);
+const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? v / 100 : v);
+const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? v * 100 : v);
+
+/** A clip's key lanes as the app's tracks, empty ones left out. */
+export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
+  return (c.keyframes ?? []).filter((l) => l.keys.length).map(({ property, effect, param, keys }) => ({
+    property,
+    ...(property === "effect" ? { effect, param } : {}),
+    keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
+  }) as KeyTrack);
+}
+
+/** The engine's lane for a key target; sound and text properties have none. */
+export function laneOf(t: KeyTarget): EngineLaneRef {
+  if (t.property === "effect") return { property: "effect", effect: t.effect, param: t.param };
+  if (t.property === "volume" || t.property === "size") throw unsupported("The engine has no keys for sound or text yet.");
+  return { property: t.property };
+}
+
+/**
+ * A Properties value as engine ops, one clip at a time: a key at that frame while the property has keys, else its
+ * static value (set_transform, or update_effect for a radius). A clip it doesn't change sends nothing, as the
+ * engine refuses an op that changes nothing.
+ */
+function valueOps(op: Extract<EditOp, { type: "value" }>, ctx: EditContext): EngineOp[] {
+  const lane = laneOf(op.target);
+  const t = op.target;
+  return op.clipIds.flatMap((id): EngineOp[] => {
+    const before = ctx.seq.clips.find((c) => c.id === id);
+    if (!before) throw new EngineError("not_found", "That clip isn't in the project any more.");
+    const after = editValue(before, t, op.value, op.frame, op.axis);
+    if (keyframesOf(before, t).length) {
+      const at = Math.min(Math.max(op.frame - before.start, 0), before.duration - 1);
+      const was = keyframesOf(before, t).find((k) => k.at === at);
+      const key = keyframesOf(after, t).find((k) => k.at === at)!;
+      if (was && JSON.stringify(was.value) === JSON.stringify(key.value)) return [];
+      return [{ op: "set_keyframe", clip: id, ...lane, at: framesToTime(at, ctx.fps), value: toEngineValue(t, key.value) }];
+    }
+    if (t.property === "effect") {
+      const radius = effectOfTarget(after, t)?.radius;
+      return radius === undefined || radius === effectOfTarget(before, t)?.radius ? [] : [{ op: "update_effect", clip: id, id: t.effect, radius }];
+    }
+    if (t.property === "position") {
+      const [a, b] = [basePosition(before), basePosition(after)];
+      return a.x === b.x && a.y === b.y ? [] : [{ op: "set_transform", clip: id, x: b.x, y: b.y }];
+    }
+    const [a, b] = [baseValue(before, t), baseValue(after, t)];
+    return a === b ? [] : [{ op: "set_transform", clip: id, [t.property]: toEngineValue(t, b) as number }];
+  });
+}
+
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
-  value: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
-  keyframe: "The engine has no clip keyframes yet.",
-  moveKeyframe: "The engine has no clip keyframes yet.",
-  clearKeyframes: "The engine has no clip keyframes yet.",
-  // Until the pin reaches the contract with effects (docs/effects-keyframes-transitions.md); the mapping below is ready.
-  addEffect: "The engine has no clip effects yet.",
-  updateEffect: "The engine has no clip effects yet.",
-  removeEffect: "The engine has no clip effects yet.",
-  addTransition: "The engine has no transitions yet.",
-  updateTransition: "The engine has no transitions yet.",
-  removeTransition: "The engine has no transitions yet.",
   reset: "The engine has no clip properties to reset yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
@@ -630,11 +675,24 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "removeTransition":
       return [transitionOp(op, ctx.fps)];
 
-    case "props":
     case "value":
-    case "keyframe":
+      return valueOps(op, ctx);
+
+    case "keyframe": {
+      const lane = laneOf(op.target);
+      if (op.remove) return [{ op: "remove_keyframe", clip: op.clipId, ...lane, at: at(op.at) }];
+      if (!op.set) return [];
+      const { value, ease } = op.set;
+      return [{ op: "set_keyframe", clip: op.clipId, ...lane, at: at(op.at), value: toEngineValue(op.target, value), ...(ease ? { ease } : {}) }];
+    }
+
     case "moveKeyframe":
+      return [{ op: "move_keyframe", clip: op.clipId, ...laneOf(op.target), from: at(op.from), to: at(op.to) }];
+
     case "clearKeyframes":
+      return [{ op: "clear_keyframes", clip: op.clipId, ...laneOf(op.target) }];
+
+    case "props":
     case "reset":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");
