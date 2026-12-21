@@ -160,6 +160,73 @@ const LIP_NUDGE_PER_S = 0.5;
 /** Closer than this (seconds) counts as already there: well under one frame at 60 fps. */
 const SEEK_EPSILON = 0.01;
 
+/** Catch-up: wait this long after a picture starts, then measure its offset over this many frames (ms, frames). */
+const CATCH_UP_SETTLE_MS = 500;
+const CATCH_UP_SAMPLES = 10;
+/** The catch-up rate is 1 ± this; one that would take longer than CATCH_UP_MAX_MS is left alone and traced. */
+const CATCH_UP_RATE = 0.1;
+const CATCH_UP_MAX_MS = 1000;
+
+interface CatchUpRun {
+  since: number;
+  samples: number[];
+  done: boolean;
+  /** Puts the rate back after `ms`; cancelled when the run ends. */
+  end: (ms: number) => void;
+}
+
+/**
+ * Scheduled route (L21): a picture can run a steady offset from the sound from its start (the element's own start
+ * latency: vB -63 ms on the talking head), inside the drift tolerance, so nothing corrects it. Once per start, after
+ * it settles, the offset is measured and, past one frame, played off at 1 ± CATCH_UP_RATE for offset / rate seconds.
+ * Never a seek: a seek while playing lands 0.3-0.5 s late on these files. The element is muted here, so the rate
+ * never touches what is heard.
+ */
+export function useCatchUp(ref: RefObject<HTMLVideoElement | null>, time: number, active: boolean, key: string | null, fps: number) {
+  const run = useRef<CatchUpRun | null>(null);
+  // A start: Play, a seek or an edit (the sound gate closes and opens again), or another clip in this element.
+  useEffect(() => {
+    if (!active) return;
+    const el = ref.current;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    run.current = {
+      since: performance.now(),
+      samples: [],
+      done: false,
+      end: (ms) => {
+        timer = setTimeout(() => {
+          if (el) el.playbackRate = 1;
+        }, ms);
+      },
+    };
+    return () => {
+      clearTimeout(timer);
+      run.current = null;
+      if (el && el.playbackRate !== 1) el.playbackRate = 1;
+    };
+  }, [ref, active, key]);
+  useEffect(() => {
+    const r = run.current;
+    const el = ref.current;
+    if (!active || !r || r.done || !el || el.paused || el.seeking) return;
+    if (performance.now() - r.since < CATCH_UP_SETTLE_MS) return;
+    // The playhead is a whole frame; the element's time runs on within it, half a frame ahead on average.
+    r.samples.push(el.currentTime - time - 0.5 / fps);
+    if (r.samples.length < CATCH_UP_SAMPLES) return;
+    r.done = true;
+    const offset = [...r.samples].sort((a, b) => a - b)[CATCH_UP_SAMPLES >> 1]!;
+    if (Math.abs(offset) <= 1 / fps) return;
+    const ms = Math.round((Math.abs(offset) / CATCH_UP_RATE) * 1000);
+    if (ms > CATCH_UP_MAX_MS) {
+      trace("catchUpSkipped", el, { offset });
+      return;
+    }
+    trace("catchUp", el, { offset, ms });
+    el.playbackRate = offset < 0 ? 1 + CATCH_UP_RATE : 1 - CATCH_UP_RATE;
+    r.end(ms);
+  }, [ref, active, time, fps]);
+}
+
 function useMediaSync(
   ref: RefObject<HTMLMediaElement | null>,
   url: string | undefined,
@@ -588,6 +655,7 @@ function ViewerBody({ project }: { project: Project }) {
               forward={forward && sounding && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
+              catchUp={scheduled}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
               onLoaded={loaded}
             />
@@ -795,6 +863,7 @@ function PictureLayer({
   forward,
   muted,
   carriesSound,
+  catchUp = false,
   onError,
   onLoaded,
 }: {
@@ -814,6 +883,8 @@ function PictureLayer({
   muted: boolean;
   /** A source file previewed on its own, playing its file's sound. */
   carriesSound: boolean;
+  /** On the scheduled route, where the picture is muted and the sound is the engine's: correct a steady offset. */
+  catchUp?: boolean;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
 }) {
@@ -826,6 +897,7 @@ function PictureLayer({
   const time = held && ref.current ? ref.current.currentTime : (layer?.time ?? 0);
   useMediaSync(ref, url, time, forward, muted, shownOf(layer));
   const key = layer ? (onTimeline(layer) ? layer.clip.id : "source") : null;
+  useCatchUp(ref, time, catchUp && forward && muted && !standby && !held && !!url, key, seq.fps);
   // Before paint: a standby that already has its frame clears the hold in the same commit as its cut.
   useLayoutEffect(() => {
     const el = ref.current;

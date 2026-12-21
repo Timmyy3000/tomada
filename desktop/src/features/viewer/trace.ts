@@ -19,6 +19,8 @@ export interface TraceEvent {
     | "pcmStop"
     | "underrun"
     | "audioClock"
+    | "catchUp"
+    | "catchUpSkipped"
     | "device";
   el?: string;
   [k: string]: unknown;
