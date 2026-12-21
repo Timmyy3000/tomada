@@ -178,6 +178,20 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
   });
 
+  it("never takes focus from a click on a lane label, so Delete still removes the selected clip (review)", async () => {
+    const { store } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    act(() => store.getState().selectClips(["c-product"]));
+    const group = screen.getByRole("group", { name: "Keyframes on V2" });
+    // jsdom moves no focus on mousedown: a click focuses the group only if its mousedown isn't prevented.
+    expect(fireEvent.mouseDown(within(group).getByText("Scale"))).toBe(false);
+    expect(fireEvent.mouseDown(group)).toBe(false);
+    expect(fireEvent.mouseDown(within(group).getAllByRole("slider")[0]!)).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(false));
+  });
+
   it("keeps the arrow keys on the dragged key after a drag that passes another (review)", async () => {
     const { store } = await setup();
     await animate(store);

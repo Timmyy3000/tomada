@@ -73,8 +73,13 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
       style={{ top, height: lanes.length * LANE_HEIGHT }}
       role="group"
       aria-label={`Keyframes on ${track.ref}`}
-      // Takes focus when a lane's last key goes; Delete here has nothing to remove and never reaches the clip.
+      // Takes focus from code only, when a lane's last key goes; Delete here has nothing to remove and never reaches
+      // the clip. A click on a label or blank lane never focuses it (a diamond still takes focus), so Delete after
+      // one still deletes the selected clip.
       tabIndex={-1}
+      onMouseDown={(e) => {
+        if (!(e.target as HTMLElement).closest("[role=slider]")) e.preventDefault();
+      }}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Delete" || e.key === "Backspace")) e.preventDefault();
       }}
