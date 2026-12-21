@@ -1,0 +1,20 @@
+/* Above everything but dialogs, centred at the top: the editor behind it can't save until the engine is back. */
+.bar {
+  position: fixed;
+  top: calc(var(--toolbar-height) + var(--space-8));
+  left: 50%;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  max-width: min(640px, calc(100vw - 32px));
+  padding: var(--space-8) var(--space-8) var(--space-8) var(--space-16);
+  border-radius: var(--radius-control);
+  background: var(--color-raised);
+  color: var(--color-text);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2), 0 0 0 1px var(--color-rule);
+  transform: translateX(-50%);
+}
+.icon { flex: none; color: var(--color-error); }
+.text { margin: 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.bar > button { flex: none; }

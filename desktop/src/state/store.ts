@@ -77,6 +77,8 @@ export interface Toast {
   startedAt?: number;
   /** The work in progress can be cancelled (cancelExport). */
   cancellable?: boolean;
+  /** A recovery outcome (Copy into workspace, Locate…): live refresh's "Updated from agent" doesn't replace it. */
+  keep?: true;
 }
 
 /** Where `insertMedia` puts media. Omitted fields: the whole asset from its start, from V1 / A1. */
@@ -97,6 +99,10 @@ export interface EditorState {
   palette: Palette;
   /** The open Settings page; null when Settings is closed. */
   settings: SettingsPage | null;
+  /** The app's own engine: running, stopped on its own (the app says so at once), or starting again. */
+  engine: { state: "up" } | { state: "down"; error?: string } | { state: "restarting" };
+  /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
+  engineEpoch: number;
   recents: RecentProject[];
   homeError: string | null;
   lastImport: ImportResult | null;
@@ -157,6 +163,8 @@ export interface EditorActions {
   setTheme(theme: Theme): void;
   setPalette(palette: Palette): void;
   openSettings(page?: SettingsPage): void;
+  /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
+  restartEngine(): Promise<void>;
   closeSettings(): void;
   loadHome(): Promise<void>;
   goHome(): void;
@@ -284,7 +292,12 @@ const EXPORT_FAILED: Record<string, string> = {
   cancelled: "Export cancelled. Nothing was saved.",
 };
 /** In an engine of its own, a timeout stops that engine: nothing will finish later. */
-const EXPORT_FAILED_APART: Record<string, string> = { ...EXPORT_FAILED, timeout: "The export took too long and was stopped. Nothing was saved." };
+const EXPORT_FAILED_APART: Record<string, string> = {
+  ...EXPORT_FAILED,
+  timeout: "The export took too long and was stopped. Nothing was saved.",
+  // Its own engine ended, not the app's: editing goes on, and exporting again starts a new one.
+  engine_exited: "The export stopped before it finished. Nothing was saved. Export again to try once more.",
+};
 
 let ids = 0;
 const uid = (p: string) => `${p}-${(ids++).toString(36)}-${Date.now().toString(36)}`;
@@ -301,7 +314,7 @@ const formatSeconds = (sec: number) => {
 };
 
 export function createEditorStore(client: TomadaClient, initial: Partial<EditorState> = {}): StoreApi<EditorStore> {
-  return createStore<EditorStore>()((set, get) => {
+  const store = createStore<EditorStore>()((set, get) => {
     let toastId = 0;
     /**
      * Bumped whenever a project is entered. Async results started under an
@@ -553,6 +566,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       theme: savedTheme(),
       palette: savedPalette(),
       settings: null,
+      engine: { state: "up" },
+      engineEpoch: 0,
       recents: [],
       homeError: null,
       lastImport: null,
@@ -595,6 +610,25 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       openSettings: (page = "general") => set({ settings: page }),
       closeSettings: () => set({ settings: null }),
+      restartEngine: async () => {
+        const restart = client.restartEngine;
+        if (!restart || get().engine.state === "restarting") return;
+        set({ engine: { state: "restarting" } });
+        try {
+          await restart();
+        } catch (e) {
+          set({ engine: { state: "down", error: (e as Error).message } });
+          return;
+        }
+        set((s) => ({ engine: { state: "up" }, engineEpoch: s.engineEpoch + 1 }));
+        const shown = get().screen === "editor" ? get().project : null;
+        if (!shown) return void (await get().loadHome());
+        try {
+          await enterProject(await client.openProject(shown.id));
+        } catch (e) {
+          get().notify(`The engine started again, but ${shown.name} didn't open. ${(e as Error).message}`);
+        }
+      },
 
       loadHome: async () => set({ recents: await client.listRecents() }),
       goHome: () => {
@@ -711,6 +745,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const asset = p?.media.find((m) => m.id === assetId);
         const how = asset && get().mediaFix(asset);
         if (!p || !asset || !how) return false;
+        // The relink is a commit the live refresh sees too; its "Updated" must not cover what happened here (L16).
+        const say = (text: string, detail?: string) => set({ toast: { id: ++toastId, text, undoable: false, keep: true, ...(detail ? { detail } : {}) } });
         try {
           const fixed = how === "copy" ? await client.copyMediaIn!(p.id, assetId) : await client.locateMedia!(p.id, assetId);
           if (!fixed) return false;
@@ -719,16 +755,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             const known = p.media.some((m) => m.id === fixed.id);
             set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
             const still = asset.status === "missing" ? "is still missing" : "still can't play here";
-            get().notify(`${fixed.name} isn't the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
+            say(`${fixed.name} isn't the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
             return false;
           }
           set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.id === assetId ? fixed : m)) } } : {}));
-          get().notify(how === "copy" ? `Copied ${asset.name} into the workspace. It plays and exports from there.` : `Found ${asset.name}. Its clips play from there.`);
+          say(how === "copy" ? `Copied ${asset.name} into the workspace. It plays and exports from there.` : `Found ${asset.name}. Its clips play from there.`);
           return true;
         } catch (e) {
           console.warn("Tomada: couldn't relink media", e);
           const plain = plainError(e);
-          set({ toast: { id: ++toastId, text: plain.own ? plain.text : `Couldn't relink ${asset.name}. ${plain.text}`, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
+          say(plain.own ? plain.text : `Couldn't relink ${asset.name}. ${plain.text}`, plain.detail);
           return false;
         }
       },
@@ -768,10 +804,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           } catch {
             return false; // the next check tries again
           }
-          // Never over an export in progress or a result with Details (where an export went, why it failed).
+          // Never over an export in progress, a result with Details (where an export went, why it failed) or a
+          // recovery outcome (Copy into workspace, Locate…).
           // A plain or Undo status is replaced: its Undo would now take back the agent's edit.
           set((s) =>
-            s.toast && (s.toast.startedAt !== undefined || s.toast.detail) ? {} : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
+            s.toast && (s.toast.startedAt !== undefined || s.toast.detail || s.toast.keep) ? {} : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
           );
           return true;
         }),
@@ -967,6 +1004,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
     };
   });
+  // The app's engine stopped on its own: say so now, not at the next edit, and stop playing.
+  client.onEngineExit?.(() => store.setState({ engine: { state: "down" }, playing: false }));
+  return store;
 }
 
 export const StoreContext = createContext<StoreApi<EditorStore> | null>(null);

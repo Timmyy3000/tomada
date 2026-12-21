@@ -101,7 +101,7 @@ const FIXED: Partial<Record<EngineErrorCode, string>> = {
   render: "Tomada couldn't draw that frame.",
   protocol: "Tomada couldn't understand the engine's answer. Try again, and restart Tomada if it keeps happening.",
   timeout: "The engine is taking too long to answer. The change may still go through, so check the timeline before trying again.",
-  engine_exited: "The engine stopped. Restart Tomada to keep editing.",
+  engine_exited: "The engine stopped. Choose Restart engine to keep editing.",
   unsafe_path: "That file is outside the project's workspace folder, so Tomada won't use it.",
   media: "Tomada couldn't read or write a media file.",
 };

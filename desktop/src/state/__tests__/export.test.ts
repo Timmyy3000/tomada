@@ -103,6 +103,18 @@ describe("Export (engine mode)", () => {
     expect(store.getState().toast?.detail).toBeUndefined();
   });
 
+  it("in an engine of its own, an export engine that ends doesn't send the user to Restart engine", async () => {
+    const client = new BackgroundClient();
+    client.exportVideo = async () => {
+      throw new EngineError("engine_exited", "The engine stopped (exit code 1).");
+    };
+    const { store } = await setup(client);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await store.getState().exportVideo()).toBeNull();
+    expect(store.getState().toast?.text).toBe("The export stopped before it finished. Nothing was saved. Export again to try once more.");
+    expect(store.getState().engine).toEqual({ state: "up" });
+  });
+
   it("in an engine of its own, says a timed-out export was stopped, not that it may still finish", async () => {
     const client = new BackgroundClient();
     client.exportVideo = async () => {

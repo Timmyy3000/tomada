@@ -85,7 +85,7 @@ describe("engine errors in plain words", () => {
 
   it("gives fixed sentences where the engine's text isn't for people", () => {
     expect(plainEngineError("stale_revision", `expected_revision 3 is not the tip of branch "main", which is at revision 4. Read the current state, then retry with 4`).text).toMatch(/changed elsewhere/);
-    expect(plainEngineError("engine_exited", "The engine stopped (exit code 101). Last output:\nthread 'main' panicked").text).toBe("The engine stopped. Restart Tomada to keep editing.");
+    expect(plainEngineError("engine_exited", "The engine stopped (exit code 101). Last output:\nthread 'main' panicked").text).toBe("The engine stopped. Choose Restart engine to keep editing.");
     expect(plainEngineError("timeout", "The engine didn't answer edit_apply within 30 s.").text).toMatch(/may still go through/);
     expect(plainEngineError("media", "ffprobe failed: exit status 1").text).toBe("Tomada couldn't read or write a media file.");
   });

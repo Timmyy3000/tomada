@@ -94,7 +94,10 @@ const defaultId = () =>
 export class EngineClient implements TomadaClient {
   readonly mode = "engine" as const;
 
-  private readonly mcp: McpClient;
+  private mcp: McpClient;
+  /** close() was called: the engine's exit is expected, not a crash. */
+  private closing = false;
+  private exitListeners = new Set<() => void>();
   private readonly root: string;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -114,10 +117,46 @@ export class EngineClient implements TomadaClient {
   ) {
     if (!isAbsolute(root)) throw new Error("The workspace root must be an absolute path.");
     this.root = stripVerbatim(root);
-    this.mcp = new McpClient(transport, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
+    this.mcp = this.attach(transport);
     this.now = options.now ?? Date.now;
     this.newId = options.newId ?? defaultId;
-    this.mcp.onNotification = (method, params) => this.notified(method, params);
+  }
+
+  private attach(transport: LineTransport): McpClient {
+    const mcp = new McpClient(transport, this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs });
+    mcp.onNotification = (method, params) => this.notified(method, params);
+    // The engine ending on its own (killed, crashed) is said at once, not at the next edit.
+    void mcp.exitedPromise.then(() => {
+      if (mcp !== this.mcp || this.closing) return;
+      for (const w of [...this.watches.keys()]) this.endWatch(w);
+      for (const cb of this.exitListeners) cb();
+    });
+    return mcp;
+  }
+
+  /** Called once each time the app's engine stops without close(). */
+  onEngineExit(cb: () => void): () => void {
+    this.exitListeners.add(cb);
+    return () => this.exitListeners.delete(cb);
+  }
+
+  /**
+   * Start the engine again after it stopped, on the same workspace (the export engine's spawner). Projects must be
+   * opened again; nothing unsaved is lost, as the engine writes every commit.
+   */
+  get restartEngine(): (() => Promise<void>) | undefined {
+    const spawn = this.options.exportEngine;
+    if (!spawn) return undefined;
+    return async () => {
+      const old = this.mcp;
+      const mcp = this.attach(await spawn());
+      this.mcp = mcp;
+      old.close(); // already ended, as a rule; if not, it isn't the app's engine any more
+      this.ready = null;
+      this.open.clear();
+      this.watches.clear();
+      await this.connect();
+    };
   }
 
   /** Initialize and check the contract. Every call waits for this; call it early to fail fast. */
@@ -155,6 +194,7 @@ export class EngineClient implements TomadaClient {
   protected reportShown(_shown: { path: string; revision: number } | null): void {}
 
   close(): void {
+    this.closing = true;
     this.mcp.close();
   }
 

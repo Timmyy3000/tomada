@@ -119,6 +119,10 @@ export interface TomadaClient {
    * polling takes over. Returns stop. Absent: poll.
    */
   watchChanges?(projectId: Id, changed: () => void, ended: () => void): () => void;
+  /** Engine mode: be told at once when the app's own engine stops on its own (killed, crashed). Returns stop. */
+  onEngineExit?(cb: () => void): () => void;
+  /** Engine mode: start the app's engine again after it stopped; open projects must be opened again. Absent: can't. */
+  readonly restartEngine?: (() => Promise<void>) | undefined;
   /**
    * Engine mode: render the whole sequence, as it is now, to an MP4 in the
    * workspace's exports folder. Resolves when the file is written. `signal`

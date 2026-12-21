@@ -87,12 +87,14 @@ export function EditorShell() {
   // the project and polled otherwise (app/externalChanges.ts).
   const projectId = project?.id;
   const watches = useEditor((s) => s.client.changedElsewhere !== undefined);
+  // A restarted engine has no watches: set the live refresh up again on the new one.
+  const engineEpoch = useEditor((s) => s.engineEpoch);
   useEffect(() => {
     if (!projectId || !watches) return undefined;
     const { client } = api.getState();
     const subscribe = client.watchChanges && ((notify: () => void, ended: () => void) => client.watchChanges!(projectId, notify, ended));
     return watchExternalChanges(() => api.getState().syncExternal(), undefined, subscribe);
-  }, [api, projectId, watches]);
+  }, [api, projectId, watches, engineEpoch]);
 
   // Desktop app: files dragged in from the OS come from Tauri with their paths (the page gets no HTML5 drop events
   // for them) and go to the Media panel or the timeline. Anywhere else, say where they go.

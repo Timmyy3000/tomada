@@ -731,13 +731,59 @@ function DetailTip({ anchor, name, text, onClose }: { anchor: HTMLElement; name:
 /** A name on one line that loses the end of its stem, never its extension: "interview-long-ta….mp4". */
 function OneLineName({ name }: { name: string }) {
   const dot = name.lastIndexOf(".");
-  if (dot <= 0) return <span className={styles.oneLine}><span className={styles.stem}>{name}</span></span>;
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const box = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState<string | null>(null);
+  // CSS ellipsis drops whole letters and leaves their room blank before the extension ("warm-lo… .m4a", L16).
+  // Measure instead, so the "…" meets the extension; CSS ellipsis stays as the fallback where text can't be measured.
+  useLayoutEffect(() => {
+    const el = box.current;
+    const stemEl = el?.firstElementChild as HTMLElement | null;
+    const ctx = textMeasure();
+    if (!el || !stemEl || !ctx) return;
+    const fit = () => {
+      ctx.font = getComputedStyle(stemEl).font;
+      const room = el.clientWidth - (ext ? (el.lastElementChild as HTMLElement).offsetWidth : 0) - 0.5;
+      if (ctx.measureText(stem).width <= room) return setCut(null);
+      let fits = 0;
+      for (let hi = stem.length; fits < hi; ) {
+        const mid = (fits + hi + 1) >> 1;
+        if (ctx.measureText(`${stem.slice(0, mid)}…`).width <= room) fits = mid;
+        else hi = mid - 1;
+      }
+      setCut(`${stem.slice(0, fits).trimEnd()}…`);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    let live = true;
+    // Measured before DM Sans arrived, the cut would be for the fallback font.
+    void document.fonts?.ready.then(() => live && fit());
+    return () => {
+      live = false;
+      ro.disconnect();
+    };
+  }, [stem, ext]);
   return (
-    <span className={styles.oneLine}>
-      <span className={styles.stem}>{name.slice(0, dot)}</span>
-      <span className={styles.ext}>{name.slice(dot)}</span>
+    <span ref={box} className={styles.oneLine}>
+      {/* Shortened, the whole stem is still what's read out. */}
+      <span className={styles.stem}>{cut === null ? stem : <><span aria-hidden>{cut}</span><span className="visually-hidden">{stem}</span></>}</span>
+      {ext && <span className={styles.ext}>{ext}</span>}
     </span>
   );
+}
+
+let measure: CanvasRenderingContext2D | null | undefined;
+/** A 2D context to measure text with; null where there's none (tests, no canvas). */
+function textMeasure(): CanvasRenderingContext2D | null {
+  if (measure !== undefined) return measure;
+  try {
+    measure = typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent) ? null : document.createElement("canvas").getContext("2d");
+  } catch {
+    measure = null;
+  }
+  return measure;
 }
 
 function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; duration: string; grid: boolean; fps: number; used: boolean }) {

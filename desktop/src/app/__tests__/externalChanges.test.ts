@@ -126,6 +126,22 @@ describe("store.syncExternal", () => {
     expect(store.getState().toast).toMatchObject({ text: "Updated from agent", undoable: false });
   });
 
+  it("never replaces a Locate or Copy into workspace outcome: the relink's own commit is seen as a change too (L16)", async () => {
+    vi.useRealTimers();
+    const client = new Watched();
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const asset = store.getState().project!.media.find((m) => m.kind === "video")!;
+    store.setState({ project: { ...store.getState().project!, media: store.getState().project!.media.map((m) => (m.id === asset.id ? { ...m, status: "missing" as const } : m)) } });
+    Object.assign(client, { locateMedia: async () => ({ ...asset, status: "ready" as const }) });
+    expect(await store.getState().fixMedia(asset.id)).toBe(true);
+    const found = `Found ${asset.name}. Its clips play from there.`;
+    expect(store.getState().toast?.text).toBe(found);
+    client.elsewhere = true;
+    expect(await store.getState().syncExternal()).toBe(true);
+    expect(store.getState().toast?.text).toBe(found);
+  });
+
   it("does nothing for a client that can't watch (demo mode)", async () => {
     vi.useRealTimers();
     const client = new FixtureClient();

@@ -4,6 +4,7 @@ import { createEditorStore, StoreContext, useEditor, type EditorState } from "..
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
 import { SettingsHost } from "../features/settings/SettingsDialog";
+import { EngineStopped } from "./EngineStopped";
 
 export function App({ client, initial }: { client: TomadaClient; initial?: Partial<EditorState> }) {
   const [store] = useState(() => createEditorStore(client, initial));
@@ -27,6 +28,7 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
       <StoreContext.Provider value={store}>
         <ThemeSync />
         <Screen />
+        <EngineStopped />
         <SettingsHost />
       </StoreContext.Provider>
     </ClientContext.Provider>
