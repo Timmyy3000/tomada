@@ -177,13 +177,13 @@ describe("UI edits -> engine ops", () => {
     }
   });
 
-  it("sends audio mute/solo/role to set_track and holds hidden/locked/colour locally", () => {
+  it("sends audio mute/role to set_track and holds hidden/locked/colour/solo locally (solo never reaches an export)", () => {
     const c = ctx([]);
     const plan = newPlan(c);
     expect(toEngineOps({ type: "track", trackId: "A1", patch: { muted: true, soloed: true, role: "music", color: "teal", locked: true } }, c, plan)).toEqual([
-      { op: "set_track", track: 0, muted: true, solo: true, role: "music" },
+      { op: "set_track", track: 0, muted: true, role: "music" },
     ]);
-    expect(plan.local.get("A1")).toEqual({ color: "teal", locked: true });
+    expect(plan.local.get("A1")).toEqual({ soloed: true, color: "teal", locked: true });
     expect(() => toEngineOps({ type: "track", trackId: "V1", patch: { muted: true } }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
     // Values already in place ask for nothing (Reset to automatic on V1).
     expect(toEngineOps({ type: "track", trackId: "V1", patch: { role: "video", color: null } }, c)).toEqual([]);
@@ -293,7 +293,7 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
 
   it("refuses the bottom sound track while the engine holds its settings", () => {
     const c = ctx(clips, { audio_tracks: [{ track: 1, role: "music", muted: false, solo: false }] });
-    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute, solo and role/);
+    expect(removeTrackUnsupported(c.seq, "A2")).toMatch(/mute and role/);
   });
 });
 

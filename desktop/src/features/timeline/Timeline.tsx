@@ -17,6 +17,7 @@ import {
   Magnet,
   Plus,
   Scissors,
+  SlidersVertical,
   Trash2,
   Volume2,
   VolumeX,
@@ -32,6 +33,7 @@ import { clipEnd, isAudible, removeTrackBlocked, sequenceDuration, withLinked } 
 import { formatCompact, formatRuler, formatTimecode } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Project, Track, TrackRole } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { useLayout } from "../../app/layout/store";
 import {
   clampTrim,
   landingText,
@@ -81,9 +83,13 @@ import { soundLayout, Waveform } from "./Waveform";
 import { UnplayableMark } from "../media/UnplayableMark";
 
 const ROW_GAP = 6;
-/** Toolbar widths (px) below which the zoom slider, then the secondary actions, leave the row (measured: 541 and 465 px needed). */
-export const TOOLBAR_FULL = 560;
-export const TOOLBAR_NO_SLIDER = 480;
+/**
+ * Toolbar widths (px) below which the zoom slider, then the secondary actions (Mixer among them), leave the row
+ * (measured before the Mixer button: 541 and 465 px needed; the Mixer button adds MIXER_BUTTON).
+ */
+const MIXER_BUTTON = 80;
+export const TOOLBAR_FULL = 560 + MIXER_BUTTON;
+export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
@@ -207,6 +213,11 @@ function TimelineBody({ project }: { project: Project }) {
   const frame = useEditor((s) => s.frame);
   const selected = useEditor((s) => s.selectedClipIds);
   const zoom = useEditor((s) => s.zoom);
+  const mixerOpen = useEditor((s) => s.mixerOpen);
+  const toggleMixer = () => {
+    api.getState().setMixerOpen(!mixerOpen);
+    if (!mixerOpen) useLayout.getState().setCollapsed("right", false);
+  };
   const snapping = useEditor((s) => s.snapping);
   const playing = useEditor((s) => s.playing);
   const playTarget = useEditor((s) => s.playTarget);
@@ -898,6 +909,9 @@ function TimelineBody({ project }: { project: Project }) {
         <div className={styles.group}>
           {!compactTools && (
             <>
+              <Button variant="quiet" compact className={styles.mixerButton} aria-pressed={mixerOpen} title={mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer"} onClick={toggleMixer}>
+                <SlidersVertical size={16} aria-hidden /> Mixer
+              </Button>
               <IconButton label="Fit to width" title="Fit whole cut  Shift+Z" aria-keyshortcuts="Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
                 <FoldHorizontal size={16} />
               </IconButton>
@@ -956,6 +970,17 @@ function TimelineBody({ project }: { project: Project }) {
                   </button>
                   <button type="button" className={styles.menuRow} disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
                     Zoom out
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.menuRow}
+                    aria-pressed={mixerOpen}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      toggleMixer();
+                    }}
+                  >
+                    {mixerOpen ? "Close Audio mixer" : "Audio mixer"}
                   </button>
                 </>
               )}

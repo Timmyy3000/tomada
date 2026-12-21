@@ -3,7 +3,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, M
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
-import type { Frames, MediaAsset, Project, Sequence } from "../../domain/types";
+import type { Clip, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
 import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
@@ -705,7 +705,7 @@ interface SlotVoice {
   time: number;
   /** Linear level. */
   gain: number;
-  clip?: { start: Frames; sourceIn: Frames; duration: Frames };
+  clip?: Clip;
   /** Starts soon: loaded and seeked to its first frame, paused and silent until it does. */
   standby?: boolean;
 }
@@ -742,9 +742,11 @@ function SoundSlot({
     if (Math.abs(el.currentTime - v.currentTime) > LIP_TOLERANCE_FRAMES / fps) el.currentTime = v.currentTime;
   }, [voice?.time, playing, lead, fps]);
   const gain = voice?.gain ?? 0;
+  // Through its track's bus, so the Audio mixer meters each track.
+  const track = voice?.clip?.trackId;
   useLayoutEffect(() => {
-    if (ref.current) setLevel(ref.current, gain);
-  }, [gain]);
+    if (ref.current) setLevel(ref.current, gain, track);
+  }, [gain, track]);
   return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
 }
 

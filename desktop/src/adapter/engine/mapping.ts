@@ -225,8 +225,8 @@ export function removeTrackUnsupported(seq: Sequence, trackId: Id): string | nul
   if (ref.track !== last) return "The engine can't remove a track between others yet";
   const t = seq.tracks.find((x) => x.id === trackId);
   // Sound settings live on the engine track and would keep the row after its clips are gone.
-  if (t && ref.stream === "audio" && (t.muted || t.soloed || t.role !== "audio")) {
-    return `The engine keeps ${t.ref}'s mute, solo and role. Set them back to the defaults first.`;
+  if (t && ref.stream === "audio" && (t.muted || t.role !== "audio")) {
+    return `The engine keeps ${t.ref}'s mute and role. Set them back to the defaults first.`;
   }
   return null;
 }
@@ -239,7 +239,7 @@ export interface EditContext {
 }
 
 /** Track settings the engine doesn't store: kept by the client for the session only. */
-export type LocalTrack = Partial<Pick<Track, "hidden" | "locked" | "color">>;
+export type LocalTrack = Partial<Pick<Track, "hidden" | "locked" | "soloed" | "color">>;
 
 /** What one UI edit becomes: engine ops for one edit_apply, plus session-only track settings. */
 export interface EditPlan {
@@ -407,15 +407,15 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const ref = parseTrackId(op.trackId);
       const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
       if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
-      const out: { muted?: boolean; solo?: boolean; role?: AudioRole } = {};
+      const out: { muted?: boolean; role?: AudioRole } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
         if (value === current[key]) continue; // already so; nothing to ask for
-        if (key === "hidden" || key === "locked" || key === "color") {
-          // Held by this client for the session; the engine doesn't store them.
+        if (key === "hidden" || key === "locked" || key === "color" || key === "soloed") {
+          // Held by this client for the session; the engine doesn't store them. Solo is monitoring only: it never
+          // reaches the engine, so it never changes an export.
           const local = plan.local.get(op.trackId) ?? {};
           plan.local.set(op.trackId, { ...local, [key]: value } as LocalTrack);
         } else if (ref.stream === "audio" && key === "muted" && typeof value === "boolean") out.muted = value;
-        else if (ref.stream === "audio" && key === "soloed" && typeof value === "boolean") out.solo = value;
         else if (ref.stream === "audio" && key === "role" && AUDIO_ROLES.includes(value as AudioRole)) out.role = value as AudioRole;
         else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
       }

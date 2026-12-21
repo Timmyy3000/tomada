@@ -271,8 +271,8 @@ describe("Timeline layout stability", () => {
   });
 
   it.each([
-    [600, ["Split at playhead", "Delete", "Snap to edges and playhead", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
-    [520, ["Split at playhead", "Delete", "Snap to edges and playhead", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
+    [680, ["Split at playhead", "Delete", "Snap to edges and playhead", "Mixer", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
+    [600, ["Split at playhead", "Delete", "Snap to edges and playhead", "Mixer", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
     [440, ["Split at playhead", "Snap to edges and playhead", "More timeline options"]],
   ] as const)("keeps one toolbar row at %i px: the slider goes first, then the secondary actions move to More (decision 10)", async (width, names) => {
     const real = Element.prototype.getBoundingClientRect;
@@ -281,7 +281,7 @@ describe("Timeline layout stability", () => {
     };
     const store = await setup();
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label"))).toEqual([...names]);
+    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim())).toEqual([...names]);
     // The time always stays.
     expect(tools).toHaveTextContent("00:00:00:00");
     if (width === 440) {
@@ -289,6 +289,7 @@ describe("Timeline layout stability", () => {
       fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
       expect(screen.getByRole("button", { name: /^Zoom in/ })).toBeEnabled();
       expect(screen.getByRole("button", { name: /^Zoom out/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Audio mixer" })).toBeEnabled(); // Mixer moves here too
       await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Delete/ })));
       await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
     }

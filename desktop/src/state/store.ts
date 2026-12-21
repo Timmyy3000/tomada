@@ -95,6 +95,8 @@ export interface EditorState {
 
   /* Panels */
   railTool: RailTool;
+  /** The Audio mixer has taken over the right column (group 19). */
+  mixerOpen: boolean;
 
   /* Agent */
   connection: AgentConnection | null;
@@ -208,6 +210,7 @@ export interface EditorActions {
   toggleSnapping(): void;
 
   setRailTool(tool: RailTool): void;
+  setMixerOpen(open: boolean): void;
   /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
 
@@ -520,6 +523,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       zoom: 1,
       snapping: true,
       railTool: "media",
+      mixerOpen: false,
       connection: null,
       chats: [],
       activeChatId: null,
@@ -791,6 +795,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
 
       setRailTool: (railTool) => set({ railTool }),
+      setMixerOpen: (mixerOpen) => set({ mixerOpen }),
       setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 
       newChat: () => {

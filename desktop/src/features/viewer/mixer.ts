@@ -4,6 +4,10 @@
  * `element.volume` (0..1) can't. Without Web Audio (tests, a webview without it)
  * the element's volume is used, capped at full.
  *
+ * Each element's sound goes through its track's bus (a meter) into the master
+ * (a meter per channel), so the Audio mixer can show what each track and the
+ * mix play. The meters read the preview, not the export.
+ *
  * Elements are created with crossOrigin="anonymous": Web Audio hears a
  * cross-origin file only when it was fetched with CORS. Tauri's asset protocol
  * answers with Access-Control-Allow-Origin for the window's origin.
@@ -11,10 +15,15 @@
 
 let ctx: AudioContext | null | undefined;
 let master: GainNode | undefined;
-const routes = new WeakMap<HTMLMediaElement, GainNode>();
+/** One analyser per master channel, left then right. */
+let masterMeters: AnalyserNode[] = [];
+const buses = new Map<string, AnalyserNode>();
+const routes = new WeakMap<HTMLMediaElement, { node: GainNode; bus: string | undefined }>();
 
 /** Seconds a level takes to settle: short enough for a 1/50 s fade, long enough not to click. */
 const SMOOTHING = 0.005;
+/** Samples a meter reads each time: ~43 ms at 48 kHz, longer than one animation frame. */
+const METER_WINDOW = 2048;
 
 function context(): AudioContext | null {
   if (ctx !== undefined) return ctx;
@@ -27,28 +36,88 @@ function context(): AudioContext | null {
   if (ctx) {
     master = ctx.createGain();
     master.connect(ctx.destination);
+    const split = ctx.createChannelSplitter(2);
+    master.connect(split);
+    masterMeters = [0, 1].map((ch) => {
+      const a = analyser(ctx!);
+      split.connect(a, ch);
+      return a;
+    });
   }
   return ctx;
 }
 
-/** Set an element's preview level (linear; 1 is the file as it is). */
-export function setLevel(el: HTMLMediaElement, gain: number) {
+function analyser(c: AudioContext): AnalyserNode {
+  const a = c.createAnalyser();
+  a.fftSize = METER_WINDOW;
+  return a;
+}
+
+/** The track's bus: a meter on the way to the master. */
+function busFor(c: AudioContext, track: string): AnalyserNode {
+  let bus = buses.get(track);
+  if (!bus) {
+    bus = analyser(c);
+    bus.connect(master!);
+    buses.set(track, bus);
+  }
+  return bus;
+}
+
+/** Set an element's preview level (linear; 1 is the file as it is), heard on `track`'s meter when given. */
+export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
   const c = context();
   if (!c) {
     el.volume = Math.max(0, Math.min(1, gain));
     return;
   }
-  let node = routes.get(el);
-  if (!node) {
-    node = c.createGain();
-    c.createMediaElementSource(el).connect(node);
-    node.connect(master!);
-    routes.set(el, node);
+  let route = routes.get(el);
+  if (!route) {
+    route = { node: c.createGain(), bus: undefined };
+    c.createMediaElementSource(el).connect(route.node);
+    route.node.connect(master!);
+    routes.set(el, route);
   }
-  node.gain.setTargetAtTime(gain, c.currentTime, SMOOTHING);
+  if (route.bus !== track) {
+    // A pooled element plays another track's clip now: move it to that track's meter.
+    route.node.disconnect();
+    route.node.connect(track ? busFor(c, track) : master!);
+    route.bus = track;
+  }
+  route.node.gain.setTargetAtTime(gain, c.currentTime, SMOOTHING);
 }
 
 /** The context starts suspended until the page has had a gesture; play is one. */
 export function resumeMix() {
   if (ctx && ctx.state === "suspended") void ctx.resume().catch(() => {});
+}
+
+/** Highest absolute sample in the window, in dBFS; -Infinity for silence. */
+export function peakDb(samples: Float32Array): number {
+  let peak = 0;
+  for (const s of samples) peak = Math.max(peak, Math.abs(s));
+  return 20 * Math.log10(peak);
+}
+
+const read = (a: AnalyserNode, buf: Float32Array<ArrayBuffer>) => {
+  a.getFloatTimeDomainData(buf);
+  return peakDb(buf);
+};
+
+export interface MeterReading {
+  /** Peak dBFS per track id, over the last window. Tracks nothing has played on are absent. */
+  tracks: Map<string, number>;
+  /** Peak dBFS of the mix, left and right. Empty without Web Audio. */
+  master: number[];
+}
+
+let scratch: Float32Array<ArrayBuffer> | undefined;
+
+/** What the meters read now. Cheap enough for every animation frame while the mixer shows. */
+export function readMeters(): MeterReading {
+  if (!ctx) return { tracks: new Map(), master: [] };
+  scratch ??= new Float32Array(METER_WINDOW);
+  const tracks = new Map<string, number>();
+  for (const [id, a] of buses) tracks.set(id, read(a, scratch));
+  return { tracks, master: masterMeters.map((a) => read(a, scratch!)) };
 }

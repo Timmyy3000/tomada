@@ -57,6 +57,9 @@
 .zoom::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--color-text); }
 .zoom::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--color-text); }
 
+.mixerButton { display: inline-flex; align-items: center; gap: var(--space-4); }
+.mixerButton[aria-pressed="true"] { background: var(--color-selected); color: var(--color-accent); }
+
 .menu { display: flex; flex-direction: column; width: 240px; }
 .menuRow {
   display: flex;
