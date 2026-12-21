@@ -67,9 +67,11 @@ export function EffectsPanel() {
   // A preview is for the clip it was picked on. When the target changes (an added clip on a track above,
   // say), it would show with no Apply or Cancel, so it goes, unsaved.
   const stale = !!preview && preview.clipId !== clip?.id;
+  const staleMotion = !!mpreview && mpreview.clipId !== clip?.id;
   useEffect(() => {
     if (stale) api.getState().setEffectPreview(null);
-  }, [stale, api]);
+    if (staleMotion) api.getState().setMotionPreview(null);
+  }, [stale, staleMotion, api]);
   // A + on a cut, or a dissolve picked or just applied, opens Transitions (17C).
   useEffect(() => {
     if (selectedCut || selectedTransitionId) setTab("Transitions");

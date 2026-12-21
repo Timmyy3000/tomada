@@ -114,4 +114,13 @@ describe("Motion: Zoom in (17E)", () => {
     expect(screen.getByRole("button", { name: "Apply to product.mp4" })).toBeDisabled();
     expect(screen.getByText("The engine has no clip keyframes yet.")).toBeInTheDocument();
   });
+
+  it("drops the motion preview when an added clip takes over as the target", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-interview"]));
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(store.getState().motionPreview?.clipId).toBe("c-interview");
+    act(() => store.getState().selectClips(["c-product"], true));
+    expect(store.getState().motionPreview).toBeNull();
+  });
 });
