@@ -6,9 +6,9 @@ import type { Peaks } from "../features/media/peaks";
  * swinging from about -41 dB to -2 dB, so the waveform pinches like the 10D drawing.
  */
 const RATE = 100;
-const max = Float32Array.from({ length: 600 * RATE }, (_, i) => {
+const peak = Int16Array.from({ length: 600 * RATE }, (_, i) => {
   const t = i / RATE;
   const lobe = (0.15 + 0.85 * Math.abs(Math.sin(t * 10.2)) ** 3) * (0.7 + 0.3 * Math.abs(Math.sin(t * 1.3)));
-  return 10 ** ((-48 + 46 * lobe) / 20);
+  return Math.round(10 ** ((-48 + 46 * lobe) / 20) * 32767);
 });
-export const fakePeaks: Peaks = { rate: RATE, max, min: max.map((v) => -v) };
+export const fakePeaks: Peaks = { rate: RATE, peak };

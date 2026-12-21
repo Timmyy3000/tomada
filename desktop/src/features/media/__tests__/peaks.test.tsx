@@ -1,9 +1,9 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
-import { Waveform } from "../../timeline/Waveform";
+import { TILE, Waveform, waveTile } from "../../timeline/Waveform";
 import { asyncCache, WORK_TIMEOUT_MS } from "../asyncCache";
-import { barHeight, computePeaks, levelAt, peaksCache, peaksKey, peaksTimeoutMs } from "../peaks";
+import { barHeight, computePeaks, levelAt, PEAK_RATE, peaksCache, peaksKey, peaksTimeoutMs, type Peaks } from "../peaks";
 import { POSTER_TIMEOUT_MS } from "../posters";
 
 // Unmount first: a mounted waveform would ask again after the reset and hold the cache's one worker.
@@ -32,16 +32,28 @@ const asset = (extra: Partial<MediaAsset> = {}): MediaAsset => ({
 });
 
 describe("peaks", () => {
-  it("keeps the lowest and highest sample of each bucket across channels", () => {
+  it("keeps the loudest sample of each bucket across channels, either sign, to 16 bits", () => {
     const left = [0, 0.5, -0.2, 0, 0, 0, 0, 0];
     const right = [0, 0, 0, -0.9, 0, 0, 0.1, 0];
     const p = computePeaks([left, right], 8, 2);
     expect(p.rate).toBe(2);
-    expect(Array.from(p.max)).toEqual([0.5, expect.closeTo(0.1, 5)]);
-    expect(Array.from(p.min)).toEqual([expect.closeTo(-0.9, 5), 0]);
-    expect(levelAt(p, 0, 0.5)).toBeCloseTo(0.9, 5);
-    expect(levelAt(p, 0.5, 1)).toBeCloseTo(0.1, 5);
+    expect(Array.from(p.peak)).toEqual([Math.round(0.9 * 32767), Math.round(0.1 * 32767)]);
+    expect(levelAt(p, 0, 0.5)).toBeCloseTo(0.9, 4);
+    expect(levelAt(p, 0.5, 1)).toBeCloseTo(0.1, 4);
     expect(levelAt(p, 5, 6)).toBe(0); // past the end: no bar
+    // A sample just over the -60 dBFS floor survives the rounding.
+    expect(barHeight(levelAt(computePeaks([[0.0012]], 8, 8), 0, 1))).toBeGreaterThan(0);
+  });
+
+  it("keeps 1 ms peaks from the 8 kHz decode: a 10 ms gap between words still reads as silence", () => {
+    expect(PEAK_RATE).toBe(1000);
+    // 100 ms of a word, 10 ms of silence, 100 ms of the next word.
+    const samples = Float32Array.from({ length: 1680 }, (_, i) => (i >= 800 && i < 880 ? 0 : 0.5));
+    const p = computePeaks([samples], 8000);
+    expect(p.rate).toBe(1000);
+    expect(p.peak.length).toBe(210);
+    expect(levelAt(p, 0.101, 0.109)).toBe(0);
+    expect(levelAt(p, 0.09, 0.1)).toBeCloseTo(0.5, 4);
   });
 
   it("scales bars as the square root of linear amplitude: nothing at -60 dBFS or below, full at 0 dBFS", () => {
@@ -65,7 +77,7 @@ describe("peaks", () => {
 
   it("draws nothing until real peaks exist, nor when they can't be read: never a made-up shape", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} height={44} start={20} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} height={44} top={16} />);
     expect(container.querySelector("svg")).toBeNull();
     // Settled before the mock goes, so the cache's one worker is free for the next test.
     await waitFor(() => expect(peaksCache.peek("blob:a")?.state).toBe("failed"));
@@ -73,22 +85,89 @@ describe("peaks", () => {
     vi.restoreAllMocks();
   });
 
-  it("the 10D envelope follows the real sound: full scale reaches 4 px from the top, silence pinches flat", async () => {
-    // One second at full scale, then one second of silence, decoded at 100 Hz.
-    const rate = 100;
+  it("the 10D envelope follows the real sound: full scale fills its band, silence pinches flat", async () => {
+    // One second at full scale, then one second of silence, decoded at 1000 Hz.
+    const rate = 1000;
     const samples = Float32Array.from({ length: 2 * rate }, (_, i) => (i < rate ? (i % 2 ? 1 : -1) : 0));
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
-    // 10 px a frame at 30 fps: 300 px a second.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} start={4} />);
+    // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 42, its middle at 29.
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} top={16} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
-    const d = container.querySelector("path")!.getAttribute("d")!;
-    const top = [...d.matchAll(/Q([\d.]+) ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const).filter(([, y]) => y <= 22);
-    expect(top.filter(([x]) => x > 10 && x < 290).every(([, y]) => y === 4)).toBe(true);
-    expect(top.filter(([x]) => x > 310).every(([, y]) => y === 22)).toBe(true);
+    const all = points(container);
+    const top = all.slice(0, all.length / 2);
+    expect(top[0]).toEqual([4, 29]);
+    expect(top.at(-1)).toEqual([596, 29]);
+    expect(top.filter(([x]) => x > 5 && x < 299).every(([, y]) => y === 17.5)).toBe(true);
+    expect(top.filter(([x]) => x > 301).every(([, y]) => y === 29)).toBe(true);
     vi.restoreAllMocks();
   });
+
+  it("draws one point per pixel, so the gap between two words stays open at 40 px a second", async () => {
+    // Two words of 300 ms with a 50 ms gap (2 px at 40 px/s), from the 8 kHz decode.
+    const rate = 8000;
+    const samples = Float32Array.from({ length: 0.65 * rate }, (_, i) => (i < 0.3 * rate || i >= 0.35 * rate ? 0.5 : 0));
+    decoded = { sampleRate: rate, numberOfChannels: 1, duration: 0.65, getChannelData: () => samples };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
+    // 40 px a second at 25 fps: 1.6 px a frame.
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
+    await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
+    const all = points(container);
+    const top = all.slice(0, all.length / 2);
+    // A point at each pixel centre from 4.5 to 29.5, between the pinched ends at 4 and 30.
+    expect(top.map(([x]) => x)).toEqual([4, ...Array.from({ length: 26 }, (_, i) => 4.5 + i), 30]);
+    // Pixels 12 and 13 (300 to 350 ms) are the gap: they pinch to the middle, the words either side do not.
+    const y = new Map(top);
+    expect([y.get(12.5), y.get(13.5)]).toEqual([18, 18]);
+    expect(y.get(11.5)).toBeLessThan(10);
+    expect(y.get(14.5)).toBeLessThan(10);
+    vi.restoreAllMocks();
+  });
+
+  it("works each tile out once per zoom, and draws only the tiles on screen as the timeline scrolls", async () => {
+    const p: Peaks = { rate: 1000, peak: new Int16Array(60_000).fill(16384) };
+    expect(waveTile(p, 40, 3)).toBe(waveTile(p, 40, 3));
+    expect(waveTile(p, 80, 3)).not.toBe(waveTile(p, 40, 3));
+    expect(waveTile(p, 40, 3)).toHaveLength(TILE);
+
+    const rate = 8000;
+    const samples = new Float32Array(60 * rate).fill(0.5);
+    decoded = { sampleRate: rate, numberOfChannels: 1, duration: 60, getChannelData: () => samples };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
+    // A 60 s clip at 100 px/s (6000 px) in an 800 px scroller.
+    let scrolled = 0;
+    const real = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
+    Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 800 });
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return { left: this.hasAttribute("data-wave-viewport") ? 0 : -scrolled } as DOMRect;
+    });
+    try {
+      const { container } = render(
+        <div data-wave-viewport>
+          <Waveform asset={asset()} sourceIn={0} width={6000} ppf={4} fps={25} height={36} top={2} />
+        </div>,
+      );
+      await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
+      const xs = () => points(container).map(([x]) => x);
+      // On screen 0 to 800 px: tiles 0 and 1, and one spare after.
+      expect(Math.min(...xs())).toBe(4);
+      expect(Math.max(...xs())).toBe(3 * TILE);
+      scrolled = 3000;
+      act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));
+      // On screen 3000 to 3800 px: tiles 5 to 7, and one spare each side.
+      expect(Math.min(...xs())).toBe(4 * TILE);
+      expect(Math.max(...xs())).toBe(9 * TILE);
+    } finally {
+      Object.defineProperty(Element.prototype, "clientWidth", real);
+      rect.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
 });
+
+/** The path's points, out along the top then back along the bottom. */
+const points = (container: HTMLElement) =>
+  [...container.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as [number, number]);
 
 describe("asyncCache", () => {
   it("waveforms get 10 s plus 1 s a minute, at most 60 s; each key's own limit applies", async () => {

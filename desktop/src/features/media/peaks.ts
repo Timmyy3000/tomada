@@ -2,41 +2,42 @@ import { offlineContext } from "../../adapter/probe";
 import type { MediaAsset } from "../../domain/types";
 import { asyncCache, type Entry } from "./asyncCache";
 
-/** Sound level summary of a file: `rate` buckets per second, each the lowest and highest sample (-1..1) across channels. */
+/**
+ * Sound level summary of a file: `rate` buckets per second, each the loudest |sample| across channels,
+ * quantised to 16 bits (1 = 32767; a step is about −90 dBFS, well under the −60 dBFS floor).
+ * 1000 buckets a second from the 8 kHz decode (8 samples each) holds up to about 1000 px a second;
+ * 30 minutes is 3.6 MB.
+ */
 export interface Peaks {
   rate: number;
-  min: Float32Array;
-  max: Float32Array;
+  peak: Int16Array;
 }
 
-export const PEAK_RATE = 100;
+export const PEAK_RATE = 1000;
+const FULL = 32767;
 /** Decoding needs the whole file in memory: skip waveforms above this rather than stall the app. */
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 /** Decoded at 8 kHz, an hour of stereo is about 230 MB: stop well short. */
 const MAX_SECONDS = 30 * 60;
 
-/** Min/max per bucket over every channel. */
+/** Loudest |sample| per bucket over every channel. */
 export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, rate = PEAK_RATE): Peaks {
   const length = channels[0]?.length ?? 0;
   const per = Math.max(1, Math.round(sampleRate / rate));
   const n = Math.ceil(length / per);
-  const min = new Float32Array(n);
-  const max = new Float32Array(n);
+  const peak = new Int16Array(n);
   for (let b = 0; b < n; b++) {
-    let lo = 0;
     let hi = 0;
     const end = Math.min(length, (b + 1) * per);
     for (const ch of channels) {
       for (let i = b * per; i < end; i++) {
-        const v = ch[i]!;
-        if (v < lo) lo = v;
+        const v = Math.abs(ch[i]!);
         if (v > hi) hi = v;
       }
     }
-    min[b] = lo;
-    max[b] = hi;
+    peak[b] = Math.round(Math.min(1, hi) * FULL);
   }
-  return { rate: sampleRate / per, min, max };
+  return { rate: sampleRate / per, peak };
 }
 
 /**
@@ -45,10 +46,10 @@ export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, 
  */
 export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
   const a = Math.max(0, Math.floor(fromSec * p.rate));
-  const b = Math.min(p.max.length, Math.max(a + 1, Math.ceil(toSec * p.rate)));
+  const b = Math.min(p.peak.length, Math.max(a + 1, Math.ceil(toSec * p.rate)));
   let v = 0;
-  for (let i = a; i < b; i++) v = Math.max(v, p.max[i]!, -p.min[i]!);
-  return Math.min(1, v);
+  for (let i = a; i < b; i++) if (p.peak[i]! > v) v = p.peak[i]!;
+  return v / FULL;
 }
 
 /** Peak amplitude at and below which a waveform shows nothing: −60 dBFS. */

@@ -70,35 +70,37 @@ describe("timeline matches 10D", () => {
     expect(title).toHaveAttribute("data-keyframed");
   });
 
-  it("draws sound as a smooth filled envelope after the name; a clip too short for 3 characters shows only the waveform", () => {
+  it("10D full-width sound: the name on its own top line, the waveform across the clip below it; too short for 3 characters, only the waveform", () => {
     setup();
     const music = clipEl("c-music");
     const path = music.querySelector("svg.wave path")!.getAttribute("d")!;
-    // One closed, curved outline (no bars), starting 12 px after the name.
+    // One closed outline in straight segments (no bars, no curves), from the clip's 4 px inset, not after the name.
     expect(music.querySelectorAll("svg.wave line")).toHaveLength(0);
-    expect(path).toMatch(/^M[\d.]+ 18 Q/);
-    expect(path.endsWith(" Z")).toBe(true);
-    expect(Number(/^M([\d.]+)/.exec(path)![1])).toBeGreaterThan(8 + 12);
+    expect(path).not.toMatch(/Q/);
+    expect(path.endsWith("Z")).toBe(true);
+    const pts = [...path.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
+    expect(pts[0]).toEqual([4, 25]); // A1 is 36 high: the band from 16 to 34, its middle at 25
+    // Below the name line (16 px) and 2 px off the bottom, with 1.5 px to spare.
+    expect(Math.min(...pts.map(([, y]) => y))).toBeGreaterThanOrEqual(17.5);
+    expect(Math.max(...pts.map(([, y]) => y))).toBeLessThanOrEqual(36 - 3.5);
     expect(music.querySelector(".name")).not.toHaveAttribute("data-hidden");
-    // whoosh.wav is 1.4 s (about 39 px): no room for "who…", so the name hides, the waveform spans the clip
-    // 4 px in from each end, and the name stays in the label and on hover.
+    // whoosh.wav is 1.4 s (about 39 px): no room for "who…", so the name hides and the waveform takes the clip's
+    // full height, 4 px in from each end; the name stays in the label and on hover.
     const whoosh = clipEl("c-whoosh");
     expect(whoosh.querySelector(".name")).toHaveAttribute("data-hidden");
     expect(whoosh).toHaveAttribute("title", "whoosh.wav");
     expect(whoosh.getAttribute("aria-label")).toMatch(/^whoosh\.wav, A3/);
-    expect(whoosh.querySelector("svg.wave path")!.getAttribute("d")).toMatch(/^M4 18 /);
+    expect(whoosh.querySelector("svg.wave path")!.getAttribute("d")).toMatch(/^M4 18L/);
   });
 
-  it("never lets a long name push the waveform out of a short clip: it goes behind the name (L10)", () => {
+  it("never lets a name push the waveform: it always spans the clip, the name ellipsises above it or hides (10D)", () => {
     // "talking-head.mp4" is about 110 px in 12 px semibold: 16 characters.
-    // 10D on a wide clip: 12 px after the name.
-    expect(soundLayout(400, 110, 16)).toEqual({ nameHidden: false, waveStart: 130 });
-    // The founder's 141 px clip showed 12 px of waveform; now it spans the clip behind "talking-h…".
-    expect(soundLayout(141, 110, 16)).toEqual({ nameHidden: false, waveStart: 4 });
-    // 74 px showed none; the name still ellipsises (3 characters fit), the waveform spans behind it.
-    expect(soundLayout(74, 110, 16)).toEqual({ nameHidden: false, waveStart: 4 });
-    // sfx-pop at 16 px: no room for a name; the waveform takes all but 1 px at each end.
-    expect(soundLayout(16, 50, 11)).toEqual({ nameHidden: true, waveStart: 1 });
+    expect(soundLayout(400, 110, 16)).toEqual({ nameHidden: false, waveTop: 16 });
+    // The founder's 141 px clip and a 74 px one: "talking-h…" ellipsises on its line, the waveform below it.
+    expect(soundLayout(141, 110, 16)).toEqual({ nameHidden: false, waveTop: 16 });
+    expect(soundLayout(74, 110, 16)).toEqual({ nameHidden: false, waveTop: 16 });
+    // sfx-pop at 16 px: no room for a name; the waveform takes the full height.
+    expect(soundLayout(16, 50, 11)).toEqual({ nameHidden: true, waveTop: 2 });
   });
 
   it("draws a very short sound across the box it shows, not the few pixels of its time (sfx-pop at Fit)", () => {
@@ -122,20 +124,13 @@ describe("timeline matches 10D", () => {
       expect(parseFloat(clipEl("c-whoosh").style.width)).toBeCloseTo((5 / FPS) * PPS - 2, 1);
       const wave = clipEl("c-whoosh").querySelector("svg[data-wave]")!;
       expect(wave.getAttribute("width")).toBe("16");
-      // From 1 px in across the box (a point every 3 px), not the first 2.85 px.
-      const xs = [...wave.querySelector("path")!.getAttribute("d")!.matchAll(/[MQL](-?[\d.]+)/g)].map((m) => Number(m[1]));
+      // From 1 px in across the box (a point every pixel), not the first 2.85 px.
+      const xs = [...wave.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+)/g)].map((m) => Number(m[1]));
       expect(Math.min(...xs)).toBe(1);
       expect(Math.max(...xs)).toBeGreaterThan(12);
     } finally {
       Object.defineProperty(HTMLElement.prototype, "offsetWidth", real);
     }
-  });
-
-  it("draws the waveform behind the name on a short clip, and the name stays above it", async () => {
-    const { readFileSync } = (await import("node:fs")) as { readFileSync: (p: string, e: string) => string };
-    const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
-    // The waveform is positioned; the name must be too, or the waveform paints over it.
-    expect(/^\.clip\[data-audio\] \.name\s*{([^}]*)}/m.exec(css)![1]).toMatch(/position:\s*relative/);
   });
 
   it("measures a hidden sound name at its real width, so it never flickers or stays hidden when it fits", () => {

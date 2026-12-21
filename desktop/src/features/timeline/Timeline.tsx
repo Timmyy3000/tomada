@@ -1123,6 +1123,7 @@ function TimelineBody({ project }: { project: Project }) {
         insets={{ top: RULER_HEIGHT - CORNER_INSET, left: TRACK_AREA_LEFT - CORNER_INSET }}
         data-testid="timeline-scroller"
         data-drop-zone="timeline"
+        data-wave-viewport
       >
         <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }} data-timeline-content>
           {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
@@ -1585,7 +1586,7 @@ function ClipView({
   const width = Math.max(2, timeToX(dur, ppf) - 2);
   const edgeZone = trimZoneWidth(width);
   const keyTimes = audio ? [] : keyframeTimes(clip);
-  // Sound bars start after the name as rendered, re-measured when its size changes (a font swap, a rename).
+  // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
   const [nameW, setNameW] = useState(() => name.length * 6.5);
   useLayoutEffect(() => {
@@ -1608,7 +1609,6 @@ function ClipView({
   // waveform shows, across the clip, and the name stays in the clip's label and title.
   const lay = soundLayout(drawW, nameW, name.length);
   const nameHidden = audio && lay.nameHidden;
-  const waveStart = lay.waveStart;
   // Track colour, or the role's automatic colour. Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
@@ -1646,7 +1646,7 @@ function ClipView({
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} start={waveStart} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} width={drawW} ppf={(ppf * (drawW + 2)) / (width + 2)} fps={fps} height={height} top={lay.waveTop} />
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}

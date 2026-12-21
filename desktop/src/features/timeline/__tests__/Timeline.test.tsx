@@ -745,7 +745,7 @@ describe("Timeline split", () => {
       "Mute A1",
       "Lock A1",
     ]);
-    // Sound clips: the name top-left over the bars, which span the clip's height.
+    // Sound clips: the name on its own top line, the waveform across the clip below it (10D).
     const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
     expect(soundClip.querySelector(":scope > svg.wave + .name")).not.toBeNull();
     expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "36");
