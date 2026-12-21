@@ -438,13 +438,15 @@ function TimelineBody({ project }: { project: Project }) {
       if (!inside && active && active !== document.body) return;
       const s = api.getState();
       const k = e.key.toLowerCase();
+      const arrow = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+      // A held edit key acts once; arrows (step, nudge) and zoom repeat on purpose. Keys this handler doesn't
+      // act on (Tab, ArrowUp/Down, PageUp/Down, Home/End) are never touched, so they repeat as usual.
+      const repeatable = arrow !== 0 || e.key === "=" || e.key === "+" || e.key === "-";
       const run = (f: () => unknown) => {
         e.preventDefault();
+        if (e.repeat && !repeatable) return;
         void f();
       };
-      const arrow = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
-      // A held edit key acts once (arrows repeat on purpose: they step and nudge).
-      if (e.repeat && !arrow) return e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return;
         if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);

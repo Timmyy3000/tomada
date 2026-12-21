@@ -75,6 +75,20 @@ describe("Ripple trim and delete keys (13E)", () => {
     expect(clipOf(store, "c-interview")!.duration).toBe(4 * FPS);
   });
 
+  it("leaves held keys it doesn't act on alone, and lets held zoom keys repeat", async () => {
+    const store = await setup();
+    // fireEvent returns false when the handler prevented the default.
+    for (const k of ["Tab", "ArrowDown", "ArrowUp", "PageDown", "Home"]) expect(fireEvent.keyDown(document.body, { key: k, repeat: true })).toBe(true);
+    const zoom = store.getState().zoom;
+    await key("=");
+    await key("=", { repeat: true });
+    await key("=", { repeat: true });
+    expect(store.getState().zoom).toBe(zoom * 8);
+    await key("-", { ctrlKey: true });
+    await key("-", { ctrlKey: true, repeat: true });
+    expect(store.getState().zoom).toBe(zoom * 2);
+  });
+
   it("refuses a ripple onto a locked track and says which", async () => {
     const store = await setup();
     await act(async () => void (await store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1")));
