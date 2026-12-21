@@ -115,6 +115,8 @@ export interface EngineCommit {
   parent: number;
   state_hash: string;
   retried: boolean;
+  /** What the edit changed beyond what was asked (a level change or fade a trim shortened). Absent when nothing. */
+  notes?: string[];
 }
 
 export interface EngineUndo {

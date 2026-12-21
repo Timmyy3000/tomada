@@ -68,6 +68,25 @@ describe("10D waveform edges", () => {
     peaks = edges;
   });
 
+  /*
+   * L18: a 2 s WAV with full-scale 5 ms pulses in its first and last frames. Engine peaks (media_peaks, 1000 bins a
+   * second, 2000 for the file) drawn at 333 px/s, where 5 columns are 15 ms: the last bucket reaches the right edge.
+   */
+  it("engine peaks: a pulse in the final 5 ms of a 2 s file reaches the right edge at full height", () => {
+    peaks = { rate: 1000, peak: Int16Array.from({ length: 2000 }, (_, i) => (i < 5 || i >= 1995 ? 32767 : 0)) };
+    const ppf = 333 / FPS;
+    const width = 2 * FPS * ppf;
+    const { container } = render(<Waveform asset={{} as MediaAsset} sourceIn={0} x={0} width={width} ppf={ppf} fps={FPS} height={HEIGHT} top={TOP} />);
+    const pts = [...container.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), MID - Number(m[2])] as [number, number]);
+    const upper = pts.slice(0, pts.length / 2);
+    expect(upper[0]).toEqual([0, FULL]);
+    expect(upper.at(-1)![0]).toBeCloseTo(width, 6);
+    expect(upper.at(-1)![1]).toBe(FULL);
+    // The last 5 columns (15 ms) hold the pulse: none is drawn as silence.
+    expect(upper.slice(-6, -1).map(([, h]) => h > 0)).toEqual([false, false, false, true, true]);
+    peaks = edges;
+  });
+
   it("impulses outside the trim, in the same partial columns, do not show", () => {
     peaks = impulses(20, 835);
     const pts = top(1, 20);

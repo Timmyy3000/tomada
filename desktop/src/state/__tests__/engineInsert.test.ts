@@ -16,7 +16,7 @@ const sound = (channels = 2) => ({ sample_rate: 48000, channels, samples: 48000 
 const mediaA: EngineMedia = { hash: A, name: "street.mov", path: "media/street.mov", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound() };
 const harbor = (channels: number): EngineMedia => ({ hash: H, name: "DocsydeRelaunch.mp4", path: "media/harbor.mp4", bytes: 1, video: { width: 320, height: 240, ...stream }, audio: sound(channels) });
 
-function fakeEngine(harborChannels = 2) {
+function fakeEngine(harborChannels = 2, notes?: string[]) {
   const t = new FakeTransport();
   let head = 0;
   let clips: EngineClip[] = [
@@ -57,20 +57,35 @@ function fakeEngine(harborChannels = 2) {
       }
       for (const o of ops) if (o.op === "add_clip") clips = [...clips, { id: o.id, media: o.media, stream: o.stream, track: o.track, start: o.start, source_in: o.source_in, duration: o.duration }];
       head += 1;
-      return toolResult(id, { revision: head, parent: head - 1, state_hash: String(head), retried: false });
+      return toolResult(id, { revision: head, parent: head - 1, state_hash: String(head), retried: false, ...(notes ? { notes } : {}) });
     }
     return toolResult(id, { error: { code: "invalid_request", message: `unknown tool ${name}` } }, true);
   };
   return { t, applied };
 }
 
-async function opened(harborChannels?: number) {
-  const engine = fakeEngine(harborChannels);
+async function opened(harborChannels?: number, notes?: string[]) {
+  const engine = fakeEngine(harborChannels, notes);
   const client = new EngineClient(engine.t, "/work");
   const store = createEditorStore(client);
   await store.getState().openProject("cut.toma");
   return { store, ...engine };
 }
+
+describe("commit notes", () => {
+  it("shows what the engine changed beyond the edit under Details on its toast", async () => {
+    const note = 'trim_clip "s-sound": level change "lift" shortened to 0.5 s .. 2 s';
+    const { store } = await opened(2, [note]);
+    expect(await store.getState().edit({ type: "trim", clipId: "s-sound", edge: "start", delta: 15 }, "Trimmed the start of street.mov")).toBe(true);
+    expect(store.getState().toast).toMatchObject({ text: "Trimmed the start of street.mov", undoable: true, detail: note, detailLabel: "The engine also changed:" });
+  });
+
+  it("adds no Details when the engine has no notes", async () => {
+    const { store } = await opened();
+    expect(await store.getState().edit({ type: "trim", clipId: "s-sound", edge: "start", delta: 15 }, "Trimmed")).toBe(true);
+    expect(store.getState().toast).not.toHaveProperty("detail");
+  });
+});
 
 describe("add at the playhead, engine mode", () => {
   it("sends one edit_apply with the picture and its linked sound on the next free tracks, and selects them", async () => {

@@ -179,7 +179,12 @@ export function TrackMenu({
                 tabIndex={-1}
                 className={styles.swatch}
                 style={{ background: colorVar(c) }}
-                onClick={() => t.color !== c && onColor(c)}
+                onClick={() => {
+                  if (t.color !== c) onColor(c);
+                  // A colour is the menu's last choice (L18): picking one closes it, back on the role icon.
+                  onClose();
+                  anchorRef.current?.focus();
+                }}
               >
                 {on && <Check size={14} aria-hidden />}
               </button>

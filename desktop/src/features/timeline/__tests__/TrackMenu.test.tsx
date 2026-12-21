@@ -57,6 +57,9 @@ describe("Track role and colour menu", () => {
     expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "teal");
     expect(clip(/^interview-b\.mp4, V1/).style.getPropertyValue("--clip-tint")).toBe("var(--track-teal)");
     expect(store.getState().toast?.text).toBe("Set V1 colour to teal");
+    // Picking a colour closes the menu, back on the role icon.
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(icon).toHaveFocus();
     // Other tracks keep their own tint.
     expect(clip(/^interview-b\.mp4, A1/)).toHaveAttribute("data-color", "green");
 
@@ -76,7 +79,9 @@ describe("Track role and colour menu", () => {
     await act(async () => fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Rose clip colour" })));
     expect(trackOf(store, "t-v1").color).toBe("rose");
 
-    await act(async () => fireEvent.click(within(menu).getByRole("menuitem", { name: "Reset to automatic" })));
+    // The colour closed the menu; open it again to reset.
+    fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Reset to automatic" })));
     expect(trackOf(store, "t-v1").role).toBe("video");
     expect(trackOf(store, "t-v1").color).toBeNull();
     expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "blue");
@@ -126,7 +131,7 @@ describe("Track role and colour menu", () => {
     cancelPointer();
   });
 
-  it("arrow keys move through rows and swatches, Enter applies, Esc closes and returns focus", async () => {
+  it("arrow keys move through rows and swatches, Enter on a colour applies and closes, Esc closes and returns focus", async () => {
     const user = userEvent.setup();
     const store = await setup();
     const icon = screen.getByRole("button", { name: "Track V2 role and colour" });
@@ -140,6 +145,9 @@ describe("Track role and colour menu", () => {
     expect(screen.getByRole("menuitemradio", { name: "Blue clip colour" })).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(trackOf(store, "t-v2").color).toBe("blue");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(icon).toHaveFocus();
+    await user.click(icon);
     await user.keyboard("{End}");
     expect(screen.getByRole("menuitem", { name: /^Delete track/ })).toHaveFocus();
     await user.keyboard("{ArrowUp}");

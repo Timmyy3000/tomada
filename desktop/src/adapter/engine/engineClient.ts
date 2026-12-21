@@ -453,7 +453,9 @@ export class EngineClient implements TomadaClient {
     if (moves) p.trackMoves.set(commit.revision, moves);
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moves);
-    return this.result(p, fps);
+    const r = await this.result(p, fps);
+    if (commit.notes?.length) r.notes = commit.notes;
+    return r;
   }
 
   /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */

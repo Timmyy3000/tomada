@@ -453,7 +453,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       applyResult(r, {
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
-        toast: { id: ++toastId, text: label, undoable: true, projectId: p.id },
+        // A trim that shortened a level change or a fade says so under Details, in the engine's words.
+        toast: { id: ++toastId, text: label, undoable: true, projectId: p.id, ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
       });
       return true;
     };

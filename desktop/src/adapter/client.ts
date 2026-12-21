@@ -24,6 +24,8 @@ export interface EditResult {
   changed?: boolean;
   /** Every asset again, when the frame rate moved: durations are in frames of the sequence's rate. */
   media?: MediaAsset[];
+  /** What the engine changed beyond what was asked, in its words: shown under Details on the edit's toast. */
+  notes?: string[];
 }
 
 /**

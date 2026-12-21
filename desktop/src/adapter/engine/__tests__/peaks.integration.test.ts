@@ -33,5 +33,16 @@ describe.skipIf(!BIN)("waveform levels against the engine (TOMADA_MCP)", { timeo
     expect(Math.min(...levels)).toBeGreaterThan(0.1);
     expect(Math.max(...levels)).toBeLessThan(0.15);
     expect(peaks.start ?? 0).toBe(0);
+
+    // L18: full-scale 5 ms pulses in the first and last frames of a 2 s WAV. The last bins hold the last pulse.
+    const p = cp.spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.005)+gte(t\\,1.995)\\,0.999\\,0):s=48000:d=2", "-c:a", "pcm_s16le", `${root}/media/pulses.wav`], { encoding: "utf8" });
+    if (p.status !== 0) throw new Error(`ffmpeg failed: ${p.stderr}`);
+    const { imported: pulses } = await client.importPaths(created.id, [`${root}/media/pulses.wav`]);
+    const edges = await client.mediaPeaks(created.id, pulses[0]!.id);
+    expect(edges.peak.length).toBe(2000);
+    const level = (i: number) => Math.abs(edges.peak.at(i)!) / 32767;
+    expect(level(0)).toBeGreaterThan(0.99);
+    expect(level(-1)).toBeGreaterThan(0.99);
+    expect(level(1000)).toBe(0);
   });
 });
