@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Search } from "lucide-react";
 import { Button } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { clipName } from "../../domain/clips";
 import { DEFAULT_BLUR_RADIUS, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
+import { replacedBy, zoomIn, zoomInEdit } from "../../domain/motion";
 import { formatCompact } from "../../domain/time";
 import { cutOf, defaultSides, newTransitionId, transitionAt, transitionProblem, transitionsOf } from "../../domain/transitions";
-import type { Clip, MediaAsset, Project, Transition } from "../../domain/types";
+import type { Clip, Keyframe, MediaAsset, Project, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { usePoster } from "../media/posters";
 import { formatSeconds } from "../timeline/editMath";
@@ -23,7 +25,7 @@ const TILES: Record<Tab, readonly { id: string; name: string; ready: boolean }[]
     { id: "dissolve", name: "Dissolve", ready: true },
     ...["Dip to black", "Wipe", "Slide", "Dip to white", "Split"].map((name) => ({ id: name, name, ready: false })),
   ],
-  Motion: ["Zoom in", "Zoom out", "Rise", "Slide right", "Drop", "Slide left"].map((name) => ({ id: name, name, ready: false })),
+  Motion: [{ id: "zoomIn", name: "Zoom in", ready: true }, ...["Zoom out", "Rise", "Slide right", "Drop", "Slide left"].map((name) => ({ id: name, name, ready: false }))],
 };
 
 /**
@@ -54,6 +56,7 @@ export function EffectsPanel() {
   const preview = useEditor((s) => s.effectPreview);
   const selectedCut = useEditor((s) => s.selectedCut);
   const tpreview = useEditor((s) => s.transitionPreview);
+  const mpreview = useEditor((s) => s.motionPreview);
   const selectedTransitionId = useEditor((s) => s.selectedTransitionId);
   const [tab, setTab] = useState<Tab>("Filters");
   const [query, setQuery] = useState("");
@@ -78,6 +81,7 @@ export function EffectsPanel() {
   const asset = thumbClip && project.media.find((m) => m.id === thumbClip.assetId);
   const name = clip ? clipName(project.media, clip, "clip") : "";
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;
+  const pickedMotion = mpreview && mpreview.clipId === clip?.id ? mpreview : null;
   const pickedCut = tpreview && cut && tpreview.from === cut.from && tpreview.to === cut.to ? tpreview : null;
   const target = tab === "Transitions" ? cut : clip;
   const tiles = TILES[tab].filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
@@ -91,26 +95,34 @@ export function EffectsPanel() {
       // The viewer shows the blend at its midpoint: on the timeline, so a source file being previewed gives way.
       if (api.getState().playTarget === "source") api.getState().backToTimeline();
       api.getState().seek(cut.at);
+    } else if (id === "zoomIn" && clip) {
+      const keys = zoomIn(clip, project.sequence.fps);
+      if (!keys) return api.getState().notify(`${name} is too short for Zoom in.`);
+      api.getState().setMotionPreview({ clipId: clip.id, label: "Zoom in", keys });
+      // The viewer shows where it starts.
+      api.getState().seek(clip.start + keys[0]!.at);
     }
   };
   const cancel = () => {
     api.getState().setEffectPreview(null);
     api.getState().setTransitionPreview(null);
+    api.getState().setMotionPreview(null);
   };
   // Leaving a tab hides its Apply and Cancel, so its preview goes with them, unsaved.
   const switchTab = (next: Tab) => {
     if (next === tab) return;
     if (tab === "Filters") api.getState().setEffectPreview(null);
     if (tab === "Transitions") api.getState().setTransitionPreview(null);
+    if (tab === "Motion") api.getState().setMotionPreview(null);
     setTab(next);
   };
-  const pressed = (id: string) => (id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null || !!(cut && transitionAt(project.sequence, cut.from, cut.to)) : false);
+  const pressed = (id: string) => (id === "zoomIn" ? pickedMotion !== null : id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null || !!(cut && transitionAt(project.sequence, cut.from, cut.to)) : false);
 
   return (
     <div
       className={styles.panel}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && (picked || pickedCut)) {
+        if (e.key === "Escape" && (picked || pickedCut || pickedMotion)) {
           e.stopPropagation();
           cancel();
         }
@@ -151,7 +163,7 @@ export function EffectsPanel() {
         ) : tab === "Transitions" ? (
           <TransitionFooter project={project} cut={cut ?? null} picked={pickedCut} onCancel={cancel} />
         ) : (
-          <p className={styles.note}>Motion presets are coming next.</p>
+          <MotionFooter project={project} clip={clip} name={name} picked={pickedMotion} onCancel={cancel} />
         )}
       </div>
     </div>
@@ -238,5 +250,78 @@ function Thumb({ asset, blur, soon }: { asset: MediaAsset | undefined; blur: boo
         </span>
       )}
     </span>
+  );
+}
+
+/** Motion (17E): Zoom in on the selected clip, previewed in the viewer; Apply asks first when it would replace Scale keys. */
+function MotionFooter({ project, clip, name, picked, onCancel }: { project: Project; clip: Clip | undefined; name: string; picked: { keys: Keyframe[] } | null; onCancel: () => void }) {
+  const api = useEditorApi();
+  const [confirming, setConfirming] = useState(false);
+  if (!clip) return <p className={styles.note}>Select a clip on the timeline to try a motion preset on it.</p>;
+  if (!picked) return <p className={styles.note}>Pick a preset to preview it on {name}. Only the viewer changes until you apply it.</p>;
+  const { fps } = project.sequence;
+  const { keys } = picked;
+  const locked = project.sequence.tracks.find((t) => t.id === clip.trackId)?.locked;
+  const blocked = api.getState().unsupported("keyframe") ?? (locked ? `${name} is on a locked track.` : null);
+  const replacing = replacedBy(clip);
+  const commit = async () => {
+    setConfirming(false);
+    onCancel();
+    if (await api.getState().edit(zoomInEdit(clip, keys), `Applied Zoom in to ${name}`, `Apply Zoom in to ${name}`)) {
+      // As 17F shows it: the second Scale key selected, its card open in Properties.
+      api.getState().selectKey({ clipId: clip.id, prop: "scale", at: keys.at(-1)!.at });
+    }
+  };
+  return (
+    <>
+      <div className={styles.summary}>
+        <span>Zoom in · {formatSeconds(keys.at(-1)!.at - keys[0]!.at, fps)}</span>
+        <Button variant="quiet" compact onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      <Button variant="primary" className={styles.apply} disabled={!!blocked} title={blocked ?? undefined} onClick={() => (replacing ? setConfirming(true) : void commit())}>
+        Apply to {name}
+      </Button>
+      <p className={styles.note}>{blocked ?? `Scale from ${keys[0]!.value}% to ${keys.at(-1)!.value}%, as keyframes you can edit.`}</p>
+      {confirming && <ReplaceKeys count={replacing} name={name} onCancel={() => setConfirming(false)} onReplace={() => void commit()} />}
+    </>
+  );
+}
+
+/** 60444: "Replace N Scale keyframes?" Cancel keeps them; Replace clears Scale only, in the same edit as the preset. */
+function ReplaceKeys({ count, name, onCancel, onReplace }: { count: number; name: string; onCancel: () => void; onReplace: () => void }) {
+  return createPortal(
+    <div className={styles.scrim} onPointerDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div
+        className={styles.confirm}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="replace-keys-title"
+        aria-describedby="replace-keys-text"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+      >
+        <h3 id="replace-keys-title" className={styles.confirmTitle}>
+          Replace {count} Scale keyframe{count === 1 ? "" : "s"}?
+        </h3>
+        <p id="replace-keys-text" className={styles.confirmText}>
+          Zoom in changes Scale on {name}. Other properties stay as they are.
+        </p>
+        <div className={styles.confirmActions}>
+          <Button variant="quiet" autoFocus onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={onReplace}>
+            Replace keyframes
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }

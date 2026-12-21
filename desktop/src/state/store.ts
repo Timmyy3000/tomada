@@ -15,6 +15,7 @@ import type {
   Chat,
   ContextReference,
   Effect,
+  Keyframe,
   KeyProp,
   Transition,
   Frames,
@@ -155,6 +156,8 @@ export interface EditorState {
    * picked in Effects before Apply (with `label`, "Preview · Blur"), or a radius while its slider is dragged.
    */
   effectPreview: { clipId: Id; effects: Effect[]; label?: string } | null;
+  /** A motion preset being tried (17E): the Scale keys it would make on its clip. Nothing is saved. */
+  motionPreview: { clipId: Id; label: string; keys: Keyframe[] } | null;
   /** The cut a transition is being picked for, from its + on the timeline (17C). Clears the clip selection. */
   selectedCut: { from: Id; to: Id } | null;
   /** The transition shown in Properties and highlighted on the timeline (17D). Clears the clip selection. */
@@ -291,6 +294,7 @@ export interface EditorActions {
 
   setRailTool(tool: RailTool): void;
   setEffectPreview(preview: EditorState["effectPreview"]): void;
+  setMotionPreview(preview: EditorState["motionPreview"]): void;
   selectCut(cut: EditorState["selectedCut"]): void;
   selectTransition(id: Id | null): void;
   setTransitionPreview(preview: Transition | null): void;
@@ -408,6 +412,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           undoLabel: r.undoLabel ?? null,
           // A preview was built on the clip as it was: any edit (undo, the agent's) makes it stale.
           effectPreview: null,
+          motionPreview: null,
           ...extra,
         };
       });
@@ -610,6 +615,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         selectedCut: null,
         selectedTransitionId: null,
         transitionPreview: null,
+        motionPreview: null,
         selectedKey: null,
         selectedAssetId: null,
         playTarget: "timeline",
@@ -668,6 +674,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       railTool: "media",
       mixerOpen: false,
       effectPreview: null,
+      motionPreview: null,
       selectedCut: null,
       selectedTransitionId: null,
       transitionPreview: null,
@@ -998,6 +1005,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedClipIds: additive ? Array.from(new Set([...s.selectedClipIds, ...clipIds])) : clipIds,
           // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
+          ...(s.motionPreview && !clipIds.includes(s.motionPreview.clipId) && !additive ? { motionPreview: null } : {}),
           // One selection at a time: clips, a cut or a transition.
           ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null } : {}),
           // A selected key belongs to its clip.
@@ -1039,13 +1047,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      // Leaving Effects drops an unsaved preview, a filter's or a dissolve's: its Apply and Cancel go with it.
-      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
+      // Leaving Effects drops an unsaved preview, a filter's, a dissolve's or a motion's: its Apply and Cancel go with it.
+      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
+      setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, effectPreview: null } : {}) }),
+        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, effectPreview: null, motionPreview: null } : {}) }),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null } : {}) }),
+        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null, motionPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),
