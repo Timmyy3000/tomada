@@ -186,13 +186,11 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(unplayableOf(shown)).toBeNull();
   });
 
-  it("the picture clears a sound finding once its own sound decodes: it is the only watcher of that sound", async () => {
+  it("a source file previewed on its own clears a sound finding once its sound decodes: it is the only watcher of it", async () => {
     vi.useFakeTimers();
     const { store, video } = await setup();
-    // 0:07: the interview, whose own sound on A1 the picture carries (and still at 0:11, after 4 s of play).
-    act(() => store.getState().seek(7 * 30));
-    const p = store.getState().project!;
-    const shown = pictureAt(p.sequence, p.media, 7 * 30)!.asset;
+    act(() => store.getState().previewSource("m-interview"));
+    const shown = store.getState().project!.media.find((m) => m.id === "m-interview")!;
     expect(shown.hasAudio).toBe(true);
     act(() => reportUnplayable(shown, { part: "sound", reason: "r", fix: "f" }));
     Object.defineProperty(video, "paused", { configurable: true, get: () => false });
@@ -211,8 +209,9 @@ describe("a file this computer can't decode is said, never a silent black viewer
   });
 
   it("a picture that doesn't carry the sound leaves a sound finding to the element that plays it", async () => {
-    // The picture's own sound track muted, a slipped clip of the same file on A3 in a sound element: that
-    // element's sound finding must survive the picture playing clean with decoded audio, or the strip flaps.
+    // On the timeline a picture never plays sound: its sound clips do, in sound elements. Its own track muted and
+    // a slipped clip of the same file on A3: that element's sound finding must survive the picture playing clean
+    // with decoded audio, or the strip flaps.
     vi.useFakeTimers();
     const { store, video, shown } = await setup();
     act(() =>

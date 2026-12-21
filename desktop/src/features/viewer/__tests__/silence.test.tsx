@@ -133,24 +133,48 @@ describe("viewer silence", () => {
     expect(audio.currentTime).toBeCloseTo(17);
   });
 
-  it("playing past the end of the overlay at 0:20 hands sound back to the picture, with no orphan audio", async () => {
+  it("playing past the end of the overlay at 0:20 keeps the dialogue on its own element: a picture cut moves no sound", async () => {
     const { store, audio, video } = await setup();
     act(() => store.setState({ frame: 19 * FPS }));
     act(() => store.getState().setPlaying(true));
+    expect(audio.getAttribute("src")).toContain("interview");
     expect(audio.paused).toBe(false);
+    const loads = media.count(audio, "load");
     act(() => store.setState({ frame: 20 * FPS + 5 }));
-    // The interview is the picture again and carries its own sound.
+    // The interview is the top picture again, still muted: its dialogue plays on where it was, never handed over.
     expect(video.getAttribute("src")).toContain("interview");
-    expect(video.muted).toBe(false);
+    expect(video.muted).toBe(true);
     expect(video.paused).toBe(false);
-    // The audio element no longer has a clip: stopped and unloaded, so the sound isn't doubled.
-    expect(audio.paused).toBe(true);
-    expect(audio.hasAttribute("src")).toBe(false);
-    expect(media.count(audio, "load")).toBeGreaterThan(0);
+    expect(audio.getAttribute("src")).toContain("interview");
+    expect(audio.paused).toBe(false);
+    expect(audio.muted).toBe(false);
+    expect(media.count(audio, "load")).toBe(loads);
+    expect(document.querySelectorAll("audio:not([data-standby])[src]")).toHaveLength(1);
 
     act(() => store.getState().setPlaying(false));
     expect(video.paused).toBe(true);
     expect([audio, video].every(silent)).toBe(true);
+  });
+
+  it("loads the dialogue starting at the 0:06 cut in standby, then plays that element without a reload or seek", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ frame: 5 * FPS }));
+    act(() => store.getState().setPlaying(true));
+    const standby = document.querySelector<HTMLAudioElement>("audio[data-standby]")!;
+    expect(standby.getAttribute("src")).toContain("interview");
+    expect(standby.currentTime).toBe(10); // the clip's first frame, 10 s into the file
+    expect(standby.paused).toBe(true);
+    expect(standby.muted).toBe(true);
+    const loads = media.count(standby, "load");
+    const seeks = vi.fn();
+    const proto = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+    Object.defineProperty(standby, "currentTime", { configurable: true, get: () => proto.get!.call(standby), set: seeks });
+    act(() => store.setState({ frame: 6 * FPS + 1 }));
+    expect(standby.hasAttribute("data-standby")).toBe(false);
+    expect(standby.paused).toBe(false);
+    expect(standby.muted).toBe(false);
+    expect(media.count(standby, "load")).toBe(loads);
+    expect(seeks).not.toHaveBeenCalled();
   });
 
   it("a gap stops and unloads the picture", async () => {

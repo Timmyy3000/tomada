@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
-import { assignSlots, isCut, MAX_LAYERS, nextPicture, pictureAt, picturesAt, shouldSeek, sourceRange, voicesAt } from "../playback";
+import { assignElements, assignSlots, isCut, MAX_LAYERS, nextPicture, nextVoices, pictureAt, picturesAt, shouldSeek, sourceRange, STANDBY_VOICES } from "../playback";
+import { mixAt } from "../../../domain/mix";
 import { Viewer } from "../Viewer";
 
 const FPS = 30;
@@ -170,10 +171,10 @@ describe("preview mix", () => {
     expect(video.muted).toBe(true);
   });
 
-  it("lets the talking head carry its own dialogue, unlinked, so lip sync holds", async () => {
+  it("plays the talking head's dialogue on a sound element too, so a cutaway coming or going moves no sound", async () => {
     const { video, sounding } = await cutaway(false);
-    expect(video.muted).toBe(false);
-    expect(sounding).toHaveLength(2);
+    expect(video.muted).toBe(true);
+    expect(sounding).toHaveLength(3);
   });
 });
 
@@ -250,9 +251,10 @@ describe("playback model", () => {
     const under = pictureAt(hidden, p.media, 13 * FPS)!;
     expect(under.clip.id).toBe("c-interview");
     expect(under.time).toBeCloseTo(17); // 13 - 6 + 10 s source in
-    expect(voicesAt(hidden, p.media, 13 * FPS, under).carried).not.toBeNull();
+    const heard = (seq: typeof hidden) => mixAt(seq, p.media, 13 * FPS).voices.map((v) => v.clip.id);
+    expect(heard(hidden)).toContain("c-interview-a");
     const muted = { ...hidden, tracks: hidden.tracks.map((t) => (t.ref === "A1" ? { ...t, muted: true } : t)) };
-    expect(voicesAt(muted, p.media, 13 * FPS, under).carried).toBeNull();
+    expect(heard(muted)).not.toContain("c-interview-a");
     expect(pictureAt({ ...p.sequence, clips: [] }, p.media, 0)).toBeNull();
   });
 
@@ -263,25 +265,17 @@ describe("playback model", () => {
     // The fixture's music is c-music on A2, under 13 s. V2 hidden so the interview picture (its sound on A1) is on top.
     const seq = { ...p.sequence, tracks: p.sequence.tracks.map((t) => (t.ref === "V2" ? { ...t, hidden: true } : t)) };
     const at = 13 * FPS;
-    const under = pictureAt(seq, p.media, at)!;
-    const base = voicesAt(seq, p.media, at, under);
-    expect(base.carried).not.toBeNull();
-    expect(base.others.map((v) => v.clip.id)).toEqual(["c-music"]);
+    const heard = (q: typeof seq) => mixAt(q, p.media, at).voices.map((v) => v.clip.id).sort();
+    expect(heard(seq)).toEqual(["c-interview-a", "c-music"]);
 
     const soloA2 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a2" ? { ...t, soloed: true } : t)) };
-    const s1 = voicesAt(soloA2, p.media, at, under);
-    expect(s1.carried).toBeNull();
-    expect(s1.others.map((v) => v.clip.id)).toEqual(["c-music"]);
+    expect(heard(soloA2)).toEqual(["c-music"]);
 
     const soloA1 = { ...seq, tracks: seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, soloed: true } : t)) };
-    const s2 = voicesAt(soloA1, p.media, at, under);
-    expect(s2.carried).not.toBeNull();
-    expect(s2.others).toEqual([]);
+    expect(heard(soloA1)).toEqual(["c-interview-a"]);
 
     const soloMuted = { ...soloA1, tracks: soloA1.tracks.map((t) => (t.id === "t-a1" ? { ...t, muted: true } : t)) };
-    const s3 = voicesAt(soloMuted, p.media, at, under);
-    expect(s3.carried).toBeNull();
-    expect(s3.others).toEqual([]);
+    expect(heard(soloMuted)).toEqual([]);
   });
 
   it("keeps a playing voice on its sound element and gives new ones the free elements", () => {
@@ -289,6 +283,42 @@ describe("playback model", () => {
     expect(assignSlots(["a", "b", null], ["c", "b"])).toEqual(["c", "b", null]);
     expect(assignSlots(["a", "b", "c"], ["b", "d", "e"])).toEqual(["d", "b", "e"]);
     expect(assignSlots(["a", null], ["a", "b", "c"])).toEqual(["a", "b"]);
+  });
+
+  it("hands a split joint's element to the clip running on, and to one element only", () => {
+    const at = (key: string, start: number, sourceIn: number) => ({ key, shown: { assetId: "m", start, sourceIn, duration: 10 } });
+    const shown = (t: { shown: { assetId: string } }) => t.shown;
+    const a1 = at("a1", 0, 0);
+    const a2 = at("a2", 10, 10); // runs straight on from a1
+    const b = at("b", 0, 50);
+    expect(assignElements([a1, b, undefined], [b, a2], shown).map((t) => t?.key)).toEqual(["a2", "b", undefined]);
+    // Two elements both showing what a2 runs on from (a stacked copy): a2 takes one of them, never both.
+    const copy = { ...a1, key: "a1-copy" };
+    const out = assignElements([a1, copy, undefined], [a2], shown).map((t) => t?.key);
+    expect(out.filter((k) => k === "a2")).toHaveLength(1);
+  });
+
+  it("loads the next sounds in standby before they start, never one running on from a heard sound", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const p = store.getState().project!;
+    const seq = p.sequence;
+    const total = 30 * FPS;
+    const heard = (f: number) => mixAt(seq, p.media, f).voices;
+    // The interview's sound starts at 0:06, 10 s into its file: loaded from 0:04 on, not before.
+    const next = nextVoices(seq, p.media, 5 * FPS, total, heard(5 * FPS));
+    expect(next.map((v) => [v.clip.id, v.time])).toEqual([["c-interview-a", 10]]);
+    expect(nextVoices(seq, p.media, 3 * FPS, total, heard(3 * FPS))).toEqual([]);
+    // Split at 0:10: the second half runs straight on from the first, which hands it its element at the joint.
+    const first = seq.clips.find((c) => c.id === "c-interview-a")!;
+    const cut = 4 * FPS;
+    const split = {
+      ...seq,
+      clips: [...seq.clips.filter((c) => c !== first), { ...first, duration: cut }, { ...first, id: "c-interview-b", start: first.start + cut, sourceIn: first.sourceIn + cut, duration: first.duration - cut }],
+    };
+    const f = 9 * FPS;
+    expect(nextVoices(split, p.media, f, total, mixAt(split, p.media, f).voices).map((v) => v.clip.id)).toEqual([]);
+    expect(STANDBY_VOICES).toBeGreaterThan(0);
   });
 
   it("uses the whole file when no marks are set", () => {

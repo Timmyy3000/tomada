@@ -59,16 +59,26 @@ export function nextPicture(seq: Sequence, media: MediaAsset[], frame: Frames, t
   return null;
 }
 
+/** Sounds the standby elements load ahead of their start, soonest first. */
+export const STANDBY_VOICES = 2;
+
 /**
- * What to hear: every heard sound clip under the playhead at the level the
- * engine mixes it (domain/mix). A voice that is the picture's own file at the
- * picture's own time (its sound clip, linked or not) is carried by the picture
- * element, which keeps lip sync; the rest play through the pooled sound elements.
+ * The sounds that start within the lookahead, at the level and source time they start at: what the standby sound
+ * elements load and seek before their start, so a sound arriving at a cut doesn't wait on a load. One running straight
+ * on from a sound heard now (a split joint) is left out: it takes that sound's element over at the joint. At or past
+ * the end play restarts from the top, so what starts at frame 0 is next.
  */
-export function voicesAt(seq: Sequence, media: MediaAsset[], frame: Frames, picture: Layer | null): { carried: Voice | null; others: Voice[]; dropped: number } {
-  const { voices, dropped } = mixAt(seq, media, frame);
-  const carried = (picture && voices.find((v) => v.asset.id === picture.asset.id && Math.abs(v.time - picture.time) < 0.5 / seq.fps)) || null;
-  return { carried, others: voices.filter((v) => v !== carried), dropped };
+export function nextVoices(seq: Sequence, media: MediaAsset[], frame: Frames, total: Frames, heard: readonly Voice[]): Voice[] {
+  const within = frame + Math.round(LOOKAHEAD_S * seq.fps);
+  const starts = frame >= total ? [0] : [...new Set(seq.clips.map((c) => c.start))].filter((s) => s > frame && s <= within).sort((a, b) => a - b);
+  const out: Voice[] = [];
+  for (const s of starts) {
+    for (const v of mixAt(seq, media, s).voices) {
+      if (out.length === STANDBY_VOICES) return out;
+      if (v.clip.start === s && !heard.some((h) => continues(shownOf(h), shownOf(v)))) out.push(v);
+    }
+  }
+  return out;
 }
 
 /** Sound elements for `ids`: a voice keeps the element it has, so nothing playing is moved; new ones take free elements. */
@@ -80,6 +90,24 @@ export function assignSlots(prev: readonly (Id | null)[], ids: Id[]): (Id | null
     if (free >= 0) next[free] = id;
   }
   return next;
+}
+
+/**
+ * The pooled elements' items after `prev`: an item keeps its element, so nothing playing is moved; one running straight
+ * on from what an element showed (a split joint) takes that element over, never a reload, and each such heir is taken
+ * by one element only; the rest take free elements. Items with no free element are left out, last first.
+ */
+export function assignElements<T extends { key: Id }>(prev: readonly (T | undefined)[], wanted: readonly T[], shown: (t: T) => Shown | undefined): (T | undefined)[] {
+  const keys = wanted.map((t) => t.key);
+  const taken = new Set(prev.flatMap((t) => (t && keys.includes(t.key) ? [t.key] : [])));
+  const ids = prev.map((p) => {
+    if (!p || keys.includes(p.key)) return p?.key ?? null;
+    const heir = wanted.find((t) => !taken.has(t.key) && continues(shown(p), shown(t)));
+    if (!heir) return null;
+    taken.add(heir.key);
+    return heir.key;
+  });
+  return assignSlots(ids, keys).map((id) => wanted.find((t) => t.key === id));
 }
 
 /** The source range Add would use: marks when set, otherwise the whole file. */
@@ -106,9 +134,9 @@ export function mediaErrorMessage(asset: MediaAsset): string {
  * for the whole clip (MCP Test, 0:24). Measured in Edge: a seek lands 0.3 s
  * behind on that timelapse and 0.46-0.50 s behind on the talking head at
  * 73 s (keyframe 7 s earlier, MCP Test 0:28.6), so 0.5 s sometimes re-seeked
- * there (stutter); 0.75 s seeks once on both. The picture carries its own
- * sound, so lip sync holds; the offset against other sounds is left until
- * per-layer decks seek the next clip before its cut.
+ * there (stutter); 0.75 s seeks once on both. At a cut the standby elements
+ * have already seeked the next picture and the next sounds, so they start
+ * together from frames they hold.
  */
 export function shouldSeek(cut: boolean, playing: boolean, current: number, target: number, seeking = false): boolean {
   if (cut || !playing) return true;

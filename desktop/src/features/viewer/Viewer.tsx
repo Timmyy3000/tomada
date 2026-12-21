@@ -8,8 +8,8 @@ import { placedAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorStore } from "../../state/store";
 import type { StoreApi } from "zustand";
 import { formatSeconds } from "../timeline/editMath";
-import { assignSlots, continues, isCut, MAX_LAYERS, mediaErrorMessage, nextPicture, picturesAt, shouldSeek, shownOf, sourceRange, voicesAt, type Layer, type Shown } from "./playback";
-import { MAX_VOICES } from "../../domain/mix";
+import { assignElements, isCut, MAX_LAYERS, mediaErrorMessage, nextPicture, nextVoices, picturesAt, shouldSeek, shownOf, sourceRange, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { MAX_VOICES, mixAt } from "../../domain/mix";
 import { resumeMix, setLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
@@ -199,9 +199,9 @@ function ViewerBody({ project }: { project: Project }) {
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
   /** Picture elements: one per decoded layer, and one standby that loads the next top picture before its cut. */
-  const layerIds = useRef<(string | null)[]>(Array<string | null>(MAX_LAYERS + 1).fill(null));
-  const layerShown = useRef<(Shown | undefined)[]>([]);
-  const slotIds = useRef<(string | null)[]>(Array<string | null>(MAX_VOICES).fill(null));
+  const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1).fill(undefined));
+  /** Sound elements: one per heard sound, and standbys that load the next sounds before they start. */
+  const soundItems = useRef<(SlotVoice | undefined)[]>(Array(MAX_VOICES + STANDBY_VOICES).fill(undefined));
   const rootRef = useRef<HTMLDivElement>(null);
 
   usePlaybackClock(api, reverse ? -1 : 1);
@@ -236,31 +236,24 @@ function ViewerBody({ project }: { project: Project }) {
   // An element per clip: a layer coming or going moves nothing else. The next top picture loads and seeks in the
   // standby element before its cut, so the cut shows an element that already has its frame instead of a reload.
   const next = forward && !isSource ? nextPicture(seq, project.media, frame, total) : null;
-  const layerKey = (l: ShownLayer) => (onTimeline(l) ? l.clip.id : "source");
-  const wanted = [...shownLayers, ...(next && !shownLayers.some((l) => layerKey(l) === next.clip.id) ? [next] : [])];
-  const keys = wanted.map(layerKey);
-  // A clip running on from the one an element shows (a split joint) takes that element over, never a reload.
-  const prevIds = layerIds.current.map((id, i) => {
-    if (id === null || keys.includes(id)) return id;
-    const heir = wanted.find((l) => !layerIds.current.includes(layerKey(l)) && continues(layerShown.current[i], shownOf(l)));
-    return heir ? layerKey(heir) : id;
-  });
-  layerIds.current = assignSlots(prevIds, keys);
-  const layerSlots = layerIds.current.map((id) => wanted.find((l) => layerKey(l) === id));
-  layerShown.current = layerSlots.map((l) => shownOf(l));
-  // What to hear: every heard sound at the engine's level. The picture element carries its own file's sound.
-  const mix: { carried: { gain: number } | null; others: SlotVoice[]; dropped: number } = isSource
-    ? {
-        carried: sourceAsset.kind !== "audio" && sourceAsset.hasAudio ? { gain: 1 } : null,
-        others: sourceAsset.kind === "audio" ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }] : [],
-        dropped: 0,
-      }
-    : (() => {
-        const v = voicesAt(seq, project.media, frame, onTimeline(picture) ? picture : null);
-        return { ...v, others: v.others.map((o) => ({ ...o, key: o.clip.id })) };
-      })();
-  slotIds.current = assignSlots(slotIds.current, mix.others.map((v) => v.key));
-  const slots = slotIds.current.map((id) => mix.others.find((v) => v.key === id));
+  const keyed = (l: ShownLayer) => ({ key: onTimeline(l) ? l.clip.id : "source", layer: l });
+  const wanted = [...shownLayers, ...(next && !shownLayers.some((l) => onTimeline(l) && l.clip.id === next.clip.id) ? [next] : [])].map(keyed);
+  layerItems.current = assignElements(layerItems.current, wanted, (t) => shownOf(t.layer));
+  const layerSlots = layerItems.current.map((t) => t?.layer);
+  // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
+  // picture cut never hands a sound between elements. The sounds starting next load in standby elements before they
+  // start. Only a source file previewed on its own plays its sound through its picture.
+  const timelineMix = isSource ? null : mixAt(seq, project.media, frame);
+  const carried = isSource && sourceAsset.kind !== "audio" && sourceAsset.hasAudio;
+  const heard: SlotVoice[] = timelineMix
+    ? timelineMix.voices.map((v) => ({ ...v, key: v.clip.id }))
+    : isSource && sourceAsset.kind === "audio"
+      ? [{ key: `source:${sourceAsset.id}`, asset: sourceAsset, time: source.frame / fps, gain: 1 }]
+      : [];
+  const upcoming: SlotVoice[] = forward && timelineMix ? nextVoices(seq, project.media, frame, total, timelineMix.voices).map((v) => ({ ...v, key: v.clip.id, standby: true })) : [];
+  soundItems.current = assignElements(soundItems.current, [...heard, ...upcoming], shownOf);
+  const slots = soundItems.current;
+  const dropped = timelineMix?.dropped ?? 0;
   const silent = previewMuted || reverse;
   useEffect(() => {
     if (forward) resumeMix();
@@ -273,9 +266,9 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureProblem = useUnplayable(pictureVideo);
   const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
-    .map((v) => v && { asset: v.asset, problem: unplayableOf(v.asset) })
+    .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
     .find((p): p is { asset: MediaAsset; problem: NonNullable<ReturnType<typeof unplayableOf>> } => !!p?.problem);
-  const cantHear = pictureProblem?.part === "sound" && mix.carried ? { asset: pictureVideo!, problem: pictureProblem } : (soundProblem ?? null);
+  const cantHear = pictureProblem?.part === "sound" && carried ? { asset: pictureVideo!, problem: pictureProblem } : (soundProblem ?? null);
   const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
     if (url) errored.current.add(url);
     const code = el.error?.code;
@@ -386,9 +379,8 @@ function ViewerBody({ project }: { project: Project }) {
               seq={seq}
               frame={frame}
               forward={forward && !!l && shownLayers.includes(l)}
-              muted={silent || l !== picture || !mix.carried}
-              carriesSound={l === picture && !!mix.carried}
-              gain={l === picture ? (mix.carried?.gain ?? 0) : 0}
+              muted={silent || l !== picture || !carried}
+              carriesSound={l === picture && carried}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
               onLoaded={loaded}
             />
@@ -422,11 +414,11 @@ function ViewerBody({ project }: { project: Project }) {
               </span>
             </div>
           )}
-          {!cantShow && !cantHear && !hiddenLayers && mix.dropped > 0 && (
+          {!cantShow && !cantHear && !hiddenLayers && dropped > 0 && (
             <div className={styles.cantHear} role="status">
               <Volume2 size={14} aria-hidden />
               <span>
-                Preview plays the {MAX_VOICES} loudest sounds here. {mix.dropped} more {mix.dropped === 1 ? "is" : "are"} in the export.
+                Preview plays the {MAX_VOICES} loudest sounds here. {dropped} more {dropped === 1 ? "is" : "are"} in the export.
               </span>
             </div>
           )}
@@ -552,8 +544,8 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
 }
 
 /**
- * One pooled picture element: a layer kept on the playhead, drawn where the engine draws it. Only the top
- * layer carries its file's sound (`gain`); the others are muted, and their sound clips play in the sound pool.
+ * One pooled picture element: a layer kept on the playhead, drawn where the engine draws it. On the timeline it is
+ * muted and its sound clips play in the sound pool; a source file previewed on its own plays its sound here.
  */
 function PictureLayer({
   layer,
@@ -564,7 +556,6 @@ function PictureLayer({
   forward,
   muted,
   carriesSound,
-  gain,
   onError,
   onLoaded,
 }: {
@@ -576,9 +567,8 @@ function PictureLayer({
   frame: Frames;
   forward: boolean;
   muted: boolean;
-  /** The top layer, playing its file's sound (the mix's carried voice). */
+  /** A source file previewed on its own, playing its file's sound. */
   carriesSound: boolean;
-  gain: number;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
 }) {
@@ -589,8 +579,8 @@ function PictureLayer({
   const url = usePlayableUrl(assetUrl);
   useMediaSync(ref, url, layer?.time ?? 0, forward, muted, shownOf(layer));
   useLayoutEffect(() => {
-    if (ref.current) setLevel(ref.current, gain);
-  }, [gain]);
+    if (ref.current) setLevel(ref.current, carriesSound ? 1 : 0);
+  }, [carriesSound]);
   usePlayWatch(ref, video, url, forward, "picture", carriesSound);
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
@@ -629,6 +619,8 @@ interface SlotVoice {
   /** Linear level. */
   gain: number;
   clip?: { start: Frames; sourceIn: Frames; duration: Frames };
+  /** Starts soon: loaded and seeked to its first frame, paused and silent until it does. */
+  standby?: boolean;
 }
 
 /** One pooled sound element: kept on the playhead and at its voice's level, silent and unloaded when free. */
@@ -647,13 +639,14 @@ function SoundSlot({
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const url = usePlayableUrl(voice?.asset.url);
-  useMediaSync(ref, url, voice?.time ?? 0, forward, muted, shownOf(voice));
-  usePlayWatch(ref, voice?.asset, url, forward, "sound");
+  const playing = forward && !voice?.standby;
+  useMediaSync(ref, url, voice?.time ?? 0, playing, muted || !!voice?.standby, shownOf(voice));
+  usePlayWatch(ref, voice?.asset, url, playing, "sound");
   const gain = voice?.gain ?? 0;
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, gain);
   }, [gain]);
-  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} aria-hidden />;
+  return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} aria-hidden />;
 }
 
 /** Set an in or out mark; a mark that would invert the range clears the other one. */
