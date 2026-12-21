@@ -151,6 +151,8 @@ function CueEditor({ cue, label, onCommit, onCancel }: { cue: Cue; label: string
   }, []);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     e.stopPropagation();
+    // Enter that confirms an IME composition is the composition's, not a commit.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       done.current = true;

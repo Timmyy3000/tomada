@@ -1026,12 +1026,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         const p = s.project;
         if (!p || s.captionJob?.status === "running") return;
+        if (p.sequence.captions?.locked) return s.notify("The captions track is locked.");
         const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can't make captions.");
         if (why) return s.notify(why);
         const mine = session;
         const abort = new AbortController();
         captionAbort = abort;
         const current = () => mine === session && captionAbort === abort;
+        // The audio as it was sent: an edit to it during the job must still read as "Audio changed".
+        const stamp = audioStamp(p.sequence, trackId);
         set({ captionJob: { trackId, language, status: "running", progress: null } });
         try {
           const onProgress = (progress: TranscribeProgress) => current() && set((st) => (st.captionJob ? { captionJob: { ...st.captionJob, progress } } : {}));
@@ -1041,7 +1044,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           const cues = "words" in r ? cuesFromWords(r.words, seq.fps) : [];
           if (!cues.length) return set({ captionJob: { trackId, language, status: "noSpeech", progress: null } });
           const track = seq.tracks.find((t) => t.id === trackId);
-          const made = captionTrack(cues, { trackId, stamp: audioStamp(seq, trackId) });
+          const made = captionTrack(cues, { trackId, stamp });
           // Replacing keeps the look the captions had; the confirm before it is the panel's (18H).
           const captions = seq.captions ? { ...made, style: seq.captions.style, ...(seq.captions.hidden ? { hidden: true } : {}) } : made;
           const from = track ? `${track.ref} · ${ROLE_LABEL[track.role]}` : "the audio";

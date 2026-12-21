@@ -49,6 +49,22 @@ describe("captions from recognised words (18, core 3)", () => {
 });
 
 describe("SRT import (18, core 3)", () => {
+  it("keeps cues that touch on an off-frame time touching, at 30, 29.97 and 23.976 fps (review)", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,510\nA\n\n2\n00:00:02,510 --> 00:00:04,333\nB\n\n3\n00:00:04,333 --> 00:00:05,000\nC\n";
+    for (const fps of [30, 30000 / 1001, 24000 / 1001]) {
+      const r = parseSrt(srt, fps);
+      if (!("cues" in r)) throw new Error(`refused at ${fps}: ${JSON.stringify(r.error)}`);
+      const [a, b, c] = r.cues;
+      expect(a!.end).toBe(b!.start);
+      expect(b!.end).toBe(c!.start);
+      expect(b!.start).toBe(Math.floor(2.51 * fps));
+    }
+    // 30 fps: 2.51 s is frame 75.3, so A ends where B starts (75), not at 76.
+    expect((parseSrt(srt, 30) as { cues: Cue[] }).cues.map((c) => [c.start, c.end])).toEqual([[30, 75], [75, 129], [129, 150]]);
+    // A real overlap in the file is still refused, even by a millisecond.
+    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,511\nA\n\n2\n00:00:02,510 --> 00:00:03,000\nB", 30)).toEqual({ error: { cue: 2, reason: "It overlaps the caption before it." } });
+  });
+
   it("reads times and multiline text, floors starts and rounds ends up to frames", () => {
     const r = parseSrt("\uFEFF1\r\n00:00:04,000 --> 00:00:07,520\r\nWe started\r\nwith a sketch.\r\n\r\n2\r\n00:00:08,000 --> 00:00:10,010\r\nThen we made a sample.\r\n", 30);
     expect("cues" in r && r.cues.map(({ start, end, text }) => ({ start, end, text }))).toEqual([
@@ -113,5 +129,13 @@ describe("caption edits (18, core 5 and 6)", () => {
     const replaced = applyEdit(three(), { type: "setCaptions", captions: captionTrack([cue("z", 0, 30)]) }, () => 0);
     expect(replaced.captions!.cues.map((c) => c.id)).toEqual(["z"]);
     expect(applyEdit(three(), { type: "setCaptions", captions: null }, () => 0).captions).toBeUndefined();
+  });
+});
+
+describe("a locked captions track (review)", () => {
+  it("is never replaced or removed", () => {
+    const seq = { fps: 30, tracks: [], clips: [], captions: { ...captionTrack([{ id: "k", start: 0, end: 30, text: "Kept" }]), locked: true } } as unknown as Sequence;
+    expect(applyCaptionOp(seq, { type: "setCaptions", captions: captionTrack([{ id: "n", start: 0, end: 30, text: "New" }]) })).toBe(seq);
+    expect(applyCaptionOp(seq, { type: "setCaptions", captions: null })).toBe(seq);
   });
 });

@@ -37,8 +37,9 @@ export function CaptionsPanel() {
 
   const cues = cuesOf(seq);
   const tracks = eligibleTracks(seq);
-  const autoBlocked = api.getState().unsupported("transcribe") ?? (tracks.length ? null : "Add audio to generate captions.");
-  const importBlocked = api.getState().unsupported("setCaptions");
+  const locked = seq.captions?.locked ? "The captions track is locked." : null;
+  const autoBlocked = api.getState().unsupported("transcribe") ?? locked ?? (tracks.length ? null : "Add audio to generate captions.");
+  const importBlocked = api.getState().unsupported("setCaptions") ?? locked;
   // Never silently replace corrections (18H): ask first when there are captions.
   const guarded = (go: () => void) => (cues.length ? setConfirm(() => go) : go());
 
@@ -47,7 +48,7 @@ export function CaptionsPanel() {
     if ("error" in r) return setImportError(`Caption ${r.error.cue}: ${r.error.reason}`);
     setImportError(null);
     const keep = seq.captions;
-    const captions = keep ? { ...captionTrack(r.cues), style: keep.style } : captionTrack(r.cues);
+    const captions = keep ? { ...captionTrack(r.cues), style: keep.style, ...(keep.hidden ? { hidden: true } : {}) } : captionTrack(r.cues);
     guarded(() => void api.getState().edit({ type: "setCaptions", captions }, `Imported ${r.cues.length} captions from ${f.name}`, "Import captions"));
   };
   const importInput = (

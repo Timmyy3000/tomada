@@ -87,12 +87,15 @@ const srtSeconds = (t: string) => {
 
 /**
  * An SRT file as cues, checked before anything is committed: each block's times map to frames once (start rounded
- * down, end up) and its lines keep their breaks. An error names the first affected cue and why.
+ * down, end up) and its lines keep their breaks. Cues that touch in the file but land on the same frame after
+ * rounding are made to touch; only times that overlap in the file are refused. An error names the first affected
+ * cue and why.
  */
 export function parseSrt(text: string, fps: number): { cues: Cue[] } | { error: { cue: number; reason: string } } {
   const blocks = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim().split(/\n\s*\n/).filter((b) => b.trim());
   if (!blocks.length) return { error: { cue: 1, reason: "The file has no captions." } };
   const cues: Cue[] = [];
+  const times: [number, number][] = [];
   for (const [i, block] of blocks.entries()) {
     const lines = block.split("\n");
     // The counter line is optional in practice; the times line is the first with an arrow.
@@ -101,6 +104,10 @@ export function parseSrt(text: string, fps: number): { cues: Cue[] } | { error: 
     const [from, to] = lines[at]!.split("-->").map((t) => srtSeconds(t.trim().split(/\s+/)[0] ?? ""));
     if (from == null || to == null) return { error: { cue: i + 1, reason: "Its times aren't in SRT form (00:00:01,000 --> 00:00:02,500)." } };
     const start = Math.floor(from * fps + 1e-9);
+    const prev = cues[i - 1];
+    if (prev && from < times[i - 1]![1]) return { error: { cue: i + 1, reason: "It overlaps the caption before it." } };
+    if (prev && prev.end > start) prev.end = Math.max(prev.start + 1, start);
+    times.push([from, to]);
     cues.push({ id: newCueId(), start, end: Math.max(Math.ceil(to * fps - 1e-9), start + (to > from ? 1 : 0)), text: lines.slice(at + 1).join("\n").trim() });
   }
   const problem = cuesProblem(cues);
@@ -125,6 +132,8 @@ type CaptionOp = Extract<EditOp, { type: "setCaptions" | "cueText" | "cueTime" |
 /** The sequence after a caption edit. An edit a locked track refuses, or that would break the cues, changes nothing. */
 export function applyCaptionOp(seq: Sequence, op: CaptionOp): Sequence {
   if (op.type === "setCaptions") {
+    // A locked track is never replaced or removed; unlock it first.
+    if (seq.captions?.locked) return seq;
     if (!op.captions) {
       const { captions: _c, ...rest } = seq;
       return rest;

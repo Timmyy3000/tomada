@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { captionTrack } from "../../../domain/captions";
+import { audioChanged, captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { TextPanel } from "../TextPanel";
 
@@ -212,6 +212,15 @@ describe("Text → Captions: SRT import (18, core 3)", () => {
     expect(screen.getByRole("heading", { name: "Transcript" })).toBeInTheDocument();
   });
 
+  it("keeps the captions hidden when a file replaces them (review)", async () => {
+    const { store, user } = await setup();
+    await act(() => store.getState().edit({ type: "setCaptions", captions: { ...captionTrack([{ id: "k", start: 0, end: 30, text: "Kept" }]), hidden: true } }, "x"));
+    upload("1\n00:00:04,000 --> 00:00:07,500\nNew.\n");
+    await user.click(await screen.findByRole("button", { name: "Replace" }));
+    await waitFor(() => expect(cues(store).map((c) => c.text)).toEqual(["New."]));
+    expect(store.getState().project!.sequence.captions!.hidden).toBe(true);
+  });
+
   it("refuses an invalid file with the first affected cue and why, changing nothing", async () => {
     const { store } = await setup();
     upload("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:01,500 --> 00:00:03,000\nB\n");
@@ -273,6 +282,44 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     await user.clear(screen.getByRole("searchbox", { name: "Search the transcript" }));
     await user.type(screen.getByRole("searchbox", { name: "Search the transcript" }), "zebra");
     expect(screen.getByText("No lines match “zebra”.")).toBeInTheDocument();
+  });
+
+  it("says the audio changed when it was edited while it was being transcribed (review)", async () => {
+    const { store, user } = await setup(new FixtureClient({ transcribeTick: 40, modelInstalled: true }));
+    await generate(user);
+    expect(store.getState().captionJob?.status).toBe("running");
+    await act(() => store.getState().edit({ type: "trim", clipId: "c-interview-a", edge: "end", delta: -30 }, "x"));
+    await waitFor(() => expect(cues(store)).toHaveLength(5), { timeout: 5000 });
+    expect(audioChanged(store.getState().project!.sequence)).toBe(true);
+    expect(screen.getByText("Audio changed. Generate captions again.")).toBeInTheDocument();
+  });
+
+  it("leaves a locked track alone: no generating or importing over it, with the reason (review)", async () => {
+    const { store, user } = await withCaptions();
+    await act(() => store.getState().edit({ type: "captionTrack", patch: { locked: true } }, "x"));
+    await user.click(screen.getByRole("button", { name: "Caption options" }));
+    for (const name of ["Generate captions again", "Import SRT"]) {
+      expect(screen.getByRole("menuitem", { name })).toBeDisabled();
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute("title", "The captions track is locked.");
+    }
+    await act(() => store.getState().generateCaptions("t-a1", "en"));
+    expect(store.getState().captionJob).toBeNull();
+    expect(store.getState().toast?.text).toBe("The captions track is locked.");
+    expect(cues(store).map((c) => c.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("ignores Enter that confirms an IME composition (review)", async () => {
+    const { store, user } = await withCaptions();
+    await user.dblClick(screen.getByRole("button", { name: "0:12, This is our first poor." }));
+    const field = screen.getByRole("textbox", { name: "Caption at 0:12" });
+    fireEvent.change(field, { target: { value: "ポア" } });
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(field).toBeInTheDocument();
+    expect(cues(store)[1]!.text).toBe("This is our first poor.");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(cues(store)[1]!.text).toBe("ポア"));
   });
 
   it("says when the audio the captions came from has changed", async () => {
