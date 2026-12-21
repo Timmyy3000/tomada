@@ -123,6 +123,28 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 0 });
     fireEvent.pointerUp(start, { pointerId: 1, clientX: 1000 });
     await waitFor(() => expect(sides(store)).toEqual([0, 7]));
+    // At 0/7 the end edge dragged back past the cut would leave nothing: the dissolve keeps one frame.
+    const drag = (edge: HTMLElement, x: number) => {
+      fireEvent.pointerDown(edge, { button: 0, pointerId: 1, clientX: 0 });
+      fireEvent.pointerUp(edge, { pointerId: 1, clientX: x });
+    };
+    drag(end, -1000);
+    await waitFor(() => expect(sides(store)).toEqual([0, 1]));
+  });
+
+  it("keeps at least one frame from the other side too: at 7/0 the start dragged past the cut leaves 1/0 (review)", async () => {
+    const { store, user } = await setup(true);
+    const start = screen.getByRole("slider", { name: "Start of the dissolve at 0:06" });
+    const end = screen.getByRole("slider", { name: "End of the dissolve at 0:06" });
+    start.focus();
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(sides(store)).toEqual([7, 6]));
+    fireEvent.pointerDown(end, { button: 0, pointerId: 1, clientX: 0 });
+    fireEvent.pointerUp(end, { pointerId: 1, clientX: -1000 });
+    await waitFor(() => expect(sides(store)).toEqual([7, 0]));
+    fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: 0 });
+    fireEvent.pointerUp(start, { pointerId: 1, clientX: 1000 });
+    await waitFor(() => expect(sides(store)).toEqual([1, 0]));
   });
 
   it("is memoised, so playback ticks don't redraw it", () => {

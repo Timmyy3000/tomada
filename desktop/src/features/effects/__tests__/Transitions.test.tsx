@@ -55,6 +55,16 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(store.getState().canUndo).toBe(false);
   });
 
+  it("drops the dissolve preview when you leave Transitions, as its Apply and Cancel go too (review)", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectCut(CUT));
+    await user.click(dissolveTile());
+    expect(store.getState().transitionPreview).not.toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Filters" }));
+    expect(store.getState().transitionPreview).toBeNull();
+    expect(transitions(store)).toBeUndefined();
+  });
+
   it("applies to the cut as one edit, selects it, and Properties reads it back", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectCut(CUT));

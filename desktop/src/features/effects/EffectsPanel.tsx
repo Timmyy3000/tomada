@@ -97,6 +97,13 @@ export function EffectsPanel() {
     api.getState().setEffectPreview(null);
     api.getState().setTransitionPreview(null);
   };
+  // Leaving a tab hides its Apply and Cancel, so its preview goes with them, unsaved.
+  const switchTab = (next: Tab) => {
+    if (next === tab) return;
+    if (tab === "Filters") api.getState().setEffectPreview(null);
+    if (tab === "Transitions") api.getState().setTransitionPreview(null);
+    setTab(next);
+  };
   const pressed = (id: string) => (id === "blur" ? picked !== null : id === "dissolve" ? pickedCut !== null || !!(cut && transitionAt(project.sequence, cut.from, cut.to)) : false);
 
   return (
@@ -111,7 +118,7 @@ export function EffectsPanel() {
     >
       <div role="tablist" aria-label="Effect kinds" className={styles.tabs}>
         {TABS.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={t === tab} className={styles.tab} onClick={() => setTab(t)}>
+          <button key={t} type="button" role="tab" aria-selected={t === tab} className={styles.tab} onClick={() => switchTab(t)}>
             {t}
           </button>
         ))}
