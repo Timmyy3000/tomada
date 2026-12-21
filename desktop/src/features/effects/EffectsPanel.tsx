@@ -91,11 +91,14 @@ export function EffectsPanel() {
   const target = tab === "Transitions" ? cut : clip;
   const tiles = TILES[tab].filter((t) => t.name.toLowerCase().includes(query.trim().toLowerCase()));
 
+  // One preview at a time: a pick drops the others, so the viewer never draws two kinds with one tag.
   const pick = (id: string) => {
     if (id === "blur" && clip) {
+      cancel();
       api.getState().setEffectPreview({ clipId: clip.id, effects: [...effectsOf(clip), { id: newEffectId(clip), effect: "blur", radius: DEFAULT_BLUR_RADIUS }], label: "Blur" });
     } else if (id === "dissolve" && cut) {
       const side = defaultSides(project.sequence.fps);
+      cancel();
       api.getState().setTransitionPreview({ id: newTransitionId(project.sequence), transition: "dissolve", from: cut.from, to: cut.to, before: side, after: side });
       // The viewer shows the blend at its midpoint: on the timeline, so a source file being previewed gives way.
       if (api.getState().playTarget === "source") api.getState().backToTimeline();
@@ -103,16 +106,17 @@ export function EffectsPanel() {
     } else if (id === "zoomIn" && clip) {
       const keys = zoomIn(clip, project.sequence.fps);
       if (!keys) return api.getState().notify(`${name} is too short for Zoom in.`);
+      cancel();
       api.getState().setMotionPreview({ clipId: clip.id, label: "Zoom in", keys });
       // The viewer shows where it starts.
       api.getState().seek(clip.start + keys[0]!.at);
     }
   };
-  const cancel = () => {
+  function cancel() {
     api.getState().setEffectPreview(null);
     api.getState().setTransitionPreview(null);
     api.getState().setMotionPreview(null);
-  };
+  }
   // Leaving a tab hides its Apply and Cancel, so its preview goes with them, unsaved.
   const switchTab = (next: Tab) => {
     if (next === tab) return;
