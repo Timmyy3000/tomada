@@ -1231,6 +1231,9 @@ impl Workspace {
     }
 
     /// Whether this workspace has started a GPU. For tests.
+    ///
+    /// A GPU started early is waited for when the workspace is dropped: a
+    /// process that ends while a driver is part-way through starting can crash.
     #[doc(hidden)]
     pub fn gpu_started(&self) -> bool {
         self.renderer.is_some() || self.gpu_starting.is_some()
@@ -3330,3 +3333,12 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // Let a GPU still starting finish: a process that ends while the
+        // driver is part-way through starting it can crash on the way out.
+        if let Some(starting) = self.gpu_starting.take() {
+            let _ = starting.join();
+        }
+    }
+}

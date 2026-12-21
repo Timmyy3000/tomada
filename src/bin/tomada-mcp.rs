@@ -67,7 +67,10 @@ fn main() {
         Some(path) => eprintln!("[tomada] frame cache: {path} (limit {} bytes, {} bytes in {} frames)", status.max_bytes, status.bytes, status.entries),
         None => eprintln!("[tomada] frame cache: off"),
     }
-    if let Err(e) = tomada::mcp::serve(&mut workspace, std::io::BufReader::new(std::io::stdin()), std::io::stdout()) {
+    let served = tomada::mcp::serve(&mut workspace, std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    // Dropped first: it waits for a GPU still starting, which must not be torn down mid-start.
+    drop(workspace);
+    if let Err(e) = served {
         eprintln!("[tomada] {e}");
         std::process::exit(1);
     }
