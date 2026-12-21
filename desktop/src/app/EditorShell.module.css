@@ -39,7 +39,8 @@
 .spacer { flex: 1; }
 .windowControls { margin-left: var(--space-4); margin-right: calc(var(--space-12) * -1); }
 
-.rail { grid-area: rail; min-height: 0; display: flex; flex-direction: column; align-items: center; }
+/* The shared rail (Design system Editor/Rail): a raised panel as tall as the panels beside it. */
+.rail { grid-area: rail; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: var(--space-4) 0; border-radius: var(--radius-panel); background: var(--color-raised); }
 /* Reopens a collapsed left column that does not hold Media (the rail's Media button covers that case). */
 .reopenLeft { margin-top: var(--space-8); }
 .media { grid-area: media; min-height: 0; min-width: 0; }
