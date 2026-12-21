@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { deriveLinks, effectOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -217,6 +217,7 @@ describe("UI edits -> engine ops", () => {
       { type: "addEffect", clipId: "x", effect: { id: "fx1", effect: "blur", radius: 12 } },
       { type: "updateEffect", clipId: "x", id: "fx1", patch: { radius: 8 } },
       { type: "removeEffect", clipId: "x", id: "fx1" },
+      { type: "removeTransition", id: "tr1" },
     ];
     for (const op of ops) {
       expect(() => toEngineOps(op, ctx([]))).toThrow(expect.objectContaining({ code: "unsupported" }));
@@ -504,5 +505,20 @@ describe("effects (group 17 contract preview)", () => {
     const [a, b] = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [fx, clip("q", "video", 0, "1", "1")] }, { width: 1920, height: 1080 }, fps).clips;
     expect(a!.effects).toEqual([{ id: "fx1", effect: "blur", radius: 12 }, { id: "fx2", effect: "blur", radius: 4, bypass: true }, { id: "fx3", effect: "blur", radius: 2 }]);
     expect(b).not.toHaveProperty("effects");
+  });
+});
+
+describe("transitions (group 17 contract preview)", () => {
+  it("maps each transition op to its engine op, with sides as exact times", () => {
+    const tr = { id: "tr1", transition: "dissolve" as const, from: "street", to: "interview-b", before: 6, after: 6 };
+    expect(transitionOp({ type: "addTransition", transition: tr }, fps)).toEqual({ op: "add_transition", transition: "dissolve", from: "street", to: "interview-b", before: "1/5", after: "1/5", id: "tr1" });
+    expect(transitionOp({ type: "updateTransition", id: "tr1", patch: { before: 9 } }, fps)).toEqual({ op: "update_transition", id: "tr1", before: "3/10" });
+    expect(transitionOp({ type: "removeTransition", id: "tr1" }, fps)).toEqual({ op: "remove_transition", id: "tr1" });
+  });
+
+  it("reads the timeline's transitions in frames, and none when absent", () => {
+    const tl = { frame_rate: "30", audio_rate: 48000, clips: [], transitions: [{ id: "tr1", transition: "dissolve" as const, from: "a", to: "b", before: "3/10", after: "4/15" }] };
+    expect(toSequence(tl, { width: 1920, height: 1080 }, fps).transitions).toEqual([{ id: "tr1", transition: "dissolve", from: "a", to: "b", before: 9, after: 8 }]);
+    expect(toSequence({ ...tl, transitions: [] }, { width: 1920, height: 1080 }, fps)).not.toHaveProperty("transitions");
   });
 });

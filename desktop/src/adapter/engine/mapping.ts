@@ -129,6 +129,18 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
     ...(timeline.master_gain_db ? { masterGainDb: timeline.master_gain_db } : {}),
     ...(timeline.target_duration !== undefined ? { target: seconds(timeline.target_duration) } : {}),
     ...(name !== undefined ? { title: name } : {}),
+    ...(timeline.transitions?.length
+      ? {
+          transitions: timeline.transitions.map((t) => ({
+            id: t.id,
+            transition: t.transition,
+            from: t.from,
+            to: t.to,
+            before: frameAt(parseTime(t.before), fps),
+            after: frameAt(parseTime(t.after), fps),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -253,6 +265,26 @@ export function effectOp(op: Extract<EditOp, { type: "addEffect" | "updateEffect
   }
 }
 
+/** One transition op as the engine's add_transition / update_transition / remove_transition; sides become exact times. */
+export function transitionOp(op: Extract<EditOp, { type: "addTransition" | "updateTransition" | "removeTransition" }>, fps: Rational): EngineOp {
+  const t = (frames: number) => framesToTime(frames, fps);
+  switch (op.type) {
+    case "addTransition": {
+      const { id, transition, from, to, before, after } = op.transition;
+      return { op: "add_transition", transition, from, to, before: t(before), after: t(after), id };
+    }
+    case "updateTransition":
+      return {
+        op: "update_transition",
+        id: op.id,
+        ...(op.patch.before !== undefined ? { before: t(op.patch.before) } : {}),
+        ...(op.patch.after !== undefined ? { after: t(op.patch.after) } : {}),
+      };
+    case "removeTransition":
+      return { op: "remove_transition", id: op.id };
+  }
+}
+
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
@@ -262,6 +294,9 @@ export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   addEffect: "The engine has no clip effects yet.",
   updateEffect: "The engine has no clip effects yet.",
   removeEffect: "The engine has no clip effects yet.",
+  addTransition: "The engine has no transitions yet.",
+  updateTransition: "The engine has no transitions yet.",
+  removeTransition: "The engine has no transitions yet.",
   reset: "The engine has no clip properties to reset yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
@@ -587,6 +622,11 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       if (why) throw invalid(why);
       return [effectOp(op)];
     }
+
+    case "addTransition":
+    case "updateTransition":
+    case "removeTransition":
+      return [transitionOp(op, ctx.fps)];
 
     case "props":
     case "value":

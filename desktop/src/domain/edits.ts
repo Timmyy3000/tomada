@@ -1,7 +1,8 @@
 import { applyEffectOp, effectsOf } from "./effects";
 import { cropKeyframes, editValue, patchClip, removeKeyframe, resetSection, setKeyframe, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
-import type { AnimatedProp, Clip, Easing, Effect, FrameSettings, Frames, Id, Sequence, Track } from "./types";
+import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
+import type { AnimatedProp, Clip, Easing, Effect, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 
 /**
  * Manual edit operations a client can request. The engine is the authority;
@@ -39,6 +40,10 @@ export type EditOp =
   | { type: "addEffect"; clipId: Id; effect: Effect; index?: number }
   | { type: "updateEffect"; clipId: Id; id: Id; patch: { radius?: number; bypass?: boolean; index?: number } }
   | { type: "removeEffect"; clipId: Id; id: Id }
+  /** Transitions (17C/D/I), one-to-one with add_transition / update_transition / remove_transition. */
+  | { type: "addTransition"; transition: Transition }
+  | { type: "updateTransition"; id: Id; patch: { before?: Frames; after?: Frames } }
+  | { type: "removeTransition"; id: Id }
   | { type: "frame"; patch: Partial<FrameSettings> }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
@@ -127,8 +132,17 @@ function mapClips(seq: Sequence, ids: Id[], f: (c: Clip) => Clip): Sequence {
   return { ...seq, clips: seq.clips.map((c) => (set.has(c.id) && !isLocked(seq, c.trackId) ? f(c) : c)) };
 }
 
+/** The sequence after one edit; transitions whose clips no longer meet go with it (settleTransitions). */
 export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Frames): Sequence {
+  return settleTransitions(applyOp(seq, op, assetDuration));
+}
+
+function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Frames): Sequence {
   switch (op.type) {
+    case "addTransition":
+    case "updateTransition":
+    case "removeTransition":
+      return applyTransitionOp(seq, op);
     case "move": {
       const ids = new Set(op.clipIds);
       const moving = seq.clips.filter((c) => ids.has(c.id) && !isLocked(seq, c.trackId));
@@ -235,7 +249,7 @@ export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id
       return { ...seq, tracks: renumberRefs(tracks) };
     }
     case "batch":
-      return op.ops.reduce((acc, o) => applyEdit(acc, o, assetDuration), seq);
+      return op.ops.reduce((acc, o) => applyOp(acc, o, assetDuration), seq);
     case "track":
       return { ...seq, tracks: seq.tracks.map((t) => (t.id === op.trackId ? { ...t, ...op.patch } : t)) };
     case "master":
@@ -354,4 +368,19 @@ function renumberRefs(tracks: Track[]): Track[] {
   let v = 0;
   let a = 0;
   return tracks.map((t) => ({ ...t, ref: t.ref.startsWith("V") ? `V${pictures - v++}` : `A${++a}` }));
+}
+
+/** A transition op as the engine applies it; one it would refuse changes nothing. */
+function applyTransitionOp(seq: Sequence, op: Extract<EditOp, { type: "addTransition" | "updateTransition" | "removeTransition" }>): Sequence {
+  const list = transitionsOf(seq);
+  const withList = (next: Transition[]): Sequence => {
+    const { transitions: _old, ...rest } = seq;
+    return next.length ? { ...rest, transitions: next } : rest;
+  };
+  if (op.type === "removeTransition") return list.some((t) => t.id === op.id) ? withList(list.filter((t) => t.id !== op.id)) : seq;
+  const next = op.type === "addTransition" ? op.transition : list.find((t) => t.id === op.id);
+  if (!next || (op.type === "addTransition" && list.some((t) => t.id === next.id))) return seq;
+  const changed = op.type === "addTransition" ? next : { ...next, ...op.patch };
+  if (transitionProblem(seq, changed)) return seq;
+  return withList(op.type === "addTransition" ? [...list, changed] : list.map((t) => (t.id === op.id ? changed : t)));
 }

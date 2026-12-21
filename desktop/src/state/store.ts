@@ -7,6 +7,7 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ImportResult, NewProject } from "../adapter/client";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
+import { cutOf, droppedTransitions, transitionsOf } from "../domain/transitions";
 import { sequenceDuration, withLinked, type EditOp, type SettingsPatch } from "../domain/edits";
 import { insertOps, placeAssetsOps } from "../features/timeline/editMath";
 import type {
@@ -14,6 +15,7 @@ import type {
   Chat,
   ContextReference,
   Effect,
+  Transition,
   Frames,
   Id,
   Project,
@@ -152,6 +154,12 @@ export interface EditorState {
    * picked in Effects before Apply (with `label`, "Preview · Blur"), or a radius while its slider is dragged.
    */
   effectPreview: { clipId: Id; effects: Effect[]; label?: string } | null;
+  /** The cut a transition is being picked for, from its + on the timeline (17C). Clears the clip selection. */
+  selectedCut: { from: Id; to: Id } | null;
+  /** The transition shown in Properties and highlighted on the timeline (17D). Clears the clip selection. */
+  selectedTransitionId: Id | null;
+  /** A transition the viewer shows before Apply, or while its edge is dragged (17C/I); never saved. */
+  transitionPreview: Transition | null;
 
   /* Agent */
   connection: AgentConnection | null;
@@ -280,6 +288,9 @@ export interface EditorActions {
 
   setRailTool(tool: RailTool): void;
   setEffectPreview(preview: EditorState["effectPreview"]): void;
+  selectCut(cut: EditorState["selectedCut"]): void;
+  selectTransition(id: Id | null): void;
+  setTransitionPreview(preview: Transition | null): void;
   setMixerOpen(open: boolean): void;
   /** Shim over the layout store: focusPanel(tab). */
   setDockTab(tab: DockTab): void;
@@ -380,9 +391,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
+        const cut = s.selectedCut && cutOf(r.sequence, s.selectedCut.from, s.selectedCut.to);
         return {
           project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
+          // A cut or transition an edit (or undo) took away is no longer selected.
+          ...(s.selectedCut && !cut ? { selectedCut: null } : {}),
+          ...(s.selectedTransitionId && !transitionsOf(r.sequence).some((t) => t.id === s.selectedTransitionId) ? { selectedTransitionId: null } : {}),
           frame: Math.min(frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
@@ -459,11 +474,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
         return false;
       }
+      // An edit that moves, trims, splits or removes a clip away from its neighbour takes the transition
+      // on that cut with it, in the same commit (contract); say so after the edit's own words.
+      const removed = (op.type === "batch" ? op.ops : [op]).flatMap((o) => (o.type === "removeTransition" ? [o.id] : []));
+      const lost = droppedTransitions(p.sequence, r.sequence, removed);
+      const note = lost.length === 1 ? " Removed the dissolve on its cut: the clips no longer meet." : lost.length ? ` Removed ${lost.length} dissolves: their clips no longer meet.` : "";
       applyResult(r, {
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
         // A trim that shortened a level change or a fade says so under Details, in the engine's words.
-        toast: { id: ++toastId, text: label, undoable: true, projectId: p.id, ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
+        toast: { id: ++toastId, text: label + note, undoable: true, projectId: p.id, ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
       });
       return true;
     };
@@ -638,6 +658,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       railTool: "media",
       mixerOpen: false,
       effectPreview: null,
+      selectedCut: null,
+      selectedTransitionId: null,
+      transitionPreview: null,
       connection: null,
       chats: [],
       activeChatId: null,
@@ -964,6 +987,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedClipIds: additive ? Array.from(new Set([...s.selectedClipIds, ...clipIds])) : clipIds,
           // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
+          // One selection at a time: clips, a cut or a transition.
+          ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null } : {}),
           selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
         })),
       selectAsset: (id) => set({ selectedAssetId: id }),
@@ -1003,6 +1028,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
+      selectCut: (selectedCut) =>
+        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, effectPreview: null } : {}) }),
+      selectTransition: (selectedTransitionId) =>
+        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, effectPreview: null } : {}) }),
+      setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       setMixerOpen: (mixerOpen) => set({ mixerOpen }),
       setDockTab: (tab) => useLayout.getState().focusPanel(tab),
 

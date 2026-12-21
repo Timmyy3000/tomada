@@ -80,6 +80,18 @@ export interface EngineTimeline {
   master_gain_db?: number;
   /** 0.24.0: how long the finished piece should be, in seconds, when set. */
   target_duration?: Time;
+  /** Group 17 contract preview: transitions on cuts. Absent when empty. */
+  transitions?: EngineTransition[];
+}
+
+/** A dissolve over `cut − before … cut + after`, the cut being where `to` starts. */
+export interface EngineTransition {
+  id: string;
+  transition: "dissolve";
+  from: string;
+  to: string;
+  before: Time;
+  after: Time;
 }
 
 export interface EngineMedia {
@@ -162,6 +174,9 @@ export type EngineOp =
   | { op: "add_effect"; clip: string; effect: "blur"; radius: number; id?: string; index?: number }
   | { op: "update_effect"; clip: string; id: string; radius?: number; bypass?: boolean; index?: number }
   | { op: "remove_effect"; clip: string; id: string }
+  | { op: "add_transition"; transition: "dissolve"; from: string; to: string; before: Time; after: Time; id?: string }
+  | { op: "update_transition"; id: string; before?: Time; after?: Time }
+  | { op: "remove_transition"; id: string }
   | { op: "split_clip"; id: string; frame: number; new_id: string }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
   | { op: "set_master_gain"; gain_db: number }

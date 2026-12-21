@@ -204,6 +204,20 @@ export interface Sequence {
   clips: Clip[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
+  /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */
+  transitions?: Transition[];
+}
+
+/** A dissolve on the cut from `from` to `to`, with independent sides in frames (17C/D/I). */
+export interface Transition {
+  id: Id;
+  transition: "dissolve";
+  from: Id;
+  to: Id;
+  /** Frames before the cut. */
+  before: Frames;
+  /** Frames after the cut. */
+  after: Frames;
 }
 
 export interface Project {
