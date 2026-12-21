@@ -1,4 +1,4 @@
-import { convertFileSrc, isTauri as tauriRuntime } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
@@ -188,6 +188,21 @@ export function rememberWorkspace(root: string): void {
   }
 }
 
+/**
+ * The session record agents' engines read (src-tauri/src/session.rs): the workspace folder(s), and the project
+ * shown with its revision. Rust owns the files and the heartbeat; a failure only costs agents the hint, so it's logged.
+ */
+async function reportSession(command: "session_roots" | "session_projects", args: Record<string, unknown>): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke(command, args);
+  } catch (e) {
+    console.warn(`Tomada: couldn't update the session record (${String(e)}).`);
+  }
+}
+const reportRoots = (roots: string[]) => reportSession("session_roots", { roots });
+const reportProjects = (projects: { path: string; branch: string; revision: number }[]) => reportSession("session_projects", { projects });
+
 /** The typed surface, for code that wants to take the host as a dependency. */
 export interface Host {
   isTauri(): boolean;
@@ -202,6 +217,8 @@ export interface Host {
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
   rememberWorkspace(root: string): void;
+  reportRoots(roots: string[]): Promise<void>;
+  reportProjects(projects: { path: string; branch: string; revision: number }[]): Promise<void>;
 }
 
 export const host: Host = {
@@ -217,4 +234,6 @@ export const host: Host = {
   fileUrl,
   lastWorkspace,
   rememberWorkspace,
+  reportRoots,
+  reportProjects,
 };

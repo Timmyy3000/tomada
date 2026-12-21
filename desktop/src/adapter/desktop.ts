@@ -31,9 +31,14 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects"> = host,
   ) {
     super(transport, workspace, { mediaUrl: (abs) => os.fileUrl(abs) });
+  }
+
+  /** The session record lists the project shown (none on Home), on the main branch, the only one the app shows. */
+  protected override reportShown(shown: { path: string; revision: number } | null): void {
+    void this.os.reportProjects(shown ? [{ path: shown.path, branch: "main", revision: shown.revision }] : []);
   }
 
   /**
@@ -151,6 +156,7 @@ export async function startDesktopEngine(
   }
   await os.ensureWorkspace(root);
   os.rememberWorkspace(root);
+  void os.reportRoots([root]);
   const client = new DesktopEngineClient(await spawn(root), root, os);
   try {
     await client.connect();
