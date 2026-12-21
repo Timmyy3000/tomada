@@ -38,14 +38,24 @@ describe("Motion: Zoom in (17E)", () => {
   it("previews Zoom in in the viewer only: 30% at 0:12 up to 38% at 0:16", async () => {
     const { store, user } = await setup();
     expect(screen.getAllByRole("button", { name: /coming soon$/ })).toHaveLength(5);
+    // Each motion tile draws its direction over the picture (60218).
+    for (const name of ["Zoom in", "Rise, coming soon", "Slide left, coming soon"]) expect(screen.getByRole("button", { name }).querySelector("svg")).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(store.getState().motionPreview).toEqual({ clipId: "c-product", label: "Zoom in", keys: ZOOM });
     expect(store.getState().frame).toBe(366);
     expect(screen.getByText("Zoom in · 4 s")).toBeInTheDocument();
-    expect(screen.getByText("Preview · Zoom in")).toBeInTheDocument();
+    expect(screen.getByText("Zoom in · 30%")).toBeInTheDocument();
     expect(layer()!.style.transform).toContain("scale(0.3)");
     act(() => store.getState().seek(486));
     expect(layer()!.style.transform).toContain("scale(0.38)");
+    expect(screen.getByText("Zoom in · 38%")).toBeInTheDocument();
+    // Play preview runs the motion from its first key and stops on its last.
+    const setPlaying = vi.spyOn(store.getState(), "setPlaying").mockImplementation(() => {});
+    await user.click(screen.getByRole("button", { name: "Play preview" }));
+    expect(store.getState().frame).toBe(366);
+    expect(setPlaying).toHaveBeenCalledWith(true);
+    setPlaying.mockRestore();
+    act(() => store.getState().seek(486));
     expect(product(store).keyframes).toBeUndefined();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(store.getState().motionPreview).toBeNull();

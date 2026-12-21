@@ -254,7 +254,11 @@ function ViewerBody({ project }: { project: Project }) {
   const playing = useEditor((s) => s.playing);
   const source = useEditor((s) => s.source);
   const expanded = useEditor((s) => s.expanded);
-  const previewLabel = useEditor((s) => s.effectPreview?.label ?? s.motionPreview?.label);
+  const motion = useEditor((s) => s.motionPreview);
+  const motionClip = motion && project.sequence.clips.find((c) => c.id === motion.clipId);
+  // A motion preset shows the Scale it draws at the playhead, as the frame does (60298).
+  const motionLabel = motionClip && `${motion.label} · ${Math.round(valueAt({ ...motionClip, keyframes: { scale: motion.keys } }, "scale", frame))}%`;
+  const previewLabel = useEditor((s) => s.effectPreview?.label) ?? motionLabel;
   const transitionPreview = useEditor((s) => s.transitionPreview);
   /** Where Play preview stops: the end of the dissolve it plays. Any other stop or start forgets it. */
   const previewStop = useRef<Frames | null>(null);
@@ -520,7 +524,7 @@ function ViewerBody({ project }: { project: Project }) {
       ) : null}
 
       <div className={styles.stage} data-stage="1">
-        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
+        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
         {!isSource && previewCut && (
           <Button
             compact
@@ -530,6 +534,19 @@ function ViewerBody({ project }: { project: Project }) {
               const span = spanOf(previewCut, transitionPreview!);
               api.getState().seek(Math.max(0, span.start - fps));
               previewStop.current = span.end;
+              api.getState().setPlaying(true);
+            }}
+          >
+            <Play size={14} aria-hidden /> Play preview
+          </Button>
+        )}
+        {!isSource && motionClip && (
+          <Button
+            compact
+            className={styles.playPreview}
+            onClick={() => {
+              api.getState().seek(motionClip.start + motion.keys[0]!.at);
+              previewStop.current = motionClip.start + motion.keys.at(-1)!.at;
               api.getState().setPlaying(true);
             }}
           >

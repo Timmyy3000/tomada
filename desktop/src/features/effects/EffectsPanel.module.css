@@ -81,6 +81,14 @@
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .thumb[data-blur] img { filter: blur(2px); }
 .tile[aria-disabled] .thumb img { opacity: 0.5; }
+/* White in both themes: it sits on the picture, not the panel (60218). The shadow keeps it legible on light posters. */
+.motionIcon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: #fff;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
+}
 /* A chip, so it reads over any picture. */
 .soon {
   position: absolute;
