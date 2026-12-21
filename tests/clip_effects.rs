@@ -174,7 +174,11 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     let gone = ws.edit_apply(P, apart.revision, &[Op::RemoveClip { id: "v".into() }], None, None).unwrap();
     ws.edit_undo(P, gone.revision).unwrap();
     assert_eq!(effects(&mut ws, "v").len(), 3);
-    let head = ws.project_status(P, None).unwrap().revision;
+    // Blurs add up to at most radius 192, bypassed ones counted: 100, 100, 100 and 92 is 197, with 80 it is 191.
+    let tip = ws.project_status(P, None).unwrap().revision;
+    let wide = ws.edit_apply(P, tip, &[update("v", "first", Some(100.0), None, None), update("v", &auto, Some(100.0), Some(true), None), update("v", "mid", Some(100.0), None, None)], None, None).unwrap();
+    assert_eq!(ws.edit_apply(P, wide.revision, &[blur("v", None, 92.0)], None, None).unwrap_err().code, Code::InvalidOp);
+    let head = ws.edit_apply(P, wide.revision, &[blur("v", None, 80.0)], None, None).unwrap().revision;
 
     for (op, code, why) in [
         (blur("a", None, 4.0), Code::InvalidOp, "an audio clip"),
@@ -183,13 +187,14 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
         (blur("v", None, f64::NAN), Code::InvalidOp, "not a number"),
         (blur("v", Some("mid"), 4.0), Code::InvalidOp, "an id the clip already has"),
         (blur("v", Some("no spaces"), 4.0), Code::InvalidOp, "a malformed id"),
-        (Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 4.0, id: None, index: Some(4), bypass: false }, Code::InvalidOp, "past the end of the stack"),
+        (Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 4.0, id: None, index: Some(5), bypass: false }, Code::InvalidOp, "past the end of the stack"),
         (update("v", "nobody", Some(4.0), None, None), Code::InvalidOp, "no such effect"),
         (update("v", "mid", None, None, None), Code::InvalidOp, "nothing to change"),
-        (update("v", "mid", Some(12.0), None, None), Code::InvalidOp, "changes nothing"),
-        (update("v", "mid", None, None, Some(3)), Code::InvalidOp, "past the end of the stack"),
+        (update("v", "mid", Some(100.0), None, None), Code::InvalidOp, "changes nothing"),
+        (update("v", "mid", None, None, Some(4)), Code::InvalidOp, "past the end of the stack"),
         (Op::RemoveEffect { clip: "v".into(), id: "nobody".into() }, Code::InvalidOp, "no such effect"),
         (blur("nobody", None, 4.0), Code::InvalidOp, "no such clip"),
+        (blur("v", None, 100.0), Code::InvalidOp, "the stack would blur more than is drawn"),
     ] {
         let refused = ws.edit_apply(P, head, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, code, "{why}: {refused:?}");

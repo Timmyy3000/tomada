@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS};
+use crate::contract::{AssetKind, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -557,6 +557,11 @@ fn valid_effects(clip: &Clip) -> Result<()> {
             return Err(invalid(format!("clip {:?} already has an effect with id {:?}", clip.id, e.id)));
         }
         valid_radius(e.radius)?;
+    }
+    // Counted with the bypassed ones, so turning one on never goes past it.
+    let stacked = clip.effects.iter().map(|e| e.radius * e.radius).sum::<f64>().sqrt();
+    if stacked > MAX_STACKED_BLUR {
+        return Err(invalid(format!("the blurs of clip {:?} add up to a radius of {stacked:.1} (the square root of the sum of their squares, bypassed ones included); at most {MAX_STACKED_BLUR} is drawn", clip.id)));
     }
     Ok(())
 }

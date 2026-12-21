@@ -91,7 +91,10 @@ These ops are refused with `invalid_op` when any of the following holds:
 - the effect name is unknown;
 - a value is out of range;
 - an id is already used, or does not exist;
-- an index is past the end of the stack.
+- an index is past the end of the stack;
+- the clip's blurs would add up to more than radius 192, counted as
+  √(r₁² + r₂² + …) with bypassed ones included. That is σ 64, the widest
+  blur drawn.
 
 ## Keyframes
 

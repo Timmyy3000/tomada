@@ -489,6 +489,9 @@ pub enum EffectKind {
 
 /// The radius a blur may have, in pixels.
 pub const BLUR_RADIUS: (f64, f64) = (0.0, 100.0);
+/// The most one clip's blurs may add up to, as one radius √(r₁² + r₂² + …),
+/// bypassed ones included: σ 64, the widest the compositor draws.
+pub const MAX_STACKED_BLUR: f64 = 192.0;
 /// Effects one clip may hold.
 pub const MAX_EFFECTS: usize = 32;
 
