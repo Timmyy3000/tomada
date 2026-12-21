@@ -36,6 +36,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `captions_export` | Write the caption track as an `.srt` or `.vtt` subtitle file. |
+| `project_export` | Copy a project and its original media into a new folder to move, send and edit elsewhere. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
 
 Rules worth knowing:
@@ -75,6 +76,15 @@ Rules worth knowing:
 - `dropped`: not in the file, such as titles, the still background, scaling to the canvas and the canvas size
 
 The export has been read back with the OpenTimelineIO 0.18 reference library. See the [Kdenlive compatibility warning](examples.md#the-first-cut) before importing.
+
+`project_export` makes an editable copy instead: a new folder holding `<folder>.toma`, with the whole history and every branch, and `media/`, with the original of every media the project links. It answers with the folder, the project file, the number of media, the total size and `left_out`.
+
+- The copy stores each media path as `./media/…`, from its own folder, so the folder can be moved, renamed or sent to another machine. Replies give those paths from the workspace root like any other. An engine older than contract 0.37.0 finds the media only when the folder itself is its root.
+- Every file is checked against its SHA-256 while it is copied. An original used at the tip of any branch that is missing or changed refuses the export with `not_found`, naming each one. One used at no tip is left out and listed with the reason; put in the copy's `media/` under its listed path, it is found again.
+- Names in `media/` work on every system: characters and endings Windows refuses are replaced, names it reserves such as `con.mp4` get a `_` in front, and files whose names differ only in case are numbered. A folder name with the same problems is refused with `invalid_request`.
+- A `./` path holds plain names only. One with `..`, an absolute path, a drive or another machine is refused, and so is a link in the folder that leads outside the roots, so a project from someone else reads no file it should not.
+- The folder must not exist yet and appears only when it is complete. With too little free disk space the export is refused with `no_space` before any media is copied. Progress and `notifications/cancelled` work as for a render, and a cancel or failure leaves nothing. If the engine is killed, a hidden `.…copy.tmp` folder stays beside the target until the next export there removes it.
+- The copy keeps revision labels and authors, such as the name of the MCP client that made an edit, and the names of the media files. It holds no chats, credentials or paths of the machine it came from, other than any written in a label.
 
 ## Rendering profile
 

@@ -235,6 +235,10 @@ def imports(server, work, media, long_name, tag):
     out["import_batch20_many_ms"], many = engine.timed("media_import_many", project="many.toma", paths=batch)
     if many["imported"] != 20:
         sys.exit(f"media_import_many: {many['failed']} failed")
+    # The project and its twenty originals copied into a folder to hand on.
+    out["project_export_batch20_ms"], copied = engine.timed("project_export", project="many.toma", output="copy")
+    if copied["media"] != 20:
+        sys.exit(f"project_export: {copied['media']} of 20 copied")
     engine.close()
     return out
 

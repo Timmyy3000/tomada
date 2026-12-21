@@ -4,6 +4,7 @@
     "import_batch20_serial_ms": 5000,
     "import_batch20_burst_ms": 5000,
     "import_batch20_many_ms": 5000,
+    "project_export_batch20_ms": 5000,
     "import_long_ms": 15000,
     "long60_import_long_ms": 60000,
     "seek_cold_start_ms": 150,
