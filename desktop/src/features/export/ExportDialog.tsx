@@ -49,6 +49,18 @@ export function ExportDialog({ project }: { project: Project }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
   const cancelled = useRef(false);
+  /** The written file or folder Windows couldn't open or show, when it was last asked to. */
+  const [unreached, setUnreached] = useState<string | null>(null);
+  const reach = (open: ((path: string) => Promise<void>) | undefined, path: string) => {
+    setUnreached(null);
+    open?.call(client, path).catch(() => setUnreached(path));
+  };
+  const unreachedNote = (path: string) =>
+    unreached === path && (
+      <p className={styles.problem} role="alert">
+        Windows couldn’t open it. It may have been moved or deleted.
+      </p>
+    );
 
   const seq = project.sequence;
   const seconds = sequenceDuration(seq) / seq.fps;
@@ -191,13 +203,14 @@ export function ExportDialog({ project }: { project: Project }) {
         </p>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
         <div className={styles.inline}>
-          <Button variant="primary" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => void client.openPath?.(done.path)}>
+          <Button variant="primary" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
             Play video
           </Button>
-          <Button disabled={demo || !client.revealPath} title={demo || !client.revealPath ? noOpen : undefined} onClick={() => void client.revealPath?.(done.path)}>
+          <Button disabled={demo || !client.revealPath} title={demo || !client.revealPath ? noOpen : undefined} onClick={() => reach(client.revealPath, done.path)}>
             Show in folder
           </Button>
         </div>
+        {unreachedNote(done.path)}
       </div>
     );
     footer = (
@@ -412,10 +425,11 @@ export function ExportDialog({ project }: { project: Project }) {
             </p>
           ) : null}
           <div className={styles.inline}>
-            <Button disabled={!client.revealPath} title={client.revealPath ? undefined : "Opening folders needs the Tomada desktop app."} onClick={() => void client.revealPath?.(copy.result.path)}>
+            <Button disabled={!client.revealPath} title={client.revealPath ? undefined : "Opening folders needs the Tomada desktop app."} onClick={() => reach(client.revealPath, copy.result.path)}>
               Show in folder
             </Button>
           </div>
+          {unreachedNote(copy.result.path)}
         </div>
       ) : (
         <div className={styles.form}>

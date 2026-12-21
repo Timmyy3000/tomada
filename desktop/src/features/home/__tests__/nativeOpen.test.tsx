@@ -29,7 +29,7 @@ function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">)
   let head = 0;
   const created: string[] = [];
   const status = (): EngineStatus => ({
-    contract: "0.36.1",
+    contract: "0.37.0",
     revision: head,
     head_revision: head,
     state_hash: String(head),
@@ -267,5 +267,15 @@ describe("Getting to files in the desktop app", () => {
     expect(os.playVideo.mock.calls).toEqual([[file]]);
     await user.click(screen.getByRole("button", { name: "Show in folder" }));
     expect(os.revealPath.mock.calls).toEqual([[file]]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Gone since: either button says so, and a try that works takes it back.
+    os.playVideo.mockRejectedValueOnce("not found");
+    os.revealPath.mockRejectedValueOnce("not found");
+    for (const name of ["Play video", "Show in folder"]) {
+      await user.click(screen.getByRole("button", { name }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Windows couldn’t open it. It may have been moved or deleted.");
+      await user.click(screen.getByRole("button", { name }));
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
   });
 });

@@ -227,6 +227,21 @@ describe("Export: an editable project (20)", () => {
     expect(await screen.findByText("Left out, because the original is missing or changed and the project doesn’t use it now: spare.mp4, old.wav.")).toBeInTheDocument();
   });
 
+  it("says when the copy can't be shown any more, until a try that works", async () => {
+    const revealPath = vi.fn(async (_path: string) => {}).mockRejectedValueOnce("not found");
+    class Reveals extends FixtureClient {
+      override exportProject = async () => ({ path: "D:/Work/exports/Cut", bytes: 5e6 });
+      revealPath = revealPath;
+    }
+    const { user } = await setup(new Reveals());
+    await openCopy(user);
+    await user.click(await screen.findByRole("button", { name: "Show in folder" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Windows couldn’t open it. It may have been moved or deleted.");
+    await user.click(screen.getByRole("button", { name: "Show in folder" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(revealPath.mock.calls).toEqual([["D:/Work/exports/Cut"], ["D:/Work/exports/Cut"]]);
+  });
+
   /** A client whose first copy is refused with `error`; later ones are made. */
   const refusing = (error: Error) =>
     new (class extends FixtureClient {
