@@ -188,7 +188,11 @@ describe("a file this computer can't decode is said, never a silent black viewer
 
   it("the picture clears a sound finding once its own sound decodes: it is the only watcher of that sound", async () => {
     vi.useFakeTimers();
-    const { store, video, shown } = await setup();
+    const { store, video } = await setup();
+    // 0:07: the interview, whose own sound on A1 the picture carries (and still at 0:11, after 4 s of play).
+    act(() => store.getState().seek(7 * 30));
+    const p = store.getState().project!;
+    const shown = pictureAt(p.sequence, p.media, 7 * 30)!.asset;
     expect(shown.hasAudio).toBe(true);
     act(() => reportUnplayable(shown, { part: "sound", reason: "r", fix: "f" }));
     Object.defineProperty(video, "paused", { configurable: true, get: () => false });
@@ -202,7 +206,38 @@ describe("a file this computer can't decode is said, never a silent black viewer
       t += 0.5;
       await act(async () => vi.advanceTimersByTime(500));
     }
+    expect(video.muted).toBe(false); // it carries the sound
     expect(unplayableOf(shown)).toBeNull();
+  });
+
+  it("a picture that doesn't carry the sound leaves a sound finding to the element that plays it", async () => {
+    // The picture's own sound track muted, a slipped clip of the same file on A3 in a sound element: that
+    // element's sound finding must survive the picture playing clean with decoded audio, or the strip flaps.
+    vi.useFakeTimers();
+    const { store, video, shown } = await setup();
+    act(() =>
+      store.setState((s) => {
+        const seq = s.project!.sequence;
+        const a3 = { id: "t-a3", ref: "A3", role: "effects" as const, initialRole: "effects" as const, hidden: false, muted: false, locked: false, soloed: false, color: null };
+        const slipped = { id: "c-slip", trackId: "t-a3", assetId: shown.id, start: 0, sourceIn: 90, duration: 300 };
+        const tracks = [...seq.tracks.map((t) => (t.id === "t-a1" ? { ...t, muted: true } : t)), a3];
+        return { project: { ...s.project!, sequence: { ...seq, tracks, clips: [...seq.clips, slipped] } } };
+      }),
+    );
+    act(() => reportUnplayable(shown, { part: "sound", reason: "r", fix: "f" }));
+    Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1920 });
+    Object.defineProperty(video, "webkitVideoDecodedByteCount", { configurable: true, value: 9000 });
+    Object.defineProperty(video, "webkitAudioDecodedByteCount", { configurable: true, value: 500 });
+    let t = 0;
+    Object.defineProperty(video, "currentTime", { configurable: true, get: () => t, set: () => {} });
+    act(() => store.getState().setPlaying(true));
+    for (let i = 0; i < 8; i++) {
+      t += 0.5;
+      await act(async () => vi.advanceTimersByTime(500));
+    }
+    expect(video.muted).toBe(true); // it doesn't carry the sound
+    expect(unplayableOf(shown)?.part).toBe("sound");
   });
 
   it("clean sound from another clip of the same file keeps its picture finding", async () => {

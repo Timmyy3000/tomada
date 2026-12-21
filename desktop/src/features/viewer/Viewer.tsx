@@ -387,6 +387,7 @@ function ViewerBody({ project }: { project: Project }) {
               frame={frame}
               forward={forward && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !mix.carried}
+              carriesSound={l === picture && !!mix.carried}
               gain={l === picture ? (mix.carried?.gain ?? 0) : 0}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
               onLoaded={loaded}
@@ -562,6 +563,7 @@ function PictureLayer({
   frame,
   forward,
   muted,
+  carriesSound,
   gain,
   onError,
   onLoaded,
@@ -574,6 +576,8 @@ function PictureLayer({
   frame: Frames;
   forward: boolean;
   muted: boolean;
+  /** The top layer, playing its file's sound (the mix's carried voice). */
+  carriesSound: boolean;
   gain: number;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
@@ -587,7 +591,7 @@ function PictureLayer({
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, gain);
   }, [gain]);
-  usePlayWatch(ref, video, url, forward, "picture");
+  usePlayWatch(ref, video, url, forward, "picture", carriesSound);
   const placed = onTimeline(layer);
   const className = placed ? styles.layer : styles.video;
   const style = layer ? layerStyle(layer, seq, frame, z, standby) : undefined;

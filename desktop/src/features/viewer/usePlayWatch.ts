@@ -13,7 +13,15 @@ const MAX_STEP = 2;
  * picture or sound that never decodes a byte, is reported once per file
  * (adapter/playability decides what that means). Nothing else changes.
  */
-export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: MediaAsset | undefined, url: string | undefined, playing: boolean, element: "picture" | "sound") {
+export function usePlayWatch(
+  ref: RefObject<HTMLMediaElement | null>,
+  asset: MediaAsset | undefined,
+  url: string | undefined,
+  playing: boolean,
+  element: "picture" | "sound",
+  /** Picture only: it plays its file's sound now (the mix's carried voice), so it may clear a sound finding. */
+  carriesSound = false,
+) {
   useEffect(() => {
     const el = ref.current as Counted | null;
     if (!el || !asset || !url || !playing) return;
@@ -32,16 +40,17 @@ export function usePlayWatch(ref: RefObject<HTMLMediaElement | null>, asset: Med
       // It played: the clock ran and, for video, a picture with a size decoded. A remembered finding about
       // what this element plays no longer holds. A sound element clears only sound (the whole file when the
       // file is only sound): another clip of the same file can play its sound while its picture can't decode.
-      // The picture also clears sound once its own sound decodes: it is the only watcher of the sound it carries.
+      // The picture also clears sound once the sound it carries decodes: it is the only watcher of that sound. Not
+      // when it doesn't carry it: a sound element playing another clip of the file owns that finding.
       else if (advanced >= 0.1 && (element === "sound" || asset.kind !== "video" || (el instanceof HTMLVideoElement && el.videoWidth > 0)))
         clearUnplayable(
           asset,
           element === "sound"
             ? asset.kind === "audio" ? ["sound", "file"] : ["sound"]
-            : asset.hasAudio && (sample.audioBytes ?? 0) > 0 ? ["picture", "sound", "file"] : ["picture", "file"],
+            : carriesSound && asset.hasAudio && (sample.audioBytes ?? 0) > 0 ? ["picture", "sound", "file"] : ["picture", "file"],
         );
       clearInterval(timer);
     }, TICK_MS);
     return () => clearInterval(timer);
-  }, [ref, asset, url, playing, element]);
+  }, [ref, asset, url, playing, element, carriesSound]);
 }
