@@ -221,7 +221,7 @@ the models folder, the first of:
   `$XDG_DATA_HOME/tomada/models` (default `~/.local/share/tomada/models`)
   on Linux.
 
-On Windows and Linux this is not the folder of the session records
+On macOS and with `TOMADA_HOME` set, the models folder sits inside the folder of the session records; the names do not meet. On Windows and Linux it is not the folder of the session records
 ([engine-process.md](engine-process.md)): models are gigabytes of data that
 can be downloaded again, so they go to the local data folder, which is not
 copied between machines (`%APPDATA%` roams) or kept with settings. The app
