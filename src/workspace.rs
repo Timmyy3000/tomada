@@ -1248,8 +1248,25 @@ impl Workspace {
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
         let mut conn = self.open(project)?;
         let target = self.import_target(path)?;
+        if let Some(info) = Self::imported_unchanged(&conn, &target)? {
+            return Ok(info);
+        }
         let read = read_import(&target);
         self.finish_import(&mut conn, &target, read)
+    }
+
+    /// The media this project already holds for the file, when it was
+    /// imported from the same path and the file still has the size and
+    /// modified time its stamp records (decision 0044): importing it again
+    /// then reads nothing. A file `media_verify` found changed has no stamp,
+    /// so it is read again.
+    fn imported_unchanged(conn: &Connection, target: &ImportTarget) -> Result<Option<MediaInfo>> {
+        let stamps = store::media_stamps(conn)?;
+        let (size, modified) = target.stamp;
+        Ok(store::media_library(conn)?
+            .into_values()
+            .map(|m| m.info)
+            .find(|info| info.path == target.relative && stamps.get(&info.hash).is_some_and(|s| s.size == size && s.modified_ns == nanos(modified))))
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -1263,7 +1280,14 @@ impl Workspace {
         }
         let mut conn = self.open(project)?;
         let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
-        let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok()).collect();
+        let mut unchanged: Vec<Option<MediaInfo>> = Vec::with_capacity(targets.len());
+        for target in &targets {
+            unchanged.push(match target {
+                Ok(target) => Self::imported_unchanged(&conn, target)?,
+                Err(_) => None,
+            });
+        }
+        let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok() && unchanged[*i].is_none()).collect();
         let jobs = import_jobs().min(todo.len()).max(1);
         let mut reads: Vec<Option<ImportRead>> = (0..targets.len()).map(|_| None).collect();
         let job = self.job.clone();
@@ -1297,8 +1321,11 @@ impl Workspace {
         });
         job.check()?;
         let mut out = Vec::with_capacity(paths.len());
-        for ((path, target), read) in paths.iter().zip(targets).zip(reads) {
+        for (((path, target), read), unchanged) in paths.iter().zip(targets).zip(reads).zip(unchanged) {
             let outcome = target.and_then(|target| {
+                if let Some(info) = unchanged {
+                    return Ok(info);
+                }
                 let read = read.ok_or_else(|| Error::new(Code::Media, format!("{path:?} was not read")))?;
                 self.finish_import(&mut conn, &target, read)
             });

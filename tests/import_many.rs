@@ -148,3 +148,31 @@ fn over_mcp_with_progress_and_a_set_number_of_jobs() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn importing_an_unchanged_file_again_reads_nothing() {
+    let root = Root::new("again");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("a.toma", 320, 180, Time::int(30), None).unwrap();
+    let first = ws.media_import("a.toma", "clip1.mp4").unwrap();
+    let many: Vec<String> = ["clip1.mp4", "clip2.mp4"].map(String::from).to_vec();
+    ws.media_import_many("a.toma", &many).unwrap();
+
+    // A new process knows nothing of the file but the project's stamp: same size, same time.
+    let mut again = Workspace::without_cache(&root.0).unwrap();
+    assert_eq!(again.media_import("a.toma", "clip1.mp4").unwrap(), first);
+    let both = again.media_import_many("a.toma", &many).unwrap();
+    assert_eq!((both.imported, both.results[0].media.as_ref()), (2, Some(&first)));
+    assert_eq!(again.media_full_hashes(), 0, "nothing was read whole");
+
+    // A file with a new modified time is read again, and is still the same media.
+    let file = std::fs::File::options().append(true).open(root.0.join("clip1.mp4")).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(file);
+    assert_eq!(again.media_import("a.toma", "clip1.mp4").unwrap(), first);
+    assert_eq!(again.media_full_hashes(), 1);
+    // A copy at another path is read: a stamp vouches for its own path only.
+    std::fs::copy(root.0.join("clip2.mp4"), root.0.join("copy.mp4")).unwrap();
+    let copy = again.media_import("a.toma", "copy.mp4").unwrap();
+    assert_eq!((copy.path.as_str(), again.media_full_hashes()), ("copy.mp4", 2));
+}
