@@ -1,5 +1,5 @@
 import { ripplePlan } from "../../../features/timeline/editMath";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { EditorShell } from "../../../app/EditorShell";
 import { sequenceDuration, withLinked } from "../../../domain/edits";
@@ -81,6 +81,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   });
 
   beforeAll(async () => {
+    // The engine answers over a real pipe: the same limit here as on CI, not waitFor's 1 s that flaked.
+    configure({ asyncUtilTimeout: 10_000 });
     fs = await nodeModule<Fs>("node:fs/promises");
     const os = await nodeModule<{ tmpdir(): string }>("node:os");
     root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-engine-`));

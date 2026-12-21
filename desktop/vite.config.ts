@@ -12,5 +12,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ["src/test/setup.ts"],
     css: { modules: { classNameStrategy: "non-scoped" } },
+    // Above CI's 5 s waitFor (src/test/setup.ts): a failing wait reports its matcher's diff, not a test timeout.
+    testTimeout: (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.CI ? 15_000 : 5_000,
   },
 });
