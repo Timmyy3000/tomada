@@ -129,20 +129,61 @@ impl Placed {
     }
 }
 
-pub fn placed(c: &Clip, library: &Library, canvas: Canvas) -> Result<Placed> {
+/// How a clip lies on the canvas `at` seconds into the clip: its keys, where
+/// it has them, override its transform and its effects' values.
+pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<Placed> {
     let info = &lookup(library, c)?.info;
     let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
+    let mut transform = c.transform.unwrap_or(Transform::NONE);
+    let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius).collect();
+    for lane in &c.keyframes {
+        let value = value_at(&lane.keys, at)?;
+        match (lane.property, value) {
+            (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
+            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v,
+            (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
+            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v,
+            (Animated::Effect, KeyValue::Number(v)) => {
+                if let Some(i) = c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()) {
+                    radii[i] = v;
+                }
+            }
+            _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
+        }
+    }
     // Gaussians in a row are one Gaussian: their variances add.
-    let variance: f64 = c.effects.iter().filter(|e| !e.bypass && e.effect == EffectKind::Blur).map(|e| (e.radius / 3.0).powi(2)).sum();
-    Ok(Placed { width, height, transform: c.transform.unwrap_or(Transform::NONE), blur: variance.sqrt() })
+    let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
+    Ok(Placed { width, height, transform, blur: variance.sqrt() })
+}
+
+/// The value of a lane `at` seconds into its clip: held before the first
+/// key and after the last, and between two keys the later key's easing of
+/// the way from one to the other.
+pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
+    let after = keys.iter().position(|k| k.at > at);
+    let (a, b) = match after {
+        Some(0) => return Ok(keys[0].value),
+        None => return Ok(keys.last().ok_or_else(|| Error::new(Code::Corrupt, "a lane of keys is empty"))?.value),
+        Some(i) => (&keys[i - 1], &keys[i]),
+    };
+    let p = at.minus(a.at)?.as_f64() / b.at.minus(a.at)?.as_f64();
+    let w = b.ease.weight(p);
+    let mix = |from: f64, to: f64| from + (to - from) * w;
+    Ok(match (a.value, b.value) {
+        (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
+        (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
+        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers and points")),
+    })
 }
 
 pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
     let mut clips = Vec::new();
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
         let t = clip_timing(tl, c)?;
-        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index, placed(c, library, canvas)?.covers(canvas)));
+        // A clip with keys may cover the canvas at some frames and not others.
+        let covers = if c.keyframes.is_empty() { Some(placed(c, library, canvas, Time::ZERO)?.covers(canvas)) } else { None };
+        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index, covers));
     }
     // Highest track first. Two clips cannot share a track at one frame.
     clips.sort_by_key(|(_, c, ..)| std::cmp::Reverse(c.track));
@@ -152,7 +193,11 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         for (i, c, _, _, index, covers) in clips.iter().filter(|(_, _, a, b, ..)| *a <= k && k < *b) {
             let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
             stack.push((*i, index.frame_at(source)?));
-            if *covers {
+            let covers = match covers {
+                Some(covers) => *covers,
+                None => placed(c, library, canvas, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?.covers(canvas),
+            };
+            if covers {
                 break;
             }
         }
@@ -377,7 +422,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![] }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![] }
     }
 
     #[test]

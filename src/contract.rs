@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.29.1";
+pub const CONTRACT_VERSION: &str = "0.30.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -462,7 +462,103 @@ pub struct Clip {
     /// framing sizes it, before the transform. See [`Effect`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
+    /// Video clips: properties that take their values from keys, one lane
+    /// each, in the order of [`Animated`] and then of the effect stack. See
+    /// [`Keyframes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Keyframes>,
 }
+
+/// A property of a video clip that keys can set.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Animated {
+    /// `{ "x", "y" }`: [`Transform::x`] and [`Transform::y`] together.
+    Position,
+    Scale,
+    Rotation,
+    Opacity,
+    /// A parameter of one effect of the clip, named by `effect` and `param`.
+    Effect,
+}
+
+/// A parameter of an effect that keys can set.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectParam {
+    Radius,
+}
+
+/// How a value changes on its way into a key, over the progress `p` from 0
+/// at the key before to 1 at this key.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyEase {
+    /// `p`
+    #[default]
+    Linear,
+    /// `p²`
+    EaseIn,
+    /// `1 − (1 − p)²`
+    EaseOut,
+    /// `3p² − 2p³`
+    Smooth,
+}
+
+impl KeyEase {
+    pub fn weight(self, p: f64) -> f64 {
+        match self {
+            KeyEase::Linear => p,
+            KeyEase::EaseIn => p * p,
+            KeyEase::EaseOut => 1.0 - (1.0 - p) * (1.0 - p),
+            KeyEase::Smooth => p * p * (3.0 - 2.0 * p),
+        }
+    }
+}
+
+/// A key's value: a number, or a point for `position`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum KeyValue {
+    Number(f64),
+    Point { x: f64, y: f64 },
+}
+
+/// One key of a lane.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframe {
+    /// Seconds on the clip from its first frame, like a gain's `offset`, so
+    /// a key stays on the same picture when the clip moves. Trimming the
+    /// clip's start shifts its keys to keep them on their source frames; a
+    /// key that ends up outside the clip is kept and still shapes the
+    /// values inside it.
+    pub at: Time,
+    pub value: KeyValue,
+    /// The easing into this key from the one before. A first key's is kept
+    /// and unused.
+    pub ease: KeyEase,
+}
+
+/// The keys of one property of a clip, sorted by `at`, never two at one
+/// time. While a property has keys its static value (the transform field,
+/// or the effect's parameter) is not used. Before the first key the
+/// property holds the first key's value, after the last the last's; a frame
+/// takes the value at its own time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframes {
+    pub property: Animated,
+    /// The effect's id, for `property: "effect"` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<EffectParam>,
+    pub keys: Vec<Keyframe>,
+}
+
+/// Keys one clip may hold in all its lanes.
+pub const MAX_KEYS: usize = 4096;
 
 /// One effect in a video clip's stack. Its id is the clip's own name for it
 /// and stays the same while it exists.
@@ -953,6 +1049,10 @@ pub enum Op {
         index: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bypass: bool,
+        /// The effect's lanes of keys. Set by the engine when it undoes
+        /// `remove_effect`; leave it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keyframes: Vec<Keyframes>,
     },
     /// Changes an effect of a clip: its value, its bypass, or its place in
     /// the stack. Only the fields given change. The stored form has all three.
@@ -966,10 +1066,68 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
-    /// Removes an effect from a clip.
+    /// Removes an effect from a clip, with its lanes of keys.
     RemoveEffect {
         clip: String,
         id: String,
+    },
+    /// Adds a key to a property of a video clip at `at`, or changes the key
+    /// already there. Only the fields given change; a new key needs `value`
+    /// and takes `linear` easing unless `ease` is given, and must be on the
+    /// clip (`0 ≤ at ≤ duration`). The stored form has both.
+    SetKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        at: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<KeyValue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ease: Option<KeyEase>,
+    },
+    /// Moves a key to another time on the clip, keeping its value and
+    /// easing. Refused when `to` already has a key.
+    MoveKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        from: Time,
+        to: Time,
+    },
+    RemoveKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        at: Time,
+    },
+    /// Removes every key of one property: its static value is used again.
+    ClearKeyframes {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+    },
+    /// Replaces every key of one property at once; empty clears it. Keys may
+    /// be anywhere, also outside the clip, as status shows them.
+    SetKeyframes {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        keys: Vec<Keyframe>,
     },
     /// Sets the role, the mute or the level of an audio track. Only the
     /// fields given change. See [`AudioTrack`] for which tracks are then heard.

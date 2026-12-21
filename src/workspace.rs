@@ -1911,26 +1911,34 @@ impl Workspace {
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
-        // How each clip of the range lies on the canvas.
-        let mut places: HashMap<usize, Placed> = HashMap::new();
-        for (clip, _) in stacks.iter().flatten() {
-            if !places.contains_key(clip) {
-                places.insert(*clip, timeline::placed(&tl.clips[*clip], library, scene.canvas)?);
+        // How each clip of the range lies on the canvas: once for a clip
+        // without keys, at each frame for one with them.
+        let mut places: HashMap<(usize, i64), Placed> = HashMap::new();
+        for (offset, stack) in stacks.iter().enumerate() {
+            for (clip, _) in stack {
+                let c = &tl.clips[*clip];
+                let k = if c.keyframes.is_empty() { 0 } else { first + offset as i64 };
+                if !places.contains_key(&(*clip, k)) {
+                    let at = if c.keyframes.is_empty() { Time::ZERO } else { Time::int(k).over(tl.frame_rate)?.minus(c.start)? };
+                    places.insert((*clip, k), timeline::placed(c, library, scene.canvas, at)?);
+                }
             }
         }
+        let place = |clip: usize, offset: usize| places[&(clip, if tl.clips[clip].keyframes.is_empty() { 0 } else { first + offset as i64 })];
         // The lowest picture of a frame, when it is the canvas exactly, is
         // what lies under the rest. Every other picture of a frame is drawn
         // over that by its framed size and its transform.
-        let split = |stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
-            let base = stack.first().copied().filter(|(clip, _)| places[clip].plain(scene.canvas));
-            let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, places[clip])).collect();
+        let split = |offset: usize, stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
+            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas));
+            let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, place(*clip, offset))).collect();
             (base, over)
         };
         // Nothing to composite: black, or a source frame that already is the picture.
         let no_still = scene.background.is_none();
         let direct: Vec<bool> = stacks
             .iter()
-            .map(|stack| match split(stack) {
+            .enumerate()
+            .map(|(offset, stack)| match split(offset, stack) {
                 (None, over) if over.is_empty() => plain && no_still,
                 (Some((clip, _)), over) if over.is_empty() => plain && (files[&clip].1, files[&clip].2) == (width, height),
                 _ => false,
@@ -1952,7 +1960,7 @@ impl Workspace {
             let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_noted()? } else { String::new() };
             keyed_decoder = decoder.clone();
             for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
-                let (under, over) = split(stack);
+                let (under, over) = split(offset, stack);
                 let under = match (under, &scene.still) {
                     (Some((clip, frame)), _) => Under::Video { media: &tl.clips[clip].media, frame, width: files[&clip].1, height: files[&clip].2, decoder: &decoder },
                     (None, Some(asset)) => Under::Still(asset),
@@ -2074,7 +2082,7 @@ impl Workspace {
                 timing::add("cpu: RGB to RGBA", clock);
                 Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data })
             };
-            let (under, over) = split(stack);
+            let (under, over) = split(offset, stack);
             let under = match under {
                 Some((clip, source)) => Some(picture(clip, source)?),
                 None => None,
@@ -2932,8 +2940,12 @@ impl Workspace {
         self.job.stage(0.45, 0.9);
         let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
-        // What a frame draws from: the media, source frame, transform and effects of each of its pictures, not the clip ids.
-        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| (tl.clips[*clip].media.clone(), *frame, tl.clips[*clip].transform, tl.clips[*clip].framing, tl.clips[*clip].effects.clone())).collect::<Vec<_>>();
+        // What a frame draws from: the media, source frame, transform, effects and keys of each of its
+        // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
+        let on_source = |c: &Clip| -> Vec<(Animated, Option<String>, Vec<(Option<Time>, KeyValue, KeyEase)>)> {
+            c.keyframes.iter().map(|l| (l.property, l.effect.clone(), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+        };
+        let source = |tl: &Timeline, s: &Stack| s.iter().map(|(clip, frame)| { let c = &tl.clips[*clip]; (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c)) }).collect::<Vec<_>>();
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
 

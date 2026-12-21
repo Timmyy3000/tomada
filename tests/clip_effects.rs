@@ -46,7 +46,7 @@ fn add(id: &str, media: &str, stream: Stream, track: u32) -> Op {
 }
 
 fn blur(clip: &str, id: Option<&str>, radius: f64) -> Op {
-    Op::AddEffect { clip: clip.into(), effect: EffectKind::Blur, radius, id: id.map(Into::into), index: None, bypass: false }
+    Op::AddEffect { clip: clip.into(), effect: EffectKind::Blur, radius, id: id.map(Into::into), index: None, bypass: false, keyframes: vec![] }
 }
 
 fn update(clip: &str, id: &str, radius: Option<f64>, bypass: Option<bool>, index: Option<u32>) -> Op {
@@ -130,7 +130,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     let plain = pixels(&mut ws, made.revision);
 
     // Assigned ids, the end of the stack by default, and an index.
-    let added = ws.edit_apply(P, made.revision, &[blur("v", None, 6.0), blur("v", Some("first"), 3.0), Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 9.0, id: Some("mid".into()), index: Some(1), bypass: false }], None, None).unwrap();
+    let added = ws.edit_apply(P, made.revision, &[blur("v", None, 6.0), blur("v", Some("first"), 3.0), Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 9.0, id: Some("mid".into()), index: Some(1), bypass: false, keyframes: vec![] }], None, None).unwrap();
     let ids: Vec<String> = effects(&mut ws, "v").into_iter().map(|e| e.id).collect();
     assert_eq!(ids, [format!("fx-{}-0", added.revision), "mid".into(), "first".into()]);
     let auto = ids[0].clone();
@@ -195,7 +195,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
         (blur("v", None, f64::NAN), Code::InvalidOp, "not a number"),
         (blur("v", Some("mid"), 4.0), Code::InvalidOp, "an id the clip already has"),
         (blur("v", Some("no spaces"), 4.0), Code::InvalidOp, "a malformed id"),
-        (Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 4.0, id: None, index: Some(5), bypass: false }, Code::InvalidOp, "past the end of the stack"),
+        (Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 4.0, id: None, index: Some(5), bypass: false, keyframes: vec![] }, Code::InvalidOp, "past the end of the stack"),
         (update("v", "nobody", Some(4.0), None, None), Code::InvalidOp, "no such effect"),
         (update("v", "mid", None, None, None), Code::InvalidOp, "nothing to change"),
         (update("v", "mid", Some(100.0), None, None), Code::InvalidOp, "changes nothing"),

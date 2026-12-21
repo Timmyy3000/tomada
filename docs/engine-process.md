@@ -149,6 +149,7 @@ Anything running as the user can write these records, so they can widen what a s
 | Set the master level of the mix | `set_master_gain` |
 | Reorder tracks | `move_track` with `stream`, `from` and `to` |
 | Blur a clip | `add_effect` with `effect: "blur"` and `radius`; `update_effect` and `remove_effect` by its `id` |
+| Animate a clip | `set_keyframe` with `property` (`position`, `scale`, `rotation`, `opacity`, or `effect` with `effect` and `param`), `at`, `value` and `ease`; `move_keyframe`, `remove_keyframe`, `clear_keyframes`, `set_keyframes` |
 | Change the canvas size | `set_canvas` with `width` and `height` |
 | Change the frame rate or sample rate | `set_timeline_rates` with `frame_rate`, `audio_rate` or both |
 | Set how long the piece should be | `set_target_duration` with `duration` or `frames` |

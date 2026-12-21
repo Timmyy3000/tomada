@@ -492,6 +492,16 @@ def preview1080(server, work, media):
         out["preview_blur_1080p_clean_ms"], blurred = engine.timed("render_png", clean=True, **args)
         if blurred["reuse"]["rendered"] != 1 or blurred["pixels_sha256"] == again["pixels_sha256"]:
             sys.exit(f"preview_blur_1080p_clean_ms: not a blurred drawing: {blurred['reuse']}")
+        # The inset animated: its scale and blur from keys, worked out for the frame.
+        engine.call("edit_apply", project=project, expected_revision=3, ops=[
+            dict(op="set_keyframe", clip="left", property="scale", at=0, value=0.3),
+            dict(op="set_keyframe", clip="left", property="scale", at=5, value=0.6, ease="smooth"),
+            dict(op="set_keyframe", clip="left", property="effect", effect=f"fx-3-0", param="radius", at=0, value=0),
+            dict(op="set_keyframe", clip="left", property="effect", effect=f"fx-3-0", param="radius", at=5, value=30)])
+        engine.call("render_png", clean=True, **args)
+        out["preview_keyed_1080p_clean_ms"], keyed = engine.timed("render_png", clean=True, **args)
+        if keyed["reuse"]["rendered"] != 1 or keyed["pixels_sha256"] == blurred["pixels_sha256"]:
+            sys.exit(f"preview_keyed_1080p_clean_ms: not a keyed drawing: {keyed['reuse']}")
     return out
 
 

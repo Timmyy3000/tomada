@@ -1,6 +1,6 @@
 # Effects, keyframes and transitions (contract preview)
 
-**Status: preview.** Effects (blur) are implemented; keyframes and transitions are not yet. This page fixes the
+**Status: preview.** Effects (blur) and keyframes are implemented; transitions are not yet. This page fixes the
 shapes so an app can be built against a fake while the engine is written.
 The engine that ships it takes the next minor contract version. Its new ops
 and clip fields are a format change: an older engine opening a project that
@@ -93,8 +93,8 @@ These ops are refused with `invalid_op` when any of the following holds:
 - an id is already used, or does not exist;
 - an index is past the end of the stack;
 - the clip's blurs would add up to more than radius 192, counted as
-  √(r₁² + r₂² + …) with bypassed ones included. That is σ 64, the widest
-  blur drawn.
+  √(r₁² + r₂² + …) with bypassed ones included and each at the largest
+  value it takes, static or keyed. That is σ 64, the widest blur drawn.
 
 ## Keyframes
 
@@ -151,6 +151,10 @@ is written `"property": "effect", "effect": "fx1", "param": "radius"`.
 { "op": "remove_keyframe", "clip": "product", "property": "scale", "at": 4 }
 // Removes every key of one property, for "Replace N keyframes?".
 { "op": "clear_keyframes", "clip": "product", "property": "scale" }
+// Replaces every key of one property at once; [] clears it. Keys may be
+// anywhere here, also outside the clip, as status shows them.
+{ "op": "set_keyframes", "clip": "product", "property": "scale", "keys": [
+  { "at": "1/5", "value": 0.30, "ease": "linear" }, { "at": "21/5", "value": 0.38, "ease": "smooth" } ] }
 ```
 
 Keyframe ops are refused with `invalid_op` when any of the following holds:
