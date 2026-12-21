@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.17.0";
+pub const CONTRACT_VERSION: &str = "0.18.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -579,6 +579,12 @@ pub struct Timeline {
     /// set has no entry, and a timeline with none has no field at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_tracks: Vec<AudioTrack>,
+    /// The level of the whole mix in decibels, between [`GAIN_DB`]: the
+    /// master fader. Applied to the sum of the heard tracks in every mix,
+    /// render and export. 0, which is never stored, changes nothing. See
+    /// [`Op::SetMasterGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub master_gain_db: f64,
 }
 
 /// What an audio track is for. A label: it never changes a sample.
@@ -617,6 +623,11 @@ pub struct AudioTrack {
     pub muted: bool,
     #[serde(default)]
     pub solo: bool,
+    /// The level of the track in decibels, between [`GAIN_DB`]: its fader.
+    /// Every sample of every clip on it is multiplied by it, together with
+    /// the clip's own level. 0, which is never stored, changes nothing.
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
 }
@@ -859,20 +870,28 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
     },
-    /// Sets the role of an audio track or mutes it. Only the fields given
-    /// change. See [`AudioTrack`] for which tracks are then heard.
+    /// Sets the role, the mute or the level of an audio track. Only the
+    /// fields given change. See [`AudioTrack`] for which tracks are then heard.
     SetTrack {
         track: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         muted: Option<bool>,
+        /// The track's level in decibels, between [`GAIN_DB`]. 0 puts it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain_db: Option<f64>,
         /// Only `false`, to clear a solo an engine older than contract
         /// 0.17.0 stored. Solo is for listening in the app: to hear some
         /// tracks alone, pass `tracks` to `render_audio`, `render_range` or
         /// `audio_measure`. A new `true` is refused.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<bool>,
+    },
+    /// Sets the level of the whole mix, between [`GAIN_DB`]: the master
+    /// fader, stored in the project. 0 puts it back. See [`Timeline::master_gain_db`].
+    SetMasterGain {
+        gain_db: f64,
     },
     /// Makes an audio track duck under the clips of other tracks, or changes
     /// how it does. See [`Duck`]. `attack` defaults to 1/5 s and `recovery`
@@ -1908,6 +1927,9 @@ pub struct TrackState {
     pub solo: bool,
     /// False when the track is muted.
     pub heard: bool,
+    /// The track's level in decibels, when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
 }

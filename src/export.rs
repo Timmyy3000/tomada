@@ -118,13 +118,20 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
     }
-    for t in timeline::tracks(tl).iter().filter(|t| t.muted || t.solo || t.role != Role::Audio || t.duck.is_some()) {
+    if tl.master_gain_db != 0.0 {
+        note(&mut report.dropped, "master level", format!("the master level of the mix ({} dB) is not part of a cuts-only export; the receiving editor mixes at its own level", tl.master_gain_db));
+    }
+    for t in timeline::tracks(tl).iter().filter(|t| t.muted || t.solo || t.role != Role::Audio || t.gain_db != 0.0 || t.duck.is_some()) {
         let mut set = Vec::new();
         if t.role != Role::Audio {
             set.push("its role");
         }
         if t.muted {
             set.push("mute");
+        }
+        let level = format!("its level ({} dB)", t.gain_db);
+        if t.gain_db != 0.0 {
+            set.push(&level);
         }
         if t.solo {
             set.push("a solo an older Tomada stored");

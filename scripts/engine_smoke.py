@@ -192,10 +192,18 @@ def main():
     check("one second renders to an MP4 with sound", pathlib.Path(preview["path"]).stat().st_size > 1000 and preview["end_frame"] - preview["first_frame"] == 30, preview.get("path"))
     sound = engine.call("render_audio", project=P, output="preview.wav", start=0, end="1/2")
     check("half a second of sound renders to a WAV", pathlib.Path(sound["path"]).read_bytes()[:4] == b"RIFF" and sound["end_sample"] - sound["first_sample"] == 24000, sound.get("path"))
+    # Faders: a track level and the master level, one edit; the peak falls by both; one undo restores it all.
+    track = clips(engine.call("project_status", project=P))["shot-sound"]["track"]
+    faded = engine.call("edit_apply", project=P, expected_revision=1, ops=[{"op": "set_track", "track": track, "gain_db": -6}, {"op": "set_master_gain", "gain_db": -4}], label="Faders down")
+    quieter = engine.call("render_audio", project=P, output="faders.wav", start=0, end="1/2")
+    drop = quieter["sample_peak_dbfs"] - sound["sample_peak_dbfs"]
+    check("a track level of -6 dB and a master level of -4 dB lower the peak by 10 dB", abs(drop + 10) < 0.001, drop)
+    faders_undo = engine.call("edit_undo", project=P, expected_revision=faded["revision"])
+    check("undo puts both faders back", faders_undo["state_hash"] == added["state_hash"] and sha256(engine.call("render_audio", project=P, output="faders-undo.wav", start=0, end="1/2")["path"]) == sha256(sound["path"]), faders_undo)
 
     # 5. Move both, then trim both ends of both. Each is one batch: all of it happens or none.
     both = lambda op: [dict(op, id="shot"), dict(op, id="shot-sound")]
-    moved = engine.call("edit_apply", project=P, expected_revision=1, ops=both({"op": "move_clip", "delta_frames": 15}), label="Move the shot half a second later")
+    moved = engine.call("edit_apply", project=P, expected_revision=faders_undo["revision"], ops=both({"op": "move_clip", "delta_frames": 15}), label="Move the shot half a second later")
     now = clips(engine.call("project_status", project=P))
     check("both clips start at 1/2 s", [now[c]["start"] for c in ("shot", "shot-sound")] == ["1/2", "1/2"], now)
     trims = both({"op": "trim_clip", "edge": "start", "delta_frames": 6}) + both({"op": "trim_clip", "edge": "end", "delta_frames": -6})
@@ -278,7 +286,7 @@ def main():
     replay = engine.call("project_replay", project=P)
     check("the whole history replays and verifies", replay["revisions_verified"] == final["revision"] + 1 and replay["state_hash"] == final["state_hash"], replay.get("revisions_verified"))
     history = engine.call("history_list", project=P)
-    check("the history lists every revision with its label", [r.get("label") for r in history["revisions"]][1:4] == ["Place the shot with its sound", "Move the shot half a second later", "Trim six frames off each end"], [r.get("label") for r in history["revisions"]])
+    check("the history lists every revision with its label", [r.get("label") for r in history["revisions"]][1:6] == ["Place the shot with its sound", "Faders down", None, "Move the shot half a second later", "Trim six frames off each end"], [r.get("label") for r in history["revisions"]])
     reopened = engine.call("render_png", project=P, output="frame-reopened.png", frame=30)
     check("the reopened project draws the same frame", sha256(reopened["path"]) == sha256(last_frame["path"]))
 

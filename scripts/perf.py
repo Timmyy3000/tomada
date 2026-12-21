@@ -24,6 +24,12 @@ every number.
     --update    write this run's numbers into the baseline for --machine
     --only A,B  measure only the groups named: imports, seek, agent, render, live
 
+    --timing-log FILE  enable TOMADA_TIMING and append engine stderr for diagnostic runs
+    Additional opt-in groups: preview1080
+    (direct spawn and repeat, composite repeat under preview_warm_1080p_ms),
+    export10 (transformed 10 s MP4, cold/repeat/clean/audio edit/picture edit/edited clean).
+    Run these separately from baseline gating when collecting diagnostics.
+
 What it measures:
 
   imports   media_import of one 10 s 1080p clip, of the long file, and of
@@ -45,7 +51,7 @@ What it measures:
             watching server uses over five quiet seconds, as a percentage
             of one core (not measured where the system gives no way to)
 """
-import argparse, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
+import argparse, hashlib, json, os, pathlib, platform, shutil, statistics, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASELINE = HERE.parent / "perf" / "baseline.json"
@@ -56,9 +62,26 @@ NOISE_MS = 2.0  # and a difference under this is not a regression
 class Engine:
     """One tomada-mcp process. One request at a time unless `burst` is used."""
 
+    timing_log = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
     def __init__(self, server, root, cache=True):
         args = [str(server), "--root", str(root)] + ([] if cache else ["--no-cache"])
-        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        stderr = subprocess.DEVNULL
+        if self.timing_log:
+            stderr = self.timing_log.open("ab", buffering=0)
+            stderr.write(f"\n--- {root.name} {server} cache={cache} ---\n".encode())
+        try:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                                         env=dict(os.environ, TOMADA_TIMING="1") if self.timing_log else None)
+        finally:
+            if self.timing_log:
+                stderr.close()
         self.id = 0
         self.info = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "perf", "version": "0"}})["serverInfo"]
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -247,6 +270,8 @@ def agent(server, work, media):
     out["agent_edit_redo_p95_ms"] = percentile(redo_ms, 0.95)
     # The text a model is given, not the whole reply line, which carries the result twice.
     reply = json.loads(engine.raw("project_status", project=P).decode("utf-8"))
+    if reply.get("id") != engine.id or reply.get("result", {}).get("isError", True):
+        sys.exit(f"project_status size request failed: {reply}")
     size = sum(len(part.get("text", "").encode("utf-8")) for part in reply["result"]["content"])
     out["status_bytes"] = size
     out["status_tokens"] = size / 4  # the usual estimate for JSON: four bytes a token
@@ -381,6 +406,87 @@ def render(server, work, media):
     return out
 
 
+def hd_project(engine, transformed):
+    project = "hd.toma"
+    engine.call("project_create", project=project, width=1920, height=1080, frame_rate=30)
+    info = engine.call("media_import", project=project, path="clip.mp4")
+    ops = [dict(op="add_clip", id="sound", media=info["hash"], stream="audio", start="0", duration="10")]
+    for clip, start in (("left", "0"), ("right", "5")):
+        ops.append(dict(op="add_clip", id=clip, media=info["hash"], stream="video",
+                        start=start, source_in=start, duration="5"))
+        if transformed:
+            ops.append(placement(clip))
+    engine.call("edit_apply", project=project, expected_revision=0, ops=ops)
+    return project
+
+
+def placement(clip, x=120):
+    return dict(op="set_transform", clip=clip, x=x, y=-60, scale=0.5, rotation=12, opacity=0.8, framing="fit")
+
+
+def preview1080(server, work, media):
+    root = fresh(work, "preview1080")
+    link_media(root, media, ["clip.mp4"])
+    with Engine(server, root, cache=False) as setup:
+        project = hd_project(setup, False)
+    out = {}
+    args = dict(project=project, frame=90, output="frame.png", overwrite=True)
+    start = time.perf_counter()
+    with Engine(server, root) as engine:
+        first = engine.call("render_png", **args)
+        out["first_frame_spawn_to_png_ms"] = (time.perf_counter() - start) * 1000
+        for row, kind in (("preview_warm_1080p_direct_ms", "direct"), ("preview_warm_1080p_ms", "rendered")):
+            if kind == "rendered":
+                engine.call("edit_apply", project=project, expected_revision=1, ops=[placement("left")])
+                first = engine.call("render_png", **args)
+            out[row], again = engine.timed("render_png", **args)
+            if (first["reuse"][kind] != 1 or again["reuse"]["reused"] != 1
+                    or any(first[k] != again[k] for k in ("pixels_sha256", "file_sha256"))):
+                sys.exit(f"{row}: wrong preview or reuse: {first['reuse']} -> {again['reuse']}")
+    return out
+
+
+def export10(server, work, media):
+    """Two five-second shots. Changing only sound forces a new file with all picture hits."""
+    root = fresh(work, "export10")
+    link_media(root, media, ["clip.mp4"])
+    out = {}
+    with Engine(server, root) as engine:
+        project = hd_project(engine, True)
+
+        def render_case(name, hits, clean=False):
+            path = root / (name + ".mp4")
+            out[f"export_{name}_10s_ms"], result = engine.timed(
+                "render_range", project=project, output=path.name, start=0, end=10, clean=clean)
+            reuse = result["reuse"]
+            if (reuse["reused"], reuse["rendered"], reuse["direct"]) != (hits, 300 - hits, 0):
+                sys.exit(f"{name}: expected {hits} cache hits, got {reuse}")
+            # Delivery verification is outside the timer.
+            digest = hashlib.sha256()
+            with path.open("rb") as f:
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != result["file_sha256"]:
+                sys.exit(f"{name}: file digest disagrees with engine")
+            return result["frames_sha256"], result["audio_sha256"], result["file_sha256"]
+
+        cold = render_case("cold", 0)
+        if render_case("repeat", 300) != cold or render_case("clean", 0, clean=True) != cold:
+            sys.exit("repeat or clean export differs from cold export")
+        engine.call("edit_apply", project=project, expected_revision=1,
+                    ops=[dict(op="set_clip_gain", clip="sound", gain_db=-6)])
+        sound = render_case("frame_cache_only", 300)
+        if sound[0] != cold[0] or sound[1] == cold[1] or sound[2] == cold[2]:
+            sys.exit("audio edit must change sound and file only")
+        engine.call("edit_apply", project=project, expected_revision=2, ops=[placement("right", -120)])
+        edited = render_case("edited", 150)
+        if edited[0] == sound[0] or edited[1] != sound[1] or edited[2] == sound[2]:
+            sys.exit("picture edit must change frames and file only")
+        if render_case("edited_clean", 0, clean=True) != edited:
+            sys.exit("partially cached edit differs from clean export")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", required=True)
@@ -393,7 +499,9 @@ def main():
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--reason", default=None, help="with --update: why the numbers changed")
     ap.add_argument("--json", default=None, help="also write the numbers to this file")
+    ap.add_argument("--timing-log", type=pathlib.Path, help="append TOMADA_TIMING stderr to this file")
     args = ap.parse_args()
+    Engine.timing_log = args.timing_log
     if (args.check or args.update) and not args.machine:
         sys.exit("--check and --update need --machine")
     server = pathlib.Path(args.server).resolve()
@@ -405,14 +513,22 @@ def main():
 
     long_name, long_seconds = ("long-60min-1080p.mp4", 3600) if args.long else ("long-10min-720p.mp4", 600)
     tag = "long60_" if args.long else ""  # the hour-long file is its own set of paths
-    video(media / "clip.mp4", "1920x1080", 30, 10)
-    video(media / "small.mp4", "320x180", 30, 2)
-    video(media / "ntsc.mp4", "1280x720", 30, 20, source_rate="30000/1001")
-    video(media / long_name, "1920x1080" if args.long else "1280x720", 30, long_seconds)
-    for i in range(20):
-        video(media / f"batch-{i:02}.mp4", "1920x1080", 30, 2, seed=i + 1)
+    selected = args.only.split(",")
+    if set(selected) & {"imports", "render", "preview1080", "export10"}:
+        video(media / "clip.mp4", "1920x1080", 30, 10)
+    if set(selected) & {"agent", "live"}:
+        video(media / "small.mp4", "320x180", 30, 2)
+    if "seek" in selected:
+        video(media / "ntsc.mp4", "1280x720", 30, 20, source_rate="30000/1001")
+    if set(selected) & {"imports", "seek"}:
+        video(media / long_name, "1920x1080" if args.long else "1280x720", 30, long_seconds)
+    if "imports" in selected:
+        for i in range(20):
+            video(media / f"batch-{i:02}.mp4", "1920x1080", 30, 2, seed=i + 1)
 
     groups = {
+        "preview1080": lambda: preview1080(server, work, media),
+        "export10": lambda: export10(server, work, media),
         "imports": lambda: imports(server, work, media, long_name, tag),
         "seek": lambda: seek(server, work, media, long_name, long_seconds * 30, tag),
         "agent": lambda: agent(server, work, media),
@@ -423,9 +539,12 @@ def main():
     engine_info = probe.info
     probe.close()
     samples = {}
-    for name in args.only.split(","):
+    for name in selected:
         for run in range(args.runs):
             print(f"{name}: run {run + 1} of {args.runs}", flush=True)
+            if Engine.timing_log:
+                with Engine.timing_log.open("ab") as log:
+                    log.write(f"\n=== {name} run {run + 1} ===\n".encode())
             for path, value in groups[name]().items():
                 samples.setdefault(path, []).append(value)
     numbers = {path: round(statistics.median(values), 2) for path, values in samples.items()}

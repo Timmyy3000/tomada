@@ -430,7 +430,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new() };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0 };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -692,7 +692,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0 }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -1322,6 +1322,7 @@ impl Workspace {
     fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
+        let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
         // `tracks` narrows the mix; mute decides what is heard among them.
         let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
@@ -1358,14 +1359,14 @@ impl Workspace {
             let start = span.first_sample + skip;
             // Each sample of the clip is multiplied once, by the product of
             // its fades, of the level change over it, of the clip's own
-            // level and of its track's duck. Where that is 1 the sample is
-            // not touched.
+            // level times its track's level, and of its track's duck. Where
+            // that is 1 the sample is not touched.
             let shapes: Vec<audio::Shape> =
                 gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples }).collect();
             let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
             let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
-            // The clip's own level reaches every sample of it.
-            let whole = audio::amplitude(clip_db[span.clip.as_str()]);
+            // The clip's own level and its track's reach every sample of it.
+            let whole = audio::amplitude(clip_db[span.clip.as_str()]) * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
             if whole != 1.0 {
                 stretches.push((start, start + length));
             }
@@ -1408,6 +1409,11 @@ impl Workspace {
                     written[o] = true;
                 }
             }
+        }
+        // The master fader multiplies the sum once.
+        let master = audio::amplitude(tl.master_gain_db);
+        if master != 1.0 {
+            out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
         Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources })

@@ -58,7 +58,7 @@ fn decoded(file: &Path) -> Vec<u8> {
 }
 
 fn set(track: u32, role: Option<Role>, muted: Option<bool>, solo: Option<bool>) -> Op {
-    Op::SetTrack { track, role, muted, solo }
+    Op::SetTrack { track, role, muted, gain_db: None, solo }
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn mute_leaves_a_track_out_and_a_role_changes_nothing() {
         assert!(same(&pcm, &sum(&heard)), "mute {state:?}");
         assert_eq!(made.silent_tracks, (0..3u32).filter(|t| !heard[*t as usize]).collect::<Vec<_>>(), "{state:?}");
         let listed = ws.timeline_inspect(P, None, None, None).unwrap().tracks;
-        let expected: Vec<TrackState> = (0..3).map(|t| TrackState { track: t as u32, role: roles[t], muted: state[t], solo: false, heard: heard[t], duck: None }).collect();
+        let expected: Vec<TrackState> = (0..3).map(|t| TrackState { track: t as u32, role: roles[t], muted: state[t], solo: false, heard: heard[t], gain_db: 0.0, duck: None }).collect();
         assert_eq!(listed, expected);
     }
     // Ends with every track muted, so nothing is heard.
@@ -146,7 +146,7 @@ fn mute_leaves_a_track_out_and_a_role_changes_nothing() {
     // A setting outlives the track's clips: a muted track with no clips is stored, and undone.
     let lone = ws.edit_apply(P, head, &[set(9, None, Some(true), None)], None, None).unwrap();
     let listed = ws.timeline_inspect(P, None, None, None).unwrap().tracks;
-    assert_eq!(listed.last(), Some(&TrackState { track: 9, role: Role::Audio, muted: true, solo: false, heard: false, duck: None }));
+    assert_eq!(listed.last(), Some(&TrackState { track: 9, role: Role::Audio, muted: true, solo: false, heard: false, gain_db: 0.0, duck: None }));
     // Undo restores what was there, role and all; setting a track back to nothing removes its entry.
     let undone = ws.edit_undo(P, lone.revision).unwrap();
     assert!(same(&mix(&mut ws, MixOptions::default()).1, &sum(&[true, false, true])));
@@ -154,7 +154,7 @@ fn mute_leaves_a_track_out_and_a_role_changes_nothing() {
     assert_eq!(cleared.state_hash, plain.state_hash, "a track with nothing set is not stored");
     assert_eq!(mix(&mut ws, MixOptions::default()).0.audio_sha256, everything.audio_sha256);
     let back = ws.edit_undo(P, cleared.revision).unwrap();
-    assert_eq!(ws.timeline_inspect(P, None, None, None).unwrap().tracks[1], TrackState { track: 1, role: Role::Music, muted: true, solo: false, heard: false, duck: None });
+    assert_eq!(ws.timeline_inspect(P, None, None, None).unwrap().tracks[1], TrackState { track: 1, role: Role::Music, muted: true, solo: false, heard: false, gain_db: 0.0, duck: None });
     assert_eq!(ws.project_replay(P).unwrap().head_revision, back.revision);
 
     // What is refused, and what the export leaves out.
@@ -267,7 +267,7 @@ fn a_solo_an_older_engine_stored_changes_nothing() {
     // It replays, it is in the state, and both tracks are heard as if it were not there.
     assert_eq!(ws.project_replay(P).unwrap().head_revision, marked.revision);
     let seen = ws.timeline_inspect(P, None, None, None).unwrap();
-    assert_eq!(seen.tracks[1], TrackState { track: 1, role: Role::Audio, muted: false, solo: true, heard: true, duck: None });
+    assert_eq!(seen.tracks[1], TrackState { track: 1, role: Role::Audio, muted: false, solo: true, heard: true, gain_db: 0.0, duck: None });
     assert!(seen.warnings.iter().any(|w| w.contains("audio track 1 holds a solo")), "{:?}", seen.warnings);
     let (made, pcm) = mix(&mut ws, MixOptions::default());
     assert!(same(&pcm, &all) && made.silent_tracks.is_empty() && made.audio_sha256 == both.audio_sha256);

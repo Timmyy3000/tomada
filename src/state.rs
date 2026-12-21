@@ -412,7 +412,7 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
 
 /// What is set on an audio track, or what a track with nothing set has.
 fn audio_track(tl: &Timeline, track: u32) -> AudioTrack {
-    tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, duck: None })
+    tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, gain_db: 0.0, duck: None })
 }
 
 /// Store what is set on an audio track. A track with nothing set has no entry.
@@ -446,6 +446,15 @@ fn valid_transform(clip: &Clip) -> Result<()> {
     within("scale", t.scale, MIN_SCALE, MAX_SCALE)?;
     within("rotation", t.rotation, -MAX_ROTATION, MAX_ROTATION)?;
     within("opacity", t.opacity, 0.0, 1.0)
+}
+
+/// A level of a track or of the whole mix, inside [`GAIN_DB`], with negative
+/// zero made zero so one level has one stored form.
+fn valid_level(db: f64) -> Result<f64> {
+    if !db.is_finite() || db < GAIN_DB.0 || db > GAIN_DB.1 {
+        return Err(invalid(format!("gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
+    }
+    Ok(db + 0.0)
 }
 
 /// The level of a whole clip: an audio clip's alone, inside [`GAIN_DB`].
@@ -1131,26 +1140,40 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()) }))
         }
-        Op::SetTrack { track, role, muted, solo } => {
+        Op::SetTrack { track, role, muted, gain_db, solo } => {
             let tl = timeline(state)?;
             if *track > MAX_TRACK {
                 return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
             }
-            if role.is_none() && muted.is_none() && solo.is_none() {
-                return Err(invalid("set_track needs role or muted"));
+            if role.is_none() && muted.is_none() && gain_db.is_none() && solo.is_none() {
+                return Err(invalid("set_track needs role, muted or gain_db"));
             }
+            let gain_db = gain_db.map(valid_level).transpose()?;
             // An old history replays as it was written; a new edit cannot store a solo.
             if check.is_some() && *solo == Some(true) {
                 return Err(invalid("solo is no longer stored: it is for listening in the app, and never changes a mix, render or export. To hear some tracks alone, pass tracks to render_audio, render_range or audio_measure. solo false clears a solo an older Tomada stored"));
             }
             let before = audio_track(tl, *track);
-            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), duck: before.duck.clone() };
+            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), gain_db: gain_db.unwrap_or(before.gain_db), duck: before.duck.clone() };
             if after == before {
                 return Err(invalid("set_track changes nothing"));
             }
             put_audio_track(tl, after.clone());
-            let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), solo: Some(t.solo) };
+            // The stored form has every field, the level only when either
+            // side has one, so a history without levels reads as it always has.
+            let leveled = before.gain_db != 0.0 || after.gain_db != 0.0;
+            let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), gain_db: leveled.then_some(t.gain_db), solo: Some(t.solo) };
             Ok((whole(after), whole(before)))
+        }
+        Op::SetMasterGain { gain_db } => {
+            let tl = timeline(state)?;
+            let after = valid_level(*gain_db)?;
+            let before = tl.master_gain_db;
+            if after == before {
+                return Err(invalid("set_master_gain changes nothing"));
+            }
+            tl.master_gain_db = after;
+            Ok((Op::SetMasterGain { gain_db: after }, Op::SetMasterGain { gain_db: before }))
         }
         Op::SetDuck { track, by, depth_db, attack, recovery } => {
             let tl = timeline(state)?;
@@ -1501,7 +1524,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![] }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0 }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

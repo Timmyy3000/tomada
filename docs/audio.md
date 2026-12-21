@@ -77,6 +77,20 @@ What does not change: every sample of that clip outside the interval, and every 
 - `timeline_inspect` lists every track that has a clip or a setting, with `heard`.
 - A track with nothing set is not stored, so a project that sets nothing is the same project it was before tracks had settings.
 
+### Track levels and the master level
+
+```json
+{ "op": "set_track", "track": 1, "gain_db": -9 }
+{ "op": "set_master_gain", "gain_db": -3 }
+```
+
+- A track's `gain_db` is its fader: every sample of every clip on the track is multiplied by 10^(gain_db / 20), together with the clip's own level. It runs from -120 to 24; 0 puts the track back and is not stored. It is a setting of the track, like its role, so it stays when clips come and go.
+- `set_master_gain` is the master fader, stored in the project. The sum of the heard tracks is multiplied by it once, and the result rounded once. `project_status` carries it as `timeline.master_gain_db` when it is not 0.
+- Both are edits like any other and undo exactly. `timeline_inspect` shows a track's level on the track as `gain_db`, when it is not 0.
+- Both reach every mix: `render_audio`, `audio_measure`, `render_range`, `render_compare`, and a mix narrowed with `tracks`, where a track keeps its level. A `loudness_target` measures the mix with them and then sets its own level on top.
+- The whole chain for one output sample, in 64-bit floats with one rounding per step: each clip sample is scaled once by ((fade in × fade out) × level change × (clip level × track level)) × duck; the clips are summed in timeline order; the sum is scaled once by the master level; and `render_audio`'s own `master_gain_db` or loudness level, when there is one, scales that once more. A factor of exactly 1 is skipped, so a project with no levels sounds bit for bit as it did before levels existed.
+- A project with a track level or a master level needs contract 0.18.0. An older engine reports `newer_format` rather than play it wrongly.
+
 ### Solo is for listening, not stored
 
 Solo is how someone listens to a few tracks alone while editing. It is not part of the project, and it never changes a mix, a render or an export.
@@ -106,14 +120,13 @@ A ducking track goes quieter while other tracks play. Give the tracks roles with
   The track is multiplied by 1 + (10^(depth_db/20) − 1) × weight. A fall that would start before the timeline does is cut off there, not moved.
 - Only the placement of the other clip is read. Its own fades and level changes do not matter: a voice clip turned all the way down still holds the music down.
 - Where several clips reach the same sample the deepest one wins. Ducks do not add up. Two clips closer together than a recovery plus an attack leave the track part of the way down between them.
-- A duck is one more factor on each sample of the ducking track's clips, beside their fades and level changes. The sample is multiplied once, by (fade in × fade out) × level change × clip level × duck, worked out in that order in 64-bit floats and rounded once. A sample no duck reaches is not touched.
+- A duck is one more factor on each sample of the ducking track's clips, beside their fades and level changes. The sample is multiplied once, by (fade in × fade out) × level change × (clip level × track level) × duck, worked out in that order in 64-bit floats and rounded once. A sample no duck reaches is not touched.
 - It depends on the timeline alone. A track rendered alone with `tracks` is ducked exactly as it is in the full mix, so the tracks still add up to the mix.
 - `timeline_inspect` lists every duck in `ducks`: the ducking track, the clip it ducks under, that clip's samples, and the samples of the attack and the recovery. `render_audio` lists the ones that reach its range on tracks that are in that mix. To revise the result, move or trim the clips, change the duck with `set_duck`, or put a level change on the music where you want something else.
 - `remove_duck` stops a track ducking. Both are edits like any other and undo exactly.
 
 What to watch for:
 
-- Soloing the music alone takes the voice out of what is heard, so the music comes up to full level. To hear the music as the mix has it, render it alone with `tracks` instead.
 - Two tracks may duck under each other's roles. Nothing stops it, and each then stays down wherever the other has a clip.
 - A duck that names a role no heard track has is kept and does nothing. It shows on the track in `timeline_inspect` and in neither list of ducks.
 - With many voice clips close together the music rarely comes back. A shorter recovery, or trimming the clips to the words, brings it up between lines.
@@ -136,7 +149,7 @@ A project with a resampled clip needs contract 0.13.0. An engine at 0.12.0 repor
 
 - `start` and `end` name the first sample at or after each instant. Nothing is widened to frames.
 - `tracks` mixes only some tracks.
-- `master_gain_db` is one fixed level for the whole mix, default 0. At a fixed level, any range is the same samples as that range of a longer render, and the same range of two revisions can be compared sample for sample.
+- `master_gain_db` is one fixed level for this render, default 0, on top of the project's own master level. At a fixed level, any range is the same samples as that range of a longer render, and the same range of two revisions can be compared sample for sample.
 - Every sample is a function of the timeline and its own position. Nothing carries from one sample to the next, so there is no history, lookahead or tail to account for yet. That will change when filters or compressors arrive.
 
 To preview an edit, render the edited interval with a little on each side.
@@ -169,10 +182,10 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels of clips and of parts of clips, linear fades, mute by track, and ducking by where clips are placed. No fade curves, track levels, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
+- Levels of clips and of parts of clips, linear fades, mute by track, and ducking by where clips are placed. No fade curves, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
 - Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
-- Level changes, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
+- Level changes, clip and track levels, the master level, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
 - A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.

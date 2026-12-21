@@ -126,7 +126,8 @@ Anything running as the user can write these records, so they can widen what a s
 | Heal a cut | `join_clips` with `id` and `next` |
 | Scale, turn, place or fade a picture | `set_transform` with any of `x`, `y`, `scale`, `rotation`, `opacity` |
 | Remove it | `remove_clip` |
-| Mute or label a track | `set_track` |
+| Mute, label or set the level of a track | `set_track` |
+| Set the master level of the mix | `set_master_gain` |
 | Step back | `edit_undo` |
 | Step forward again | `edit_redo` |
 | Read exact boundaries | `timeline_inspect` |
