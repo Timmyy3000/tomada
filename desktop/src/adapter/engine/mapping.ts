@@ -290,6 +290,8 @@ export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   value: "Clip position, scale, opacity and per-clip sound can't be changed with the engine yet.",
   keyframe: "The engine has no clip keyframes yet.",
+  moveKeyframe: "The engine has no clip keyframes yet.",
+  clearKeyframes: "The engine has no clip keyframes yet.",
   // Until the pin reaches the contract with effects (docs/effects-keyframes-transitions.md); the mapping below is ready.
   addEffect: "The engine has no clip effects yet.",
   updateEffect: "The engine has no clip effects yet.",
@@ -631,6 +633,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "props":
     case "value":
     case "keyframe":
+    case "moveKeyframe":
+    case "clearKeyframes":
     case "reset":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");

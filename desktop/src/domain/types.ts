@@ -111,7 +111,7 @@ export interface Clip {
   levels?: ClipLevels;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
-  keyframes?: Partial<Record<AnimatedProp, Keyframe[]>>;
+  keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
   /** Filters on the picture, in the order they apply (group 17). Absent: none. */
   effects?: Effect[];
 }
@@ -164,6 +164,8 @@ export interface TextStyle {
 }
 
 export type AnimatedProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "size";
+/** What keyframes animate: a clip property, or an effect's parameter as `fx:<effect id>` (Blur's radius, 17F). */
+export type KeyProp = AnimatedProp | `fx:${string}`;
 /** Incoming easing: how the value travels from the previous keyframe to this one. */
 export type Easing = "linear" | "easeIn" | "easeOut" | "smooth";
 

@@ -3,8 +3,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, M
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
-import type { Clip, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
-import { placedAt } from "../../domain/properties";
+import type { Clip, Effect, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
+import { keyframesOf, placedAt, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../../state/store";
 import { blurOf, effectsOf } from "../../domain/effects";
 import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
@@ -736,7 +736,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
     opacity: standby ? 0 : p.opacity * fade,
     zIndex: standby || held ? -1 : z,
-    filter: blurFilter(layer.clip, seq, preview),
+    filter: blurFilter(layer.clip, seq, preview, at),
   };
 }
 
@@ -746,8 +746,10 @@ type EffectPreview = EditorState["effectPreview"];
  * Blur as CSS: the radius is in frame pixels, so it scales with the frame box (a container, 100cqw = its width).
  * A preview (17A) or a slider being dragged shows instead of the stored stack, for its clip only.
  */
-export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview): string | undefined {
-  const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip));
+export function blurFilter(clip: Clip, seq: Sequence, preview: EffectPreview, frame = clip.start): string | undefined {
+  // A keyed radius (17F) reads its keys at the frame; the static radius is used only without keys.
+  const radiusOf = (e: Effect) => (keyframesOf(clip, `fx:${e.id}`).length ? valueAt(clip, `fx:${e.id}`, frame) : e.radius);
+  const radius = blurOf(preview?.clipId === clip.id ? preview.effects : effectsOf(clip), radiusOf);
   // The engine's kernel is a Gaussian with σ = radius / 3; CSS blur() takes σ.
   return radius > 0 ? `blur(calc(${radius / 3 / seq.frame.width} * 100cqw))` : undefined;
 }
