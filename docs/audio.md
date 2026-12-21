@@ -178,7 +178,9 @@ Decodes the sound of a range of a pinned revision into the cache, so the windows
 
 - Every heard track, or those in `tracks`. Up to 30 seconds per call; cut at the end of the timeline. The same refusals as a window.
 - `sources` says how many clips' sound was already decoded (`reused`) and how many were decoded now (`decoded`). `cached` is false when the workspace has no cache: then nothing is kept.
-- It can be cancelled with `notifications/cancelled` and stops at the next clip, so a player can warm in the background and cancel when it needs a window sooner. Give the player its own engine process, so warming and windows never wait behind edits.
+- The reply has `revision`, `state_hash`, `audio_rate`, `first_sample`, `end_sample`, `cached`, `sources` and `exact`, and `yielded: true` when it stopped early (absent otherwise).
+- It works in chunks of 65,536 samples (about 1.4 s at 48 kHz). A `render_pcm_window` sent to the same engine while it runs makes it stop after its current chunk and answer first, with `yielded: true` and `end_sample` at the end of the last chunk it finished; a prewarm that starts while a window is already waiting does one chunk and stops. So a window waits for one chunk at most, never for the whole prewarm. Once the window is answered, send the prewarm again from the `end_sample` it reached. Replies still come in the order of the requests.
+- `notifications/cancelled` stops it outright, at its next clip. Give the player its own engine process, so warming and windows never wait behind edits.
 
 **Decoding reads on.** The engine leaves a decoder waiting where the last range of a source ended, for about a second, and a request for sound further on in that source reads on from it rather than starting again. The samples are the same either way: both count every sample the decoder gives from the start of the stream. So playing forward, or warming the range after the last, decodes only what is new.
 

@@ -494,7 +494,7 @@ pub fn tools() -> Value {
                     "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to one second at the timeline's rate." },
                     "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
             &["project", "revision", "start_sample", "n_samples"]),
-        tool("audio_prewarm", "For a player that schedules sound itself, alongside render_pcm_window: decode a range of a pinned revision's sound into the cache now, so the windows of it that follow are read, not decoded. Call it when a project opens, when a seek settles, and for the seconds ahead of the playhead while playing. Nothing is mixed or returned; sources says how many clips were already decoded (reused) and how many were decoded now. Decoders are left waiting at the end of the range, so asking for the next range reads on from there. Up to 30 seconds per call, decoded in chunks of about 1.4 s; a render_pcm_window sent while it runs makes it stop at its next chunk and answer with yielded true and the end_sample it reached, so the window waits for one chunk at most. To stop it outright, cancel it with notifications/cancelled. An agent has no use for this.",
+        tool("audio_prewarm", "For a player that schedules sound itself, alongside render_pcm_window: decode a range of a pinned revision's sound into the cache now, so the windows of it that follow are read, not decoded. Call it when a project opens, when a seek settles, and for the seconds ahead of the playhead while playing. Nothing is mixed or returned; sources says how many clips were already decoded (reused) and how many were decoded now. Decoders are left waiting at the end of the range, so asking for the next range reads on from there. Up to 30 seconds per call, decoded in chunks of about 1.4 s; a render_pcm_window sent while it runs makes it stop at its next chunk and answer with yielded true and the end_sample it reached, so the window waits for one chunk at most; once that window is answered, send the prewarm again from end_sample. To stop it outright, cancel it with notifications/cancelled. An agent has no use for this.",
             json!({ "project": project,
                     "revision": { "type": "integer", "description": "The revision whose sound to decode, the one the player is pinned to." },
                     "start_sample": { "type": "integer", "minimum": 0, "description": "The first output sample, counted from 0 at the timeline's audio rate." },
@@ -739,6 +739,11 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                     // The reader holds this lock while it files a cancel, so
                     // one is either already filed here or finds the call running.
                     let tool = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+                    let mut now = running.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
+                    // With `running` held: the reader counts a window before it
+                    // takes this lock to look for a prewarm, so either the count
+                    // is seen here or the prewarm is found there.
                     match tool.as_str() {
                         "render_pcm_window" => {
                             let _ = windows_waiting.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1));
@@ -746,8 +751,6 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                         "audio_prewarm" if windows_waiting.load(std::sync::atomic::Ordering::SeqCst) > 0 => job.give_way(),
                         _ => {}
                     }
-                    let mut now = running.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut early = early.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(at) = early.iter().position(|e| *e == id) {
                         early.remove(at);
                         drop((early, now));

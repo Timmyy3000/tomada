@@ -96,7 +96,8 @@
         "pcm_window_hit_p95_ms": 13.86,
         "pcm_window_miss_ms": 422.76,
         "live_diff_p95_ms": 14.9,
-        "live_idle_cpu_percent": 0.4
+        "live_idle_cpu_percent": 0.4,
+        "pcm_window_during_prewarm_p99_ms": 400.92
       },
       "waived": {
         "seek_cold_start_ms": "the first frame from a new server starts the GPU, a software one on this machine, and FFmpeg; the lazy GPU slice cuts it; a jump in a running server is seek_jump_ms",
@@ -113,6 +114,7 @@
         "live_idle_cpu_percent": "on this shared virtual machine a thread that only sleeps and wakes 20 times a second already measures about 0.17% of a core (85 microseconds a wake-up, by perf stat), so the 0.1% budget cannot be met here at a 50 ms interval; the budget is judged on windows-reference",
         "pcm_window_miss_ms": "a window over sources not yet in the cache waits for FFmpeg to start and decode them, about 170 ms a process on this shared machine (they run side by side); a player avoids it with audio_prewarm; the budget is judged on windows-reference",
         "pcm_deep_seek_ms": "a deep window starts FFmpeg from a seek, about 170 ms a process on this shared machine, then decodes a second of preroll; the budget is judged on windows-reference",
+        "pcm_window_during_prewarm_p99_ms": "a window behind a prewarm waits for the prewarm's current chunk, and each prewarm here starts on fresh deep sound: a seek, about 170 ms a process on this shared machine, then a second of preroll (pcm_deep_seek_ms, 351 ms); the budget is judged on windows-reference",
         "edit_during_pcm_ms": "on this shared machine an edit of this project takes 45 to 80 ms with nothing else running; the budget is judged on windows-reference",
         "first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
         "long60_first_use_cached_ms": "a new process still starts the GPU to key the cached frame; the lazy GPU slice removes it",
