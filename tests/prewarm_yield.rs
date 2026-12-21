@@ -147,9 +147,13 @@ fn a_window_sent_during_a_prewarm_is_answered_after_one_chunk() {
     eprintln!("window alone {alone:?}, behind a prewarm {waited:?}; the prewarm reached {:.2} s of 30", (reached - ahead) as f64 / 48000.0);
     assert!(waited < Duration::from_millis(2500), "a window waited {waited:?} behind a prewarm");
 
+    // A window sent as a notification, with no id, is never run: it does not
+    // make a later prewarm give way.
+    mcp.send(json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "render_pcm_window", "arguments": window(played) } }));
     // A prewarm with no window behind it does all its work.
-    mcp.call(5, "audio_prewarm", json!({ "project": P, "revision": revision, "start_sample": reached, "n_samples": 48000 }));
+    // Three seconds: more than two chunks, so a prewarm that gave way would stop short.
+    mcp.call(5, "audio_prewarm", json!({ "project": P, "revision": revision, "start_sample": reached, "n_samples": 3 * 48000 }));
     let rest = mcp.reply(5);
-    assert!(rest.get("yielded").is_none() && rest["end_sample"] == reached + 48000, "{rest}");
+    assert!(rest.get("yielded").is_none() && rest["end_sample"] == reached + 3 * 48000, "{rest}");
     mcp.stop();
 }

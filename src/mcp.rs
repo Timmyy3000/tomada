@@ -705,7 +705,8 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                 // A player's window waits for nothing it need not: a prewarm
                 // running now gives way at its next chunk and answers with
                 // what it has done.
-                let tool = parsed.as_ref().filter(|m| m.get("method").and_then(Value::as_str) == Some("tools/call")).and_then(|m| m.get("params")?.get("name")?.as_str());
+                // Only a call with an id is run and counted off again by the main loop.
+                let tool = parsed.as_ref().filter(|m| m.get("method").and_then(Value::as_str) == Some("tools/call") && m.get("id").is_some()).and_then(|m| m.get("params")?.get("name")?.as_str());
                 if tool == Some("render_pcm_window") {
                     windows_waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if let Some((_, job, "audio_prewarm")) = running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(i, j, t)| (i, j, t.as_str())) {
