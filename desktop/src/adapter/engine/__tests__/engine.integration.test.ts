@@ -537,14 +537,24 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await fs.mkdir(`${root}/media/found`, { recursive: true });
     await fs.rename(`${root}/media/clip.mp4`, `${root}/media/found/clip.mp4`);
     try {
-      const missing = (await a.openProject(project.id)).media[0]!;
+      const before = await a.openProject(project.id);
+      const missing = before.media[0]!;
       expect(missing.status).toBe("missing");
+      const history = await a.historyState(project.id);
+      // A different file is added as its own media; the missing one stays missing.
+      await makeClip(`${root}/media/found/other.mp4`, 3);
+      const other = await a.relinkMedia(project.id, missing.id, joinRoot(root, "media/found/other.mp4"));
+      expect(other.id).not.toBe(missing.id);
+      expect((await a.openProject(project.id)).media.find((m) => m.id === missing.id)!.status).toBe("missing");
       const found = await a.relinkMedia(project.id, missing.id, joinRoot(root, "media/found/clip.mp4"));
       expect(found).toMatchObject({ id: missing.id, status: "ready" });
       // The engine keeps the new place: every clip still uses the same media.
       const p = await a.openProject(project.id);
       expect(p.media[0]).toMatchObject({ id: missing.id, status: "ready" });
       expect(p.sequence.clips.every((c) => c.assetId === missing.id)).toBe(true);
+      // A relink is no edit: same clips, same undo and redo.
+      expect(p.sequence.clips).toEqual(before.sequence.clips);
+      expect(await a.historyState(project.id)).toEqual(history);
     } finally {
       await fs.rename(`${root}/media/found/clip.mp4`, `${root}/media/clip.mp4`);
     }
