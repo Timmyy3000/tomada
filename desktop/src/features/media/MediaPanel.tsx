@@ -101,10 +101,9 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Unknown until measured (and 0 while collapsed): keep the last width.
   const [width, setWidth] = useState<number | null>(null);
   const hasProject = project !== null;
-  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath, not its elements.
-  const effects = useEditor((s) => s.railTool === "effects");
+  // Another tool of the rail shows in Media's place; Media keeps its state underneath, not its elements.
   const captions = useEditor((s) => s.railTool === "captions");
-  const elsewhere = docked && (effects || captions);
+  const elsewhere = useEditor((s) => s.railTool !== "media") && docked;
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -447,8 +446,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
   const tabStop = activeIdx >= drawn.from && activeIdx < drawn.to ? activeIdx : drawn.from;
 
-  if (docked && effects) return <EffectsPanel />;
-  if (docked && captions) return <CaptionsPanel />;
+  if (elsewhere) return captions ? <CaptionsPanel /> : <EffectsPanel />;
 
   return (
     <div

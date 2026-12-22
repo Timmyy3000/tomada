@@ -1,36 +1,19 @@
-import { useEffect, useState } from "react";
-import { Tabs } from "../../components/Tabs";
-import { useEditor } from "../../state/store";
+import { useEditor, type RailTool } from "../../state/store";
 import styles from "./EffectsPanel.module.css";
 import { EffectsTool } from "./EffectsTool";
 import { MotionTool } from "./MotionTool";
 import { TransitionsTool } from "./TransitionsTool";
 
-export { filterTarget, isPictureClip } from "./parts";
+const TOOLS: Partial<Record<RailTool, () => React.ReactNode>> = { effects: EffectsTool, transitions: TransitionsTool, motion: MotionTool };
 
-const TOOLS = { Filters: EffectsTool, Transitions: TransitionsTool, Motion: MotionTool };
-type Tab = keyof typeof TOOLS;
-
-/** Effects, Transitions and Motion behind one button of the rail, until each has its own there. */
+/** Effects, Transitions or Motion, in Media's place while it is chosen in the rail. */
 export function EffectsPanel() {
-  const project = useEditor((s) => s.project);
-  const selectedCut = useEditor((s) => s.selectedCut);
-  const selectedTransitionId = useEditor((s) => s.selectedTransitionId);
-  const [tab, setTab] = useState<Tab>("Filters");
-  // A + on a cut, or a dissolve picked or just applied, opens Transitions (17C).
-  useEffect(() => {
-    if (selectedCut || selectedTransitionId) setTab("Transitions");
-  }, [selectedCut, selectedTransitionId]);
-  if (!project) return null;
-  const Shown = TOOLS[tab];
+  const Shown = useEditor((s) => (s.project ? TOOLS[s.railTool] : undefined));
   return (
-    <div className={styles.panel}>
-      <div className={styles.tabs}>
-        <Tabs id="effects" label="Effect kinds" value={tab} onChange={setTab} options={(Object.keys(TOOLS) as Tab[]).map((t) => ({ value: t, label: t }))} />
-      </div>
-      <div id={`effects-panel-${tab}`} role="tabpanel" aria-label={tab} className={styles.tool}>
+    Shown && (
+      <div className={styles.panel}>
         <Shown />
       </div>
-    </div>
+    )
   );
 }

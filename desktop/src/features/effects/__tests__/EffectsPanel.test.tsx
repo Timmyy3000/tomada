@@ -87,7 +87,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
   });
 
   it("offers only what works, and names what is on the clip, the film's own effect files too", async () => {
-    const { store, user } = await setup();
+    const { store } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
     const tiles = () => screen.getAllByRole("button", { pressed: false }).map((b) => b.textContent);
     expect(tiles()).toEqual(["Blur"]);
@@ -95,7 +95,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     const p = store.getState().project!;
     act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => (c.id === "c-product" ? { ...c, effects: [{ id: "fx1", effect: "founder_grade", radius: 0 }, { id: "fx2", effect: "blur", radius: 4, bypass: true as const }] } : c)) } } }));
     expect(screen.getByText("On this clip.").parentElement).toHaveTextContent("Founder gradeOn this clip.");
-    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    act(() => store.getState().setRailTool("motion"));
     expect(tiles()).toEqual(["Zoom in"]);
   });
 
@@ -231,11 +231,11 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.queryByRole("heading", { name: /^Effects/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Effects / })).toBeNull();
   });
 
   it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {
-    const { store, user } = await setup();
+    const { store } = await setup();
     // Alt-click picks the sound clip alone; it shares its asset (a video) with the picture clip.
     const sound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.assetId === "m-interview")!;
     act(() => store.getState().selectClips([sound.id]));
@@ -243,7 +243,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(screen.getByRole("heading", { name: "Effects work on video clips" })).toBeInTheDocument();
     expect(screen.getByText("interview-b.mp4 is sound here. Its settings are in Properties.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Blur/ })).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    act(() => store.getState().setRailTool("motion"));
     expect(screen.getByRole("heading", { name: "Motion works on video clips" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
   });

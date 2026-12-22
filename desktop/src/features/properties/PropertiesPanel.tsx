@@ -3,7 +3,7 @@ import { OverlayScroll } from "../../components/OverlayScroll";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor } from "../../state/store";
 import { CaptionStyleSection } from "../captions/CaptionStyleSection";
-import { isPictureClip } from "../effects/EffectsPanel";
+import { isPictureClip } from "../effects/parts";
 import { AssetProperties } from "./AssetProperties";
 import { ClipProperties } from "./ClipProperties";
 import { LayerProperties } from "./LayerProperties";

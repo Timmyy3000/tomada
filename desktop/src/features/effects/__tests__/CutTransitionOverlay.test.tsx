@@ -46,11 +46,11 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     expect(screen.getByRole("button", { name: "Add a transition at 0:24" })).toBeInTheDocument();
   });
 
-  it("picks the cut and opens Effects from its +", async () => {
+  it("picks the cut and opens Transitions from its +", async () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("button", { name: "Add a transition at 0:06" }));
     expect(store.getState().selectedCut).toEqual(CUT);
-    expect(store.getState().railTool).toBe("effects");
+    expect(store.getState().railTool).toBe("transitions");
   });
 
   it("shows a preview outline before Apply", async () => {

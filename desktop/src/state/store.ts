@@ -120,7 +120,11 @@ function savedPalette(): Palette {
 }
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
-export type RailTool = "media" | "captions" | "effects";
+export type RailTool = "media" | "captions" | "effects" | "transitions" | "motion";
+/** The tools whose picks show in the viewer before they are applied. */
+const PREVIEWS: readonly RailTool[] = ["effects", "transitions", "motion"];
+/** A cut or a dissolve picked while one of them is open brings its own forward. */
+const toTransitions = (s: { railTool: RailTool }, picked: unknown) => (picked && PREVIEWS.includes(s.railTool) ? { railTool: "transitions" as const } : {});
 
 
 export interface SourcePreview {
@@ -1627,14 +1631,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      // Leaving Effects drops an unsaved preview, a filter's, a dissolve's or a motion's: its Apply and Cancel go with it.
-      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
+      // Leaving Effects, Transitions and Motion drops an unsaved preview: its Apply and Cancel go with it. From one to
+      // another, the one that is left drops its own.
+      setRailTool: (railTool) => set({ railTool, ...(!PREVIEWS.includes(railTool) ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedCut), selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedTransitionId), selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),
