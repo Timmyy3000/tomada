@@ -529,3 +529,79 @@ fn a_clip_in_a_dissolve_is_there_alone() {
     s.edit(json!([{ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": "1/3", "value": 1 }] }]));
     assert_eq!((names(&mut s, 0), names(&mut s, 1)), (vec![], vec!["a".to_string()]));
 }
+
+#[test]
+fn a_picture_comes_back_in_the_reply() {
+    let root = Root::new("look");
+    let mut s = Studio::new(&root);
+    let svg = s.svg.clone();
+    s.edit(json!([{ "op": "add_vector", "id": "a", "svg": svg, "x": 5, "y": 3, "start": 0, "duration": 1 }]));
+    let project = json!(P);
+    let ask = |s: &mut Studio, args: Value| {
+        let mut args = args;
+        args["project"] = project.clone();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "render_png", "arguments": args } });
+        tomada::mcp::handle(&mut s.ws, &call).unwrap()["result"].clone()
+    };
+    let files = || std::fs::read_dir(&root.0).unwrap().count();
+    let before = files();
+    let seen = ask(&mut s, json!({ "frame": 1 }));
+    assert_eq!(seen["isError"], json!(false), "{seen}");
+    assert_eq!(files(), before, "nothing is written");
+    // The picture is an image, once, and its words are the only other part.
+    let content = seen["content"].as_array().unwrap();
+    assert_eq!((content.len(), &content[1]["type"], &content[1]["mimeType"]), (2, &json!("image"), &json!("image/png")));
+    assert!(seen.get("structuredContent").is_none());
+    let said: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert!(said.get("path").is_none() && said.get("file_sha256").is_none() && said["picture"].get("data").is_none(), "{said}");
+    assert_eq!(said["picture"], json!({ "width": said["width"], "height": said["height"], "scale": 1.0 }), "a small canvas is whole");
+
+    // With a file: the same pixels in it, the reply as it always was, and the picture beside it when asked.
+    let kept = ask(&mut s, json!({ "frame": 1, "output": "kept.png" }));
+    assert_eq!(kept["content"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["structuredContent"]["pixels_sha256"], said["pixels_sha256"]);
+    assert!(kept["structuredContent"].get("picture").is_none());
+    let file = std::fs::read(root.0.join("kept.png")).unwrap();
+    let both = ask(&mut s, json!({ "frame": 1, "output": "both.png", "picture": true, "scale": 0.5 }));
+    let words: Value = serde_json::from_str(both["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!((&words["picture"]["scale"], words["file_sha256"].is_string()), (&json!(0.5), true));
+    assert_eq!(std::fs::read(root.0.join("both.png")).unwrap(), file, "the file is whole");
+
+    // A part of it, at full size, has the pixels of that part.
+    let png = image_of(&file);
+    let part = s.call("render_png", json!({ "frame": 1, "region": { "x0": 3, "y0": 2, "x1": 9, "y1": 6 } })).unwrap();
+    assert_eq!(part["picture"]["region"], json!({ "x0": 3, "y0": 2, "x1": 9, "y1": 6 }));
+    let cut = image_of(&decoded(part["picture"]["data"].as_str().unwrap()));
+    assert_eq!((cut.width, cut.height), (6, 4));
+    for y in 0..4usize {
+        for x in 0..6usize {
+            let at = ((y + 2) * png.width as usize + x + 3) * 4;
+            assert_eq!(cut.data[(y * 6 + x) * 4..][..4], png.data[at..at + 4]);
+        }
+    }
+    for (bad, why) in [
+        (json!({ "picture": false }), "give output"),
+        (json!({ "scale": 2 }), "scale is"),
+        (json!({ "region": { "x0": 9000, "y0": 0, "x1": 9001, "y1": 1 } }), "no pixel"),
+        (json!({ "only": [{ "layer": "a" }], "region": { "x0": 0, "y0": 0, "x1": 1, "y1": 1 } }), "leave region out"),
+    ] {
+        let e = s.call("render_png", bad).unwrap_err();
+        assert!(e.message.contains(why), "{}", e.message);
+    }
+}
+
+fn image_of(png: &[u8]) -> tomada::image::Rgba {
+    tomada::image::decode_png(png).unwrap()
+}
+
+fn decoded(base64: &str) -> Vec<u8> {
+    let digit = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|d| *d == c).unwrap_or(0) as u32;
+    let mut out = Vec::new();
+    for four in base64.as_bytes().chunks(4) {
+        let n = four.iter().fold(0, |n, c| n << 6 | digit(*c));
+        out.extend_from_slice(&n.to_be_bytes()[1..]);
+    }
+    let pad = base64.bytes().rev().take_while(|c| *c == b'=').count();
+    out.truncate(out.len() - pad);
+    out
+}

@@ -767,7 +767,7 @@ impl Workspace {
     }
 
     /// The sheet with its words on it, as packed RGB8.
-    fn printed(&mut self, sheet: &strip::Sheet) -> Result<Vec<u8>> {
+    pub(super) fn printed(&mut self, sheet: &strip::Sheet) -> Result<Vec<u8>> {
         let font = crate::captions::bundled(500)[0];
         let mut lines = Vec::new();
         for word in &sheet.words {

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.45.0";
+pub const CONTRACT_VERSION: &str = "0.46.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2219,7 +2219,20 @@ pub enum Request {
     },
     RenderPng {
         project: String,
-        output: String,
+        /// The file to write. Absent: none, and the reply has the picture.
+        #[serde(default)]
+        output: Option<String>,
+        /// Whether the reply has the picture. Default: when no file is
+        /// written, or `region` or `scale` is given.
+        #[serde(default)]
+        picture: Option<bool>,
+        /// The part of the canvas the picture in the reply shows. The file is whole.
+        #[serde(default)]
+        region: Option<PixelRect>,
+        /// Its size: 1 is every pixel. Default 1 with `region`; without, the
+        /// whole is halved until its longer side is at most 1000 pixels.
+        #[serde(default)]
+        scale: Option<f64>,
         #[serde(default)]
         revision: Option<i64>,
         #[serde(default)]
@@ -2235,6 +2248,35 @@ pub enum Request {
         #[serde(default)]
         without: Vec<DrawnItem>,
         /// Draw the frame from the project alone, neither reading nor filling the frame cache.
+        #[serde(default)]
+        clean: bool,
+    },
+    /// Frames of a timeline as small pictures on one sheet, each with its time.
+    RenderSheet {
+        project: String,
+        /// As for `RenderPng`: absent, the reply has the picture.
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        picture: Option<bool>,
+        #[serde(default)]
+        revision: Option<i64>,
+        /// These output frames, in this order. Or, instead:
+        #[serde(default)]
+        frames: Option<Vec<i64>>,
+        /// a range of the timeline in seconds, default all of it,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// and one frame every so many seconds. Default 12 frames, evenly spread.
+        #[serde(default)]
+        every: Option<Time>,
+        /// Only this part of the canvas of each.
+        #[serde(default)]
+        region: Option<PixelRect>,
+        #[serde(default)]
+        overwrite: bool,
         #[serde(default)]
         clean: bool,
     },
@@ -2484,6 +2526,7 @@ pub const TOOLS: &[&str] = &[
     "edit_redo",
     "history_list",
     "render_png",
+    "render_sheet",
     "layer_inspect",
     "project_replay",
     "media_import",
@@ -2626,6 +2669,44 @@ pub struct Commit {
     /// a trim shortened. Empty for most edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+/// What `edit_apply` answers: the commit, and where what it changed came to lie.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Applied {
+    #[serde(flatten)]
+    pub commit: Commit,
+    /// The layers this edit added or changed, those of a changed group too,
+    /// in paint order; at most 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LandedLayer>,
+    /// How many more it changed than `layers` has.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub more_layers: usize,
+}
+
+fn nothing(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Where a changed layer lies once it has settled.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LandedLayer {
+    pub layer: String,
+    /// The output frame it is measured at: the middle of the longest time it
+    /// holds still. Absent for one that does not move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// The upright box round its outlines in canvas pixels, to a tenth. Absent
+    /// for a layer that is hidden or clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Rect>,
+    /// The edges of the canvas it goes past: left, top, right, bottom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<String>,
+    /// All of it is off the canvas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2802,9 +2883,29 @@ pub struct Adapter {
     pub software: bool,
 }
 
+/// A picture in a reply, for looking at. `width` and `height` of the reply it
+/// is in are those of the whole at full size.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// How large it is drawn: at 0.5, a pixel of it is two of the canvas.
+    pub scale: f64,
+    /// The part of the canvas it shows, when one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    /// It is smaller than asked for: what was would be too large for a reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+    /// The PNG in base64. An MCP reply has it as an image instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Render {
-    /// Absolute path of the PNG that was written.
+    /// Absolute path of the PNG that was written. Empty, and left out, when none was.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     pub revision: i64,
     pub state_hash: String,
@@ -2812,7 +2913,12 @@ pub struct Render {
     pub height: u32,
     /// SHA-256 of the packed RGB8 pixels, row by row.
     pub pixels_sha256: String,
+    /// Empty, and left out, when no file was written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_sha256: String,
+    /// The picture to look at, when it was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     /// The graphics adapter that drew the picture, now or when it was cached.
     /// Absent for a source frame shown as it is, which no adapter draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2842,6 +2948,47 @@ pub struct Render {
     /// past it is not in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clipped: bool,
+}
+
+/// Frames of a timeline on one sheet, from left to right and down.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FrameSheet {
+    /// The PNG, when one was written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    pub revision: i64,
+    pub state_hash: String,
+    pub width: u32,
+    pub height: u32,
+    /// SHA-256 of the sheet's packed RGB8 pixels.
+    pub pixels_sha256: String,
+    pub columns: u32,
+    /// The size of each picture on it, and how that compares to the canvas.
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    pub frames: Vec<SheetFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    pub reuse: SheetReuse,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SheetFrame {
+    pub frame: i64,
+    /// In seconds of the timeline.
+    pub time: Time,
+}
+
+/// How the frames of a sheet were obtained, counted as in [`Reuse`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SheetReuse {
+    pub mode: RenderMode,
+    pub reused: i64,
+    pub rendered: i64,
+    pub direct: i64,
 }
 
 /// A group of layers: what is in it, when it is on screen and what is set on it.
@@ -3372,6 +3519,9 @@ pub struct PcmWindow {
 pub enum StatusDetail {
     /// The whole state, every branch, asset and media.
     Full,
+    /// The summary, and in short what is in the project and what there is to
+    /// use: clips, layers, files, fonts and effects by name.
+    Start,
 }
 
 /// What [`Request::MediaImportMany`] did, one entry per path in the order given.

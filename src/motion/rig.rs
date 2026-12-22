@@ -353,15 +353,16 @@ impl TextRig {
 
     /// The outlines of a pose in canvas pixels: one group per cluster with
     /// its opacity. Clusters that fall wholly outside the canvas, and too far
-    /// for the pose's blur to bring any of their ink into it, are left out.
+    /// for the pose's blur to bring any of their ink into it, are left out,
+    /// unless `whole` asks for them too.
     /// With `through`, everything is carried through that last.
-    pub fn shapes(&self, line: &shape::Line, pose: &TextPose, through: Option<Affine>) -> Vec<(Vec<Shape>, f64)> {
+    pub fn shapes(&self, line: &shape::Line, pose: &TextPose, through: Option<Affine>, whole: bool) -> Vec<(Vec<Shape>, f64)> {
         let (w, h) = (self.canvas.width as f64, self.canvas.height as f64);
         let reach = blur_reach(pose.blur.unwrap_or(0.0)) as f64;
         let mut out = Vec::new();
         for (g, c) in pose.frame.glyphs.iter().zip(&line.clusters) {
             let Some(ink) = g.ink.map(|ink| through.map_or(ink, |m| map_rect(m, ink))) else { continue };
-            if ink.x1 <= -reach || ink.y1 <= -reach || ink.x0 >= w + reach || ink.y0 >= h + reach {
+            if !whole && (ink.x1 <= -reach || ink.y1 <= -reach || ink.x0 >= w + reach || ink.y0 >= h + reach) {
                 continue;
             }
             let mut shapes = Vec::new();

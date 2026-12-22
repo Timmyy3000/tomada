@@ -3,8 +3,9 @@
 ## Unreleased
 
 - History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
+- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
 - Bundled fonts are found however their name is written ("dm sans", "DMSans-700"), and a font that is not found is answered with the names of those there are.
-- Contract 0.45.0. A project that uses these answers `newer_format` in an older engine.
+- Contract 0.46.0. A project in which somebody went back to an earlier step answers `newer_format` in an older engine.
 
 ## 0.2.0 (22 December 2026)
 

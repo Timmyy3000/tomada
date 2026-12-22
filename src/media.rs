@@ -779,6 +779,24 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
     pick
 }
 
+/// [`pick`] for the frames `wanted` alone, in rising order: what lies between
+/// them is decoded and neither converted nor passed on.
+fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
+    c.arg("-noautorotate");
+    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>().join("+");
+    let pick = match seek {
+        Some(s) => {
+            c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
+            // Nothing until the first frame's own timestamp was seen: a seek
+            // that lands after it then gives no frame, not the wrong ones.
+            format!("select='st(0\\,max(ld(0)\\,eq(pts\\,{})))*({})'", s.first_pts, is("pts", &|f| f.1))
+        }
+        None => format!("select='{}'", is("n", &|f| f.0)),
+    };
+    input(c, file);
+    pick
+}
+
 /// One frame wanted of one file, for [`frames_at_once`].
 pub struct Wanted {
     pub file: PathBuf,
@@ -931,6 +949,8 @@ struct Run {
     part: Option<(u32, u32, u32, u32)>,
     first: i64,
     last: i64,
+    /// The only frames it gives, each with its timestamp, when not every one from `first` to `last`.
+    among: Option<Vec<(i64, i64)>>,
     /// The matrix its colours are read with; see [`read_as`].
     matrix: Option<&'static str>,
     /// For a live preview, which keeps what each takes small; otherwise FFmpeg's own choice.
@@ -943,10 +963,13 @@ impl Run {
         if let Some(threads) = self.threads {
             c.args(["-filter_threads", &threads.max(2).to_string(), "-threads", &threads.to_string()]);
         }
-        let pick = pick(&mut c, &self.file, self.first, self.last, seek);
+        let pick = match &self.among {
+            Some(wanted) => pick_among(&mut c, &self.file, wanted, seek),
+            None => pick(&mut c, &self.file, self.first, self.last, seek),
+        };
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
-        let count = (self.last - self.first + 1).max(1).to_string();
+        let count = self.among.as_ref().map_or((self.last - self.first + 1).max(1), |a| a.len() as i64).to_string();
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count]);
         if let Some(threads) = self.threads {
@@ -1058,8 +1081,18 @@ impl FrameReader {
     ///
     /// `matrix` is what the file says of its colours ([`Index::matrix`]).
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: None };
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None };
         FrameReader::start(run, (width, height), seek)
+    }
+
+    /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
+    /// the first and the last of them included. The ones between are decoded
+    /// and go no further, which is most of what a frame costs.
+    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>) -> Result<FrameReader> {
+        let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
+        let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads: None };
+        FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
     }
 
     /// [`FrameReader::open`] for a live preview, on which nobody waits: the
@@ -1073,7 +1106,7 @@ impl FrameReader {
     /// read faster and take more memory ([`budget::decoder`]).
     #[allow(clippy::too_many_arguments)]
     pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: Some(threads) };
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads) };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
         Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
@@ -1084,7 +1117,7 @@ impl FrameReader {
     /// colours are those of the whole picture from four pixels inside the cut;
     /// in a picture with an odd side they may lie up to a pixel beside them.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, matrix: read_as(lines, matrix), threads: None };
+        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None };
         FrameReader::start(run, (part.2, part.3), seek)
     }
 
@@ -1096,7 +1129,7 @@ impl FrameReader {
 
     /// True when `index` can still be reached by reading forward.
     pub fn reaches(&self, index: i64) -> bool {
-        index <= self.run.last && (index > self.at || (index == self.at && self.at >= self.run.first))
+        index <= self.run.last && (index > self.at || (index == self.at && self.at >= self.run.first)) && self.run.among.as_ref().is_none_or(|a| a.binary_search_by_key(&index, |f| f.0).is_ok())
     }
 
     /// True when this reader, kept from an earlier request, serves a run
@@ -1146,6 +1179,10 @@ impl FrameReader {
     }
 
     pub fn frame(&mut self, index: i64) -> Result<&[u8]> {
+        // One it does not give is never passed off as the one after it.
+        if self.at != index && !self.reaches(index) && self.run.among.is_some() {
+            return Err(err(format!("source frame {index} was not asked for")));
+        }
         if let Some(aside) = &self.aside {
             aside.note.wants(index);
             if self.at < index {
@@ -1168,7 +1205,10 @@ impl FrameReader {
                 }
                 continue;
             }
-            self.at += 1;
+            self.at = match &self.run.among {
+                Some(among) => among[among.partition_point(|f| f.0 <= self.at)].0,
+                None => self.at + 1,
+            };
             if let Some(aside) = &self.aside {
                 aside.note.gave(self.at);
             }
@@ -1393,20 +1433,8 @@ pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted
     // The second go is for a seek that did not arrive, as in `FrameReader`.
     for seek in [seek.as_ref(), None] {
         let mut c = ffmpeg();
-        c.arg("-noautorotate");
-        let is = |v: &str, of: &dyn Fn(i64) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(*f))).collect::<Vec<_>>().join("+");
-        let pick = match seek {
-            Some(s) => {
-                c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
-                // Nothing until the first frame's own timestamp was seen: a seek
-                // that lands after it then gives no frame, not the wrong ones.
-                let pts = |f: i64| index.pts[f as usize];
-                format!("st(0\\,max(ld(0)\\,eq(pts\\,{})))*({})", pts(*first), is("pts", &pts))
-            }
-            None => is("n", &|f| f),
-        };
-        input(&mut c, file);
-        c.args(["-map", "0:v:0", "-vf", &format!("select='{pick}',{}", to_rgb(read_as(height, index.matrix.as_deref()))), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
+        let pick = pick_among(&mut c, file, &wanted.iter().map(|f| (*f, index.pts[*f as usize])).collect::<Vec<_>>(), seek);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(read_as(height, index.matrix.as_deref()))), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let mut stdout = child.stdout.take().unwrap();
@@ -1715,6 +1743,14 @@ mod probe_tests {
                 true
             }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
             assert_eq!(n, 3, "{wanted:?}");
+            // A reader for these alone gives them, passing one by, and no other.
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None).unwrap();
+            for f in [wanted[0], wanted[2]] {
+                assert!(some.reaches(f) && some.frame(f).unwrap() == &of[f as usize][..], "{wanted:?}: {f}");
+            }
+            assert!(!some.reaches(wanted[1]) && some.frame(wanted[2] + 1).is_err());
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None).unwrap();
+            assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
         let mut n = 0;
         picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();

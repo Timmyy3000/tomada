@@ -521,3 +521,18 @@ fn a_new_place_far_ahead_is_not_read_up_to() {
     ws.live_frame(&film, 149, (W, H)).unwrap();
     assert_eq!(ws.frame_decoders_started(), 4, "asked for: opened there");
 }
+
+/// A sheet of frames reads each clip once, for the frames it shows alone, beside the decoders
+/// a live preview keeps, and takes none of them away.
+#[test]
+fn a_sheet_reads_each_clip_in_one_pass_beside_a_live_preview() {
+    let (root, mut ws, film) = two_playing("sheet", 10.0);
+    let sheet = |ws: &mut Workspace| ws.render_sheet(P, None, false, None, &tomada::Moments::default(), None, false, true).unwrap();
+    let seen = sheet(&mut ws);
+    assert_eq!((seen.frames.len(), ws.frame_decoders_started(), ws.live_held().0), (12, 4, 2));
+    ws.live_frame(&film, 1, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "the preview reads on");
+    // The same sheet as one from an engine that serves no preview.
+    let mut other = Workspace::without_cache(&root.0).unwrap();
+    assert_eq!(sheet(&mut other).pixels_sha256, seen.pixels_sha256);
+}
