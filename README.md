@@ -96,4 +96,4 @@ See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit o
 
 ## License
 
-Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.1.0-alpha.1.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
+Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.1.1.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
