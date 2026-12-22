@@ -12,7 +12,6 @@ import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
-import { useMixerPanel } from "../mixer/levels";
 import { MasterStrip, MixerBar, type Loud } from "../mixer/Mixer";
 import { PICTURE_FOLD, PICTURE_FOLD_GAP, PictureFold } from "../mixer/PictureFold";
 import mixerStyles from "../mixer/Mixer.module.css";
@@ -70,8 +69,7 @@ function TimelineBody({ project }: { project: Project }) {
   const rowScale = useEditor((s) => s.rowScale);
   const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
   // The mixer is the timeline with wider heads: each level beside its own sound, the pictures folded into one row.
-  const panel = useMixerPanel((s) => s.shown);
-  const mixer = useEditor((s) => s.mixerOpen) && !panel;
+  const mixer = useEditor((s) => s.mixerOpen);
   const [picturesOpen, setPicturesOpen] = useState(false);
   const [loud, setLoud] = useState<Loud | null>(null);
   const heads = mixer ? mixerHeads(panelWidth) : TRACK_AREA_LEFT;

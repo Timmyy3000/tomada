@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { create } from "zustand";
 import type { Track } from "../../domain/types";
 import { ROLE_LABEL } from "../timeline/trackStyle";
 import { readMeters, type MeterReading } from "../viewer/mixer";
@@ -22,9 +21,6 @@ export const parseDb = (text: string): number | null => {
   const m = /^\s*([+\u2212-]?\d+(?:[.,]\d+)?)\s*(?:db)?\s*$/i.exec(text);
   return m ? Number(m[1]!.replace(",", ".").replace("\u2212", "-")) : null;
 };
-
-/** The mixer as a right panel is on screen: the one in the timeline waits for it to go. */
-export const useMixerPanel = create(() => ({ shown: false }));
 
 /** A sound track by its role, with its place where there are two of that role. */
 export const soundName = (t: Track, all: readonly Track[]) => (all.filter((x) => x.role === t.role).length > 1 ? `${ROLE_LABEL[t.role]} ${t.ref}` : ROLE_LABEL[t.role]);
