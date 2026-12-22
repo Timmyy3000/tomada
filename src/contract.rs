@@ -4,10 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.38.0";
+pub const CONTRACT_VERSION: &str = "0.39.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -53,6 +54,16 @@ pub enum Code {
     /// The disk has too little free space for what the call would write.
     /// The message says how much it needs. Nothing was left behind.
     NoSpace,
+    /// An effect file is not one this engine takes. The message gives the
+    /// line in the file. Nothing was stored.
+    InvalidEffect,
+    /// The project has an effect file from somewhere else that this computer
+    /// has not been told to draw. See `effect_allow`.
+    EffectNotAllowed,
+    /// An effect file took longer than a frame may, or the graphics card
+    /// stopped while drawing it. It is not drawn again until `effect_test`
+    /// draws it or the engine starts anew.
+    EffectFailed,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -498,13 +509,6 @@ pub enum Animated {
     Effect,
 }
 
-/// A parameter of an effect that keys can set.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectParam {
-    Radius,
-}
-
 /// How a value changes on its way into a key, over the progress `p` from 0
 /// at the key before to 1 at this key.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -542,13 +546,15 @@ impl KeyEase {
     }
 }
 
-/// A key's value: a number, or a point for `position`. A layer's `scale` takes
-/// either: a number for both directions, or `x` and `y` apart.
+/// A key's value: a number, a point for `position`, or whatever a parameter
+/// of an effect file takes, which can also be a colour. A layer's `scale` takes
+/// a number for both directions, or `x` and `y` apart.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum KeyValue {
     Number(f64),
     Point { x: f64, y: f64 },
+    Color(Rgb),
 }
 
 /// One key of a lane.
@@ -594,20 +600,22 @@ pub const MAX_KEYS: usize = 4096;
 pub struct Effect {
     pub id: String,
     pub effect: EffectKind,
+    /// An effect file: its SHA-256, the exact version this clip uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
     /// `blur`: canvas pixels at the size the clip's framing gives
     /// (transform scale 1), inside [`BLUR_RADIUS`]. A Gaussian with
     /// σ = radius / 3, with the picture's edge pixels repeated past its
     /// edge. Two blurs in one stack draw as one with σ = √(σ₁² + σ₂²).
-    pub radius: f64,
+    /// Absent for an effect file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    /// An effect file: the value of every one of its parameters.
+    #[serde(default, skip_serializing_if = "EffectParams::is_empty")]
+    pub params: EffectParams,
     /// Kept with its values and skipped when drawing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bypass: bool,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectKind {
-    Blur,
 }
 
 /// The radius a blur may have, in pixels.
@@ -1283,10 +1291,19 @@ pub enum Op {
     /// Adds an effect to a video clip's stack, at `index` (default: the end,
     /// where it applies last). `id` is assigned when omitted and must be
     /// new in the clip. The stored form has `id` and `index`.
+    ///
+    /// A `blur` takes `radius`. An effect file is named by its name, for the
+    /// version stored last, or by its hash, and takes `params`; one left out
+    /// has its default. The stored form has the hash and every value.
     AddEffect {
         clip: String,
         effect: EffectKind,
-        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1299,10 +1316,20 @@ pub enum Op {
         keyframes: Vec<Keyframes>,
     },
     /// Changes an effect of a clip: its value, its bypass, or its place in
-    /// the stack. Only the fields given change. The stored form has all three.
+    /// the stack. Only the fields given change, and only the `params` given.
+    /// The stored form has all of them.
+    ///
+    /// `effect`, a name or a hash, takes another version of an effect file:
+    /// its name the one stored last. Values the two versions share are kept.
     UpdateEffect {
         clip: String,
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<EffectKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2189,6 +2216,45 @@ pub enum Request {
         #[serde(default)]
         clean: bool,
     },
+    /// Check an effect file, compile it and store it in the project. Give
+    /// its text as `source`, or the `path` of a `.wgsl` file. Not an edit.
+    EffectCreate {
+        project: String,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Draw a contact strip of an effect in the project and measure it.
+    EffectTest {
+        project: String,
+        /// Its name, for the version stored last, or its hash.
+        effect: String,
+        output: String,
+        /// A video clip whose picture to use. Default a test picture.
+        #[serde(default)]
+        clip: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// The effects there are to use, with their parameters.
+    EffectList {
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// One effect with its source. `template` is a commented example.
+    EffectRead {
+        effect: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// Let this computer draw effect files that came with a project.
+    EffectAllow {
+        project: String,
+        /// One effect, by name or hash. Default all the project has.
+        #[serde(default)]
+        effect: Option<String>,
+    },
 }
 
 /// MCP tool names, one per [`Request`] variant, in listing order.
@@ -2222,6 +2288,11 @@ pub const TOOLS: &[&str] = &[
     "audio_measure",
     "render_pcm_window",
     "audio_prewarm",
+    "effect_create",
+    "effect_test",
+    "effect_list",
+    "effect_read",
+    "effect_allow",
     "app_session",
     "project_watch",
     "project_unwatch",

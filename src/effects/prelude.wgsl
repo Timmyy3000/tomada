@@ -1,0 +1,98 @@
+// Helpers every effect file can call. Colours are sRGB-encoded with straight
+// alpha, 0 to 1; the textures between passes hold them premultiplied.
+
+fn premultiply(c: vec4f) -> vec4f {
+    return vec4f(c.rgb * c.a, c.a);
+}
+
+fn unpremultiply(c: vec4f) -> vec4f {
+    if (c.a <= 0.0) {
+        return vec4f(0.0);
+    }
+    return vec4f(c.rgb / c.a, c.a);
+}
+
+// The picture's pixel at a whole position; past the edge, the edge's.
+fn load(at: vec2i) -> vec4f {
+    return unpremultiply(textureLoad(tomada_picture, clamp(at, vec2i(0, 0), vec2i(size) - vec2i(1, 1)), 0));
+}
+
+// The picture at uv, (0, 0) its top left corner and (1, 1) its bottom right,
+// between the four nearest pixels. Taken by hand so the weights are the same
+// on every card, to 1/256 of a pixel.
+fn sample(uv: vec2f) -> vec4f {
+    let last = size - vec2f(1.0, 1.0);
+    let at = clamp(round((uv * size - vec2f(0.5, 0.5)) * 256.0) / 256.0, vec2f(0.0, 0.0), last);
+    let low = floor(at);
+    let f = at - low;
+    let a = vec2i(low);
+    let b = vec2i(min(low + vec2f(1.0, 1.0), last));
+    let top = mix(textureLoad(tomada_picture, a, 0), textureLoad(tomada_picture, vec2i(b.x, a.y), 0), f.x);
+    let bottom = mix(textureLoad(tomada_picture, vec2i(a.x, b.y), 0), textureLoad(tomada_picture, b, 0), f.x);
+    return unpremultiply(mix(top, bottom, f.y));
+}
+
+// The picture round uv softened over `radius` pixels, from 32 samples on a
+// spiral. Smooth to about 16 pixels; past that the samples show.
+fn blur(uv: vec2f, radius: f32) -> vec4f {
+    var sum = premultiply(sample(uv));
+    var total = 1.0;
+    var way = vec2f(1.0, 0.0);
+    for (var i = 1; i < 32; i++) {
+        // On by the golden angle, out by equal areas.
+        way = vec2f(way.x * -0.7373688 - way.y * 0.6754903, way.x * 0.6754903 + way.y * -0.7373688);
+        let out = sqrt(f32(i) / 31.0);
+        let weight = exp(-2.0 * out * out);
+        sum += premultiply(sample(uv + way * out * radius / size)) * weight;
+        total += weight;
+    }
+    return unpremultiply(sum / total);
+}
+
+// A number from 0 up to 1 that looks random and is always the same for the
+// same p. Whole-number arithmetic, so every card gives the same one.
+fn random(p: vec2f) -> f32 {
+    var v = vec2u(bitcast<u32>(p.x + 0.0), bitcast<u32>(p.y + 0.0));
+    v = v * 1664525u + vec2u(1013904223u);
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2u(16u));
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2u(16u));
+    return f32(v.x >> 8u) / 16777216.0;
+}
+
+// Smooth noise from 0 to 1 with one feature per unit of p.
+fn noise(p: vec2f) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let w = f * f * (vec2f(3.0, 3.0) - 2.0 * f);
+    let top = mix(random(cell), random(cell + vec2f(1.0, 0.0)), w.x);
+    let bottom = mix(random(cell + vec2f(0.0, 1.0)), random(cell + vec2f(1.0, 1.0)), w.x);
+    return mix(top, bottom, w.y);
+}
+
+fn to_linear(c: vec3f) -> vec3f {
+    let v = max(c, vec3f(0.0));
+    return select(pow((v + 0.055) / 1.055, vec3f(2.4)), v / 12.92, v <= vec3f(0.04045));
+}
+
+fn to_srgb(c: vec3f) -> vec3f {
+    let v = max(c, vec3f(0.0));
+    return select(1.055 * pow(v, vec3f(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3f(0.0031308));
+}
+
+// How light an sRGB-encoded colour looks, 0 to 1.
+fn luma(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+fn tomada_finite(v: f32) -> f32 {
+    return select(0.0, v, (bitcast<u32>(v) & 0x7f800000u) != 0x7f800000u);
+}
+
+@vertex
+fn tomada_corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}

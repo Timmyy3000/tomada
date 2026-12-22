@@ -115,7 +115,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
     let red = ws.media_import(P, "red.mkv").unwrap().hash;
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
-    let made = ws.edit_apply(P, 0, &[add("under", &red, 0), add("v", &white, 1), Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, radius: 0.0, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }], None, None).unwrap();
+    let made = ws.edit_apply(P, 0, &[add("under", &red, 0), add("v", &white, 1), Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, hash: None, radius: Some(0.0), params: None, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }], None, None).unwrap();
     let still = frame(&mut ws, made.revision, 20);
 
     let point = |x: f64, y: f64| KeyValue::Point { x, y };
@@ -274,7 +274,7 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
     let mut ws = root.workspace();
     ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
-    let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 0.0, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
+    let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, hash: None, radius: Some(0.0), params: None, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
     let before = lanes(&mut ws, "w");
     let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear };
     let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys };
@@ -315,7 +315,7 @@ fn keyed_blur_radii_count_toward_the_stacked_blur_limit() {
     ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0)], None, None).unwrap();
-    let blur = |id: &str| Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, radius: 10.0, id: Some(id.into()), index: None, bypass: false, keyframes: vec![] };
+    let blur = |id: &str| Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, hash: None, radius: Some(10.0), params: None, id: Some(id.into()), index: None, bypass: false, keyframes: vec![] };
     let radius = |id: &str, v: f64| Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
     // Four blurs keyed to 100 stack to 200, past 192: the batch is refused whole.
     let mut ops = Vec::new();
@@ -329,7 +329,7 @@ fn keyed_blur_radii_count_toward_the_stacked_blur_limit() {
     let three = ws.edit_apply(P, made.revision, &ops[..7], None, None).unwrap();
     assert_eq!(lanes(&mut ws, "w").len(), 3);
     // ... and raising the fourth's static radius to 100 would pass it at the keys.
-    let refused = ws.edit_apply(P, three.revision, &[Op::UpdateEffect { clip: "w".into(), id: "d".into(), radius: Some(100.0), bypass: None, index: None }], None, None).unwrap_err();
+    let refused = ws.edit_apply(P, three.revision, &[Op::UpdateEffect { clip: "w".into(), id: "d".into(), effect: None, hash: None, params: None, radius: Some(100.0), bypass: None, index: None }], None, None).unwrap_err();
     assert_eq!(refused.code, Code::InvalidOp, "{refused:?}");
     assert_eq!(ws.project_status(P, None).unwrap().revision, three.revision);
 }

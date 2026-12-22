@@ -155,7 +155,7 @@ fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Effect, _) => return Err(no_effects()),
-        (_, KeyValue::Point { .. }) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
 }
 
@@ -611,6 +611,7 @@ pub(crate) fn largest_scale(s: &Staging) -> f64 {
     keys.map(|k| match k.value {
         KeyValue::Number(v) => v,
         KeyValue::Point { x, y } => x.max(y),
+        KeyValue::Color(_) => 1.0,
     })
     .fold(1.0, f64::max)
 }

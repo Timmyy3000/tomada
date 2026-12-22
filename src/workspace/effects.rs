@@ -1,0 +1,647 @@
+//! The effect tools: files into the project and out of it, which of them
+//! this computer draws, and trying one out.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rusqlite::Connection;
+
+use super::Workspace;
+use crate::contract::*;
+use crate::effects::file::{Input, Kind, Param};
+use crate::effects::look::Look;
+use crate::effects::{self, strip, File};
+use crate::image::{self, Rgba};
+use crate::render::{self, Frame, Group, Limit, Paint, Plate, Raw, Renderer};
+use crate::timeline::{self, Library, Stack};
+use crate::{store, text};
+
+/// Folder of the workspace whose `.wgsl` files are its library.
+const LIBRARY: &str = "effects";
+/// The per-user list of effect files this computer draws, one hash to a line.
+const ALLOWED: &str = "allowed-effects.txt";
+/// Longest side of the pictures `effect_test` draws.
+const TEST_SIDE: u32 = 1920;
+
+#[derive(Default)]
+pub(super) struct Held {
+    /// Files read and checked, by hash.
+    files: HashMap<String, Arc<File>>,
+    /// Allowed while this workspace is open, also where the list on disk
+    /// cannot be written.
+    allowed: HashSet<String>,
+    /// Where the list is kept, when not in the per-user Tomada folder.
+    home: Option<PathBuf>,
+    /// Files that were being drawn when the card stopped or took too long,
+    /// and what happened.
+    stopped: HashMap<String, String>,
+    /// A renderer was left behind with work that may still be running.
+    abandoned: bool,
+}
+
+fn info(file: &File, origin: Origin) -> EffectInfo {
+    let m = &file.manifest;
+    EffectInfo {
+        name: m.name.clone(),
+        origin,
+        version: Some(m.version.clone()),
+        hash: Some(file.hash.clone()),
+        kind: Some(m.kind),
+        description: Some(m.description.clone()),
+        use_when: Some(m.use_when.clone()),
+        fails_when: Some(m.fails_when.clone()),
+        derived_from: m.derived_from.clone(),
+        inputs: m.inputs.clone(),
+        params: m.params.clone(),
+        path: None,
+        allowed: None,
+        used_by: Vec::new(),
+        problem: None,
+    }
+}
+
+fn broken(name: String, origin: Origin, why: String) -> EffectInfo {
+    EffectInfo {
+        name,
+        origin,
+        version: None,
+        hash: None,
+        kind: None,
+        description: None,
+        use_when: None,
+        fails_when: None,
+        derived_from: None,
+        inputs: Vec::new(),
+        params: Vec::new(),
+        path: None,
+        allowed: None,
+        used_by: Vec::new(),
+        problem: Some(why),
+    }
+}
+
+fn blur() -> EffectInfo {
+    EffectInfo {
+        kind: Some(Kind::Filter),
+        description: Some(
+            "A Gaussian blur of the whole picture. Its standard deviation is radius / 3, and the picture's edge pixels go on past its edge.".into(),
+        ),
+        use_when: Some("Putting a picture out of focus behind type or another picture, or easing into and out of a shot with keys on radius.".into()),
+        fails_when: Some("Hiding a face or a number for good: a light blur can be read through.".into()),
+        inputs: vec![Input::Picture],
+        params: vec![Param::Number {
+            name: "radius".into(),
+            label: "Radius".into(),
+            unit: "canvas pixels at the clip's framed size".into(),
+            min: BLUR_RADIUS.0,
+            max: BLUR_RADIUS.1,
+            default: 12.0,
+        }],
+        problem: None,
+        ..broken("blur".into(), Origin::BuiltIn, String::new())
+    }
+}
+
+impl Workspace {
+    /// Keep the list of effect files this computer draws in `dir` and not
+    /// in the per-user Tomada folder.
+    pub fn keep_allowed_effects_in(&mut self, dir: impl Into<PathBuf>) {
+        self.effects.home = Some(dir.into());
+    }
+
+    /// Whether a renderer was given up on while its card was still busy. A
+    /// process that ends then should not wait for the graphics driver.
+    pub fn gpu_abandoned(&self) -> bool {
+        self.effects.abandoned
+    }
+
+    fn allowed_list(&self) -> Option<PathBuf> {
+        self.effects
+            .home
+            .clone()
+            .or_else(|| self.root.app().map(Path::to_path_buf))
+            .or_else(crate::session::home)
+            .map(|d| d.join(ALLOWED))
+    }
+
+    /// Whether this computer draws a file: it was made or allowed here.
+    fn effect_allowed(&mut self, hash: &str) -> bool {
+        if !self.effects.allowed.contains(hash) {
+            if let Some(list) = self.allowed_list().and_then(|list| std::fs::read_to_string(list).ok()) {
+                self.effects.allowed.extend(
+                    list.lines()
+                        .filter_map(|l| l.split_whitespace().next())
+                        .filter(|h| h.len() == 64)
+                        .map(String::from),
+                );
+            }
+        }
+        self.effects.allowed.contains(hash)
+    }
+
+    /// Let this computer draw a file from now on. `Some`: only until this
+    /// workspace closes, and why.
+    fn allow_effect(&mut self, file: &File) -> Option<String> {
+        if self.effect_allowed(&file.hash) {
+            return None;
+        }
+        self.effects.allowed.insert(file.hash.clone());
+        let written = self
+            .allowed_list()
+            .ok_or_else(|| std::io::Error::other("there is no per-user Tomada folder"))
+            .and_then(|list| {
+                if let Some(dir) = list.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                // One short line added at the end, so two engines never spoil each other's.
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(list)?
+                    .write_all(format!("{} {}\n", file.hash, file.manifest.name).as_bytes())
+            });
+        written.err().map(|e| {
+            format!(
+                "this computer draws {:?} until this engine stops: it could not be noted for later ({e})",
+                file.manifest.name
+            )
+        })
+    }
+
+    /// A project's effect file by hash or name, checked.
+    fn effect_file(&mut self, conn: &Connection, asked: &str) -> Result<Arc<File>> {
+        if let Some(file) = self.effects.files.get(asked) {
+            return Ok(file.clone());
+        }
+        let row = store::effects::find(conn, asked)?
+            .ok_or_else(|| Error::new(Code::NotFound, format!("the project has no effect {asked:?}; effect_list shows those it has")))?;
+        self.checked_file(&row)
+    }
+
+    fn checked_file(&mut self, row: &store::effects::Row) -> Result<Arc<File>> {
+        if let Some(file) = self.effects.files.get(&row.hash) {
+            return Ok(file.clone());
+        }
+        // Checked again, whoever stored it: a project can come from anywhere.
+        let file = Arc::new(File::parse(&row.source)?);
+        self.effects.files.insert(row.hash.clone(), file.clone());
+        Ok(file)
+    }
+
+    /// The effect files a range draws with, by hash. Refused before anything
+    /// is drawn or read from the cache when one is not allowed here, or was
+    /// stopped before.
+    pub(super) fn effect_files(&mut self, conn: &Connection, tl: &Timeline, stacks: &[Stack]) -> Result<HashMap<String, Arc<File>>> {
+        let clips: HashSet<usize> = stacks
+            .iter()
+            .flatten()
+            .map(|(clip, _)| *clip)
+            .filter(|clip| effects::look::has_looks(&tl.clips[*clip]))
+            .collect();
+        let mut out = HashMap::new();
+        for clip in clips {
+            let clip = &tl.clips[clip];
+            for e in clip.effects.iter().filter(|e| !e.bypass) {
+                let Some(hash) = e.hash.as_ref().filter(|h| !out.contains_key(*h)) else {
+                    continue;
+                };
+                let name = e.effect.as_str();
+                if !self.effect_allowed(hash) {
+                    return Err(Error::new(Code::EffectNotAllowed, format!("clip {:?} uses the effect {name:?}, which came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from, then call effect_allow; or bypass the effect to see the clip without it", clip.id)));
+                }
+                if let Some(why) = self.effects.stopped.get(hash) {
+                    return Err(Error::new(Code::EffectFailed, format!("the effect {name:?} of clip {:?} is not drawn: {why}. Make it lighter and take the new version with update_effect, try it again with effect_test, or bypass it", clip.id)));
+                }
+                let file = self.effect_file(conn, hash)?;
+                out.insert(hash.clone(), file);
+            }
+        }
+        Ok(out)
+    }
+
+    /// After a failure on the graphics card: let the renderer go, and stop
+    /// drawing the effect files that were on it if they may be the cause.
+    pub(super) fn let_go(&mut self, mut e: Error, files: &[Arc<File>]) -> Error {
+        let failed = self.renderer.take();
+        // wgpu may panic while it waits for a device that is gone.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));
+        if !files.is_empty() && matches!(e.code, Code::EffectFailed | Code::GpuLost) {
+            let names: Vec<&str> = files.iter().map(|f| f.manifest.name.as_str()).collect();
+            let why = if e.code == Code::GpuLost {
+                "the graphics card stopped while drawing it".to_string()
+            } else {
+                e.message.clone()
+            };
+            for file in files {
+                self.effects.stopped.insert(file.hash.clone(), why.clone());
+            }
+            e.message = format!("{} (effects being drawn: {})", e.message, names.join(", "));
+        }
+        e
+    }
+
+    /// Work on the renderer with effect files, on a thread of its own and
+    /// within a time limit. See [`render::apart`].
+    fn with_effects<T: Send + 'static>(
+        &mut self,
+        files: &[Arc<File>],
+        limit: Limit,
+        work: impl FnOnce(&mut Renderer) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.renderer()?;
+        let renderer = self.renderer.take().expect("started above");
+        let (renderer, done) = render::apart(renderer, limit, work);
+        self.effects.abandoned |= renderer.is_none();
+        self.renderer = renderer;
+        done.map_err(|e| self.let_go(e, files))
+    }
+
+    fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
+        if self.renderer()?.compiled(files) {
+            return Ok(());
+        }
+        let all = files.to_vec();
+        self.with_effects(files, Limit::Compile, move |r| r.compile_effects(all))
+    }
+
+    /// Draw a frame that has effect files in it.
+    pub(super) fn drawn_apart(&mut self, frame: Frame, plates: &[Plate]) -> Result<Vec<u8>> {
+        let files = render::files(plates.iter().flat_map(|p| p.steps));
+        self.compiled(&files)?;
+        self.with_effects(&files, Limit::Frame, move |r| frame.draw(r))
+    }
+
+    /// An effect file's own values over a picture.
+    fn look_raw(&mut self, picture: &Arc<Rgba>, look: Look) -> Result<Raw> {
+        let (files, picture) = ([look.file.clone()], picture.clone());
+        self.with_effects(&files, Limit::Frame, move |r| r.look_raw(&picture, &look))
+    }
+
+    /// Check an effect file, compile it and store it in the project under
+    /// the hash of its text, given as `source` or as the `path` of a `.wgsl`
+    /// file. What is made here is allowed here.
+    pub fn effect_create(&mut self, project: &str, source: Option<&str>, path: Option<&str>) -> Result<EffectCreated> {
+        let mut conn = self.open(project)?;
+        let source = match (source, path) {
+            (Some(source), None) => source.to_string(),
+            (None, Some(path)) => read_effect(&self.root.existing(path, "wgsl")?)?,
+            _ => return Err(Error::new(Code::InvalidRequest, "give the effect as source or as path, and not both")),
+        };
+        let file = Arc::new(File::parse(&source)?);
+        // The card's own compiler has the last word.
+        self.compiled(std::slice::from_ref(&file)).map_err(|e| {
+            if e.code == Code::Render {
+                Error::new(Code::InvalidEffect, e.message)
+            } else {
+                e
+            }
+        })?;
+        let already = store::effects::keep(&mut conn, &file)?;
+        let notes = self.allow_effect(&file).into_iter().collect();
+        self.effects.files.insert(file.hash.clone(), file.clone());
+        let name = file.manifest.name.clone();
+        let older_in_use = uses(&store::replay(&conn, None)?.1)
+            .into_iter()
+            .filter(|(n, u)| *n == name && u.hash != file.hash)
+            .map(|(_, u)| u)
+            .collect();
+        Ok(EffectCreated {
+            version: file.manifest.version.clone(),
+            hash: file.hash.clone(),
+            already,
+            work: file.work,
+            params: file.manifest.params.clone(),
+            older_in_use,
+            notes,
+            name,
+        })
+    }
+
+    /// Every effect there is to use: the engine's own, those in the
+    /// workspace's `effects` folder, and those in a project.
+    pub fn effect_list(&mut self, project: Option<&str>) -> Result<EffectList> {
+        let mut effects = vec![blur()];
+        for path in self.library_files() {
+            let shown = self.root.short(&path);
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let found = match read_effect(&path).and_then(|s| File::parse(&s)) {
+                Ok(file) => info(&file, Origin::Library),
+                Err(e) => broken(stem, Origin::Library, e.message),
+            };
+            effects.push(EffectInfo { path: Some(shown), ..found });
+        }
+        if let Some(project) = project {
+            let conn = self.open(project)?;
+            let uses = uses(&store::replay(&conn, None)?.1);
+            for row in store::effects::all(&conn)? {
+                let found = match self.checked_file(&row) {
+                    Ok(file) => info(&file, Origin::Project),
+                    Err(e) => EffectInfo {
+                        hash: Some(row.hash.clone()),
+                        ..broken(row.name.clone(), Origin::Project, e.message)
+                    },
+                };
+                let used_by = uses.iter().filter(|(_, u)| u.hash == row.hash).map(|(_, u)| u.clone()).collect();
+                effects.push(EffectInfo {
+                    allowed: Some(self.effect_allowed(&row.hash)),
+                    used_by,
+                    ..found
+                });
+            }
+        }
+        Ok(EffectList { effects })
+    }
+
+    fn library_files(&self) -> Vec<PathBuf> {
+        let Ok(dir) = std::fs::read_dir(self.root.path().join(LIBRARY)) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = dir
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".wgsl"))
+            .collect();
+        names.sort();
+        names
+            .iter()
+            .filter_map(|n| self.root.existing(&format!("{LIBRARY}/{n}"), "wgsl").ok())
+            .collect()
+    }
+
+    /// One effect with the text of its file: from the project first, then
+    /// the library. `template` is a commented example.
+    pub fn effect_read(&mut self, effect: &str, project: Option<&str>) -> Result<EffectSource> {
+        let with_source = |file: &File, info: EffectInfo| EffectSource {
+            info,
+            source: Some(file.source.clone()),
+        };
+        if effect == "blur" {
+            return Ok(EffectSource { info: blur(), source: None });
+        }
+        if effect == "template" {
+            let file = File::parse_own(effects::TEMPLATE)?;
+            return Ok(with_source(&file, info(&file, Origin::BuiltIn)));
+        }
+        if let Some(project) = project {
+            let conn = self.open(project)?;
+            if let Some(row) = store::effects::find(&conn, effect)? {
+                let file = self.checked_file(&row)?;
+                let allowed = Some(self.effect_allowed(&row.hash));
+                return Ok(with_source(
+                    &file,
+                    EffectInfo {
+                        allowed,
+                        ..info(&file, Origin::Project)
+                    },
+                ));
+            }
+        }
+        for path in self.library_files() {
+            let shown = Some(self.root.short(&path));
+            let source = read_effect(&path)?;
+            match File::parse(&source) {
+                Ok(file) if file.manifest.name == effect || file.hash == effect => {
+                    return Ok(with_source(
+                        &file,
+                        EffectInfo {
+                            path: shown,
+                            ..info(&file, Origin::Library)
+                        },
+                    ))
+                }
+                // A file that does not work yet is still there to be read, by its file name.
+                Err(e) if path.file_stem().is_some_and(|s| s == effect) => {
+                    return Ok(EffectSource {
+                        info: EffectInfo {
+                            path: shown,
+                            ..broken(effect.into(), Origin::Library, e.message)
+                        },
+                        source: Some(source),
+                    })
+                }
+                _ => {}
+            }
+        }
+        Err(Error::new(
+            Code::NotFound,
+            format!(
+                "there is no effect {effect:?}{}",
+                if project.is_none() {
+                    " outside a project; give project to look in one"
+                } else {
+                    "; effect_list shows those there are"
+                }
+            ),
+        ))
+    }
+
+    /// Let this computer draw effect files that came with a project: one by
+    /// name or hash, or all it has.
+    pub fn effect_allow(&mut self, project: &str, effect: Option<&str>) -> Result<EffectsAllowed> {
+        let conn = self.open(project)?;
+        let files = match effect {
+            Some(effect) => vec![self.effect_file(&conn, effect)?],
+            None => store::effects::all(&conn)?.iter().map(|row| self.checked_file(row)).collect::<Result<_>>()?,
+        };
+        let (mut allowed, mut notes) = (Vec::new(), Vec::new());
+        for file in files {
+            if !self.effect_allowed(&file.hash) {
+                notes.extend(self.allow_effect(&file));
+                allowed.push(AllowedEffect {
+                    name: file.manifest.name.clone(),
+                    hash: file.hash.clone(),
+                });
+            }
+        }
+        Ok(EffectsAllowed { allowed, notes })
+    }
+
+    /// Draw an effect of the project on a clip's picture or a test picture:
+    /// before and after, across time, and each parameter low, at its default
+    /// and high, on one sheet. Measures what it draws. It also gives an
+    /// effect that was stopped another try.
+    pub fn effect_test(&mut self, project: &str, effect: &str, output: &str, clip: Option<&str>, overwrite: bool) -> Result<EffectTest> {
+        let conn = self.open(project)?;
+        let (_, state, _) = store::replay(&conn, None)?;
+        let library = self.library(&conn)?;
+        let file = self.effect_file(&conn, effect)?;
+        if !self.effect_allowed(&file.hash) {
+            return Err(Error::new(Code::EffectNotAllowed, format!("the effect {effect:?} came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from, then call effect_allow")));
+        }
+        self.job.progress(0.0, "drawing the effect");
+        let (moments, pictures) = match clip {
+            Some(clip) => self.moments(&conn, &state, &library, clip)?,
+            None => {
+                let by = (TEST_SIDE as f64 / state.canvas.width.max(state.canvas.height) as f64).min(1.0);
+                let side = |v: u32| ((v as f64 * by).round() as u32).max(1);
+                let moments = if file.manifest.takes(Input::Time) {
+                    vec![0.0, 0.5, 1.0, 2.0, 4.0]
+                } else {
+                    vec![0.0]
+                };
+                (
+                    moments,
+                    vec![Arc::new(strip::test_picture(side(state.canvas.width), side(state.canvas.height)))],
+                )
+            }
+        };
+        let picture = |shot: &strip::Shot| &pictures[shot.picture.min(pictures.len() - 1)];
+        let shots = strip::shots(&file, &moments);
+        let look = |shot: &strip::Shot| Look::new(file.clone(), &shot.params, shot.time, "effect-test");
+        let job = self.job.clone();
+        self.compiled(std::slice::from_ref(&file))?;
+        let mut seen = Vec::new();
+        for (i, shot) in shots.iter().enumerate() {
+            job.check()?;
+            job.progress(0.9 * i as f64 / shots.len() as f64, "drawing the effect");
+            let raw = self.look_raw(picture(shot), look(shot))?;
+            seen.push(strip::look_at(shot, picture(shot), &raw));
+        }
+        // A few again, last first: what was drawn before must not show.
+        let mut order_independent = true;
+        for i in (0..shots.len()).rev().step_by((shots.len() / 4).max(1)) {
+            job.check()?;
+            let raw = self.look_raw(picture(&shots[i]), look(&shots[i]))?;
+            order_independent &= strip::bits(&raw) == seen[i].bits;
+        }
+        job.progress(0.95, "measuring the effect");
+        let timed = look(&shots[0]);
+        let ms = self.with_effects(std::slice::from_ref(&file), Limit::Frame, move |r| {
+            r.time_look(&strip::test_picture(1920, 1080), &timed)
+        })?;
+        self.effects.stopped.remove(&file.hash);
+        let adapter = self.renderer()?.adapter().clone();
+        let sheet = strip::sheet(&file, picture(&shots[0]), &seen);
+        let rgb = self.printed(&sheet)?;
+        let png = image::encode_png(sheet.paper.width, sheet.paper.height, &rgb, true)?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let warnings = strip::warnings(&file, &seen, order_independent, ms, adapter.software);
+        Ok(EffectTest {
+            path: path.to_string_lossy().into_owned(),
+            name: file.manifest.name.clone(),
+            hash: file.hash.clone(),
+            width: pictures[0].width,
+            height: pictures[0].height,
+            cells: seen.into_iter().map(|s| s.cell).collect(),
+            ms_per_1080p_frame: (ms * 1000.0).round() / 1000.0,
+            adapter,
+            order_independent,
+            warnings,
+        })
+    }
+
+    /// Five moments across a clip: the source's time and the clip's own
+    /// picture on the canvas, without its transform, effects or keys.
+    fn moments(&mut self, conn: &Connection, state: &State, library: &Library, clip: &str) -> Result<(Vec<f64>, Vec<Arc<Rgba>>)> {
+        let tl = timeline::of(state)?;
+        let found = tl
+            .clips
+            .iter()
+            .find(|c| c.id == clip && c.stream == Stream::Video)
+            .ok_or_else(|| Error::new(Code::NotFound, format!("no video clip with id {clip:?}")))?;
+        let bare = Clip {
+            transform: None,
+            effects: Vec::new(),
+            keyframes: Vec::new(),
+            ..found.clone()
+        };
+        let span = timeline::clip_timing(tl, &bare)?;
+        let alone = State {
+            background: None,
+            layers: Vec::new(),
+            timeline: Some(Timeline {
+                clips: vec![bare.clone()],
+                transitions: Vec::new(),
+                captions: None,
+                audio_tracks: Vec::new(),
+                ..tl.clone()
+            }),
+            ..state.clone()
+        };
+        let count = span.end_index - span.first;
+        if count < 1 {
+            return Err(Error::new(Code::InvalidRequest, format!("clip {clip:?} shows no whole frame")));
+        }
+        let (mut moments, mut pictures) = (Vec::new(), Vec::new());
+        let Canvas { width, height } = state.canvas;
+        for i in 0..count.min(5) {
+            self.job.check()?;
+            let frame = span.first + if count <= 5 { i } else { i * (count - 1) / 4 };
+            let rgb = self.frame_rgb(conn, &alone, library, frame, true)?.rgb;
+            moments.push(bare.source_in.as_f64() + frame as f64 / tl.frame_rate.as_f64() - bare.start.as_f64());
+            let whole = Rgba {
+                width,
+                height,
+                data: image::rgba_of(&rgb),
+            };
+            pictures.push(Arc::new(if width.max(height) > TEST_SIDE {
+                strip::reduced(&whole, TEST_SIDE)
+            } else {
+                whole
+            }));
+        }
+        Ok((moments, pictures))
+    }
+
+    /// The sheet with its words on it, as packed RGB8.
+    fn printed(&mut self, sheet: &strip::Sheet) -> Result<Vec<u8>> {
+        let font = crate::captions::bundled(500)[0];
+        let mut lines = Vec::new();
+        for word in &sheet.words {
+            let mut word = word.clone();
+            // The words come from the file: a character the font lacks is shown as one it has.
+            let lacks = text::missing_glyphs(font, &word.text)?;
+            word.text = word.text.chars().map(|c| if lacks.contains(&c) || c.is_control() { '?' } else { c }).collect();
+            let color = crate::state::parse_color(&word.color).unwrap_or([255; 3]);
+            lines.push((text::layout(font, &word)?, color));
+        }
+        let paints = lines
+            .iter()
+            .map(|(line, c)| Paint {
+                shapes: line.shapes.iter().collect(),
+                color: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0],
+                even_odd: false,
+            })
+            .collect();
+        self.drawn(
+            sheet.paper.width,
+            sheet.paper.height,
+            Some(&sheet.paper),
+            &[],
+            &[Group { paints, blur: 0.0, over: 0 }],
+        )
+    }
+}
+
+fn read_effect(path: &Path) -> Result<String> {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    // Twice the limit: line endings may shrink. The check itself counts exactly.
+    if size > effects::MAX_SOURCE_BYTES as u64 * 2 {
+        return Err(Error::new(
+            Code::InvalidEffect,
+            format!("{} is {size} bytes; an effect file is at most {}", path.display(), effects::MAX_SOURCE_BYTES),
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::new(Code::Io, format!("reading {}: {e}", path.display())))
+}
+
+/// Every use of an effect file in a state, with the file's name.
+fn uses(state: &State) -> Vec<(String, EffectUse)> {
+    let clips = state.timeline.iter().flat_map(|tl| &tl.clips);
+    clips
+        .flat_map(|c| {
+            c.effects.iter().filter_map(|e| {
+                Some((
+                    e.effect.as_str().to_string(),
+                    EffectUse {
+                        clip: c.id.clone(),
+                        id: e.id.clone(),
+                        hash: e.hash.clone()?,
+                    },
+                ))
+            })
+        })
+        .collect()
+}

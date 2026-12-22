@@ -69,6 +69,7 @@ an id that is stable for its life. An id is unique within its clip.
 | effect | parameters | range |
 | --- | --- | --- |
 | `blur` | `radius`: pixels | 0 to 100 |
+| an effect file, by name (contract 0.39.0) | `params`: what its manifest lists | what its manifest says |
 
 - **Radius:** counted in canvas pixels at the size the clip's framing gives
   (transform scale 1). A clip scaled to 30% shows its blur scaled by the
@@ -78,6 +79,18 @@ an id that is stable for its life. An id is unique within its clip.
   σ = √(σ₁² + σ₂²).
 - **Bypass:** `bypass: true` keeps the effect, its values and its keyframes,
   and skips it when drawing. It is left out when false.
+
+An effect file is stored with the hash of its exact version and the value of
+every parameter:
+
+```jsonc
+{ "id": "fx3", "effect": "wash", "hash": "5f1c…", "params": { "amount": 0.25, "tint": "#ff8000" } }
+```
+
+`add_effect` takes the version stored last, or the one whose hash is given as
+`effect`, and fills in defaults. `update_effect` changes only the `params`
+given, and with `effect` takes another version of the same file. See
+[effect-files.md](effect-files.md).
 
 Ops (inside `edit_apply`, like every op):
 
@@ -114,7 +127,7 @@ Animatable properties, with the same units as their static form:
 | `scale` | 1 = the framed size (0.38 is 38%) | `transform.scale` |
 | `rotation` | degrees clockwise | `transform.rotation` |
 | `opacity` | 0 to 1 | `transform.opacity` |
-| `effect` + `effect` id + `param` | that parameter's value (`radius`) | the effect's field |
+| `effect` + `effect` id + `param` | that parameter's value: a number (`radius`), or for an effect file also a point or `"#rrggbb"` | the effect's field or `params` |
 
 **Timing**
 - `at` is seconds on the clip, from its first frame, like a gain's `offset`.
