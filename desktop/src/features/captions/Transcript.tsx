@@ -63,6 +63,7 @@ export function Transcript({
           label="Caption options"
           placement="below"
           offset={-140}
+          gap={3}
           trigger={
             <IconButton label="Caption options" data-popover-trigger aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((o) => !o)}>
               <Ellipsis size={17} aria-hidden />

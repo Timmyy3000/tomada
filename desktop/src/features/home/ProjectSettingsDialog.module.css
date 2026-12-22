@@ -4,9 +4,9 @@
 .row { display: flex; align-items: flex-start; gap: var(--space-16); }
 .label { flex: none; width: 132px; line-height: 34px; color: var(--color-text-muted); }
 .value { flex: 1; min-width: 0; }
-.line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-8); }
 /* What is wrong goes under the whole line, after a button that stands beside the field. */
-.line > [role="alert"] { order: 1; }
+.line > [role="alert"][role="alert"] { order: 1; margin-top: 0; }
 .times { color: var(--color-text-dim); }
 .helper,
 .error { margin: 6px 0 0; }

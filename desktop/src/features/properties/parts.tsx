@@ -64,6 +64,7 @@ export function More({ name, children }: { name: string; children: ReactNode }) 
         placement="below"
         align="end"
         offset={top ? 34 : 0}
+        gap={top ? 3 : undefined}
         label={`More for ${name}`}
         trigger={
           <IconButton label={`More for ${name}`} data-popover-trigger aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>

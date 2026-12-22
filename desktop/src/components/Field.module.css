@@ -34,4 +34,5 @@
 
 .why { display: block; flex: 0 0 100%; color: var(--color-error); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-align: end; overflow-wrap: anywhere; }
 .field + .why { margin-top: var(--space-4); }
+.number + .why { margin-top: 7px; }
 .start { text-align: start; }

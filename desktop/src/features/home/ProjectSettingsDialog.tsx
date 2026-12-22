@@ -214,7 +214,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
                   input("target")?.focus();
                 }}
               >
-                <X size={16} />
+                <X size={15} />
               </IconButton>
             )}
           </div>

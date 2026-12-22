@@ -57,7 +57,7 @@ export function NothingSelected({ project }: { project: Project }) {
             {cue && <Item icon={<Captions size={15} aria-hidden />} name={cue.text} detail="Caption" onClick={() => s().selectCue(cue.id)} />}
             {layers.map((b) => {
               const text = b.layers.some((l) => l.kind === "text");
-              const Icon = b.items ? Layers : text ? Type : Shapes;
+              const Icon = b.items && !b.layers.every((l) => l.kind === "text") ? Layers : text ? Type : Shapes;
               return <Item key={b.key} icon={<Icon size={15} aria-hidden />} name={b.label} detail={b.items ? "Group" : text ? "Text" : "Graphic"} onClick={() => s().selectLayers(b.layers.map((l) => l.id))} />;
             })}
             {clips.map((c) => {

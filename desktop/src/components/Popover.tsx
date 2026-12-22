@@ -16,6 +16,7 @@ export function Popover({
   placement = "above",
   align = "start",
   offset = 0,
+  gap = GAP,
   label,
 }: {
   open: boolean;
@@ -26,6 +27,8 @@ export function Popover({
   align?: "start" | "end";
   /** Moved along from where `align` puts it, in px to the right: a menu of a row of buttons that hangs from the row. */
   offset?: number;
+  /** From the button, in px, where it isn't the usual 5. */
+  gap?: number | undefined;
   label: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -39,8 +42,8 @@ export function Popover({
       const vh = window.innerHeight;
       const w = el.offsetWidth;
       const h = el.offsetHeight;
-      const below = anchor.bottom + GAP;
-      const above = anchor.top - GAP - h;
+      const below = anchor.bottom + gap;
+      const above = anchor.top - gap - h;
       const roomBelow = vh - anchor.bottom;
       const roomAbove = anchor.top;
       const flip = placement === "below" ? below + h > vh - EDGE && roomAbove > roomBelow : above < EDGE && roomBelow > roomAbove;
@@ -63,7 +66,7 @@ export function Popover({
       window.removeEventListener("scroll", place, true);
       grown?.disconnect();
     };
-  }, [open, placement, align, offset]);
+  }, [open, placement, align, offset, gap]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
