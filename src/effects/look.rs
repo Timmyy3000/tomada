@@ -68,7 +68,7 @@ impl Look {
         let back = [d / det, -b / det, -c / det, a / det];
         let mut out: Vec<f32> = [place.size.0, place.size.1, width as f64, height as f64].map(|v| v as f32).to_vec();
         out.extend([self.time, self.seed, place.open as u8 as f32, 0.0]);
-        out.extend([a, b, c, d].iter().chain(&back).chain(&[e, f, 0.0, 0.0]).map(|v| *v as f32));
+        out.extend([a, b, c, d].iter().chain(&back).chain(&[e, f, self.file.turns as f64, 0.0]).map(|v| *v as f32));
         out.extend(self.values.iter().flatten());
         out.resize(out.len().max(24), 0.0);
         out

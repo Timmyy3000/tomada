@@ -408,6 +408,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     adapter: Adapter,
     tex_layout: wgpu::BindGroupLayout,
+    /// Where effect files note a budget they spent, on a card that can.
+    told: Option<effects::Told>,
+    /// Hashes of the effect files that ran out of turns in the last frame.
+    spent: Vec<String>,
     uniform_layout: wgpu::BindGroupLayout,
     bg_pipe: wgpu::RenderPipeline,
     plate_pipe: wgpu::RenderPipeline,
@@ -618,6 +622,7 @@ impl Renderer {
         let alpha_pipe = pipeline("plate with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
 
         let masks = mask_pass::Pipes::new(&device, over, premultiplied_over);
+        let told = effects::Told::new(&adapter, &device, [uniform_entry, tex_entry]);
         let adapter = Adapter {
             name: info.name.clone(),
             backend: format!("{:?}", info.backend),
@@ -626,7 +631,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), finished: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), finished: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -666,6 +671,12 @@ impl Renderer {
         self.pool.textures.extend(kept);
     }
 
+    /// The effect files, by hash, with a loop that ran out of turns in the
+    /// last frame; those pixels are magenta. The checks let none through.
+    pub fn spent(&self) -> &[String] {
+        &self.spent
+    }
+
     /// Put a fault into the next frame.
     pub fn fail_next(&mut self, fault: GpuFault) {
         self.injected = Some(fault);
@@ -682,6 +693,10 @@ impl Renderer {
 
     fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
         self.asked.start();
+        self.spent.clear();
+        // Which effect files are drawn, in the places where each can say that it ran out of turns.
+        let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups)));
+        let told = self.told.as_ref().filter(|_| !files.is_empty());
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
@@ -842,7 +857,7 @@ impl Renderer {
                 let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
+                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
                     (made, (fw as f64, fh as f64))
                 } else if radius == 0 {
                     (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
@@ -1004,7 +1019,7 @@ impl Renderer {
                 let view = one.create_view(&Default::default());
                 let uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, tw as f32, th as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
                 let ink = bind("layer", &self.tex_layout, &uniform, Some(&acc_view));
-                let make = effects::Make { tex: &tex, buffer: &buffer, bind: &bind };
+                let make = effects::Make { tex: &tex, buffer: &buffer, bind: &bind, files: &files };
                 let mut turn = effects::Turn::new((tw, th), one);
                 let mut blur = Vec::new();
                 if stage.radius > 0 {
@@ -1152,6 +1167,9 @@ impl Renderer {
             wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        if let Some(told) = told {
+            told.collect(queue, &mut enc);
+        }
         mark(&mut enc, "card: copy for reading back");
         if let Some(marks) = &marks {
             marks.collect(&mut enc, device);
@@ -1166,6 +1184,7 @@ impl Renderer {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
+        let heard = told.map(|t| t.ask());
         let _ = device.poll(wgpu::Maintain::Wait);
         self.sound()?;
         rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
@@ -1183,8 +1202,14 @@ impl Renderer {
         if let Some(marks) = &marks {
             marks.report(device, queue.get_timestamp_period());
         }
+        let spent = heard.map_or(Ok(Vec::new()), |h| h.answer(&files))?;
         self.pool = used.take();
         self.finished = finished;
+        if !spent.is_empty() {
+            // Not kept: the next frame with such a layer has to say so too.
+            self.forget();
+            self.spent = spent;
+        }
         self.asked.frames.set(self.asked.frames.get() + 1);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)

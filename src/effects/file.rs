@@ -276,6 +276,9 @@ pub struct File {
     pub module: wgpu::naga::Module,
     /// The most work one pixel can take. See [`super::MAX_WORK`].
     pub work: u64,
+    /// The turns its loops may take together as they run, which the shader is
+    /// given with the values.
+    pub turns: u32,
 }
 
 pub fn wrong(msg: impl Into<String>) -> Error {
@@ -368,18 +371,24 @@ impl File {
             manifest,
             module: checked.module,
             work: checked.work,
+            turns: checked.turns,
         })
     }
 }
 
-/// Every guard, unless the test of what the time limit does when a loop never
-/// ends has asked for none.
+/// Every guard. Two tests ask for less, of a build that is never shipped: one
+/// of what the time limit does when a loop has no end, and one of what is said
+/// when a loop runs out of turns.
 fn asked_guard() -> Guard {
-    if std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_some() {
-        Guard::None
-    } else {
-        Guard::Whole
+    if cfg!(debug_assertions) {
+        if std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_some() {
+            return Guard::None;
+        }
+        if let Some(turns) = std::env::var("TOMADA_TEST_EFFECT_TURNS").ok().and_then(|v| v.parse().ok()) {
+            return Guard::Budget(turns);
+        }
     }
+    Guard::Whole
 }
 
 /// The manifest of a stored file, without looking at its code: enough to

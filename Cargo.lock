@@ -1245,6 +1245,7 @@ dependencies = [
  "bytemuck",
  "harfrust",
  "libc",
+ "naga",
  "notify",
  "png",
  "pollster",

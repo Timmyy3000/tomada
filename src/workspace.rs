@@ -2361,6 +2361,7 @@ impl Workspace {
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
+        self.effects.spent.clear();
         let mut scene = self.scene(conn, state)?;
         scene.files = self.effect_files(conn, state, &[], None)?;
         self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
@@ -2413,6 +2414,7 @@ impl Workspace {
     /// decoded, posed or drawn.
     #[allow(clippy::too_many_arguments)]
     fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+        self.effects.spent.clear();
         let pass = self.frames_held(conn, state, library, first, end, clean, sink);
         // Whatever the render planned to read from the cache, it is done with.
         if let Some(cache) = self.cache.as_mut() {
@@ -2619,7 +2621,10 @@ impl Workspace {
                 timing::add("encode: hand the frame on", clock);
                 (composited, _) = (true, how.push(How::Rendered));
                 if let Some(key) = key {
-                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    // A picture with a loop that did not end is drawn again each time, to say so each time.
+                    if self.effects.spent.is_empty() {
+                        self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    }
                     memo = still.take().map(|rgb| (key, rgb));
                 }
                 continue;
@@ -2699,7 +2704,9 @@ impl Workspace {
             timing::add("encode: hand the frame on", clock);
             (composited, _) = (true, how.push(How::Rendered));
             if let Some(key) = key {
-                self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
+                if self.effects.spent.is_empty() {
+                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
+                }
                 memo = Some((key, rgb));
             }
         }
@@ -3541,7 +3548,7 @@ impl Workspace {
             frame_hashes: each,
             file_sha256,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video),
+            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -3993,6 +4000,7 @@ impl Workspace {
             adapter,
             frame,
             reuse,
+            warnings: self.turns_spent(),
         })
     }
 

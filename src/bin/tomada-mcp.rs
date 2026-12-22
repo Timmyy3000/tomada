@@ -19,7 +19,7 @@ impl Counted {
     fn take(&self, bytes: usize) {
         let most = MOST.load(Ordering::Relaxed);
         if most > 0 && HELD.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > most {
-            leave(3);
+            leave(apart::TOO_MUCH);
         }
     }
 

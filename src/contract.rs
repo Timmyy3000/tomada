@@ -2525,6 +2525,10 @@ pub struct Render {
     /// How the frame was obtained, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<Reuse>,
+    /// What is wrong in the picture, such as an effect with a loop that did
+    /// not end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]

@@ -1461,8 +1461,8 @@ fn text_that_eats_memory_costs_one_file() {
             .unwrap_or_else(|| panic!("{name}: {listed}"))
             .clone()
     };
-    for name in ["a_large_number", "b_product", "c_deep"] {
-        assert!(of(name)["problem"].as_str().is_some_and(|p| p.contains("to check")), "{name}: {}", of(name));
+    for (name, says) in [("a_large_number", "256 MB"), ("b_product", "256 MB"), ("c_deep", "nested too deep")] {
+        assert!(of(name)["problem"].as_str().is_some_and(|p| p.contains(says)), "{name}: {}", of(name));
     }
     assert!(of("wash")["problem"].is_null() && of("wash")["hash"].is_string());
     s.call("project_create", json!({ "project": P, "width": W, "height": H, "frame_rate": 30 }))
@@ -1479,6 +1479,8 @@ fn text_that_eats_memory_costs_one_file() {
 /// and every other frame are as they were. Only ever run on a processor:
 /// llvmpipe has no watchdog of its own, so nothing but the engine can stop
 /// it, and no graphics card is put at risk.
+// Only a build for tests can be asked to leave the guards out.
+#[cfg_attr(not(debug_assertions), ignore)]
 #[test]
 fn an_endless_effect_costs_one_call() {
     let endless = file("endless", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    var x = uv.x;\n    loop {\n        x = fract(x * 1.7 + 0.1);\n        if (x > 2.0) { break; }\n    }\n    return vec4f(x);\n}\n");
@@ -1540,4 +1542,94 @@ fn an_endless_effect_costs_one_call() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success(), "{status}");
+}
+
+/// A loop that is stopped as it runs is told of by the render it is in, each
+/// time, and not kept in the cache as if nothing were wrong. A look of its own
+/// that returns the same odd alpha is not taken for one.
+#[cfg_attr(not(debug_assertions), ignore)]
+#[test]
+fn a_render_says_which_effect_ran_out_of_turns() {
+    let root = Root::new("turns");
+    let mut ws = root.workspace();
+    let (made, _) = project(&mut ws);
+    drop(ws);
+    let turning = file("turning", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    var c = sample(uv);\n    for (var i = 0; i < 100; i++) { if (uv.x < 0.5) { break; } c.r += 0.001; }\n    return c;\n}\n");
+    let odd = file(
+        "odd",
+        "1",
+        "\"picture\"",
+        "",
+        "fn effect(uv: vec2f) -> vec4f { return vec4f(sample(uv).rgb, -1000.0); }\n",
+    );
+    let mut s = Server::start(&root, &[("TOMADA_ADAPTER", "llvmpipe"), ("TOMADA_TEST_EFFECT_TURNS", "20")]);
+    match s.call("effect_create", json!({ "project": P, "source": turning })) {
+        Err((_, message)) if message.contains("no usable graphics adapter") => return eprintln!("skipped: no llvmpipe here"),
+        created => created.unwrap(),
+    };
+    s.call("effect_create", json!({ "project": P, "source": odd })).unwrap();
+    let seen = s.call("effect_test", json!({ "project": P, "effect": "odd", "output": "odd.png" })).unwrap();
+    assert!(
+        seen["cells"][0]["endless_pixels"].is_null() && seen["cells"][0]["clipped_pixels"].as_u64() > Some(0),
+        "{seen}"
+    );
+    let on = s
+        .call(
+            "edit_apply",
+            json!({ "project": P, "expected_revision": made, "ops": [
+                { "op": "add_effect", "clip": "v", "effect": "colour_adjust", "id": "c" },
+                { "op": "add_effect", "clip": "v", "effect": "turning", "id": "t" }
+            ] }),
+        )
+        .unwrap()["revision"]
+        .clone();
+    let told = |reply: &Value| {
+        let all = reply["warnings"].as_array().cloned().unwrap_or_default();
+        let of: Vec<&str> = all.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("did not end")).collect();
+        assert!(of.len() < 2 && of.iter().all(|w| w.contains("\"turning\"")), "{reply}");
+        of.len() == 1
+    };
+    for name in ["one.png", "two.png"] {
+        let reply = s.call("render_png", json!({ "project": P, "output": name, "frame": 10 })).unwrap();
+        let png = tomada::image::decode_png(&std::fs::read(root.0.join(name)).unwrap()).unwrap();
+        let px = |x: usize| &png.data[(20 * W + x) * 4..][..3];
+        assert!(px(W - 5) == [255, 0, 255] && px(5) != [255, 0, 255], "{name}");
+        assert!(told(&reply), "{name}: {reply}");
+    }
+    let range = json!({ "project": P, "output": "range.mkv", "start": 0, "end": "1/5" });
+    assert!(told(&s.call("render_range", range).unwrap()));
+    // Without it nothing is said.
+    s.call(
+        "edit_apply",
+        json!({ "project": P, "expected_revision": on, "ops": [{ "op": "update_effect", "clip": "v", "id": "t", "bypass": true }] }),
+    )
+    .unwrap();
+    assert!(!told(
+        &s.call("render_png", json!({ "project": P, "output": "three.png", "frame": 10 })).unwrap()
+    ));
+}
+
+/// A helper that nobody is left to end, ends by itself.
+#[test]
+fn a_helper_ends_without_its_engine() {
+    use std::process::{Command, Stdio};
+    let start = Instant::now();
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+        .arg("--check-effect")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its input stays open, as when what it reads takes for ever.
+    let _held = helper.stdin.take();
+    let status = loop {
+        if let Some(status) = helper.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            helper.kill().unwrap();
+            panic!("still there");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(4));
 }

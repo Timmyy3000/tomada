@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use super::window::Area;
 use super::{blur_radius, err, gaussian, turn, whole, Group, Paint, Plate, Renderer};
 use crate::contract::{Code, Error, Result};
+use crate::effects::check::TELLERS;
 use crate::effects::look::{Look, Place, Step};
 use crate::effects::File;
 use crate::image::Rgba;
@@ -253,9 +254,15 @@ pub fn files<'a>(steps: impl Iterator<Item = &'a Step>) -> Vec<Arc<File>> {
 pub(super) struct Pipes {
     /// Into the next float texture, cut to 0 .. 1 and premultiplied.
     draw: wgpu::RenderPipeline,
+    /// The same, and says when a loop ran out of turns.
+    tell: Option<wgpu::RenderPipeline>,
     /// The values just as the author's function returned them.
     raw: wgpu::RenderPipeline,
 }
+
+/// A pipeline, the layout it takes and, for one that says when it ran out of
+/// turns, where.
+type Pipe<'a> = (&'a wgpu::RenderPipeline, &'a wgpu::BindGroupLayout, Option<&'a wgpu::Buffer>);
 
 pub(super) type Compiled = HashMap<String, Pipes>;
 
@@ -279,6 +286,96 @@ pub(super) struct Make<'a> {
     pub tex: MakeTexture<'a>,
     pub buffer: MakeBuffer<'a>,
     pub bind: MakeBind<'a>,
+    /// The frame's effect files, each once.
+    pub files: &'a [Arc<File>],
+}
+
+/// Each file once, by hash.
+pub(super) fn apart_from_each_other(mut files: Vec<Arc<File>>) -> Vec<Arc<File>> {
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(f.hash.clone()));
+    files
+}
+
+/// A number on the card for each effect file of a frame, which the file's
+/// shader sets when a loop of it ran out of turns.
+pub(super) struct Told {
+    layout: wgpu::BindGroupLayout,
+    numbers: wgpu::Buffer,
+    read: wgpu::Buffer,
+}
+
+/// The numbers, on their way back.
+pub(super) struct Heard<'a> {
+    told: &'a Told,
+    done: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+}
+
+impl Told {
+    const BYTES: u64 = TELLERS as u64 * 4;
+
+    /// `None`: this card's fragment shaders cannot write to a buffer.
+    pub fn new(adapter: &wgpu::Adapter, device: &wgpu::Device, given: [wgpu::BindGroupLayoutEntry; 2]) -> Option<Told> {
+        use wgpu::BufferUsages as U;
+        let can = adapter.get_downlevel_capabilities().flags;
+        if !can.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE) {
+            return None;
+        }
+        let [given, picture] = given;
+        let numbers = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("turns spent"),
+                size: Told::BYTES,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Some(Told {
+            layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("effect file"),
+                entries: &[given, picture, numbers],
+            }),
+            numbers: buffer(U::STORAGE | U::COPY_SRC | U::COPY_DST),
+            read: buffer(U::MAP_READ | U::COPY_DST),
+        })
+    }
+
+    /// Start the frame's numbers at zero, and bring them back after it.
+    pub fn collect(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        queue.write_buffer(&self.numbers, 0, &[0; Told::BYTES as usize]);
+        enc.copy_buffer_to_buffer(&self.numbers, 0, &self.read, 0, Told::BYTES);
+    }
+
+    /// Ask for them once the frame is submitted.
+    pub fn ask(&self) -> Heard<'_> {
+        let (tx, done) = std::sync::mpsc::channel();
+        self.read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        Heard { told: self, done }
+    }
+}
+
+impl Heard<'_> {
+    /// The hashes of those of `files` that ran out, once the card is done.
+    pub fn answer(self, files: &[Arc<File>]) -> Result<Vec<String>> {
+        let done = self.done.recv().map_err(|e| err(e.to_string()))?;
+        done.map_err(|e| err(format!("map turns spent: {e}")))?;
+        let numbers: Vec<u8> = self.told.read.slice(..).get_mapped_range().to_vec();
+        self.told.read.unmap();
+        let ran_out = |i: usize| numbers[i.min(TELLERS - 1) * 4..][..4] != [0; 4];
+        Ok(files.iter().enumerate().filter(|(i, _)| ran_out(*i)).map(|(_, f)| f.hash.clone()).collect())
+    }
 }
 
 pub(super) fn draw(enc: &mut wgpu::CommandEncoder, runs: &[Run]) {
@@ -339,12 +436,12 @@ impl Renderer {
             label: Some("effect file"),
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(file.module.clone())),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("effect file"),
-            bind_group_layouts: &[&self.tex_layout],
-            push_constant_ranges: &[],
-        });
-        let pipe = |entry: &str, format| {
+        let pipe = |entry: &str, given: &wgpu::BindGroupLayout, format| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("effect file"),
+                bind_group_layouts: &[given],
+                push_constant_ranges: &[],
+            });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("effect file"),
                 layout: Some(&layout),
@@ -372,8 +469,9 @@ impl Renderer {
             })
         };
         let pipes = Pipes {
-            draw: pipe("tomada_draw", wgpu::TextureFormat::Rgba16Float),
-            raw: pipe("tomada_raw", wgpu::TextureFormat::Rgba32Float),
+            draw: pipe("tomada_draw", &self.tex_layout, wgpu::TextureFormat::Rgba16Float),
+            tell: self.told.as_ref().map(|t| pipe("tomada_tell", &t.layout, wgpu::TextureFormat::Rgba16Float)),
+            raw: pipe("tomada_raw", &self.tex_layout, wgpu::TextureFormat::Rgba32Float),
         };
         self.sound()?;
         self.compiled.insert(file.hash.clone(), pipes.clone());
@@ -458,15 +556,17 @@ impl Renderer {
                     let across = [area[0], top, area[2], (area[1] + area[3] + r).min(height) - top];
                     self.blurred(sigma, place.open, [across, *area], turn, make, runs);
                 }
-                Step::Look(look) => self.pass(
-                    "effect file",
-                    &self.compiled[&look.file.hash].draw,
-                    &look.given(turn.size.0, turn.size.1, place),
-                    *area,
-                    turn,
-                    make,
-                    runs,
-                ),
+                Step::Look(look) => {
+                    let mut given = look.given(turn.size.0, turn.size.1, place);
+                    let at = make.files.iter().position(|f| f.hash == look.file.hash).unwrap_or(TELLERS);
+                    given[7] = at.min(TELLERS - 1) as f32;
+                    let pipes = &self.compiled[&look.file.hash];
+                    let pipe = match (&pipes.tell, &self.told) {
+                        (Some(tell), Some(told)) => (tell, &told.layout, Some(&told.numbers)),
+                        _ => (&pipes.draw, &self.tex_layout, None),
+                    };
+                    self.pass("effect file", pipe, &given, *area, turn, make, runs);
+                }
             }
         }
     }
@@ -480,12 +580,12 @@ impl Renderer {
             let edge = if open { 0.0 } else { 1.0 };
             let mut data = vec![across, down, radius as f32, edge, turn.size.0 as f32, turn.size.1 as f32, 0.0, 0.0];
             data.extend_from_slice(&weights);
-            self.pass(label, &self.blur_pipe, &data, area, turn, make, runs);
+            self.pass(label, (&self.blur_pipe, &self.tex_layout, None), &data, area, turn, make, runs);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pass(&self, label: &'static str, pipe: &wgpu::RenderPipeline, data: &[f32], area: [u32; 4], turn: &mut Turn, make: &Make, runs: &mut Vec<Run>) {
+    fn pass(&self, label: &'static str, (pipe, layout, told): Pipe, data: &[f32], area: [u32; 4], turn: &mut Turn, make: &Make, runs: &mut Vec<Run>) {
         let from = turn.last().create_view(&Default::default());
         let to = turn.next(make);
         let uniform = (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
@@ -493,7 +593,27 @@ impl Renderer {
             label,
             target: to.create_view(&Default::default()),
             pipe: pipe.clone(),
-            bind: (make.bind)(label, &self.tex_layout, &uniform, Some(&from)),
+            bind: match told {
+                None => (make.bind)(label, layout, &uniform, Some(&from)),
+                Some(numbers) => self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&from),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: numbers.as_entire_binding(),
+                        },
+                    ],
+                }),
+            },
             clear: wgpu::Color::TRANSPARENT,
             area: Some(area),
         });

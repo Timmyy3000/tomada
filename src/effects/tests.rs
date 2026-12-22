@@ -468,6 +468,9 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
         (format!("fn effect(uv: vec2f) -> vec4f {{ for (var i = 0; i < 10; i++) {{ i = 0; continue; }}\n{end}"), "always going on"),
         (format!("fn turned(v: f32) -> f32 {{ var x = v; loop {{ x = fract(x + 0.1); if (x > 2.0) {{ break; }} }} return x; }}\nfn effect(uv: vec2f) -> vec4f {{ let x = turned(uv.x);\n{end}"), "in a function it calls"),
         (format!("fn effect(uv: vec2f) -> vec4f {{ loop {{ loop {{ if (uv.x > 3.0) {{ break; }} }} if (uv.x > 3.0) {{ break; }} }}\n{end}"), "one inside another"),
+        // Ends a compiler can count to, far beyond the budget: it must not take them for the only ones.
+        (format!("fn effect(uv: vec2f) -> vec4f {{ var c = 0.0; for (var i = 0; i < 100000; i++) {{ c += 0.1; }} if (c < 0.0) {{ return vec4f(c); }}\n{end}"), "a count that is too far"),
+        (format!("fn effect(uv: vec2f) -> vec4f {{ var i = 0; var c = 0.0; loop {{ i++; c += 0.1; if (i == 1000000) {{ break; }} }} if (c < 0.0) {{ return vec4f(c); }}\n{end}"), "a count to one value"),
     ] {
         let pixels = draw(&code, 5000);
         assert!(pixels.iter().all(|p| *p == [1.0, 0.0, 1.0, check::SPENT]), "{why}: {:?}", pixels[0]);

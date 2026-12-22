@@ -1,7 +1,7 @@
 //! The effect tools: files into the project and out of it, which of them
 //! this computer draws, and trying one out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +41,9 @@ pub(super) struct Held {
     /// Files that were being drawn when the card stopped or took too long,
     /// and what happened.
     stopped: HashMap<String, String>,
+    /// Files with a loop that ran out of turns in the render at hand, by hash,
+    /// with their names.
+    pub(super) spent: BTreeMap<String, String>,
     /// A renderer was left behind with work that may still be running.
     abandoned: bool,
 }
@@ -297,7 +300,19 @@ impl Workspace {
     /// Draw a frame that has effect files in it.
     pub(super) fn drawn_apart(&mut self, frame: Frame, files: Vec<Arc<File>>) -> Result<Vec<u8>> {
         self.compiled(&files)?;
-        self.with_effects(&files, Limit::Frame, move |r| frame.draw(r))
+        let (rgb, spent) = self.with_effects(&files, Limit::Frame, move |r| Ok((frame.draw(r)?, r.spent().to_vec())))?;
+        for file in files.iter().filter(|f| spent.contains(&f.hash)) {
+            self.effects.spent.insert(file.hash.clone(), file.manifest.name.clone());
+        }
+        Ok(rgb)
+    }
+
+    /// What a render says of the effects that ran out of turns in it.
+    pub(super) fn turns_spent(&self) -> Vec<String> {
+        let said = |name: &String| {
+            format!("a loop of the effect {name:?} did not end and was stopped; where it did, the picture is magenta. effect_test shows it, and update_effect takes a version without it")
+        };
+        self.effects.spent.values().map(said).collect()
     }
 
     /// An effect file's own values over a picture.
@@ -363,6 +378,7 @@ impl Workspace {
         let mut effects = vec![blur()];
         effects.extend(builtin::all().iter().map(|f| info(f, Origin::BuiltIn)));
         for path in self.library_files() {
+            self.job.check()?;
             let shown = self.root.short(&path);
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let found = match read_effect(&path).and_then(|s| File::parse(&s)) {
@@ -449,6 +465,7 @@ impl Workspace {
             return Ok(with_source(&file, info(&file, Origin::BuiltIn)));
         }
         for path in self.library_files() {
+            self.job.check()?;
             let shown = Some(self.root.short(&path));
             let named = path.file_stem().is_some_and(|s| s == effect);
             let source = match read_effect(&path) {
