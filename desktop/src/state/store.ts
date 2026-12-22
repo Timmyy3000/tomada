@@ -1398,7 +1398,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       // A running export's or copy's status stays until it ends, and comes back when a status that replaced it goes.
       dismissToast: () => set({ toast: readAt(workToast(), shownId()) }),
-      openExport: () => set((s) => (s.project ? { exportOpen: true } : {})),
+      openExport: () => {
+        const s = get();
+        if (!s.project) return;
+        // Pressed again with the card up on a result: the result is put away, and Export opens on the form.
+        if (s.exportOpen && !s.exporting && s.projectCopy?.status !== "running") s.closeExport();
+        set({ exportOpen: true });
+      },
       // A finished export shows until the dialog is closed on it; one finishing while closed shows on reopening.
       closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }), ...(s.projectCopy?.status === "running" ? {} : { projectCopy: null }) })),
       exportVideo: async (options) => {

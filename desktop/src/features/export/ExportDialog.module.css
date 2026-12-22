@@ -62,7 +62,7 @@
 /* The job's card, hung under the Export button where that names itself --export; else in the window's top corner. */
 .card {
   position: fixed;
-  z-index: 90;
+  z-index: var(--layer-notice);
   top: anchor(--export bottom, 52px);
   right: anchor(--export right, 12px);
   width: min(344px, calc(100vw - 24px));
