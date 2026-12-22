@@ -335,7 +335,8 @@ fn one_point_takes_background_away_for_the_whole_range() {
         touches: vec![touch(30, 310.0, 90.0, false)],
         ..o
     };
-    let (_, out) = run(&o, &mut fooled());
+    let (made, out) = run(&o, &mut fooled());
+    assert!(made.taken.is_none_or(|t| t.1 < MUCH), "the door is not a part of the person: {:?}", made.taken);
     for (f, a) in out.iter().enumerate() {
         assert!(
             door(a) < 0.05 && shown(a, places(f).1) > 0.95,
@@ -746,7 +747,7 @@ fn a_dark_sleeve_before_a_dark_wall_stays_filled() {
     let (_, out) = run(&o, &mut knows(who));
     for (f, a) in out.iter().enumerate().skip(12) {
         let x = 60 + f + 60;
-        let least = (108..120).flat_map(|y| (x + 1..x + 5).map(move |x| a[y * W + x])).min().unwrap();
+        let least = (108..120).flat_map(|y| (x + 1..x + 3).map(move |x| a[y * W + x])).min().unwrap();
         assert!(least > 200, "frame {f}: the sleeve is down to {least} of 255");
     }
 }

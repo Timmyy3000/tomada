@@ -108,11 +108,25 @@ impl Touch {
     }
 }
 
+/// What of `agreed` is surely the person when `touch` is against something:
+/// not a piece that stands apart, under the point.
+fn surely(agreed: &[f32], touch: &Touch) -> Vec<f32> {
+    let mut out = agreed.to_vec();
+    let all = pieces(|i| agreed[i] > 0.05);
+    let largest = all.iter().map(Vec::len).max().unwrap_or(0);
+    for piece in all.iter().filter(|p| p.len() < largest && p.iter().any(|i| touch.covers(*i))) {
+        piece.iter().for_each(|i| out[*i] = 0.0);
+    }
+    out
+}
+
 /// Something that does not belong, by a point on it and its colour there.
 #[derive(Clone)]
 struct Unlike {
     touch: Touch,
     colour: [f32; 3],
+    /// Both models took what the point is on for the person.
+    inside: bool,
 }
 
 impl Unlike {
@@ -132,7 +146,11 @@ impl Unlike {
             near.sort_unstable();
             near[near.len() / 2] as f32
         });
-        Unlike { touch, colour }
+        Unlike {
+            touch,
+            colour,
+            inside: false,
+        }
     }
 
     fn off(&self, c: [f32; 3]) -> f32 {
@@ -349,6 +367,8 @@ struct Tracker<'a> {
     seen: Vec<Vec<u8>>,
     /// Points that were against a whole person: there is nothing else to take away.
     against: Vec<Touch>,
+    /// Points against something that both models took for a person until then.
+    inside: Vec<Touch>,
 }
 
 /// Points kept up over the next key frames: whose, where, and for how long.
@@ -451,6 +471,11 @@ impl Tracker<'_> {
                     *now.last_mut().expect("just added") = Some(m);
                 }
                 None => {}
+            }
+        }
+        for t in touches.iter().filter(|t| !t.belongs && fg[t.cell()] > 0.5) {
+            if was.iter().flatten().any(|m| m[t.cell()] > 0) {
+                self.inside.push(*t);
             }
         }
         // A point holds while the person stays on it, or off it.
@@ -890,8 +915,8 @@ impl Plan<'_> {
 
     /// Where points against something take nothing: well inside the person,
     /// just inside what both models call the person, and round every point
-    /// that belongs.
-    fn protected(&self, t: &Together) -> Vec<f32> {
+    /// that belongs. The first is without the second of these.
+    fn protected(&self, t: &Together) -> (Vec<f32>, Vec<f32>) {
         /// Cells from the edge a point may reach into what one model calls
         /// the person, and into what both do.
         const ONE: usize = 9;
@@ -902,7 +927,9 @@ impl Plan<'_> {
         let (one, both) = (blur(&erode(&any, ONE), 1.5), blur(&erode(&t.agreed, BOTH), 1.0));
         let asked: Vec<&Touch> = self.order.touches.iter().chain(&self.order.person).filter(|t| t.belongs).collect();
         let round = blur(&(0..CELLS).map(|i| asked.iter().any(|t| t.covers(i)) as u8 as f32).collect::<Vec<_>>(), 0.8);
-        (0..CELLS).map(|i| one[i].max(both[i]).max(round[i])).collect()
+        let wide: Vec<f32> = one.iter().zip(&round).map(|(a, b)| a.max(*b)).collect();
+        let narrow = wide.iter().zip(&both).map(|(a, b)| a.max(*b)).collect();
+        (wide, narrow)
     }
 
     /// What both models say of a frame, brought together on the grid.
@@ -1086,8 +1113,11 @@ impl Plan<'_> {
         for u in &self.unlike {
             let i = u.touch.cell();
             if u.off(small[i]) < 45.0 || mid[i] > 0.5 {
-                let keep = keep.get_or_insert_with(|| self.protected(t));
-                taken += u.erase(&mut alpha, rgb, self.part, (self.order.width, self.order.height), keep, &t.agreed);
+                let (wide, narrow) = keep.get_or_insert_with(|| self.protected(t));
+                // A point on what both models took for the person says that they are wrong there.
+                let keep = if u.inside { wide } else { narrow };
+                let size = (self.order.width, self.order.height);
+                taken += u.erase(&mut alpha, rgb, self.part, size, keep, &surely(&t.agreed, &u.touch));
             }
         }
         let taken = taken / t.size;
@@ -1324,6 +1354,7 @@ pub fn make(
         masks: vec![Vec::new(); keys.len()],
         seen: vec![Vec::new(); keys.len()],
         against: Vec::new(),
+        inside: Vec::new(),
     };
     std::thread::scope(|scope| -> Result<()> {
         // Several, so that they are ready while the models are still being loaded.
@@ -1398,9 +1429,12 @@ pub fn make(
         masks,
         seen,
         against,
+        inside,
         ..
     } = track;
-    unlike.retain(|u| !against.iter().any(|t| (t.frame, t.x, t.y) == (u.touch.frame, u.touch.x, u.touch.y)));
+    let same = |t: &Touch, u: &Unlike| (t.frame, t.x, t.y) == (u.touch.frame, u.touch.x, u.touch.y);
+    unlike.iter_mut().for_each(|u| u.inside = inside.iter().any(|t| same(t, u)));
+    unlike.retain(|u| !against.iter().any(|t| same(t, u)));
     let clock = crate::timing::add("cutout: people", clock);
 
     let people: Vec<MattePerson> = chosen
