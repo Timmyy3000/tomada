@@ -35,7 +35,7 @@ pub fn shares(limit: u64) -> Shares {
 /// Counted with H.264 of four pictures to refer to. The first is FFmpeg 9.0.2 as the app
 /// ships it for Windows, the second Ubuntu's 8.0.1, whose pictures take twice the room.
 #[cfg(windows)]
-const TAKES: (u64, u64, u64) = (26 << 20, 36, 3);
+const TAKES: (u64, u64, u64) = (24 << 20, 35, 5);
 #[cfg(not(windows))]
 const TAKES: (u64, u64, u64) = (60 << 20, 62, 5);
 
@@ -97,7 +97,7 @@ mod tests {
         let fit = |pixels: u64, threads: u32| most / decoder(pixels, threads);
         let (hd, uhd) = (1920 * 1080, 3840 * 2160);
         match cfg!(windows) {
-            true => assert_eq!((fit(hd, 1), fit(hd, 8), fit(uhd, 4), fit(uhd, 8)), (8, 5, 2, 1)),
+            true => assert_eq!((fit(hd, 1), fit(hd, 8), fit(uhd, 2), fit(uhd, 8)), (8, 4, 2, 1)),
             false => assert_eq!((fit(hd, 1), fit(hd, 8), fit(uhd, 1), fit(uhd, 4)), (4, 3, 1, 1)),
         }
     }
