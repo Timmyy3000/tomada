@@ -15,9 +15,9 @@ filter = '''
 '''
 threads-required = "num-test-threads"
 
-# These also print how long the longest gap was, which is worth reading when they pass.
+# These also print the longest gap and the memory taken, which are worth reading when they pass.
 [[profile.default.overrides]]
-filter = 'binary(live_gaps)'
+filter = 'binary(live_gaps) | binary(live_memory)'
 threads-required = "num-test-threads"
 success-output = "immediate"
 

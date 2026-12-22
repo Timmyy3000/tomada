@@ -34,6 +34,8 @@ const STRIDE: i32 = 8;
 /// How long the picture may stay more than half a second behind before the
 /// clips are opened anew further on, for the clock to come to.
 const BEHIND: Duration = Duration::from_millis(300);
+/// How long until that is tried again when there was no room for it.
+const REFUSED: Duration = Duration::from_secs(1);
 
 /// What the listening thread leaves for the drawing one.
 #[derive(Default)]
@@ -566,6 +568,8 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     // Since when the picture is far behind, and where it will go on instead.
     let mut behind: Option<Instant> = None;
     let mut leap: Option<i32> = None;
+    // When there was last no room to do so.
+    let mut refused: Option<Instant> = None;
     loop {
         if desk.past(id) {
             return Ok(false);
@@ -586,11 +590,13 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             // The clock has passed it.
             let late = at - k;
             behind = if late > second / 2 { behind.or_else(|| Some(Instant::now())) } else { None };
-            if leap.is_none() && behind.is_some_and(|since| since.elapsed() > BEHIND) {
+            if leap.is_none() && behind.is_some_and(|since| since.elapsed() > BEHIND) && refused.is_none_or(|at| at.elapsed() > REFUSED) {
                 // Reading on does not catch up. Decoders for a place the clock is still to come to have the time to start.
                 let place = at + second;
                 if i64::from(place) < to.film.frames && ws.live_leap(&to.film, i64::from(place)).unwrap_or(false) {
                     leap = Some(place);
+                } else {
+                    refused = Some(Instant::now());
                 }
             }
             k = if leap.is_none() && late > 2 * second { at } else { k + stride(late, took) };

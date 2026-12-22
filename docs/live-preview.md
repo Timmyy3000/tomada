@@ -70,11 +70,13 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
-When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, or 4 when they are 1080p or larger, and always the one that comes in next. While the film plays every clip in the picture has a decoder that stays open to the end of its file: up to 16, or 8 when they are 1080p. Clips beyond that share decoders that start anew for each frame, which is slow.
+When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, the nearest first. While the film plays every clip in the picture has a decoder that stays open to the end of its file, as far as there is memory for them. Clips beyond that share decoders that start anew for each frame, which is slow.
+
+All that a live preview holds stays within **1 GB**, or a tenth of the computer's memory where that is less, but at least 400 MB: its decoders, the ring, the source frames kept and the small copies. The more clips a film shows at once, the fewer threads each decoder gets, as every thread holds pictures of its own. [src/live/budget.rs](../src/live/budget.rs) shares it out. The engine's own program and the card's memory are not counted.
 
 When the clock goes back by more than 8 frames during a `play`, the engine starts again from there. `StreamFrames` and `SharedFrames` show nothing earlier than the picture on screen until `ask`, so for a repeated passage it is better to ask again: `ask` with a new id, then a new `play`.
 
-While the film rests, the engine also makes small copies of its footage in memory, 96 MB at the most, the nearest first; when they are full, the furthest make room for nearer ones. None are made while the film plays, and opening another project lets go of them. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
+While the film rests, the engine also makes small copies of its footage in memory, 85 MB at the most, or less on a computer with little memory, the nearest first; when they are full, the furthest make room for nearer ones. None are made while the film plays, and opening another project lets go of them. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
 
 A line it does not understand is answered with `failed` and the line's id, or 0.
 

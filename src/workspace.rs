@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::frames::Frames;
+use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
@@ -130,16 +131,14 @@ impl Taken {
 
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
-/// The same while a live preview is watched: one for each clip in the picture, and those opened ahead.
+/// The same while a live preview is watched, however small they are: one for each clip in the picture, and
+/// those opened ahead. How many large ones there is room for says [`budget`].
 const LIVE_DECODERS: usize = 16;
-/// And together no larger than this, in pixels of their pictures, once there are
-/// [`WARM_DECODERS`]: one of 1080p takes FFmpeg some 300 MB, less with the few
-/// threads that those after the fourth have.
-const LIVE_PIXELS: u64 = 8 * 1920 * 1080;
 /// Clips that are not in the picture yet are opened up to this many in all, and
 /// one of them also past it: the one that comes in next.
 const AHEAD_DECODERS: usize = 8;
-const AHEAD_PIXELS: u64 = 4 * 1920 * 1080;
+/// Left free for the decoders some clips share when not every one can have its own.
+const SHARED_BYTES: u64 = 128 << 20;
 /// How many frames a decoder reads on while a film plays, rather than another being
 /// started: that one's first frame takes longer to come, and the clock goes on meanwhile.
 const PLAY_REACH: i64 = 150;
@@ -183,10 +182,10 @@ impl Source {
 }
 
 impl Waiting {
-    /// How large the pictures of a picture decoder are. None for a sound decoder.
-    fn pixels(&self) -> Option<u64> {
+    /// What a picture decoder of a live preview takes, in bytes.
+    fn takes(&self) -> Option<u64> {
         match self {
-            Waiting::Frames(of, _) => Some(of.pixels()),
+            Waiting::Frames(of, r) => Some(budget::decoder(of.pixels(), r.threads().unwrap_or(budget::THREADS[0]))),
             Waiting::Sound(..) => None,
         }
     }
@@ -237,6 +236,14 @@ struct Warm {
     live: bool,
     /// And its film plays.
     playing: bool,
+    /// But no frame of it is drawn yet: a decoder that is far behind would hold the first one up.
+    arriving: bool,
+    /// Bytes all of its decoders may take together.
+    most: u64,
+    /// Threads the next one gets: fewer the more clips the film shows at once.
+    threads: u32,
+    /// Not every clip in the picture can have a decoder of its own: some share.
+    crowded: bool,
     /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
     idle: Vec<(Source, FrameReader)>,
 }
@@ -252,9 +259,14 @@ impl Warm {
         assign(&self.kept.lock().unwrap_or_else(|e| e.into_inner()), wanted).iter().map(Option::is_some).collect()
     }
 
+    /// Whether a decoder that is behind is read on, however far that is.
+    fn reads_on(&self) -> bool {
+        self.playing && !self.arriving
+    }
+
     /// How far a kept decoder of `key` is read on to a frame that is needed now.
     fn reach(&self, key: &Source) -> i64 {
-        if self.playing { PLAY_REACH } else { media::reach(key.pixels() as usize) }
+        if self.reads_on() { PLAY_REACH } else { media::reach(key.pixels() as usize) }
     }
 
     /// Let go of the decoders that are for a frame of neither `now` nor `soon`. One of a clip
@@ -264,7 +276,13 @@ impl Warm {
         let serve: HashSet<usize> = assign(&kept, now).into_iter().chain(assign(&kept, soon)).flatten().collect();
         let (mut stay, mut unwanted) = (Vec::new(), Vec::new());
         for (i, (k, since)) in std::mem::take(&mut *kept).into_iter().enumerate() {
-            let of = if serve.contains(&i) || matches!(k, Waiting::Sound(..)) { &mut stay } else { &mut unwanted };
+            // One with more threads than there is room for now is started anew.
+            let fits = |r: &FrameReader| r.threads().is_none_or(|n| n <= self.threads);
+            let stays = match &k {
+                Waiting::Frames(_, r) => serve.contains(&i) && fits(r),
+                Waiting::Sound(..) => true,
+            };
+            let of = if stays { &mut stay } else { &mut unwanted };
             of.push((k, since));
         }
         *kept = stay;
@@ -282,12 +300,12 @@ impl Warm {
 
     /// Let go of the idle decoders that are too many beside those kept for a place, the one unused longest first.
     fn make_room(&mut self) {
-        let (count, pixels) = {
+        let (count, bytes) = {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            kept.iter().filter_map(|(k, _)| k.pixels()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
+            kept.iter().filter_map(|(k, _)| k.takes()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
         };
         let mut gone = Vec::new();
-        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), pixels + self.idle.iter().map(|(of, _)| of.pixels()).sum::<u64>()) {
+        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), bytes + self.idle.iter().map(|(of, _)| self.price(of)).sum::<u64>()) {
             let (of, r) = self.idle.remove(0);
             gone.push((Waiting::Frames(of, r), std::time::Instant::now()));
         }
@@ -315,10 +333,16 @@ impl Warm {
         }
     }
 
-    /// Whether so many picture decoders, with so many pixels together, are too many to keep.
-    fn too_many(&self, count: usize, pixels: u64) -> bool {
+    /// What one more decoder of `key` would take, in bytes.
+    fn price(&self, key: &Source) -> u64 {
+        budget::decoder(key.pixels(), self.threads)
+    }
+
+    /// Whether so many picture decoders, which take so many bytes together, are too many to keep.
+    /// One there always is.
+    fn too_many(&self, count: usize, bytes: u64) -> bool {
         match self.live {
-            true => count > LIVE_DECODERS || count > WARM_DECODERS && pixels > LIVE_PIXELS,
+            true => count > LIVE_DECODERS || count > 1 && bytes > self.most.saturating_sub(if self.crowded { SHARED_BYTES } else { 0 }),
             false => count > WARM_DECODERS,
         }
     }
@@ -326,18 +350,26 @@ impl Warm {
     /// Whether one more, of `key`, would be let go of at once or in place of another. With
     /// `ahead` it is for a clip that is not in the picture, and not the next one to come in.
     fn full(&self, key: &Source, ahead: bool) -> bool {
-        let (count, pixels) = {
+        let (count, bytes) = {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            kept.iter().filter_map(|(k, _)| k.pixels()).fold((1, key.pixels()), |(n, sum), p| (n + 1, sum + p))
+            kept.iter().filter_map(|(k, _)| k.takes()).fold((1, self.price(key)), |(n, sum), p| (n + 1, sum + p))
         };
-        self.too_many(count, pixels) || ahead && (count > AHEAD_DECODERS || count > WARM_DECODERS && pixels > AHEAD_PIXELS)
+        self.too_many(count, bytes) || ahead && count > AHEAD_DECODERS
+    }
+
+    /// Whether there is room for one more of each of these.
+    fn room_for(&self, keys: &[&Source]) -> bool {
+        let new: u64 = keys.iter().map(|key| self.price(key)).sum();
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, bytes) = kept.iter().filter_map(|(k, _)| k.takes()).fold((keys.len(), new), |(n, sum), p| (n + 1, sum + p));
+        !self.too_many(count, bytes)
     }
 
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         // The nearest: clips from several places of one file each have a decoder of their own.
         let away = |k: &Waiting| match k {
-            Waiting::Frames(k, r) if k == key && (r.serves(first, last) || self.playing && r.reaches(last)) => r.away(first).filter(|n| !self.playing || *n <= PLAY_REACH),
+            Waiting::Frames(k, r) if k == key && (r.serves(first, last) || self.reads_on() && r.reaches(last)) => r.away(first).filter(|n| *n <= PLAY_REACH),
             _ => None,
         };
         let Some((_, i)) = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min() else {
@@ -386,11 +418,11 @@ impl Warm {
         let mut gone = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            let sound = new.pixels().is_none();
+            let sound = new.takes().is_none();
             kept.push((new, std::time::Instant::now()));
             // Let go of the oldest of the same kind beyond its limit.
             loop {
-                let same: Vec<(usize, u64)> = kept.iter().enumerate().filter(|(_, (k, _))| k.pixels().is_none() == sound).map(|(i, (k, _))| (i, k.pixels().unwrap_or(0))).collect();
+                let same: Vec<(usize, u64)> = kept.iter().enumerate().filter(|(_, (k, _))| k.takes().is_none() == sound).map(|(i, (k, _))| (i, k.takes().unwrap_or(0))).collect();
                 let over = if sound { same.len() > WARM_SOUNDS } else { self.too_many(same.len(), same.iter().map(|(_, n)| n).sum()) };
                 if !over {
                     break;
@@ -3546,19 +3578,23 @@ impl Workspace {
             // Decoders that are open have the next frame there already.
             let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
             let have = self.warm.have(&wants);
-            let (mut count, mut pixels) = (0, 0);
+            // While the film plays each clip gets a decoder that stays. When there is no room for all
+            // of them, some must be left for those that the others share.
+            let all: u64 = missing.iter().map(|(of, _)| self.warm.price(of)).sum();
+            self.warm.crowded = false;
+            self.warm.crowded = self.warm.playing && self.warm.too_many(missing.len(), all);
+            let (mut count, mut bytes) = (0, 0);
             for ((of, _), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
-                (count, pixels) = (count + 1, pixels + of.pixels());
+                (count, bytes) = (count + 1, bytes + self.warm.price(of));
             }
             let mut have = have.into_iter();
             missing.retain(|(of, _)| {
                 if have.next() == Some(true) {
                     return false;
                 }
-                // While the film plays each clip gets a decoder that stays, as far as there is room for them.
-                let room = self.warm.playing && !self.warm.too_many(count + 1, pixels + of.pixels());
+                let room = self.warm.playing && !self.warm.too_many(count + 1, bytes + self.warm.price(of));
                 if room {
-                    (count, pixels) = (count + 1, pixels + of.pixels());
+                    (count, bytes) = (count + 1, bytes + self.warm.price(of));
                 }
                 !room
             });
@@ -3619,8 +3655,7 @@ impl Workspace {
         self.frame_starts += 1;
         if self.warm.live {
             stall::stage("starting a decoder");
-            let many = self.warm.len().0 >= WARM_DECODERS;
-            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, many);
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads);
         }
         let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);

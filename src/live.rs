@@ -4,6 +4,7 @@
 //! say to each other. The page's half is `desktop/src/live/frames.ts`; both
 //! are described in `docs/live-preview.md`.
 
+pub mod budget;
 mod serve;
 
 pub use serve::serve;

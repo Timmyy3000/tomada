@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::live::budget;
 use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo};
 
 /// Containers `media_import` accepts, by file extension.
@@ -832,7 +833,9 @@ pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u6
     }
     let (next, made) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(vec![None; wanted.len()]));
     std::thread::scope(|scope| {
-        for _ in 0..batches.len().min(side_by_side()) {
+        // A live preview has only so much memory.
+        let most = if live && (0..wanted.len()).map(size).sum::<usize>() > 2 * STACKED { 2 } else { side_by_side() };
+        for _ in 0..batches.len().min(most) {
             scope.spawn(|| {
                 while let Some(batch) = batches.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let of: Vec<&Wanted> = batch.iter().map(|i| &wanted[*i]).collect();
@@ -856,9 +859,9 @@ pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u6
         eprintln!("[tomada] {} of {} source frames did not come out of a shared decoder: each is read by one of its own", failed.len(), wanted.len());
     }
     // Each on its own, but side by side: all of a few are started before the first is waited for.
-    for some in failed.chunks(SIDE_BY_SIDE) {
+    for some in failed.chunks(if live { SIDE_BY_SIDE / 2 } else { SIDE_BY_SIDE }) {
         let open = |w: &Wanted| match live {
-            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, false),
+            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, 1),
             false => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref()),
         };
         let mut readers = some.iter().map(|i| open(&wanted[*i])).collect::<Result<Vec<_>>>()?;
@@ -892,7 +895,7 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
         return Some(out.stdout);
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    let said = wanted.iter().fold(said.into_owned(), |said, w| crate::stall::without_names(&said, &w.file));
+    let said = crate::stall::without_names(&said, wanted.iter().map(|w| w.file.as_path()));
     let said: String = said.chars().take(500).collect();
     eprintln!("[tomada] a decoder shared by {} files gave {} of {whole} bytes and {}: {said}", wanted.len(), out.stdout.len(), how(&out.status));
     None
@@ -909,11 +912,6 @@ pub const WARM_REACH: i64 = 90;
 /// And in bytes of frames read on the way, which for large ones comes sooner:
 /// 17 frames of 1080p, about what finding the place anew takes.
 const WARM_BYTES: i64 = 110_000_000;
-/// Threads of a live preview's decoder. Each holds back a frame before the first
-/// comes out, and more than this do not read faster.
-const LIVE_THREADS: &str = "8";
-/// And when many are open at once, for each also holds frames in memory.
-const FEW_THREADS: &str = "4";
 /// Where a live preview's decoder starts instead, in seconds before the place it
 /// was to go to, when that place never came.
 const EARLIER: [f64; 2] = [10.0, 60.0];
@@ -935,21 +933,27 @@ struct Run {
     last: i64,
     /// The matrix its colours are read with; see [`read_as`].
     matrix: Option<&'static str>,
-    threads: Option<&'static str>,
+    /// For a live preview, which keeps what each takes small; otherwise FFmpeg's own choice.
+    threads: Option<u32>,
 }
 
 impl Run {
     fn command(&self, seek: Option<&Seek>) -> Command {
         let mut c = ffmpeg();
         if let Some(threads) = self.threads {
-            c.args(["-threads", threads]);
+            c.args(["-filter_threads", &threads.max(2).to_string(), "-threads", &threads.to_string()]);
         }
         let pick = pick(&mut c, &self.file, self.first, self.last, seek);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (self.last - self.first + 1).max(1).to_string();
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count]);
+        if let Some(threads) = self.threads {
+            // Finished pictures that wait for the pipe: large ones, of which it would keep eight.
+            c.args(["-thread_queue_size", &budget::queue(threads).to_string()]);
+        }
+        c.args(["-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         c
     }
@@ -1054,10 +1058,11 @@ impl FrameReader {
     /// When it ends without a frame it is started again: at the same place if it
     /// failed, and further back if the place never came. It does not read the
     /// file from its start, which can take many seconds. `media` is the hash of
-    /// what the file holds, and `many` says that many decoders are open.
+    /// what the file holds, and `threads` how many it may use: more
+    /// read faster and take more memory ([`budget::decoder`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, many: bool) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: Some(if many { FEW_THREADS } else { LIVE_THREADS }) };
+    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: Some(threads) };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
         Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
@@ -1093,6 +1098,11 @@ impl FrameReader {
     /// How many frames it reads to get to `index`, when it can.
     pub fn away(&self, index: i64) -> Option<i64> {
         self.reaches(index).then_some(index - self.at)
+    }
+
+    /// Threads it was given, for one of a live preview.
+    pub fn threads(&self) -> Option<u32> {
+        self.run.threads
     }
 
     /// Note why it is not read on to `index`, for the log of a live preview.
@@ -1695,7 +1705,7 @@ mod probe_tests {
         let want = FrameReader::open(&file, 160, 90, 0, 119, None, None).unwrap().frame(40).unwrap().to_vec();
         // Sent to the key frame at 60, from where the 40th never comes.
         let late = Seek { at: index.seek(60, 119).unwrap().at, ..index.seek(40, 119).unwrap() };
-        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", true).unwrap();
+        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", 4).unwrap();
         assert!(reader.frame(40).unwrap() == want);
         assert_eq!(reader.aside.as_ref().unwrap().again, 1);
         let _ = std::fs::remove_dir_all(&dir);

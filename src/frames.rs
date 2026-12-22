@@ -31,6 +31,11 @@ impl Frames {
         Frames { most, bytes: 0, clock: 0, kept: HashMap::new() }
     }
 
+    /// Keep at most so many bytes from the next frame on.
+    pub fn limit(&mut self, most: usize) {
+        self.most = most;
+    }
+
     pub fn get(&mut self, media: &str, frame: i64) -> Option<Arc<Rgba>> {
         self.clock += 1;
         let (picture, used) = self.kept.get_mut(&(media.to_string(), frame))?;

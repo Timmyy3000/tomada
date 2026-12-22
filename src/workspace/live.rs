@@ -32,12 +32,49 @@ impl Workspace {
     /// than between single calls.
     pub fn watch_live(&mut self) {
         self.warm.live = true;
+        self.live_limit(budget::limit(budget::memory()));
+    }
+
+    /// The most bytes the live preview holds: its decoders, frames, small copies and ring together.
+    pub fn live_limit(&mut self, limit: u64) {
+        let shares = budget::shares(limit);
+        (self.warm.most, self.warm.threads) = (shares.decoders, budget::THREADS[0]);
+        self.sources.limit(shares.frames);
+        self.small.limit(shares.copies);
+    }
+
+    /// The most threads with which the decoders of the film's fullest moment fit in the memory there
+    /// is: those of the clips in the picture, and of those that come in within two seconds.
+    fn live_threads(&self, state: &State, library: &Library) -> Result<u32> {
+        let tl = timeline::of(state)?;
+        let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
+        let mut turns: Vec<(Time, bool, u64)> = Vec::new();
+        for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c)) {
+            for hash in std::iter::once(&c.media).chain(c.mask.as_ref().and_then(|m| m.matte.as_ref())) {
+                let Some(video) = library.get(hash).and_then(|media| media.info.video.as_ref()) else { continue };
+                let pixels = u64::from(video.width) * u64::from(video.height);
+                turns.push((c.start.minus(Time::int(AHEAD_SECONDS))?, true, pixels));
+                turns.push((c.start.plus(c.duration)?, false, pixels));
+            }
+        }
+        // One that ends makes room for one that begins at the same time.
+        turns.sort();
+        let fits = |threads: u32| {
+            let (mut now, mut most) = (0, 0);
+            for (_, begins, pixels) in &turns {
+                let takes = budget::decoder(*pixels, threads);
+                now = if *begins { now + takes } else { now - takes };
+                most = now.max(most);
+            }
+            most <= self.warm.most
+        };
+        Ok(budget::THREADS.into_iter().find(|threads| fits(*threads)).unwrap_or(1))
     }
 
     /// Whether the film plays from now on. Then the decoders read on further before
     /// others are started, every clip gets one that stays, and no small copies are made.
     pub fn live_playing(&mut self, playing: bool) {
-        self.warm.playing = playing;
+        (self.warm.playing, self.warm.arriving) = (playing, playing);
         if playing {
             self.small.halt();
         }
@@ -56,6 +93,7 @@ impl Workspace {
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
+        self.warm.threads = self.live_threads(&state, &library)?;
         Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
 
@@ -65,6 +103,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {}", film.frames)));
         }
         let mut out = None;
+        let soft = self.soft.is_some();
         self.view = Some(view);
         let done = self.frames(&film.conn, &film.state, &film.library, frame, frame + 1, false, |_, pixels| {
             out = Some(pixels.clone());
@@ -72,6 +111,8 @@ impl Workspace {
         });
         self.view = None;
         done?;
+        // From the first sharp frame on.
+        self.warm.arriving &= soft;
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
     }
 
@@ -109,6 +150,7 @@ impl Workspace {
     /// The playhead has come to `frame`: let go of the decoders of where it was,
     /// so that they do not take the processor from the ones needed here.
     pub fn live_arrive(&mut self, film: &Film, frame: i64) -> Result<()> {
+        self.warm.arriving = self.warm.playing;
         if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
             let now = self.live_shown(film, frame, (frame + 1).min(film.frames))?;
             let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?)?;
@@ -126,22 +168,25 @@ impl Workspace {
     }
 
     /// Open the clips in the picture at `frame`, to go on from there once the clock has come
-    /// to it, beside the decoders that are behind. False when there is no room for them.
+    /// to it, beside the decoders that are behind. False, and none is opened, when there is
+    /// no room for all that are missing.
     pub fn live_leap(&mut self, film: &Film, frame: i64) -> Result<bool> {
         let shown = self.live_shown(film, frame, frame + 1)?;
-        let mut opened = false;
+        let mut missing: Vec<(&Source, i64)> = Vec::new();
         for (of, source, _) in &shown {
-            if self.warm.ready(of, *source) {
-                continue;
+            // The same frame twice is read once.
+            if !self.warm.ready(of, *source) && !missing.contains(&(of, *source)) {
+                missing.push((of, *source));
             }
-            if self.warm.full(of, false) {
-                return Ok(false);
-            }
-            let reader = self.new_reader(of, &film.library[&of.media], *source, *source, true)?;
-            self.warm.keep(of.clone(), reader);
-            opened = true;
         }
-        Ok(opened)
+        if missing.is_empty() || !self.warm.room_for(&missing.iter().map(|(of, _)| *of).collect::<Vec<_>>()) {
+            return Ok(false);
+        }
+        for (of, source) in missing {
+            let reader = self.new_reader(of, &film.library[&of.media], source, source, true)?;
+            self.warm.keep(of.clone(), reader);
+        }
+        Ok(true)
     }
 
     /// Open the clips that come in within two seconds after `frame`, so that
@@ -264,6 +309,14 @@ impl Workspace {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
         }
+    }
+
+    /// What the open decoders are reckoned to take, the threads of the next one, and the bytes of
+    /// source frames and of small copies held. For tests.
+    #[doc(hidden)]
+    pub fn live_memory(&self) -> (u64, u32, usize, usize) {
+        let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
+        (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1)
     }
 
     /// Clips held open, and bytes of source frames held in memory. For tests.

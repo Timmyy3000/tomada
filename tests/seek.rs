@@ -108,7 +108,7 @@ fn a_live_decoder_gives_the_same_frames() {
     make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
     let (_, mut index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
     let whole = run(&file, 0, 60, None);
-    let open = |index: &media::Index, first: i64| FrameReader::open_live(&file, 160, 90, first, 170, index.seek(first, 170), None, "hash", false).unwrap();
+    let open = |index: &media::Index, first: i64| FrameReader::open_live(&file, 160, 90, first, 170, index.seek(first, 170), None, "hash", 8).unwrap();
     for first in [0, 1, 40] {
         let mut reader = open(&index, first);
         assert!(reader.reaches(first) && reader.unfinished());

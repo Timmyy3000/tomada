@@ -46,6 +46,8 @@ struct Kept {
     near: HashMap<(String, i64), i64>,
     /// Counts the times that what is wanted ended, with a piece half done.
     halts: u64,
+    /// The most bytes they may take, where that is not [`MOST_BYTES`].
+    most: Option<usize>,
     closed: bool,
 }
 
@@ -58,7 +60,7 @@ impl Kept {
     /// Make room for more of `piece`: let go of the copies that are furthest away, if
     /// they are further than it is. False when all that is kept is nearer.
     fn room_for(&mut self, piece: &(String, i64)) -> bool {
-        while self.bytes >= MOST_BYTES {
+        while self.bytes >= self.most.unwrap_or(MOST_BYTES) {
             let of = |(media, frame): &(String, i64)| (media.clone(), frame.div_euclid(PIECE) * PIECE);
             let pieces: HashSet<(String, i64)> = self.frames.keys().map(of).collect();
             let Some(furthest) = pieces.into_iter().max_by_key(|p| self.away(p)) else { return false };
@@ -132,11 +134,16 @@ impl Small {
         kept.halts += 1;
     }
 
+    /// The most bytes they may take from now on.
+    pub fn limit(&mut self, most: usize) {
+        self.desk.look().most = Some(most);
+    }
+
     /// Let go of every copy, and make no more until some are wanted again.
     pub fn clear(&mut self) {
         let mut kept = self.desk.look();
         let halts = kept.halts + 1;
-        *kept = Kept { halts, ..Kept::default() };
+        *kept = Kept { halts, most: kept.most, ..Kept::default() };
     }
 
     /// The copy of a source frame, if it is there.

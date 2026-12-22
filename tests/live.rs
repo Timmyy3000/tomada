@@ -459,3 +459,60 @@ fn a_silent_connection_holds_nobody_up() {
     }
     drop((silent, slow));
 }
+
+/// Two clips of a long file at once, playing, with memory for so many decoders.
+fn two_playing(name: &str, decoders: f64) -> (Root, Workspace, tomada::Film) {
+    use tomada::live::budget;
+    let root = Root::new(name);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=10", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"])
+        .arg(root.0.join("long.mp4"))
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success());
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "long.mp4").unwrap().hash;
+    let ops = [placed(0, &media, 0, 0, 7, 0.4), placed(1, &media, 1, 2, 7, 0.4)].concat();
+    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    let room = (budget::decoder(160 * 90, budget::THREADS[0]) as f64 * decoders) as u64;
+    let limit = (100u64..2000).map(|mb| mb << 20).find(|limit| budget::shares(*limit).decoders >= room).unwrap();
+    ws.watch_live();
+    ws.live_limit(limit);
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_frame(&film, 0, (W, H)).unwrap();
+    ws.live_ahead(&film, 0, || false).unwrap();
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
+    (root, ws, film)
+}
+
+/// Going on further ahead is for all clips or for none: with room for one of two, nothing is started, however often it is tried.
+#[test]
+fn a_leap_there_is_no_room_for_starts_nothing() {
+    let (_root, mut ws, film) = two_playing("leap", 3.3);
+    for frame in 1..12 {
+        assert!(!ws.live_leap(&film, 60 + frame).unwrap());
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+        ws.live_ahead(&film, frame, || false).unwrap();
+    }
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
+    let (_root, mut ws, film) = two_playing("leaps", 4.3);
+    assert!(ws.live_leap(&film, 60).unwrap());
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (4, 4));
+    ws.live_frame(&film, 60, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "those are the ones it goes on with");
+}
+
+/// A click on another place while it plays opens that place anew; a picture that is late reads on.
+#[test]
+fn a_new_place_far_ahead_is_not_read_up_to() {
+    let (_root, mut ws, film) = two_playing("click", 10.0);
+    ws.live_frame(&film, 100, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 2, "late: read on");
+    ws.live_playing(false);
+    ws.live_playing(true);
+    ws.live_arrive(&film, 200).unwrap();
+    ws.live_frame(&film, 200, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "asked for: opened there");
+}

@@ -255,7 +255,7 @@ impl Decoder {
     pub fn listen(&self, from: impl Read) {
         let (mut from, mut line) = (BufReader::new(from), Vec::new());
         while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            let said = without_names(&String::from_utf8_lossy(&line), &self.file);
+            let said = without_names(&String::from_utf8_lossy(&line), [self.file.as_path()]);
             line.clear();
             let mut facts = self.facts();
             if facts.said.len() + said.len() < SAID {
@@ -287,12 +287,16 @@ impl Decoder {
     }
 }
 
-/// What a program said about `file`, without its name, its folder or any other path.
-pub fn without_names(said: &str, file: &Path) -> String {
+/// What a program said about these files, without their names, their folders or any other path.
+/// The names of all of them go first, the longest before those that are part of it: what is
+/// left of a path is known by its slashes, and a folder with a space in it would be cut in two.
+pub fn without_names<'a>(said: &str, files: impl IntoIterator<Item = &'a Path>) -> String {
+    let names = files.into_iter().flat_map(|file| [Some(file.as_os_str()), file.parent().map(Path::as_os_str), file.file_name(), file.file_stem()]);
+    let mut names: Vec<String> = names.flatten().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
     let mut out = said.trim().to_string();
-    let names = [Some(file.as_os_str()), file.parent().map(Path::as_os_str), file.file_name(), file.file_stem()];
-    for name in names.into_iter().flatten().map(|name| name.to_string_lossy()).filter(|name| !name.is_empty()) {
-        out = out.replace(&*name, "<file>");
+    for name in names {
+        out = out.replace(&name, "<file>");
     }
     out.split_whitespace().map(|word| if word.contains(['/', '\\']) { "<path>" } else { word }).collect::<Vec<_>>().join(" ")
 }
@@ -305,10 +309,16 @@ mod tests {
     fn what_a_decoder_says_names_no_file() {
         let file = Path::new("/home/ada lovelace/my films/first cut.mp4");
         let said = "[in#0 @ 0x55] Error opening input file /home/ada lovelace/my films/first cut.mp4.\n";
-        assert_eq!(without_names(said, file), "[in#0 @ 0x55] Error opening input file <file>.");
+        assert_eq!(without_names(said, [file]), "[in#0 @ 0x55] Error opening input file <file>.");
         for said in ["first cut.mp4: Invalid data", "'first cut' is odd", "see /home/ada lovelace/my films", "tried /etc/passwd first", "C:\\Users\\ada is not there"] {
-            let out = without_names(said, file);
+            let out = without_names(said, [file]);
             assert!(!["ada", "films", "first cut", "passwd"].iter().any(|name| out.contains(name)), "{out}");
+        }
+        // Of several files, in whichever order they are named and given.
+        let other = Path::new("/home/ada lovelace/summer trip/a b.mp4");
+        let said = "/home/ada lovelace/summer trip/a b.mp4: broken, /home/ada lovelace/my films/first cut.mp4: gone";
+        for files in [[file, other], [other, file]] {
+            assert_eq!(without_names(said, files), "<file>: broken, <file>: gone");
         }
     }
 
