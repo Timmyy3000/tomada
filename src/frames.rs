@@ -56,6 +56,18 @@ impl Frames {
         }
     }
 
+    /// Let go of every frame.
+    pub fn clear(&mut self) {
+        (self.bytes, self.kept) = (0, HashMap::new());
+    }
+
+    /// Turn every frame into its negative. For tests.
+    pub(crate) fn spoil(&mut self) {
+        for (picture, _) in self.kept.values_mut() {
+            Arc::make_mut(picture).data.iter_mut().for_each(|v| *v = !*v);
+        }
+    }
+
     /// Bytes and frames held now.
     pub fn held(&self) -> (usize, usize) {
         (self.bytes, self.kept.len())
