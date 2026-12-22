@@ -130,7 +130,8 @@ describe("0045 keys on the timeline", () => {
   it("V and C pick the tool; with the razor a click splits the clip and its sound there", async () => {
     const store = await setup();
     // The sound's volume line takes drags only with the Selection tool, so it can't swallow the razor's click.
-    expect(el("c-interview-a").querySelector("[data-gain]")).not.toBeNull();
+    fireEvent.pointerEnter(el("c-interview-a"));
+    expect(el("c-interview-a").querySelector("[data-gain='clip']")).not.toBeNull();
     await key("c");
     expect(store.getState().tool).toBe("razor");
     expect(el("c-interview-a").querySelector("[data-gain]")).toBeNull();

@@ -376,28 +376,10 @@
   .lane { transition: opacity var(--motion-quick); }
 }
 
-/* 10D clip volume: a thin accent line on a contrasting halo over the waveform, on a selected or hovered clip or one
-   with level changes. Wide invisible strokes take the drags; the clip's trim zones sit above them and win. */
-.gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; visibility: hidden; }
-.clip:hover > .gain,
-.clip[data-selected] > .gain,
-.gain[data-automated],
-.gain[data-dragging] { visibility: visible; }
-.gainHalo { fill: none; stroke: var(--color-raised); stroke-opacity: 0.85; stroke-width: 4; stroke-linejoin: round; }
-.gainPath { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-linejoin: round; }
+/* A sound clip's volume, over its waveform. Wide invisible strokes take the drags; the clip's trim zones sit above them
+   and win. */
+.gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.gainPath { fill: none; stroke: var(--color-text); stroke-width: 1.5; stroke-linejoin: round; }
 .gainHit { stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: ns-resize; }
-.gainKey { fill: var(--color-accent); stroke: var(--color-raised); stroke-width: 1.5; pointer-events: all; cursor: ew-resize; }
+.gainKey { fill: var(--color-primary); stroke: transparent; stroke-width: 6; pointer-events: all; cursor: ew-resize; }
 .gain:not([data-editable]) .gainKey { cursor: default; } /* locked, picking or another tool: nothing to drag */
-.gainReadout {
-  position: absolute;
-  z-index: 5; /* above the playhead, which draws in the ruler band (z 4) */
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-raised);
-  box-shadow: var(--shadow-lift);
-  color: var(--color-text);
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-  pointer-events: none;
-}

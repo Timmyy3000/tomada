@@ -73,6 +73,8 @@ export const ClipView = memo(function ClipView({
   on: RefObject<ClipHandlers>;
 }) {
   const audio = isAudioTrack(t);
+  // The volume line is drawn only while a sound clip is pointed at or selected: calm, and nothing to work out for the rest.
+  const [over, setOver] = useState(false);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
   // A clip is its projected duration less a 2 px trailing gap.
   const width = Math.max(2, timeToX(dur, ppf) - 2);
@@ -144,6 +146,8 @@ export const ClipView = memo(function ClipView({
       data-film={(!audio && !clip.text) || undefined}
       data-keyframed={keyTimes.length > 0 || undefined}
       data-referable={referable || undefined}
+      onPointerEnter={audio ? () => setOver(true) : undefined}
+      onPointerLeave={audio ? () => setOver(false) : undefined}
       onPointerDown={(e) => {
         if (referable && e.altKey && e.button === 0) {
           beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
@@ -165,19 +169,21 @@ export const ClipView = memo(function ClipView({
             {name}
           </span>
           {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
-          <GainLine
-            clipId={clip.id}
-            levels={levelsOf(clip, fps, 0)}
-            duration={dur / fps}
-            pps={(drawW / dur) * fps}
-            width={drawW}
-            top={lay.waveTop}
-            bottom={height - 3}
-            editable={!t.locked && !picking && tool === "select"}
-            onCommit={(op, label) => on.current.gain(op, label)}
-            // As a body click: a clip already in the selection keeps the selection as it is.
-            onSelect={() => !selected && on.current.select(clip)}
-          />
+          {(over || selected) && (
+            <GainLine
+              clipId={clip.id}
+              levels={levelsOf(clip, fps, 0)}
+              duration={dur / fps}
+              pps={(drawW / dur) * fps}
+              width={drawW}
+              top={lay.waveTop}
+              bottom={height - 3}
+              editable={!t.locked && !picking && tool === "select"}
+              onCommit={(op, label) => on.current.gain(op, label)}
+              // As a body click: a clip already in the selection keeps the selection as it is.
+              onSelect={() => !selected && on.current.select(clip)}
+            />
+          )}
         </>
       ) : (
         <>
