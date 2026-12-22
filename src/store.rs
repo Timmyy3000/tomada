@@ -1035,10 +1035,14 @@ pub fn set_media_stamp(conn: &Connection, hash: &str, stamp: &Stamp) -> Result<(
     Ok(())
 }
 
-/// Add what a media file says of its colours to an index made before that was kept.
-pub fn set_media_matrix(conn: &Connection, hash: &str, matrix: &str) -> Result<()> {
-    conn.execute("UPDATE media SET video_index = json_set(video_index, '$.matrix', ?2) WHERE hash = ?1", params![hash, matrix]).map_err(db)?;
-    Ok(())
+/// Add what media files say of their colours, by hash, to indexes made
+/// before that was kept: all of them in one commit.
+pub fn set_media_matrices(conn: &mut Connection, said: &[(String, String)]) -> Result<()> {
+    let tx = conn.transaction().map_err(db)?;
+    for (hash, matrix) in said {
+        tx.execute("UPDATE media SET video_index = json_set(video_index, '$.matrix', ?2) WHERE hash = ?1", params![hash, matrix]).map_err(db)?;
+    }
+    tx.commit().map_err(db)
 }
 
 /// Record a linked media file under its content hash. Importing the same

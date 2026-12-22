@@ -2513,7 +2513,15 @@ impl Workspace {
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
 
-        timing::add("prepare: place the clips and make the keys", clock);
+        let clock = timing::add("prepare: place the clips and make the keys", clock);
+        if decodes {
+            let shown = stacks.iter().zip(&expected).filter(|(_, expected)| !**expected).flat_map(|(stack, _)| stack.iter().map(|(clip, _)| *clip));
+            let clips: HashSet<usize> = shown.collect();
+            let pictures = clips.iter().map(|clip| (&library[&tl.clips[*clip].media], &files[clip].0));
+            let matte = |clip: &usize| Some((library.get(tl.clips[*clip].mask.as_ref()?.matte.as_ref()?)?, &mattes.get(clip)?.0));
+            self.ask_matrices(pictures.chain(clips.iter().filter_map(matte)))?;
+        }
+        timing::add("prepare: ask files about their colours", clock);
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
@@ -2707,22 +2715,33 @@ impl Workspace {
         Ok(Pass { stacks, composited, how, keys })
     }
 
-    /// What a file says its colours were made with, where that decides how it
-    /// is read: from its index, or asked of the file once and then kept.
-    fn matrix(&mut self, file: &Path, height: u32, media: &timeline::Media) -> Result<Option<String>> {
-        if height < media::HD || media.index.matrix.is_some() {
-            return Ok(media.index.matrix.clone());
+    /// Ask the files of `media` that are about to be decoded what they say of
+    /// their colours, where that matters and their index does not hold it:
+    /// all at once, and only the first time a project from before it was
+    /// kept is drawn by this engine.
+    fn ask_matrices<'a>(&mut self, media: impl Iterator<Item = (&'a timeline::Media, &'a PathBuf)>) -> Result<()> {
+        let mut asked: HashMap<&String, &PathBuf> = HashMap::new();
+        for (m, file) in media {
+            if m.index.matrix.is_none() && !self.matrices.contains_key(&m.info.hash) && m.info.video.as_ref().is_some_and(media::asks_matrix) {
+                asked.insert(&m.info.hash, file);
+            }
         }
-        if let Some(said) = self.matrices.get(&media.info.hash) {
-            return Ok(Some(said.clone()));
+        if asked.is_empty() {
+            return Ok(());
         }
-        let said = media::matrix(file)?;
+        let (hashes, files): (Vec<&String>, Vec<PathBuf>) = asked.into_iter().map(|(hash, file)| (hash, file.clone())).unzip();
+        let said: Vec<(String, String)> = hashes.into_iter().cloned().zip(media::matrices(&files)?).collect();
         // A project that cannot be written to is asked about again by the next process.
-        if let Some(Ok(conn)) = self.stamps.0.as_ref().map(|p| store::open(p)) {
-            let _ = store::set_media_matrix(&conn, &media.info.hash, &said);
+        if let Some(Ok(mut conn)) = self.stamps.0.as_ref().map(|p| store::open(p)) {
+            let _ = store::set_media_matrices(&mut conn, &said);
         }
-        self.matrices.insert(media.info.hash.clone(), said.clone());
-        Ok(Some(said))
+        self.matrices.extend(said);
+        Ok(())
+    }
+
+    /// What a file says of its colours, as far as it is known.
+    fn matrix(&self, media: &timeline::Media) -> Option<String> {
+        media.index.matrix.clone().or_else(|| self.matrices.get(&media.info.hash).cloned())
     }
 
     /// The source frames of `wanted` (media, frame, file and picture size)
@@ -2748,7 +2767,7 @@ impl Workspace {
         let mut asked = Vec::new();
         for (media, frame, (file, width, height)) in &missing {
             let of = &library[*media];
-            asked.push(media::Wanted { file: file.clone(), width: *width, height: *height, frame: *frame, seek: of.index.seek(*frame, *frame), matrix: self.matrix(file, *height, of)? });
+            asked.push(media::Wanted { file: file.clone(), width: *width, height: *height, frame: *frame, seek: of.index.seek(*frame, *frame), matrix: self.matrix(of) });
         }
         let made = media::frames_at_once(&asked)?;
         timing::add("decode: many clips at once", clock);
@@ -2769,7 +2788,7 @@ impl Workspace {
         let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
-        let matrix = self.matrix(&file.0, file.2, media)?;
+        let matrix = self.matrix(media);
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
         let reader = FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
