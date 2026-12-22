@@ -23,7 +23,7 @@
   background: none;
   color: var(--color-text);
   font-size: var(--type-ui-size);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-regular);
   text-align: start;
 }
 .navItem svg { flex: none; color: var(--color-text-muted); }
@@ -32,7 +32,7 @@
 
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); flex: none; height: 64px; padding: 0 14px 0 var(--space-24); }
-.foot { display: flex; justify-content: flex-end; gap: var(--space-8); flex: none; padding: var(--space-16) var(--space-24) var(--space-24); }
+.foot { display: flex; justify-content: flex-end; gap: var(--space-8); flex: none; padding: 0 var(--space-24) 20px; }
 /* The project's own page stands apart from the app's. */
 .navItem[data-apart] { margin-bottom: var(--space-12); }
 .pageTitle { margin: 0; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); }
@@ -43,6 +43,8 @@
 .row { display: flex; align-items: flex-start; gap: var(--space-16); }
 .rowLabel { flex: none; width: 132px; margin: 0; font-size: var(--type-ui-size); line-height: 34px; font-weight: var(--weight-regular); color: var(--color-text-muted); }
 .appearance { flex: 1; max-width: 330px; }
+/* 24 px under the choice above, 12 px over the tiles. */
+.themeLabel { margin: var(--space-8) 0 var(--space-12); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-regular); color: var(--color-text-muted); }
 .palettes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px var(--space-16); }
 .choice { position: relative; display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; cursor: pointer; }
 /* The radio lies over the picture, unstyled, so global.css's keyboard ring outlines the picture (decision 0040). */
@@ -59,7 +61,7 @@
 .choiceLabel { font-size: var(--type-ui-size); line-height: var(--type-ui-leading); color: var(--color-text-muted); }
 .choice:has(input:checked) .choiceLabel { color: var(--color-text); font-weight: var(--weight-semibold); }
 /* A sketch of the editor in the palette: a panel, the viewer over the timeline, a panel. */
-.swatch { display: flex; gap: 5px; height: 96px; padding: var(--space-8); overflow: hidden; border-radius: var(--radius-popover); box-shadow: inset 0 0 0 1px var(--color-rule); }
+.swatch { display: flex; gap: 5px; height: 96px; padding: var(--space-8); overflow: hidden; border-radius: 11px; }
 .choice:hover .swatch { box-shadow: inset 0 0 0 1px var(--color-control-border); }
 .choice:has(input:checked) .swatch { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .swatch span { display: block; border-radius: 5px; }
@@ -69,7 +71,7 @@
 .swatch > span:nth-child(2) > span:first-child { flex: 1; }
 .swatch > span:nth-child(2) > span:last-child { display: flex; flex-direction: column; gap: var(--space-4); height: 26px; padding: 5px; }
 .swatch span span span { height: 6px; width: 46%; border-radius: 2px; }
-.swatch span span span + span { width: 80%; opacity: 0.35; }
+.swatch span span span + span { width: 80%; }
 
 /* The folder new projects go to: a long path wraps rather than widening the dialog. */
 .folderBox { flex: 1; min-width: 0; }
@@ -80,10 +82,9 @@
 /* Agent */
 .providers { margin: 0; padding: 0; list-style: none; }
 .provider { display: flex; align-items: center; gap: 14px; min-height: 76px; border-top: 1px solid var(--color-rule); }
-.provider:last-child { border-bottom: 1px solid var(--color-rule); }
 .mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--color-field); color: var(--color-text); }
 .providerText { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-.providerName { font-weight: var(--weight-semibold); }
+.providerName { font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
 .providerStatus { color: var(--color-text-dim); }
 .providerStatus[data-tone="ok"] { color: var(--color-ok); }
 .providerStatus[data-tone="warn"] { color: var(--color-warning); }
@@ -94,20 +95,22 @@
 /* About */
 .about { display: flex; align-items: center; gap: 14px; min-height: 60px; }
 .about img { flex: none; }
-.version { margin: 0; font-size: var(--type-reading-size); font-weight: var(--weight-semibold); }
+.version { margin: 0; font-size: var(--type-reading-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 
 /* Keyboard shortcuts */
-.search { display: flex; flex: none; }
-.search > * { flex: 1; }
+.search { display: flex; flex: none; align-items: center; }
+.search > label { flex: 1; }
 .results { --focus-ring-offset: -2px; }
 .results section + section { margin-top: 20px; }
 .resultTitle { margin: 0 0 var(--space-4); font-size: var(--type-ui-size); font-weight: var(--weight-regular); color: var(--color-text-muted); }
 .table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
 .table tbody th,
-.table td { height: 38px; padding: 0; border-bottom: 1px solid var(--color-rule); text-align: start; font-weight: var(--weight-medium); }
-.colKey { width: 172px; }
-.kbd { display: inline-block; padding: 2px var(--space-8); border-radius: var(--radius-clip); background: var(--color-field); font: inherit; font-size: var(--type-small-size); white-space: nowrap; }
-.table td.alternate { color: var(--color-text-dim); font-size: var(--type-small-size); white-space: nowrap; }
+.table td { height: 38px; padding: 0; border-bottom: 1px solid var(--color-rule); text-align: start; font-weight: var(--weight-regular); }
+/* Two columns of 156 px for the keys, 8 px before each. */
+.colKey { width: 164px; }
+.colAlt { width: 156px; }
+.kbd { display: inline-block; padding: 0 var(--space-8); border-radius: 7px; background: var(--color-field); font: inherit; font-size: var(--type-small-size); line-height: 22px; white-space: nowrap; }
+.table td.alternate { padding-left: var(--space-8); color: var(--color-text-dim); font-size: var(--type-small-size); white-space: nowrap; }
 .empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-12); }
 .emptyTitle { margin: 0; font-weight: var(--weight-semibold); }
 

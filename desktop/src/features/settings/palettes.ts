@@ -20,4 +20,17 @@ export const SWATCHES: Record<Palette, Record<"light" | "dark", [string, string,
   ember: { light: ["#fdf9f6", "#f4e7de", "#913f18"], dark: ["#302622", "#503a32", "#fbb78d"] },
 };
 
+/**
+ * A tile's ground, and in dark the two greys the design draws its blocks and short line in (in light it takes the panel
+ * and hover colours above).
+ */
+export const TILES: Record<Palette, { light: string; dark: string; block: string; line: string }> = {
+  default: { light: "#e6e6e5", dark: "#0d0d0d", block: "#1b1b1b", line: "#2c2c2c" },
+  slate: { light: "#fafaf8", dark: "#151619", block: "#1f2126", line: "#2f3239" },
+  ocean: { light: "#eaf2f6", dark: "#111d26", block: "#1b2c38", line: "#2a4859" },
+  forest: { light: "#ebf3ee", dark: "#131f1b", block: "#1e2f29", line: "#334d43" },
+  plum: { light: "#f3eef6", dark: "#211927", block: "#302638", line: "#503a58" },
+  ember: { light: "#f6efea", dark: "#251d19", block: "#362b26", line: "#573f36" },
+};
+
 export const isPalette = (v: unknown): v is Palette => PALETTES.some((p) => p.id === v);

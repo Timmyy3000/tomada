@@ -13,7 +13,7 @@ import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type 
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
-import { PALETTES, SWATCHES } from "./palettes";
+import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { ClaudeMark, CodexMark } from "./providerMarks";
 import styles from "./SettingsDialog.module.css";
 
@@ -125,25 +125,28 @@ function General() {
         <Tabs choice label="Appearance" className={styles.appearance} value={theme} options={APPEARANCES} onChange={switchTheme} />
       </div>
       <section>
-        <h3 id={paletteId} className={styles.rowLabel}>
+        <h3 id={paletteId} className={styles.themeLabel}>
           Colour theme
         </h3>
         <div role="radiogroup" aria-labelledby={paletteId} className={styles.palettes}>
           {PALETTES.map((p) => {
             const [panel, hover, accent] = SWATCHES[p.id][mode];
+            const tile = TILES[p.id];
+            const block = mode === "dark" ? tile.block : panel;
+            const line = mode === "dark" ? tile.line : hover;
             return (
               <label key={p.id} className={styles.choice}>
                 <input type="radio" className={styles.choiceInput} name="palette" checked={palette === p.id} onChange={() => setPalette(p.id)} />
-                <span className={styles.swatch} style={{ background: panel }} aria-hidden>
-                  <span style={{ background: hover }} />
+                <span className={styles.swatch} style={{ background: tile[mode] }} aria-hidden>
+                  <span style={{ background: block }} />
                   <span>
-                    <span style={{ background: hover }} />
-                    <span style={{ background: hover }}>
+                    <span style={{ background: block }} />
+                    <span style={{ background: block }}>
                       <span style={{ background: accent }} />
-                      <span style={{ background: accent }} />
+                      <span style={{ background: line }} />
                     </span>
                   </span>
-                  <span style={{ background: hover }} />
+                  <span style={{ background: block }} />
                 </span>
                 <span className={styles.choiceLabel}>{p.label}</span>
               </label>
@@ -291,12 +294,24 @@ function Shortcuts() {
       <div ref={searchRef} className={styles.search}>
         <TextField
           label="Search shortcuts"
+          type="search"
           placeholder="Search by action or key"
           icon={<Search size={15} />}
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
-          onClear={() => setQuery("")}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && query) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
         />
+        {query && (
+          <IconButton label="Clear search" onClick={clear}>
+            <X size={15} />
+          </IconButton>
+        )}
       </div>
       {searching ? (
         results.length === 0 ? (
@@ -333,7 +348,7 @@ function ShortcutTable({ rows, caption }: { rows: Shortcut[]; caption: string })
       <colgroup>
         <col />
         <col className={styles.colKey} />
-        <col className={styles.colKey} />
+        <col className={styles.colAlt} />
       </colgroup>
       <thead className="visually-hidden">
         <tr>
