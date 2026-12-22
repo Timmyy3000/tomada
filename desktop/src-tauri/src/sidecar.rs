@@ -161,7 +161,8 @@ fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
-#[tauri::command]
+/// Off the main thread: starting a program can take most of a second, and the window would stand still for it.
+#[tauri::command(async)]
 pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, path: String, on_event: Channel<SidecarEvent>) -> Result<u32, String> {
     let (home, os) = (home_folder(), os_folders());
     let scope = app.fs_scope();

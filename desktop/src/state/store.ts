@@ -289,6 +289,8 @@ export interface EditorActions {
   loadHome(): Promise<void>;
   goHome(intent?: "open"): void;
   openProject(id: Id): Promise<void>;
+  /** The open project again from the start, as when it is opened. On Home, with the reason, if it can't be. */
+  reopen(): Promise<void>;
   createProject(name: string, folder: string, settings?: NewProject["settings"]): Promise<void>;
   /** Project settings (group 23) as one undoable step. Throws the plain-language reason, for the dialog to show. */
   saveSettings(patch: SettingsPatch): Promise<void>;
@@ -833,9 +835,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
-      const [all, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
+      // Not waited for: its program takes a second to start, and the project shows without it.
+      const agents = client.agentConnection(project.id);
+      const history = await client.historyState(project.id);
       if (mine !== session) return;
-      allAgents = all;
       const left = get();
       if (left.project) rooms.set(left.project.id, { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
       if (created) {
@@ -886,8 +889,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
+      // As the last project had it until this one's says; nothing for the first.
       showAgents(get().agentProviders, "any");
-      loadModels();
+      void agents.then((all) => {
+        if (mine !== session) return;
+        allAgents = all;
+        showAgents(get().agentProviders, "any");
+        loadModels();
+      });
       if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
     };
 
@@ -1002,13 +1011,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (get().busy) return;
         set({ busy: "Opening project…", homeError: null });
         try {
-          await enterProject(await client.openProject(id));
+          await enterProject(await client.openProject(id, { quick: true }));
+          // The timeline is up; now what of its media is there.
+          void get().lookAgain();
         } catch (e) {
           // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
           const unreadable = (e as { code?: unknown }).code === "corrupt";
           set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
+        }
+      },
+      reopen: async () => {
+        const p = get().project;
+        if (!p) return;
+        try {
+          await enterProject(await client.openProject(p.id, { quick: true }));
+          void get().lookAgain();
+        } catch (e) {
+          get().goHome();
+          set({ homeError: `${p.name} didn't open again. ${plainError(e).text}` });
         }
       },
       createProject: async (name, folder, settings) => {

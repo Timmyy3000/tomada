@@ -134,23 +134,23 @@ class Projects {
     return own;
   }
 
-  async openProject(id: Id): Promise<Project> {
+  async openProject(id: Id, options?: { quick?: boolean }): Promise<Project> {
     // Shown already: a refresh after an edit, not the user choosing it again.
     const open = id === this.shown && isElsewhere(id) ? this.at(id) : null;
-    if (open) return this.openIn(open.folder, id);
-    if (id === this.shown) return this.base.openProject(id);
+    if (open) return this.openIn(open.folder, id, options);
+    if (id === this.shown) return this.base.openProject(id, options);
     const path = isElsewhere(id) ? id : joinNative(this.workspace, id);
     const inside = this.base.projectAt(path);
-    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id);
+    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id, options);
     // Inside the workspace the app has access already, whoever chose it; choosing puts it in Recent.
     const chosen = this.host.openChosenProject(path);
     const real = inside === null ? await chosen : await chosen.catch(() => path);
-    return this.openIn(await this.folder(split(real)[0]), real);
+    return this.openIn(await this.folder(split(real)[0]), real, options);
   }
 
-  private async openIn(f: Folder, path: string): Promise<Project> {
+  private async openIn(f: Folder, path: string, options?: { quick?: boolean }): Promise<Project> {
     f.used = ++this.uses;
-    return this.named(await f.client.openProject(split(path)[1]), path);
+    return this.named(await f.client.openProject(split(path)[1], options), path);
   }
 
   async createProject(input: NewProject): Promise<Project> {
