@@ -978,9 +978,9 @@ mod probe_tests {
                 assert!(rgb == all[wanted[i] as usize], "{wanted:?}: the one at {i}");
             }
         }
-        // Odd sides: to the very last row and column.
+        // Odd sides: to the very last row and column. (testsrc2 itself makes even ones only.)
         let odd = dir.join("odd.mkv");
-        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=161x91:r=30:d=0.2", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]).arg(&odd).status().unwrap();
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=162x92:r=30:d=0.2,format=yuv420p,crop=161:91:0:0:exact=1", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]).arg(&odd).status().unwrap();
         assert!(made.success());
         let all_of = FrameReader::open(&odd, 161, 91, 0, 2, None).unwrap().frame(2).unwrap().to_vec();
         let mut part = FrameReader::open_part(&odd, (20, 10, 141, 81), true, 0, 2, None).unwrap();

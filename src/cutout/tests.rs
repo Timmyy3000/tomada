@@ -930,8 +930,20 @@ fn a_matte_from_kept_answers_is_the_one_a_fresh_start_gives() {
         let (fresh, b) = run(o, &mut Remembers::new());
         assert_eq!(kept.people, fresh.people, "request {i}");
         for (f, (a, b)) in a.iter().zip(&b).enumerate() {
-            let off = a.iter().zip(b).filter(|(a, b)| a != b).count();
-            assert_eq!(off, 0, "request {i}, frame {f}: {off} pixels differ");
+            // The last asks for less of the video, where a fresh start looks at a
+            // smaller part of the picture. The part kept still does, so its edges
+            // may fall otherwise between pixels, and nothing else may change.
+            let near = |at: usize| {
+                let (x, y) = (at % W, at / W);
+                let round = (y.max(2) - 2..(y + 3).min(H)).flat_map(|y| (x.max(2) - 2..(x + 3).min(W)).map(move |x| b[y * W + x]));
+                round.fold((255, 0), |(lo, hi), v| (v.min(lo), v.max(hi)))
+            };
+            let off = |at: usize| match i {
+                5 => a[at].saturating_add(8) < near(at).0 || a[at] > near(at).1.saturating_add(8),
+                _ => a[at] != b[at],
+            };
+            let off: Vec<_> = (0..W * H).filter(|at| off(*at)).map(|at| (at % W, at / W, a[at], b[at])).collect();
+            assert!(off.is_empty(), "request {i}, frame {f}: {} pixels differ: {:?}", off.len(), &off[..off.len().min(12)]);
         }
     }
     // Every key frame at first, and later only those not asked about before.
