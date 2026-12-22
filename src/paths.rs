@@ -33,12 +33,37 @@ struct Folder {
 }
 
 impl Folder {
-    fn new(real: PathBuf, given: &Path) -> Folder {
+    /// Refused when its real path cannot be read as text: files in it would
+    /// be named by that path, and then not be found in it.
+    fn new(real: PathBuf, given: &Path) -> Result<Folder> {
         // Made whole by text alone.
         let given = std::path::absolute(given).unwrap_or_else(|_| real.clone());
-        let mut names: Vec<Spelled> = [&real, &given].iter().filter_map(|p| spelling::read(&p.to_string_lossy()).ok()).collect();
-        names.dedup();
-        Folder { real, names }
+        let read = |p: &Path| spelling::read(&p.to_string_lossy());
+        let own = read(&real).map_err(|_| Error::new(Code::InvalidRequest, format!("the engine cannot use the folder {} (its full path is {}): files in it could not be told from files elsewhere. Name it by a drive or by its share", given.display(), real.display())))?;
+        // One given by another kind of path works by its real one alone.
+        let mut names = vec![own];
+        names.extend(read(&given).ok().filter(|name| *name != names[0]));
+        Ok(Folder { real, names })
+    }
+
+    /// [`Folder::new`] for a root somebody named, who is told when the name will not do.
+    fn given(real: PathBuf, given: &Path) -> Result<Folder> {
+        let folder = Folder::new(real, given)?;
+        let whole = std::path::absolute(given).unwrap_or_default();
+        if !spelling::read(&whole.to_string_lossy()).is_ok_and(|name| folder.names.contains(&name)) {
+            note(format!("paths in the root {} work only when written from {}", given.display(), folder.real.display()));
+        }
+        Ok(folder)
+    }
+}
+
+/// Tell who reads the error stream, once.
+fn note(what: String) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(&what) {
+        eprintln!("[tomada] {what}");
+        said.push(what);
     }
 }
 
@@ -74,7 +99,7 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
         let main = real_dir(dir)?;
-        Ok(Root { folders: vec![Folder::new(main.clone(), dir)], main, app: None })
+        Ok(Root { folders: vec![Folder::given(main.clone(), dir)?], main, app: None })
     }
 
     pub fn path(&self) -> &Path {
@@ -93,7 +118,7 @@ impl Root {
 
     /// Allow paths inside another folder as well.
     pub fn add(&mut self, dir: &Path) -> Result<()> {
-        let folder = Folder::new(real_dir(dir)?, dir);
+        let folder = Folder::given(real_dir(dir)?, dir)?;
         // The same folder by another name adds the name.
         match self.folders.iter_mut().find(|f| f.real == folder.real) {
             Some(held) => held.names.extend(folder.names),
@@ -126,7 +151,7 @@ impl Root {
 
     fn now(&self) -> Vec<Folder> {
         let open = self.app.iter().flat_map(|home| crate::session::open_folders(home));
-        self.folders.iter().cloned().chain(open.map(|(real, given)| Folder::new(real, &given))).collect()
+        self.folders.iter().cloned().chain(open.filter_map(|(real, given)| Folder::new(real, &given).map_err(|e| note(e.message)).ok())).collect()
     }
 
     /// Which allowed folder a path is in by its text alone, and the names from

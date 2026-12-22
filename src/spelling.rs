@@ -64,9 +64,11 @@ pub fn read_as(path: &str, windows: bool) -> Result<Spelled, Refused> {
 fn read_windows(path: &str) -> Result<Spelled, Refused> {
     // The form the engine itself writes: Windows gives a file's real path with
     // this in front. After it nothing is translated, so the rest must be plain:
-    // backslashes alone, and no dots to resolve.
+    // backslashes alone, and no dots to resolve. The top of a drive or a share
+    // is written with a backslash after it.
     if let Some(rest) = path.strip_prefix(r"\\?\") {
-        let plain = |s: &str| !s.contains('/') && s.split('\\').all(|p| !matches!(p, "" | "." | ".."));
+        let rest = rest.strip_suffix('\\').filter(|r| !r.ends_with(':')).unwrap_or(rest);
+        let plain = |s: &str| s.is_empty() || !s.contains('/') && s.split('\\').all(|p| !matches!(p, "" | "." | ".."));
         if let Some((drive, rest)) = drive(rest) {
             return if plain(rest) { walk(Base::Drive(drive), rest.split('\\'), fits_windows) } else { Err(PLAINLY_NOT) };
         }
@@ -103,9 +105,9 @@ fn drive(path: &str) -> Option<(char, &str)> {
 fn share(rest: &str) -> Result<Spelled, Refused> {
     let mut names = rest.splitn(3, '\\');
     let (server, share) = (names.next().unwrap_or(""), names.next().unwrap_or(""));
-    // Letters, digits, dots, hyphens and underscores: not the `?` and `.` that
-    // open device paths, nor a port or a protocol behind an `@`.
-    let plain = server.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c)) && server.chars().any(char::is_alphanumeric);
+    // Not the `?` and `.` that open device paths. `$` and `@` are in names Windows
+    // gives its own: `wsl$`, and a WebDAV server with its protocol and port.
+    let plain = server.chars().all(|c| c.is_alphanumeric() || "-_.$@".contains(c)) && server.chars().any(char::is_alphanumeric);
     if !plain || share.is_empty() || matches!(share, "." | "..") || !fits_windows(share) {
         return Err(Refused { server: named_server(rest) });
     }
@@ -185,6 +187,14 @@ mod tests {
             ("//nas/films/a/x.mp4", share(), "a|x.mp4"),
             (r"\\?\UNC\nas\films\a\x.mp4", share(), "a|x.mp4"),
             (r"\\?\unc\Nas\Films\x.mp4", share(), "x.mp4"),
+            // The tops, as Windows writes them.
+            (r"\\?\UNC\nas\films\", share(), ""),
+            (r"\\?\UNC\nas\films", share(), ""),
+            (r"\\?\C:\", Base::Drive('C'), ""),
+            (r"\\nas\films\", share(), ""),
+            (r"\\wsl$\Ubuntu\home\x.mp4", Base::Share("wsl$".into(), "ubuntu".into()), "home|x.mp4"),
+            (r"\\?\UNC\wsl$\Ubuntu\", Base::Share("wsl$".into(), "ubuntu".into()), ""),
+            (r"\\server@SSL@8443\share\x.mp4", Base::Share("server@ssl@8443".into(), "share".into()), "x.mp4"),
         ] {
             assert_eq!(win(path), Ok((base, 0, parts.into())), "{path}");
         }
@@ -205,8 +215,12 @@ mod tests {
             (r"\\?\UNC/server/share/x.mp4", Some("server")),
             (r"\\?\UNC\server\share\..\other\x.mp4", Some("server")),
             (r"\??\UNC\server\share\x.mp4", None),
-            (r"\\server@SSL@8443\share\x.mp4", Some("server@SSL@8443")),
-            (r"\\server@8080\DavWWWRoot\x.mp4", Some("server@8080")),
+            (r"\\?\UNC\", None),
+            (r"\\?\UNC\server\", Some("server")),
+            (r"\\?\UNC\server\share\\", Some("server")),
+            (r"\\?\C:\Films\\", None),
+            (r"\\?\C:", None),
+            (r"\\@\share\x.mp4", Some("@")),
             (r"\\server", Some("server")),
             (r"\\server\", Some("server")),
             (r"\\server\..\x.mp4", Some("server")),
@@ -250,6 +264,8 @@ mod tests {
         // A share only when it is the same share.
         let nas = at(r"\\?\UNC\nas\films");
         assert!(at("//NAS/Films/x.mp4").inside(&nas).is_some());
+        assert!(at(r"\\nas\films\a\x.mp4").inside(&at(r"\\?\UNC\nas\films\")).is_some(), "a share is a root by the name Windows gives its top");
+        assert!(at(r"\\nas@ssl\films\x.mp4").inside(&nas).is_none(), "another server by its whole name");
         assert!(at(r"\\nas\other\x.mp4").inside(&nas).is_none() && at(r"\\nas2\films\x.mp4").inside(&nas).is_none());
         // A relative path from a folder, also up and out of it.
         assert_eq!(at(r"..\Two\x.mp4").onto(&folder), Some(at(r"C:\Films\Two\x.mp4")));
