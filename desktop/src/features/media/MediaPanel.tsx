@@ -83,6 +83,10 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Unknown until measured (and 0 while collapsed): keep the last width.
   const [width, setWidth] = useState<number | null>(null);
   const hasProject = project !== null;
+  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath, not its elements.
+  const effects = useEditor((s) => s.railTool === "effects");
+  const text = useEditor((s) => s.railTool === "text");
+  const elsewhere = docked && (effects || text);
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -93,7 +97,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [hasProject]);
+  }, [hasProject, elsewhere]);
   const { view, columns, narrow, forcedList } = mediaLayout(width, preferred);
   const toggleView = () => {
     const next = preferred === "grid" ? "list" : "grid";
@@ -135,15 +139,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // The panel stays mounted while collapsed so search, filters and import results survive.
   // Chromium drops a scroll offset under display: none, so keep it and put it back on reopen.
   const open = useMediaOpen();
   const listScroll = useRef(0);
-  useLayoutEffect(() => {
-    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
-  }, [open]);
   const collapse = () => {
     document.getElementById(RAIL_MEDIA_ID)?.focus();
     setMediaCollapsed(true);
@@ -165,7 +165,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   }, [media, folderId, type, query, sort]);
 
   // A long film has a thousand files: only those in view are drawn.
-  const drawn = useListWindow(listRef, visible.length, columns, [view, columns, width, sort, type, folderId, query].join("|"));
+  const drawn = useListWindow(visible.length, columns, [sort, type, folderId, query].join("|"), [view, columns, width].join("|"));
+  const listRef = drawn.scroller;
+  useLayoutEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
+  }, [open]);
   const bring = (id: Id) => {
     const i = visible.findIndex((m) => m.id === id);
     if (i >= 0) drawn.bring(i);
@@ -242,9 +246,6 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   };
   // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
-  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath.
-  const effects = useEditor((s) => s.railTool === "effects");
-  const text = useEditor((s) => s.railTool === "text");
   const importButton = (
     <>
       {!forcedList && (
@@ -514,7 +515,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       ) : (
         <OverlayScroll
           wrapperClassName={styles.listWrap}
-          viewportRef={listRef}
+          viewportRef={drawn.attach}
           className={view === "grid" ? styles.grid : styles.list}
           style={view === "grid" ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
           role="listbox"

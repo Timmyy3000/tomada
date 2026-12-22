@@ -17,8 +17,8 @@ const WHOLE = 0.8;
 const union = (boxes: Box[]): Box | null =>
   boxes.length ? { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) } : null;
 
-/** Whether a clip drawn over `l` hides all of its `box`: an upright, solid picture with nothing that lets it show through. */
-function behindFootage(project: Project, l: Layer, box: Box, frame: Frames): boolean {
+/** Whether a clip drawn over `l` hides it at a point of the frame: an upright, solid picture with nothing that lets it show through. */
+function behindFootage(project: Project, l: Layer, at: { x: number; y: number }, frame: Frames): boolean {
   if (l.belowTrack === undefined) return false;
   const { sequence: seq, media } = project;
   const over = new Set(seq.tracks.filter((t) => !t.hidden && Number(/^V(\d+)$/.exec(t.ref)?.[1] ?? 0) > l.belowTrack!).map((t) => t.id));
@@ -29,7 +29,7 @@ function behindFootage(project: Project, l: Layer, box: Box, frame: Frames): boo
     // Scaled about its middle.
     const [w, h] = [p.width * p.scale, p.height * p.scale];
     const [x, y] = [p.left + (p.width - w) / 2, p.top + (p.height - h) / 2];
-    return x <= box.x0 && y <= box.y0 && x + w >= box.x1 && y + h >= box.y1;
+    return at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h;
   });
 }
 
@@ -135,7 +135,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       const b = await boxes.box(l.id, true);
       // Another click, another frame, or something else selected meanwhile.
       if (mine !== clicks.current || b === undefined || selection(api.getState()).some((v, i) => v !== then[i])) return;
-      if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1 || behindFootage(project, l, b, frame)) continue;
+      if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1 || behindFootage(project, l, { x, y }, frame)) continue;
       if ((b.x1 - b.x0) * (b.y1 - b.y0) < WHOLE * seq.frame.width * seq.frame.height) return select(l.id);
       whole ??= l.id;
     }
