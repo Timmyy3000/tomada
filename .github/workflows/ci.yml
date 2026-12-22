@@ -98,7 +98,7 @@ jobs:
       - name: Share the tests out
         run: |
           cargo nextest list --archive-file tests.tar.zst --message-format json > list-integration.json
-          python3 scripts/ci_shards.py split --list list-integration.json --shards 4 --out shards
+          python3 scripts/ci_shards.py split --list list-integration.json --shards 6 --out shards
       - uses: actions/upload-artifact@v4
         with:
           name: engine-tests
@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/media-tools
