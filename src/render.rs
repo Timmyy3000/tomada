@@ -78,6 +78,23 @@ pub struct Plate<'a> {
     pub steps: &'a [Step],
 }
 
+impl Plate<'_> {
+    /// The pixels of a `w` x `h` canvas the picture can reach, as x, y, width
+    /// and height: the box round it as it lies there, and a pixel more for
+    /// its soft edge. `None`: it lies off the canvas.
+    fn reach(&self, w: u32, h: u32) -> Option<[u32; 4]> {
+        let (cos, sin) = turn(self.rotation);
+        let (hw, hh) = (self.width / 2.0 * self.scale, self.height / 2.0 * self.scale);
+        let side = |middle: f64, half: f64, most: u32| {
+            let within = |v: f64| v.clamp(0.0, most as f64) as u32;
+            (within((middle - half - 1.0).floor()), within((middle + half + 1.0).ceil()))
+        };
+        let (x0, x1) = side(w as f64 / 2.0 + self.x, cos.abs() * hw + sin.abs() * hh, w);
+        let (y0, y1) = side(h as f64 / 2.0 + self.y, sin.abs() * hw + cos.abs() * hh, h);
+        (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
+    }
+}
+
 /// Cosine and sine of an angle in degrees, exact at every quarter turn.
 fn turn(degrees: f64) -> (f64, f64) {
     let d = degrees.rem_euclid(360.0);
@@ -926,6 +943,14 @@ impl Renderer {
             (true, true) => &self.masks.plate,
             (true, false) => &self.masks.plate_alpha,
         };
+        // Only the pixels a plate can reach are worked out: a small picture costs what it covers.
+        let draw_plate = |p: &mut wgpu::RenderPass, plate: &Plate, plate_bind: &wgpu::BindGroup| {
+            let Some([x, y, width, height]) = plate.reach(w, h) else { return };
+            p.set_scissor_rect(x, y, width, height);
+            p.set_pipeline(plate_pipe(plate));
+            p.set_bind_group(0, plate_bind, &[]);
+            p.draw(0..3, 0..1);
+        };
         // The plates below every group go down with the background.
         let mut drawn = stages.first().map_or(plate_binds.len(), |s| s.over.min(plate_binds.len()));
         {
@@ -940,9 +965,7 @@ impl Renderer {
                 p.draw(0..3, 0..1);
             }
             for (plate, plate_bind) in plates.iter().zip(&plate_binds).take(drawn) {
-                p.set_pipeline(plate_pipe(plate));
-                p.set_bind_group(0, plate_bind, &[]);
-                p.draw(0..3, 0..1);
+                draw_plate(&mut p, plate, plate_bind);
             }
         }
         mark(&mut enc, "card: lay background and clips");
@@ -953,9 +976,7 @@ impl Renderer {
             }
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("plates"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
             for (plate, plate_bind) in plates.iter().zip(&plate_binds).take(to).skip(from) {
-                p.set_pipeline(plate_pipe(plate));
-                p.set_bind_group(0, plate_bind, &[]);
-                p.draw(0..3, 0..1);
+                draw_plate(&mut p, plate, plate_bind);
             }
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
@@ -1125,6 +1146,33 @@ mod tests {
         }
         used.release();
         assert!(drawings[1](&mut used) == fresh[1], "and after a release");
+    }
+
+    /// A plate is drawn only inside the box it can reach, and that box holds
+    /// all of it: with the whole canvas open, no other pixel is drawn.
+    #[test]
+    fn a_plate_stays_inside_its_reach() {
+        let white = Rgba { width: 8, height: 8, data: vec![255; 8 * 8 * 4] };
+        let mut renderer = Renderer::new().unwrap();
+        for i in 0..60u32 {
+            let f = |k: u32| ((i * k) % 97) as f64;
+            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[] };
+            let [x, y, w, h] = plate.reach(96, 64).unwrap_or([0; 4]);
+            let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
+            let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;
+            // Work the coverage out as the shader does, on every pixel.
+            let (cos, sin) = turn(plate.rotation);
+            for py in 0..64u32 {
+                for px in 0..96u32 {
+                    let (dx, dy) = (px as f64 + 0.5 - 48.0 - plate.x, py as f64 + 0.5 - 32.0 - plate.y);
+                    let (qx, qy) = ((cos * dx + sin * dy) / plate.scale + plate.width / 2.0, (-sin * dx + cos * dy) / plate.scale + plate.height / 2.0);
+                    let inside = qx.min(plate.width - qx).min(qy).min(plate.height - qy) * plate.scale;
+                    let boxed = (x..x + w).contains(&px) && (y..y + h).contains(&py);
+                    assert!(boxed || inside + 0.5 <= 0.0, "{i}: pixel {px},{py} is covered and outside {:?}", [x, y, w, h]);
+                    assert!(inside + 0.5 < 0.01 || ink(px, py), "{i}: pixel {px},{py} is covered and was not drawn");
+                }
+            }
+        }
     }
 
     /// A long export asks the card for one frame's textures and buffers, once.
