@@ -67,6 +67,13 @@ describe("layout persistence", () => {
       return [l.left.width, l.right.width];
     };
     expect(saved(351, 336)).toEqual([264, 428]); // its first-run widths at 1440
+    // Narrower windows, where they were under what is the least now.
+    for (const [vw, left, right] of [[1100, 300, 320], [1280, 312, 320], [1366, 333, 320]] as const) {
+      vi.spyOn(window, "innerWidth", "get").mockReturnValue(vw);
+      const d = defaultLayout(vw);
+      expect([vw, ...saved(left, right)]).toEqual([vw, d.left.width, d.right.width]);
+    }
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1440);
     expect(saved(400, 336, { userSized: true })).toEqual([400, 336]);
     expect(saved(400, 300, { userSized: true })).toEqual([400, 328]); // the narrowest it can be now
   });
