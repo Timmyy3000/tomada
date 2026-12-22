@@ -1249,8 +1249,9 @@ mod probe_tests {
         let (_, late) = probe(&stream, "", "", "", 0).unwrap();
         let mut whole = FrameReader::open(&stream, 160, 90, 0, 89, None, None).unwrap();
         let of: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
-        for first in [1, 7, 30, 46, 60, 83] {
-            let wanted = [first, first + 3, first + 6];
+        // The last from before a key frame, 45, to after it: where a seek that lands on
+        // that one would give the later two for the first two.
+        for wanted in [[1, 4, 7], [7, 10, 13], [30, 33, 36], [60, 63, 66], [83, 86, 89], [40, 46, 52]] {
             let mut n = 0;
             picked_frames(&stream, 160, 90, &late, &wanted, |i, rgb| {
                 assert!(rgb == of[wanted[i] as usize], "{wanted:?}: the one at {i}");
