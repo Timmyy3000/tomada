@@ -740,7 +740,11 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
             let ops: Vec<Op> = serde_json::from_str(&ops).map_err(|e| newer(&tx, format!("the operations of revision {revision} are unreadable: {e}")))?;
-            let notes = retried_notes(&tx, parent, revision, &ops)?;
+            // The ops left out are in no stored op, so a commit that had any kept its notes.
+            let notes = match kept_notes(&tx, revision) {
+                Some(notes) => notes,
+                None => retried_notes(&tx, parent, revision, &ops)?,
+            };
             return Ok(Commit { revision, parent, state_hash, ops, retried: true, notes });
         }
     }
@@ -754,13 +758,29 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
+    let mut nothing = None;
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
         let transitions = transitions_of(&state);
-        let (s, inv) = state::apply(&mut state, op, revision, i, Some(&Check(&tx))).map_err(|mut e| {
+        let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
-        })?;
+        };
+        let (s, inv) = match state::apply(&mut state, op, revision, i, Some(&Check(&tx))) {
+            Ok(done) => done,
+            // Asks for what is so already: left out. A refused op may have begun
+            // its change, so the state is made again from what came before it.
+            Err(e) if state::unchanged(&e) => {
+                state = base.state.clone();
+                for (k, op) in stored.iter().enumerate() {
+                    state::apply(&mut state, op, revision, k, None)?;
+                }
+                notes.push(format!("ops[{i}] was left out: {}", e.message));
+                nothing.get_or_insert(refused(e));
+                continue;
+            }
+            Err(e) => return Err(refused(e)),
+        };
         if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
             notes.extend(state::trim_notes(before, &state, id));
         }
@@ -769,6 +789,11 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
         }
         stored.push(s);
         inverse.push(inv);
+    }
+    let left_out = nothing.is_some();
+    // A batch that changes nothing at all makes no revision, and nothing to undo.
+    if let Some(e) = nothing.filter(|_| stored.is_empty()) {
+        return Err(e);
     }
     inverse.reverse();
     let hash = state_hash(&state);
@@ -781,9 +806,25 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     advance(&tx, branch, head, revision)?;
     sign(&tx)?;
     record_author(&tx, revision, author)?;
+    if left_out && batch_id.is_some() {
+        keep_notes(&tx, revision, &notes)?;
+    }
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes })
+}
+
+/// Keep the notes of a commit for a retry of its batch, beside the history as
+/// the authors are: an older engine passes the table by.
+fn keep_notes(tx: &Connection, revision: i64, notes: &[String]) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS commit_notes (revision INTEGER PRIMARY KEY, notes TEXT NOT NULL)").map_err(db)?;
+    tx.execute("INSERT OR REPLACE INTO commit_notes VALUES (?1, ?2)", params![revision, serde_json::to_string(notes).unwrap()]).map_err(db)?;
+    Ok(())
+}
+
+fn kept_notes(conn: &Connection, revision: i64) -> Option<Vec<String>> {
+    let notes: String = conn.query_row("SELECT notes FROM commit_notes WHERE revision = ?1", [revision], |r| r.get(0)).ok()?;
+    serde_json::from_str(&notes).ok()
 }
 
 /// The notes a retried batch's first commit gave: its stored ops replayed on

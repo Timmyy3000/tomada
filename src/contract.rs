@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.39.0";
+pub const CONTRACT_VERSION: &str = "0.40.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -494,7 +494,12 @@ pub struct Clip {
     /// [`Keyframes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
+    /// Video clips: which part of the picture shows. See [`Mask`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<Mask>,
 }
+
+pub use crate::mask::Mask;
 
 /// A property of a video clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -507,6 +512,8 @@ pub enum Animated {
     Opacity,
     /// A parameter of one effect of the clip, named by `effect` and `param`.
     Effect,
+    /// A parameter of the clip's mask, named by `param`.
+    Mask,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -569,7 +576,8 @@ pub struct Keyframe {
     pub at: Time,
     pub value: KeyValue,
     /// The easing into this key from the one before. A first key's is kept
-    /// and unused.
+    /// and unused. Left out, it is `linear`.
+    #[serde(default)]
     pub ease: KeyEase,
 }
 
@@ -585,6 +593,7 @@ pub struct Keyframes {
     /// The effect's id, for `property: "effect"` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
+    /// For `effect` and `mask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param: Option<EffectParam>,
     pub keys: Vec<Keyframe>,
@@ -1418,6 +1427,17 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<EffectParam>,
         keys: Vec<Keyframe>,
+    },
+    /// Gives a video clip a mask, replaces the one it has, or removes it with
+    /// `null`. See [`Mask`]. A new mask keeps the keys of the one it replaces;
+    /// removing it removes them.
+    SetMask {
+        clip: String,
+        mask: Option<Mask>,
+        /// The mask's lanes of keys, set by the engine in the forms it stores.
+        /// Leave it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keyframes: Vec<Keyframes>,
     },
     /// Puts a transition on the cut where video clip `from` ends and `to`
     /// starts on the same track. See [`Transition`]. `id` is assigned when

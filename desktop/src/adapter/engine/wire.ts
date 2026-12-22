@@ -35,7 +35,7 @@ export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" |
 export type EngineKeyValue = number | { x: number; y: number };
 /** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
 export interface EngineLaneRef {
-  property: "position" | "scale" | "rotation" | "opacity" | "effect";
+  property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask";
   effect?: string;
   /** "radius" for a blur, else an effect file's own. */
   param?: string;

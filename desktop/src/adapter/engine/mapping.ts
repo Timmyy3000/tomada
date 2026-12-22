@@ -391,7 +391,7 @@ const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (type
 /** A clip's key lanes as the app's tracks, empty ones left out, and those of an effect file's params (one can be called "radius" too): the agent's for now. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
   const blur = (id: unknown) => c.effects?.some((e) => e.id === id && e.effect === "blur");
-  return (c.keyframes ?? []).filter((l) => l.keys.length && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
+  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
