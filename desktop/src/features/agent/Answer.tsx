@@ -1,7 +1,7 @@
 import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ListItem, Nodes, PhrasingContent, Table } from "mdast";
 import { OverlayScroll } from "../../components/OverlayScroll";
-import { address, closeOpen, misleads, pieces, read, readable, typed, withAddresses, type Address, type Piece } from "./markdown";
+import { address, closeOpen, misleads, pieces, read, readable, typed, visible, withAddresses, withPaths, type Address, type Piece } from "./markdown";
 import styles from "./Answer.module.css";
 
 /** What the agent says, with its headings, points, code and links drawn. `live` while it is still being written. */
@@ -49,11 +49,12 @@ function NodeView({ node: n, at }: { node: Nodes; at: In }): ReactNode {
   const inside = { ...at, depth: at.depth + 1 };
   switch (n.type) {
     case "text":
-      return at.inLink ? n.value : withAddresses(n.value).map((t, i) => (i % 2 ? <Web key={i} text={t} /> : t));
+      // Cleaned again: the reader has turned "&#x202E;" into the character itself.
+      return at.inLink ? visible(n.value) : withAddresses(readable(withPaths(n.value, typed(at.source, n)))).map((t, i) => (i % 2 ? <Web key={i} text={t} /> : t));
     case "break":
       return "\n";
     case "inlineCode":
-      return <code>{n.value}</code>;
+      return <code>{at.inLink ? visible(n.value) : readable(n.value)}</code>;
     case "strong":
       return <strong>{draw(n.children, inside)}</strong>;
     case "emphasis":
@@ -67,10 +68,11 @@ function NodeView({ node: n, at }: { node: Nodes; at: In }): ReactNode {
       const to = address(n.url);
       // Not somewhere a link may lead: the whole of it stays to be read.
       if (!to || at.inLink) return typed(at.source, n);
-      const label = n.type === "image" ? n.alt || to.href : words(n);
+      const said = words(n);
+      const label = said.trim() ? said : to.href;
       return (
         <Link to={to} label={label}>
-          {n.type === "image" ? label : draw(n.children, { ...inside, inLink: true })}
+          {n.type === "image" || label !== said ? label : draw(n.children, { ...inside, inLink: true })}
         </Link>
       );
     }
@@ -83,7 +85,7 @@ function NodeView({ node: n, at }: { node: Nodes; at: In }): ReactNode {
     case "thematicBreak":
       return <hr />;
     case "code":
-      return <Code info={[n.lang, n.meta].filter(Boolean).join(" ")} text={n.value} />;
+      return <Code info={[n.lang, n.meta].filter(Boolean).join(" ")} text={readable(n.value)} />;
     case "list": {
       const List = n.ordered ? "ol" : "ul";
       const items = n.children.map((it) => [it, leadOf(it)] as const);
@@ -108,8 +110,8 @@ function NodeView({ node: n, at }: { node: Nodes; at: In }): ReactNode {
   }
 }
 
-/** The words of a node, without its signs. */
-const words = (n: Nodes): string => ("value" in n ? n.value : "children" in n ? n.children.map(words).join("") : "");
+/** The words of a node that are seen, without its signs. */
+const words = (n: Nodes): string => visible("value" in n ? n.value : "alt" in n ? (n.alt ?? "") : "children" in n ? n.children.map(words).join("") : "");
 
 /** The bold start of a point ("**Open faster**: …") stands on a line of its own; bold inside a sentence doesn't. */
 function leadOf(item: ListItem): { lead: PhrasingContent[]; rest: Nodes[] } | null {
@@ -133,25 +135,34 @@ const Code = ({ info, text }: { info: string; text: string }) => (
   </pre>
 );
 
+/** A larger table stays as typed: more than this can't be read in a panel, and takes long to lay out. */
+const MOST_CELLS = 5000;
+
 function TableView({ table, at }: { table: Table; at: In }) {
   const [head, ...rows] = table.children;
-  const columns = Array.from({ length: Math.max(...table.children.map((r) => r.children.length)) }, (_, i) => i);
+  const columns = table.children.reduce((most, r) => Math.max(most, r.children.length), 0);
+  if (columns * table.children.length > MOST_CELLS) return <p>{typed(at.source, table)}</p>;
+  // A row that is shorter than the longest ends in one empty cell, however many it lacks.
+  const rest = (cells: number) => (cells < columns ? columns - cells : 0);
+  const missing = rest(head?.children.length ?? 0);
   return (
     <OverlayScroll axis="x" wrapperClassName={styles.table}>
       <table>
         <thead>
           <tr>
-            {columns.map((i) => (
-              <th key={i}>{draw(head?.children[i]?.children ?? [], at)}</th>
+            {head?.children.map((c, i) => (
+              <th key={i}>{draw(c.children, at)}</th>
             ))}
+            {missing > 0 && <th colSpan={missing} />}
           </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i}>
-              {columns.slice(0, Math.max(r.children.length, head?.children.length ?? 0)).map((j) => (
-                <td key={j}>{draw(r.children[j]?.children ?? [], at)}</td>
+              {r.children.map((c, j) => (
+                <td key={j}>{draw(c.children, at)}</td>
               ))}
+              {rest(r.children.length) > 0 && <td colSpan={rest(r.children.length)} />}
             </tr>
           ))}
         </tbody>
