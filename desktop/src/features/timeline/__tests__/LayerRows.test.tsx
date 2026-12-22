@@ -98,7 +98,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
     expect(store.getState().selectedLayerIds).toEqual(["line-we-hot-1", "line-we-2", "line-are-3"]);
     expect(screen.getByRole("heading", { name: "We are" })).toBeInTheDocument();
-    expect(screen.getByText("3 layers, 0:01.0 to 0:03.3")).toBeInTheDocument();
+    expect(screen.getByText("2 words, 0:01.0 to 0:03.3")).toBeInTheDocument();
     act(() => store.getState().selectClips(["c-street"]));
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
@@ -184,7 +184,7 @@ describe("text and graphics on the timeline", () => {
     await agent([RAW[0]!, RAW[3]!, { ...RAW[3]!, id: "line-here-9", text: "here", x: 200 }]);
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3", "line-here-9"]);
     expect(bar(/^are here, 2 layers/)).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/^2 layers/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 words/)).toBeInTheDocument();
   });
 
   it("asks the engine about the newest frame only while the playhead is scrubbed", async () => {
@@ -356,11 +356,13 @@ describe("text and graphics on the timeline", () => {
     expect(within(screen.getByRole("list", { name: "Animation" })).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Fades in0:01.00", "Moves up into place0:01.00", "Orange, then white0:01.33"]);
     fireEvent.click(screen.getByRole("button", { name: "We are" })); // the link to its group
     expect(store.getState().selectedLayerIds).toHaveLength(3);
-    fireEvent.click(bar(/^In this group/));
-    const inside = within(screen.getByRole("list", { name: "In this group" }));
+    fireEvent.click(bar(/^Words/));
+    fireEvent.click(bar(/^Transform Unchanged$/));
+    expect(screen.getByLabelText("Scale in percent")).toHaveValue("100");
+    fireEvent.click(bar(/^Words/));
+    const inside = within(screen.getByRole("list", { name: "Words" }));
     expect(inside.getAllByRole("button").map((b) => b.textContent)).toEqual(["We0:01.00", "are0:01.50"]);
     expect(screen.getByLabelText("Position X in pixels")).toHaveValue("10");
-    expect(screen.getByLabelText("Scale in percent")).toHaveValue("100");
     fireEvent.click(inside.getByRole("button", { name: /^are/ }));
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]);
   });
@@ -426,7 +428,7 @@ describe("text and graphics on the timeline", () => {
   it("holds a locked layer's values", async () => {
     await setup(null, RAW.map((l) => ({ ...l, locked: true })));
     fireEvent.pointerDown(bar(/^Shade, graphic/), { button: 0 });
-    expect(screen.getByText("Shade is locked.")).toBeInTheDocument();
+    expect(screen.getByText("Locked, so nothing here can change.")).toBeInTheDocument();
     expect(screen.getByLabelText("Position X in pixels")).toBeDisabled();
     expect(more("Delete graphic")).toHaveAttribute("aria-disabled", "true");
   });

@@ -35,7 +35,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(field("Position X in pixels")).toHaveValue("520");
     expect(field("Position Y in pixels")).toHaveValue("0");
     expect(field("Scale in percent")).toHaveValue("38");
-    expect(screen.getByTestId("scale-pixels")).toHaveTextContent("730 × 410 px");
+    expect(screen.getByTitle("730 × 410 px")).toContainElement(field("Scale in percent"));
     expect(field("Rotation in degrees")).toHaveValue("0");
     expect(screen.getByRole("slider", { name: "Opacity" })).toHaveValue("100");
   });
@@ -62,7 +62,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(product(store).transform?.scale).toBe(38);
     const card = screen.getByRole("group", { name: "Scale keyframe at 0:16" });
     expect(card).toHaveTextContent("Key 2 of 2");
-    // The strip fills from the first key to the selected one, with the playhead over it.
+    // The strip fills from the key before to the selected one, with the playhead over it.
     const pct = (el: HTMLElement, side: "left" | "width") => parseFloat(el.style[side].replace("calc(", ""));
     const fill = card.querySelector<HTMLElement>('[class*="keyFill"]')!;
     expect(pct(fill, "left")).toBeCloseTo((6 / 239) * 100, 3);
@@ -173,7 +173,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     const scale = { property: "scale" } as const;
     await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: scale, at: 0, set: { value: 100, ease: "spring" } }, "Key")));
     act(() => store.getState().selectKey({ clipId: "c-product", target: scale, at: 0 }));
-    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Linear", "Ease in", "Ease out", "Smooth", "Spring"]);
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Linear", "Smooth", "Ease out", "Ease in", "Spring"]);
     expect(screen.getByRole("radio", { name: "Spring" })).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByRole("radio", { name: "Smooth" }));
     await waitFor(() => expect(keyframesOf(product(store), scale)[0]?.ease).toBe("smooth"));

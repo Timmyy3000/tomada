@@ -1,12 +1,13 @@
-import { Blend, Film, Scissors } from "lucide-react";
+import { Blend, Film, Scissors, Trash2 } from "lucide-react";
+import { MenuItem } from "../../components/Menu";
 import { Tabs } from "../../components/Tabs";
 import { clipName } from "../../domain/clips";
 import { withLinked } from "../../domain/edits";
-import { formatCompact, framesText } from "../../domain/time";
+import { formatCompact } from "../../domain/time";
 import { cutOf, defaultSides, newTransitionId, spanOf, transitionProblem } from "../../domain/transitions";
 import type { Clip, Id, Project, Transition } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import { clock, Fact, Facts, Head, Item, Items, Main, Poster, seconds, Why } from "./parts";
+import { clock, Fact, Facts, Head, Item, Items, Main, More, Poster, Seconds, Why } from "./parts";
 import styles from "./parts.module.css";
 
 /** A cut, picked with its + (17C), or the dissolve on it (17D): one or the other is a choice here. A dissolve's edges are dragged on the timeline. */
@@ -37,7 +38,19 @@ export function CutProperties({ project, cut: { from: a, to: b }, transition: t 
   );
   return (
     <>
-      <Head picture={t ? <Blend size={18} /> : <Scissors size={18} />} name={t ? "Dissolve" : "Cut"} detail={span ? `${clock(span.start, fps)} to ${clock(span.end, fps)}` : clock(c.at, fps)} />
+      <Head picture={t ? <Blend size={18} /> : <Scissors size={18} />} name={t ? "Dissolve" : "Cut"} detail={span ? `${clock(span.start, fps)} to ${clock(span.end, fps)}` : clock(c.at, fps)}>
+        <More name={t ? "the dissolve" : "the cut"}>
+          {t ? (
+            <MenuItem icon={<Trash2 size={16} />} danger reason={blocked} onClick={() => void change("cut")}>
+              Delete dissolve
+            </MenuItem>
+          ) : (
+            <MenuItem icon={<Blend size={16} />} reason={blocked} onClick={() => void change("dissolve")}>
+              Add dissolve
+            </MenuItem>
+          )}
+        </More>
+      </Head>
       <Main>
         <div className={styles.pair} aria-hidden>
           {[from, to].map((clip) => (
@@ -45,10 +58,13 @@ export function CutProperties({ project, cut: { from: a, to: b }, transition: t 
               <Poster project={project} assetId={clip.assetId} />
             </span>
           ))}
-          {t && <span className={styles.across} />}
+          {t && <span className={styles.across}>
+              <i />
+            </span>}
         </div>
         <Tabs
           choice
+          className={styles.choice}
           label="At this cut"
           value={t ? "dissolve" : "cut"}
           options={[
@@ -62,18 +78,13 @@ export function CutProperties({ project, cut: { from: a, to: b }, transition: t 
         {t && (
           <Facts>
             <Fact label="Length">
-              <span className={styles.dim} data-testid="transition-frames">
-                {framesText(t.before + t.after)}
-              </span>
-              <span className={styles.time} data-testid="transition-seconds">
-                {seconds(t.before + t.after, fps)}
-              </span>
+              <Seconds frames={t.before + t.after} fps={fps} data-testid="transition-length" />
             </Fact>
             <Fact label="Before cut">
-              <span className={styles.time}>{seconds(t.before, fps)}</span>
+              <Seconds frames={t.before} fps={fps} />
             </Fact>
             <Fact label="After cut">
-              <span className={styles.time}>{seconds(t.after, fps)}</span>
+              <Seconds frames={t.after} fps={fps} />
             </Fact>
           </Facts>
         )}

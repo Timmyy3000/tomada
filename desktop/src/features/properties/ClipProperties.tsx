@@ -1,16 +1,15 @@
 import { useContext, useEffect, useRef } from "react";
 import { AudioLines, Film, Image, Music, RotateCcw, Trash2, Type } from "lucide-react";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
-import { formatTenths } from "../../domain/captions";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
-import { AssetFacts } from "./AssetFacts";
+import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
-import { clock, Fact, Facts, Fold, Head, Main, More, OpenSection, Poster, seconds, Times, Why } from "./parts";
+import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
 
 /** What a clip is, in a word, and its icon where it has no picture. */
@@ -64,7 +63,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
     const refs = lockedTracks.map((t) => t.ref).join(" and ");
     void api.getState().edit(ops.length === 1 ? ops[0]! : { type: "batch", ops }, `Unlocked ${refs}`, `Unlock ${refs}`);
   };
-  const used = `${clock(clip.sourceIn, fps)} to ${clock(clip.sourceIn + clip.duration, fps)}`;
+  const refs = tracks.map((t) => t?.ref).filter(Boolean);
   const resetWhy = locked ?? api.getState().unsupported("value");
 
   return (
@@ -72,7 +71,8 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
       <Head
         picture={picture ? <Poster project={project} assetId={clip.assetId} icon={<Icon size={18} />} /> : <Icon size={18} />}
         name={name}
-        detail={`${kind} on ${project.sequence.tracks.find((t) => t.id === clip.trackId)?.ref ?? "?"}, ${formatTenths(clip.start, fps)} to ${formatTenths(clipEnd(clip), fps)}${clip.linkId ? ", with its sound" : ""}`}
+        detail={`${kind}, ${tenths(clip.start, fps)} to ${tenths(clipEnd(clip), fps)}`}
+        more={`${kind} on ${refs.join(" and its sound on ")}, ${clock(clip.start, fps)} to ${clock(clipEnd(clip), fps)}`}
       >
         <More name={name}>
           {picture && (
@@ -98,26 +98,33 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
           </MenuItem>
         </More>
       </Head>
-      {(picture || locked) && (
-        <Main>
-          <Why onUnlock={unlock}>{locked}</Why>
-          {picture && <TransformSection project={project} clip={clip} name={name} locked={locked} />}
-        </Main>
-      )}
-      {picture && (
-        <Fold id="effects" title="Effects" state={effects.map((e) => effectName(e) + (e.bypass ? ", off" : "")).join(", ") || "None"}>
-          <EffectsSection clip={clip} name={name} locked={!!locked} />
+      <Main>
+        <Why onUnlock={unlock}>{locked}</Why>
+        {picture && (
+          <Held by={locked}>
+            <TransformSection project={project} clip={clip} name={name} locked={locked} />
+          </Held>
+        )}
+      </Main>
+      <Held by={locked}>
+        {picture && (
+          <Fold id="effects" title="Effects" state={effects.map((e) => effectName(e) + (e.bypass ? ", off" : "")).join(", ") || "None"}>
+            <EffectsSection clip={clip} name={name} locked={!!locked} />
+          </Fold>
+        )}
+        <Fold id="time" title="Time" state={seconds(clip.duration, fps)}>
+          <Times start={clip.start} end={clipEnd(clip)} fps={fps} disabled={!!locked} onTrim={trim}>
+            {asset && (
+              <Fact label="From">
+                <span title={`Used from ${clock(clip.sourceIn, fps)} to ${clock(clip.sourceIn + clip.duration, fps)}\n${factsOf(asset, fps)}`}>
+                  {asset.name} at {clock(clip.sourceIn, fps)}
+                </span>
+              </Fact>
+            )}
+            {asset && asset.status !== "ready" && <Fact label="Status">{asset.statusDetail ?? asset.status}</Fact>}
+          </Times>
         </Fold>
-      )}
-      <Fold id="time" title="Time" state={seconds(clip.duration, fps)}>
-        <Times start={clip.start} end={clipEnd(clip)} fps={fps} disabled={!!locked} onTrim={trim} />
-      </Fold>
-      <Fold id="source" title="Source" state={asset && asset.status !== "ready" ? (asset.statusDetail ?? asset.status) : used}>
-        <Facts>
-          <Fact label="Used">{used}</Fact>
-          {asset && <AssetFacts asset={asset} fps={fps} />}
-        </Facts>
-      </Fold>
+      </Held>
     </>
   );
 }
