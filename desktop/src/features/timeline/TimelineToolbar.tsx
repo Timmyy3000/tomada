@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AudioLines, Ellipsis, Film, FoldHorizontal, FoldVertical, Magnet, Plus, Rows3, Scissors, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { Ellipsis, Film, FoldHorizontal, FoldVertical, Music, Plus, Rows3 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
@@ -12,16 +12,11 @@ import { clock } from "./names";
 import { MAX_ZOOM, sliderToZoom, zoomToSlider, ROW_SCALE } from "./timelineMath";
 import styles from "./Timeline.module.css";
 
-/** Whether a ripple at the playhead can run, and why not. */
-export type Allowed = { ok: boolean; reason?: string };
-
 /**
  * The time, what adds a track, the rows' height, the zoom and the menu above the tracks; the tools are in the rail.
  * Drawn inside a Keep: what it shows is in its props or read here.
  */
 export function TimelineToolbar({
-  splitNow,
-  closeGap,
   canDelete,
   empty,
   fps,
@@ -30,9 +25,6 @@ export function TimelineToolbar({
   closest,
   onFitRows,
 }: {
-  /** What the playhead and the selection allow. */
-  splitNow: { n: number; reason: string | null };
-  closeGap: Allowed;
   canDelete: boolean;
   empty: boolean;
   fps: number;
@@ -84,31 +76,27 @@ export function TimelineToolbar({
           </IconButton>
         }
       >
-        <Menu label="Timeline options">
-          <MenuItem icon={<Scissors size={16} />} keys="Ctrl+K" reason={api.getState().unsupported("split") ?? (splitNow.n === 0 ? (splitNow.reason ?? "Nothing to split.") : null)} onClick={run("split")}>
-            Split at playhead
-          </MenuItem>
-          <MenuItem icon={<Scissors size={16} />} keys="Ctrl+Shift+K" reason={api.getState().unsupported("split")} onClick={run("splitAll")}>
+        {/* The other splits and deletes are in the project menu's Edit. An empty icon keeps the words in line with Snapping's. */}
+        <Menu label="Timeline options" className={styles.optionsMenu}>
+          <MenuItem icon={<></>} keys="Ctrl+Shift+K" reason={api.getState().unsupported("split")} onClick={run("splitAll")}>
             Split every track
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon={<ZoomIn size={16} />} keys="=" disabled={closest} onClick={zoomBy(2)}>
+          <MenuItem icon={<></>} keys="=" disabled={closest} onClick={zoomBy(2)}>
             Zoom in
           </MenuItem>
-          <MenuItem icon={<ZoomOut size={16} />} keys="-" disabled={fit} onClick={zoomBy(0.5)}>
+          <MenuItem icon={<></>} keys="-" disabled={fit} onClick={zoomBy(0.5)}>
             Zoom out
           </MenuItem>
-          <MenuItem icon={<FoldHorizontal size={16} />} keys="\" onClick={() => (setMenuOpen(false), api.getState().setZoom(1))}>
-            Fit whole cut
+          <MenuItem icon={<></>} keys="\" onClick={() => (setMenuOpen(false), api.getState().setZoom(1))}>
+            Fit timeline
           </MenuItem>
-          <MenuItem icon={<Magnet size={16} />} keys="S" checked={snapping} onClick={() => api.getState().toggleSnapping()}>
+          <MenuSeparator />
+          <MenuItem keys="S" checked={snapping} onClick={() => api.getState().toggleSnapping()}>
             Snapping
           </MenuItem>
           <MenuSeparator />
-          <MenuItem icon={<Trash2 size={16} />} keys="Shift+Delete" reason={closeGap.ok ? null : closeGap.reason} onClick={run("rippleDelete")}>
-            Delete, close the gap
-          </MenuItem>
-          <MenuItem icon={<Trash2 size={16} />} keys="Delete" danger reason={api.getState().unsupported("delete") ?? (canDelete ? null : "Nothing is selected on an unlocked track.")} onClick={run("delete")}>
+          <MenuItem icon={<></>} keys="Delete" danger reason={api.getState().unsupported("delete") ?? (canDelete ? null : "Nothing is selected on an unlocked track.")} onClick={run("delete")}>
             Delete selection
           </MenuItem>
         </Menu>
@@ -220,12 +208,12 @@ function AddTrack() {
         </IconButton>
       }
     >
-      <Menu label="Add track">
+      <Menu label="Add track" className={styles.addMenu}>
         <MenuItem icon={<Film size={16} />} onClick={add("picture")}>
-          Add video track
+          Video track
         </MenuItem>
-        <MenuItem icon={<AudioLines size={16} />} onClick={add("sound")}>
-          Add audio track
+        <MenuItem icon={<Music size={16} />} onClick={add("sound")}>
+          Sound track
         </MenuItem>
       </Menu>
     </Popover>

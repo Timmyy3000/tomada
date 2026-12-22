@@ -1,16 +1,4 @@
 /* The captions row: cues look like graphics. */
-.icon {
-  position: absolute;
-  top: 50%;
-  left: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  transform: translateY(-50%);
-  color: var(--color-text-muted);
-}
 .cue { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-graphic); color: var(--clip-ink); }
 .cue[data-selected] { background: var(--clip-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--clip-selected-ink); }
 .body {

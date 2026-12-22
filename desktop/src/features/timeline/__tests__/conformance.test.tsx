@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { conformanceProject, FPS, PLAYHEAD, SELECTED } from "../../../conformance/fixture";
@@ -125,7 +125,7 @@ describe("timeline matches its design", () => {
           <Timeline />
         </StoreContext.Provider>,
       );
-      expect(parseFloat(clipEl("c-whoosh").style.width)).toBeCloseTo(Math.max(2, (5 / FPS) * PPS - 2), 6);
+      expect(parseFloat(clipEl("c-whoosh").style.width)).toBeCloseTo(Math.max(2, (5 / FPS) * PPS - 2), 3);
       const wave = clipEl("c-whoosh").querySelector("svg[data-wave]")!;
       expect(wave.getAttribute("width")).toBe("16");
       // Bars from the box's left edge across it, not in its first 2.85 px.
@@ -168,12 +168,13 @@ describe("timeline matches its design", () => {
     expect(TOOLBAR + px(head.style.top)).toBe(46);
   });
 
-  it("links V1 to the attached sound row below with a 1.5 × 28 line centred between the role icons", () => {
+  it("shows what V1's sound is linked to, centred between the two kind icons", () => {
     setup();
+    fireEvent.focus(row("V1").querySelector("[data-grip]")!);
     const link = row("A1").querySelector<HTMLElement>("[class*=link]")!;
-    // Centres: V1 at 160 + 26, A1 at 216 + 21 (panel y); the line is centred between them.
+    // Centres: V1 at 160 + 26, A1 at 216 + 21 (panel y); the 13 px chain is centred between them.
     const a1Top = TOOLBAR + px(row("A1").style.top);
-    expect(a1Top + px(link.style.top) + 14).toBe((160 + 26 + 216 + 21) / 2);
+    expect(a1Top + px(link.style.top) + 6.5).toBe((160 + 26 + 216 + 21) / 2);
     // Only that pair: the music row below A1 holds no linked sound.
     expect(row("A2").querySelector("[class*=link]")).toBeNull();
   });

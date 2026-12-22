@@ -97,6 +97,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
   it("keys a Blur radius, and a typed radius then sets the key at the playhead", async () => {
     const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
+    await user.click(screen.getByRole("button", { name: /^Effects/ }));
     act(() => store.getState().seek(390));
     await user.click(screen.getByRole("button", { name: "Add a Blur radius keyframe at 0:13" }));
     await waitFor(() => expect(keyframesOf(product(store), radiusTarget("fx1"))).toEqual([{ at: 30, value: 12, ease: "linear" }]));
@@ -128,6 +129,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await waitFor(() => expect(keyframesOf(product(store), scale)).toEqual([{ at: 2, value: 150, ease: "linear" }]));
     // The blur's radius too.
     await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    await user.click(screen.getByRole("button", { name: /^Effects/ }));
     await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: radiusTarget("b1"), at: 26, set: { value: 5, ease: "linear" } }, "Key")));
     await user.clear(field("Blur radius in pixels"));
     await user.type(field("Blur radius in pixels"), "9");
