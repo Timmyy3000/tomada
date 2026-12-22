@@ -78,7 +78,7 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
           title="Captions. Click for its menu."
           aria-haspopup="menu"
           aria-expanded={!!menu}
-          onClick={(e) => setMenu((m) => (m ? null : { at: underHead(e.currentTarget), anchor: e.currentTarget }))}
+          onClick={(e) => setMenu(menu ? null : { at: underHead(e.currentTarget), anchor: e.currentTarget })}
         >
           <Captions size={15} aria-hidden />
         </button>

@@ -1,10 +1,13 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack, clampCueEdge, formatTenths } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { CaptionLane } from "../CaptionLane";
+
+// As the app runs: React calls an updater twice, the second time after the event it came from is over.
+configure({ reactStrictMode: true });
 
 // 30 fps, one pixel per frame: a 15 px drag is half a second.
 async function setup(locked = false) {
