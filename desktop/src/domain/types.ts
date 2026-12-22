@@ -40,6 +40,8 @@ export interface MediaAsset {
   statusDetail?: string;
   /** Outside the workspace folder: it may preview (the host allowed the file), but export can't read it yet. */
   outside?: true;
+  /** Outside the project's folder and not allowed by the user, so nothing has looked at it. `refused`: they said no. */
+  asks?: { path: string; network: boolean; refused: boolean };
   addedAt: number;
 }
 

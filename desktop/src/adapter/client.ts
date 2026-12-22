@@ -195,6 +195,11 @@ export interface TomadaClient {
    * Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. Like
    * locateMedia, resolves to the asset now linked: a file with other contents comes back as new media (another id).
    */
+  /**
+   * The person's answer to "Allow these files?", for media outside the project's folder (MediaAsset.asks). Resolves to
+   * the project's media after it, and why the answer holds only until the app closes, if so. Only on their word.
+   */
+  answerOutsideMedia?(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }>;
   copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
   /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
   locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;

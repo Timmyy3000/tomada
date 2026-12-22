@@ -446,11 +446,14 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     expect(mediaPath("/home/me/Tomada", "/srv/footage/d.mp4")).toBe("/srv/footage/d.mp4");
   });
 
-  it("plays and names a missing file from its real place", () => {
+  it("plays a file from its real place once it is allowed, and names a missing one there", () => {
     const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
     const urls: string[] = [];
-    const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: false, mediaUrl: (abs) => (urls.push(abs), `asset://${abs}`) });
-    expect(urls).toEqual(["D:\\Footage\\b.mp4"]);
+    const mediaUrl = (abs: string) => (urls.push(abs), `asset://${abs}`);
+    const at = (state: "ask" | "refused" | "ready" | "missing") => toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: state !== "missing", answer: { state, network: false }, mediaUrl });
+    const a = at("missing");
+    expect([at("ask").url, at("refused").url, a.url, urls.length]).toEqual([undefined, undefined, undefined, 0]);
+    expect(at("ready").url).toBe("asset://D:\\Footage\\b.mp4");
     expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back, or choose Locate… to show where it is now.");
   });
 

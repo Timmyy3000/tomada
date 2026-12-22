@@ -309,9 +309,11 @@ export interface EditorActions {
   /** Desktop app: import files dropped from the OS, by path. Null when no project is open. */
   importDroppedPaths(paths: string[]): Promise<ImportResult | null>;
   /** What can be done about a media file Tomada can't use: copy it into the workspace, or locate it. Null: nothing here. */
-  mediaFix(asset: MediaAsset): "copy" | "locate" | null;
+  mediaFix(asset: MediaAsset): "allow" | "copy" | "locate" | null;
   /** Do mediaFix's step and relink the media. Says what happened in the action status; true when relinked. */
   fixMedia(assetId: Id): Promise<boolean>;
+  /** Answer "Allow these files?" for media outside the project's folder. False, with the reason said, when it failed. */
+  answerOutsideMedia(assetIds: Id[], allow: boolean): Promise<boolean>;
 
   /*
    * Edits, undo, redo and placements run one at a time in the order asked,
@@ -1095,12 +1097,28 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       mediaFix: (asset) =>
-        (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+        asset.asks ? (client.answerOutsideMedia ? "allow" : null) : (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+      answerOutsideMedia: async (assetIds, allow) => {
+        const p = get().project;
+        if (!p || !client.answerOutsideMedia) return false;
+        try {
+          const { media, note } = await client.answerOutsideMedia(p.id, assetIds, allow);
+          set((s) => (s.project?.id === p.id ? { project: { ...s.project, media } } : {}));
+          if (note) get().notify(note);
+          return true;
+        } catch (e) {
+          // Not allowed, then: the question must not stay in the way. Media still offers it.
+          set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.asks && assetIds.includes(m.id) ? { ...m, asks: { ...m.asks, refused: true } } : m)) } } : {}));
+          get().notify(plainError(e).text);
+          return false;
+        }
+      },
       fixMedia: async (assetId) => {
         const p = get().project;
         const asset = p?.media.find((m) => m.id === assetId);
         const how = asset && get().mediaFix(asset);
         if (!p || !asset || !how) return false;
+        if (how === "allow") return get().answerOutsideMedia([assetId], true);
         // The relink is a commit the live refresh sees too; its "Updated" must not cover what happened here (L16).
         const say = (text: string, detail?: string) => set({ toast: { id: ++toastId, text, undoable: false, keep: true, ...(detail ? { detail } : {}) } });
         try {

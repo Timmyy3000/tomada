@@ -80,9 +80,11 @@ A track hidden with its eye button is hidden only in the app, which the engine d
 
 ### Projects anywhere
 
-A project opens where it is: chosen in Open project, dropped on Home, or opened from Windows. `src-tauri/src/projects.rs` remembers what was chosen and checks it again at every open; choosing happens on the native side, so the webview can't give itself access. The app gets the project's own folder and nothing beside it. A drive's root, the home folder and system folders are refused.
+A project opens where it is: chosen in Open project, dropped on Home, or opened from Windows. `src-tauri/src/projects.rs` remembers what was chosen and checks it again at every open; choosing happens on the native side, so the webview can't give itself access. Opening one gives the app the folder the project is in and **everything below it**, to read, add to and write to, until the app closes: for a project lying in Downloads, that is all of Downloads. Keep a project and its media in a folder of their own. The web view can't delete there: `src-tauri/src/scraps.rs` deletes only the app's own preview pictures and what a stopped render left. A drive's root, the home folder and system folders are refused.
 
-`src/adapter/projects.ts` routes the calls: projects in the workspace keep the workspace's engine, and each other folder gets an engine of its own, rooted there. Imported media, exports and caches go in the project's folder. Media linked from outside that folder previews but can't be exported yet.
+A project can also list media outside its folder, and it can come from anyone, so nothing looks at such a file before the person allows it: a look at `\\server\share\x.mp4` contacts that server. **Allow these files?** asks once, names network paths, and the answer is kept for exactly those paths in `projects.json`. `src-tauri/src/outside.rs` takes the list from the engine's own replies, so the web view can't name a file the project doesn't list. Until they are allowed, the engine isn't asked to draw or play a timeline that uses them, because it looks for a file's folder before it refuses one outside its root. Files a person imports or locates are copied into the project's folder and need no question.
+
+`src/adapter/projects.ts` routes the calls: projects in the workspace keep the workspace's engine, and each other folder gets an engine of its own, rooted there. Imported media, exports and caches go in the project's folder. Media linked from outside that folder previews once it is allowed, but can't be exported yet.
 
 ### Known VPS limitation
 
