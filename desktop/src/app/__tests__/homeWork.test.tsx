@@ -49,7 +49,7 @@ async function setup(kind: "copy" | "video") {
   let run!: Promise<unknown>;
   act(() => void (run = kind === "copy" ? store.getState().copyProject("Hand off") : store.getState().exportVideo()));
   await act(async () => store.getState().goHome());
-  expect(screen.getByRole("heading", { name: "Start a project" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Last project" })).toBeInTheDocument();
   const end = (f: () => void) => act(async () => (f(), void (await run)));
   return { client, store, end, run: () => act(async () => void (await run)), user: userEvent.setup({ delay: null }) };
 }
@@ -86,7 +86,7 @@ describe("an export or copy seen from Home (20 review)", () => {
     await end(() => (result instanceof Error ? client.fail(result) : client.finish(result)));
     expect(screen.getByRole(role)).toHaveTextContent(text);
     await act(() => store.getState().openProject("p-launch"));
-    expect(screen.queryByRole("heading", { name: "Start a project" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Last project" })).toBeNull();
     expect(screen.getByTestId("action-status")).toHaveTextContent(text);
     // The live refresh's own status doesn't take its place, and once it has faded it's gone for good.
     expect(store.getState().toast).toMatchObject({ keep: true });

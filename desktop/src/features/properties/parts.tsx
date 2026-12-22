@@ -80,22 +80,11 @@ export const Main = ({ children }: { children: ReactNode }) => <div className={s
 export const OpenSection = createContext<{ open: string | null; setOpen: (id: string | null) => void }>({ open: null, setOpen: () => {} });
 
 /** Everything else: a line that says its state and opens in place, closing the one that was open. */
-export function Fold({ id, ...section }: { id: string } & Omit<ComponentProps<typeof Section>, "defaultOpen">) {
+export function Fold({ id, ...section }: { id: string } & Omit<ComponentProps<typeof Section>, "open" | "onToggle">) {
   const { open, setOpen } = useContext(OpenSection);
-  const on = open === id;
-  // Section keeps for itself whether it is open. A press changes both together; anything else draws it anew.
-  const [drawn, setDrawn] = useState({ on, key: 0 });
-  if (drawn.on !== on) setDrawn({ on, key: drawn.key + 1 });
   return (
-    <div
-      className={styles.fold}
-      onClick={(e) => {
-        if (!(e.target as Element).closest("h3 > button")) return;
-        setDrawn({ on: !on, key: drawn.key });
-        setOpen(on ? null : id);
-      }}
-    >
-      <Section key={drawn.key} {...section} defaultOpen={on} />
+    <div className={styles.fold}>
+      <Section {...section} open={open === id} onToggle={() => setOpen(open === id ? null : id)} />
     </div>
   );
 }
