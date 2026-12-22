@@ -434,6 +434,7 @@ describe("text and graphics on the timeline", () => {
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
     store.setState({ snapping: false });
     await vi.waitFor(() => expect(document.querySelector("[data-corner]")).toBeTruthy());
+    expect(document.querySelector("[data-turn]")).toBeTruthy();
     const x = () => store.getState().project!.sequence.layers!.find((l) => l.id === "line-are-3")!.x;
     const was = x();
     await pull(() => click(500, 150));

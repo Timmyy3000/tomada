@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsMap, throughGroups, turnOf } from "../../domain/groupMotion";
-import { barNow, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { barNow, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer, type LayerBar } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
@@ -242,7 +242,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   }, [whole, editable, bar, client, project.id, boxes]);
   const carried = useCarried({ project, frame, ids: shown, box: whole && editable ? box : null, busy: holding, waiting, settled, drawn });
   const shapes = editable && !byHand(bar, { do: "grow", by: 1, about: { x: 0, y: 0 } });
-  const turns = shapes && !byHand(bar, { do: "turn", by: 0 }) && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
+  const turns = shapes && !byHand(bar, { do: "turn", by: 0 }) && whole && !bar.layers.some((l) => l.keys?.rotation?.length) && (!bar.items || !!mids);
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
