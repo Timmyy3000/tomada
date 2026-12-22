@@ -34,9 +34,7 @@ describe("Properties panel", () => {
     expect(screen.getByText("1920 × 1080")).toBeInTheDocument();
     expect(screen.getByText("30 fps")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Project settings" }));
-    expect(screen.getByRole("dialog", { name: "Project settings" })).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().settings).toBe("project");
     await user.click(screen.getByRole("button", { name: /^interview-b/ }));
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
   });

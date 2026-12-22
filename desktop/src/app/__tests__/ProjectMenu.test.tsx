@@ -180,13 +180,13 @@ describe("the project menu", () => {
     expect(bar()).toBeInTheDocument();
   });
 
-  it("Project settings renames the project and changes its canvas; Save changes waits for a change (23)", async () => {
+  it("Project settings is a page of Settings: it renames the project and changes its canvas", async () => {
     const user = await editor();
     await open(user);
     await user.click(item("Project", "Project settings"));
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(within(dialog).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     const save = within(dialog).getByRole("button", { name: "Save changes" });
-    expect(save).toBeDisabled();
     const name = within(dialog).getByLabelText("Name");
     await user.type(name, " ");
     expect(save).toBeDisabled(); // a trailing space changes nothing
@@ -195,11 +195,11 @@ describe("the project menu", () => {
     await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));
     await user.click(screen.getByRole("option", { name: "1080 × 1920" }));
     await user.click(save);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Project settings" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed cut");
     await open(user);
     await user.click(item("Project", "Project settings"));
-    const again = screen.getByRole("dialog", { name: "Project settings" });
+    const again = screen.getByRole("dialog", { name: "Settings" });
     expect(within(again).getByLabelText("Name")).toHaveValue("Renamed cut");
     expect(within(again).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1080 × 1920");
   });

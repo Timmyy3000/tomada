@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Captions, Layers, MousePointer2, Shapes, Type } from "lucide-react";
 import { Button } from "../../components/Button";
 import { cuesOf } from "../../domain/captions";
@@ -7,8 +6,7 @@ import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsOf } from "../../domain/layers";
 import type { Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { ProjectSettingsDialog } from "../home/ProjectSettingsDialog";
-import { draftOf, patchOf, rateLabel, type SettingsDraft } from "../home/projectSettings";
+import { rateLabel } from "../home/projectSettings";
 import { clipKind } from "./ClipProperties";
 import { clock, Fact, Facts, Head, Item, Items, Main } from "./parts";
 import styles from "./parts.module.css";
@@ -35,7 +33,6 @@ function PlayheadHead({ fps }: { fps: number }) {
 /** Nothing selected: what could be, and what the film is. */
 export function NothingSelected({ project }: { project: Project }) {
   const api = useEditorApi();
-  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const { sequence: seq, media } = project;
   // Said in one word, so that a frame on which nothing comes or goes draws nothing.
   useEditor((s) => {
@@ -73,21 +70,10 @@ export function NothingSelected({ project }: { project: Project }) {
           <Fact label="Size">{`${seq.frame.width} × ${seq.frame.height}`}</Fact>
           <Fact label="Frame rate">{rateLabel(seq.rate ?? String(seq.fps))}</Fact>
         </Facts>
-        <Button className={styles.start} onClick={() => setSettings(draftOf(project.name, seq))}>
+        <Button className={styles.start} onClick={() => s().openSettings("project")}>
           Project settings
         </Button>
       </section>
-      {settings && (
-        <ProjectSettingsDialog
-          mode="edit"
-          initial={settings}
-          onSubmit={async (d) => {
-            await s().saveSettings(patchOf(settings, d));
-            setSettings(null);
-          }}
-          onClose={() => setSettings(null)}
-        />
-      )}
     </>
   );
 }

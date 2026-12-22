@@ -506,7 +506,6 @@ export function Home() {
 
       {dialogOpen && (
         <ProjectSettingsDialog
-          mode="new"
           initial={draftOf("Untitled project")}
           onSubmit={(d) => api.getState().createProject(d.name, defaultFolder, newSettings(d))}
           onClose={() => {

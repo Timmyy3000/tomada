@@ -271,9 +271,10 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
   return { fields, footer, question, dismiss };
 }
 
-export function ProjectSettingsDialog(props: Props) {
+/** New project. An open one's settings are a page of Settings. */
+export function ProjectSettingsDialog(props: Omit<Props, "mode">) {
   const folder = useEditor((s) => s.client.defaultFolder);
-  const form = useProjectForm(props);
+  const form = useProjectForm({ ...props, mode: "new" });
   useEffect(() => {
     const el = document.activeElement;
     if (el instanceof HTMLInputElement) el.select();
@@ -281,13 +282,13 @@ export function ProjectSettingsDialog(props: Props) {
   return (
     <>
       <DialogFrame
-        title={props.mode === "new" ? "New project" : "Project settings"}
+        title="New project"
         width={480}
         height={456}
         onClose={form.dismiss}
         actions={
           <>
-            {props.mode === "new" && <span className={styles.saved}>Saved in {folder}</span>}
+            <span className={styles.saved}>Saved in {folder}</span>
             {form.footer}
           </>
         }
