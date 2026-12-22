@@ -90,6 +90,7 @@ interface OpenMenu {
   group?: GroupToggle | undefined;
   at: MenuPlace;
   anchor?: HTMLElement;
+  back: HTMLElement;
 }
 
 /** A bar being moved or trimmed: its layers as they would be, and the edge it has snapped to. */
@@ -217,7 +218,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                     aria-haspopup="menu"
                     aria-expanded={menu?.key === row.key}
                     title={`${name}. Click for its menu.`}
-                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget })}
+                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget })}
                   >
                     <Icon size={row.inside ? 13 : 15} aria-hidden />
                   </button>
@@ -259,7 +260,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           {drag.readout.says}
         </PointerReadout>
       )}
-      {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} onClose={closeMenu} />}
+      {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} back={menu.back} onClose={closeMenu} />}
     </div>
   );
 });
@@ -296,7 +297,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
         const at = e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 };
-        onMenu({ key: bar.key, name: bar.label, layers: bar.layers, group: onToggle && { open, toggle: onToggle }, at });
+        onMenu({ key: bar.key, name: bar.label, layers: bar.layers, group: onToggle && { open, toggle: onToggle }, at, back: e.currentTarget });
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

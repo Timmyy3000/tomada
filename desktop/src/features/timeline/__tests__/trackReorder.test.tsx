@@ -1,9 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { useItemDrag } from "../../../app/dnd/itemDrag";
 import { Timeline } from "../Timeline";
+
+configure({ reactStrictMode: true });
 
 /** 22H: the demo has V2 Inset, V1 Video, then A1 Audio and A2 Music. */
 async function setup() {
@@ -112,6 +114,34 @@ describe("track reorder (22H)", () => {
     expect(lifted()).toBeNull();
     fireEvent.pointerUp(only, { clientX: 0, clientY: 30, pointerId: 2 });
     expect(order(store)).not.toEqual(before);
+  });
+
+  it("lets go of a track that an agent or an undo takes away, and of any drag when the tracks change", async () => {
+    const store = await setup();
+    await act(async () => void (await store.getState().edit({ type: "addTrack", track: { ...store.getState().project!.sequence.tracks.at(-1)!, id: "t-a3", ref: "A3" }, index: 4 }, "x")));
+    const tracksNow = () => order(store).length;
+    const take = (name: string) => {
+      const icon = grip(name);
+      fireEvent.pointerDown(icon, { button: 0, clientY: 0, pointerId: 1 });
+      fireEvent.pointerMove(window, { clientY: -40, pointerId: 1 });
+      expect(lifted()).not.toBeNull();
+    };
+    take("Track A3 role and colour");
+    await act(async () => void (await store.getState().undo()));
+    expect(tracksNow()).toBe(4);
+    expect(lifted()).toBeNull();
+    const before = order(store);
+    fireEvent.pointerMove(window, { clientY: -60, pointerId: 1 });
+    fireEvent.pointerUp(window, { clientY: -60, pointerId: 1 });
+    expect(lifted()).toBeNull();
+    // Another track than the one in the hand.
+    await act(async () => void (await store.getState().redo()));
+    take("Track A2 role and colour");
+    await act(async () => void (await store.getState().undo()));
+    expect(lifted()).toBeNull();
+    fireEvent.pointerUp(window, { clientY: -40, pointerId: 1 });
+    await act(async () => {});
+    expect(order(store)).toEqual(before);
   });
 
   it("moves it from its menu too", async () => {

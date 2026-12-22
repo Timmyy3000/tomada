@@ -1,9 +1,12 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
+import { cancelPointer, moveTo, pressItem } from "../../../test/itemDrag";
 import type { MeterReading } from "../../viewer/mixer";
+
+configure({ reactStrictMode: true });
 
 const meters = vi.hoisted(() => ({ reading: { tracks: new Map(), master: [] } as MeterReading }));
 vi.mock("../../viewer/mixer", async (real) => ({ ...(await real<object>()), readMeters: () => meters.reading }));
@@ -16,6 +19,7 @@ const flushFrame = () => act(() => frames.splice(0).forEach((cb) => cb(performan
 
 beforeEach(() => {
   frames = [];
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
   meters.reading = { tracks: new Map(), master: [] };
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
@@ -34,6 +38,14 @@ async function setup() {
   );
   return store;
 }
+
+/** Frames for longer than the meters need to hear the film as it is now. */
+const settle = () => {
+  flushFrame();
+  clock += 250;
+  flushFrame();
+};
+let clock = 1000;
 
 const bar = () => screen.getByRole("toolbar", { name: "Audio mixer" });
 const track = (id: string) => document.querySelector<HTMLElement>(`[data-track="${id}"]`)!;
@@ -231,7 +243,7 @@ describe("the mixer, in the timeline", () => {
       store.setState({ playing: true });
     });
     meters.reading = { tracks: new Map([["t-a1", 1]]), master: [1.76, 0.5] };
-    flushFrame();
+    settle();
     expect(within(track("t-a1")).getByRole("meter")).toHaveAttribute("data-clipping");
     expect(bar()).toHaveTextContent("Too loud at 0:04.10, by 1.8 dB. It will crackle.");
     // It stays once the level drops.
@@ -244,6 +256,135 @@ describe("the mixer, in the timeline", () => {
     await act(async () => fireEvent.click(within(bar()).getByRole("button", { name: "Lower the film to fit" })));
     expect(store.getState().project!.sequence.masterGainDb).toBe(-2);
     expect(bar()).not.toHaveTextContent("Too loud");
+  });
+
+  describe("a film that is too loud", () => {
+    const loudAt = (db: number) => (meters.reading = { tracks: new Map(), master: [db, db] });
+    const lower = () => within(bar()).getByRole("button", { name: "Lower the film to fit" });
+    async function playLoud(target: "timeline" | "source" = "timeline") {
+      const store = await setup();
+      act(() => store.getState().setMixerOpen(true));
+      if (target === "source") act(() => store.getState().previewSource("m-music"));
+      act(() => store.setState({ playing: true }));
+      loudAt(1.76);
+      settle();
+      return store;
+    }
+
+    it("isn't said of a file played from Media, and Go there shows the film again", async () => {
+      const store = await playLoud("source");
+      expect(store.getState().playTarget).toBe("source");
+      expect(bar()).not.toHaveTextContent("Too loud");
+      act(() => store.getState().backToTimeline());
+      act(() => store.setState({ playing: true, frame: 90 }));
+      settle();
+      expect(bar()).toHaveTextContent("Too loud at 0:03.00");
+      act(() => store.getState().previewSource("m-music"));
+      fireEvent.click(within(bar()).getByRole("button", { name: "Go there" }));
+      expect(store.getState()).toMatchObject({ playTarget: "timeline", frame: 90 });
+    });
+
+    it("is forgotten with any change of the film, and with another project", async () => {
+      const store = await playLoud();
+      act(() => store.setState({ playing: false }));
+      expect(lower()).toBeEnabled();
+      await act(async () => void (await store.getState().edit({ type: "master", gainDb: -6 }, "Lower")));
+      expect(bar()).not.toHaveTextContent("Too loud");
+      act(() => store.setState({ playing: true }));
+      settle();
+      expect(bar()).toHaveTextContent("Too loud");
+      await act(async () => void (await store.getState().openProject("p-launch")));
+      act(() => store.getState().setMixerOpen(true));
+      expect(screen.queryByText(/Too loud/)).toBeNull();
+    });
+
+    it("is lowered once, however fast it is pressed while it plays on, and by what was measured", async () => {
+      const store = await playLoud();
+      const master = () => store.getState().project!.sequence.masterGainDb ?? 0;
+      const edit = vi.spyOn(store.getState().client, "applyEdit");
+      const button = lower();
+      fireEvent.click(button);
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      flushFrame(); // the meters still hold the old sound
+      await act(async () => {});
+      expect(master()).toBe(-2);
+      flushFrame();
+      clock += 100;
+      flushFrame();
+      expect(bar()).not.toHaveTextContent("Too loud");
+      expect(edit).toHaveBeenCalledTimes(1);
+      // Still too loud once the new level is heard: a new reading, from there.
+      loudAt(0.3);
+      settle();
+      await act(async () => fireEvent.click(lower()));
+      expect(master()).toBe(-2.5);
+    });
+
+    it("stays when the edit is refused", async () => {
+      const store = await playLoud();
+      vi.spyOn(store.getState().client, "applyEdit").mockRejectedValue(new Error("no"));
+      await act(async () => fireEvent.click(lower()));
+      expect(store.getState().project!.sequence.masterGainDb ?? 0).toBe(0);
+      expect(bar()).toHaveTextContent("Too loud");
+      expect(lower()).toBeEnabled();
+    });
+  });
+
+  it("a double-click is one edit to 0 dB, and a single one is saved a moment later", async () => {
+    const store = await setup();
+    await act(async () => void (await store.getState().edit({ type: "track", trackId: "t-a2", patch: { gainDb: -6 } }, "x")));
+    act(() => store.getState().setMixerOpen(true));
+    const gain = () => store.getState().project!.sequence.tracks.find((t) => t.id === "t-a2")!.gainDb;
+    const fader = screen.getByRole("slider", { name: "Music level" });
+    const edit = vi.spyOn(store.getState().client, "applyEdit");
+    const click = (v: string) => {
+      fireEvent.pointerDown(fader, { clientX: 50 });
+      fireEvent.change(fader, { target: { value: v } });
+      fireEvent.pointerUp(fader, { clientX: 50 });
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      click("-20");
+      click("-20");
+      await act(async () => fireEvent.doubleClick(fader));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+      expect(gain()).toBe(0);
+      expect(edit).toHaveBeenCalledTimes(1);
+      click("-20");
+      expect(gain()).toBe(0);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
+      expect(gain()).toBe(-20);
+      // Closing the mixer saves what still waits.
+      click("-10");
+      await act(async () => store.getState().setMixerOpen(false));
+      expect(gain()).toBe(-10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("unfolds the pictures for a video that is dropped in, and keeps them so until it is let go", async () => {
+    const store = await setup();
+    act(() => store.getState().setMixerOpen(true));
+    const lane = (id: string) => document.querySelector<HTMLElement>(`[data-track-id="${id}"] .lane`);
+    pressItem({ kind: "asset", assetId: "m-beach", label: "beach" });
+    moveTo(lane("t-a2")!, 600); // a sound row refuses it
+    expect(lane("t-v1")).toBeNull();
+    moveTo(screen.getByTestId("timeline-scroller"), 600); // below the rows it finds a place
+    expect(lane("t-v1")).not.toBeNull();
+    moveTo(lane("t-a2")!, 600);
+    expect(lane("t-v1")).not.toBeNull();
+    cancelPointer();
+    expect(lane("t-v1")).toBeNull();
+  });
+
+  it("shows the levels of tracks that have no clips yet", async () => {
+    const store = await setup();
+    await act(async () => void (await store.getState().edit({ type: "delete", clipIds: store.getState().project!.sequence.clips.map((c) => c.id) }, "x")));
+    expect(screen.getByTestId("timeline-empty")).toBeInTheDocument();
+    act(() => store.getState().setMixerOpen(true));
+    for (const name of ["Audio level", "Music level", "Master level"]) expect(screen.getByRole("slider", { name })).toBeEnabled();
   });
 
   it("says when the engine mixes the preview, never a track's bar that reads silence", async () => {

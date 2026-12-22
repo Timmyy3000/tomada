@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Track } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
@@ -27,7 +27,13 @@ export function useTrackReorder(
   },
 ) {
   /** A track being dragged: how far its row is from its place, and the gap among its kind where it would go. */
-  const [reorder, setReorder] = useState<{ id: Id; by: number; gap: number | null; valid: boolean; x: number; y: number } | null>(null);
+  const [held, setReorder] = useState<{ id: Id; by: number; gap: number | null; valid: boolean; x: number; y: number } | null>(null);
+  // An agent or an undo can take the track away while it is in the hand: nothing is drawn or said of it from then on,
+  // and the drag ends, as it does for any change of the tracks: its places were worked out for those before.
+  const reorder = held && tracks.some((t) => t.id === held.id) ? held : null;
+  const cancel = useRef(() => {});
+  const list = tracks.map((t) => t.id).join();
+  useEffect(() => () => cancel.current(), [list]);
   /** The last track move, said to screen readers. */
   const [moved, setMoved] = useState("");
   /** The click that ends a drag is not one on the icon. */
@@ -102,7 +108,7 @@ export function useTrackReorder(
       gap = to.gap;
       setReorder({ id: t.id, by: ev.clientY - y, ...to, x: ev.clientX, y: ev.clientY });
     };
-    track(
+    const end = track(
       (ev) => {
         if (way === "none") {
           const [dx, dy] = [Math.abs(ev.clientX - x), Math.abs(ev.clientY - y)];
@@ -113,6 +119,7 @@ export function useTrackReorder(
         if (way === "place") at(ev);
       },
       (ev) => {
+        cancel.current = () => {};
         if (way !== "place") return;
         at(ev);
         setReorder(null);
@@ -122,8 +129,12 @@ export function useTrackReorder(
         const from = kindRows(t).findIndex((x) => x.id === t.id);
         void moveTrackTo(t, gap > from ? gap - 1 : gap);
       },
-      () => setReorder(null),
+      () => {
+        cancel.current = () => {};
+        setReorder(null);
+      },
     );
+    cancel.current = end;
   };
 
   return { reorder, says, moved, dragged, kindRows, reorderRuleY, reorderTrack, step, onIconKeyDown, onIconPointerDown };

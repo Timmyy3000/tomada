@@ -92,6 +92,7 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
                 key={key}
                 onClick={() => {
                   closeMenu();
+                  menu.anchor.focus();
                   toggle(key);
                 }}
               >

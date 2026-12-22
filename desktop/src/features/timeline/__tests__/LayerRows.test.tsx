@@ -123,6 +123,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Lock" }));
     await vi.waitFor(() => expect(state("locked")).toHaveLength(3));
     // The lock stands in the eye's place, and lets go of all of it.
+    expect(bar(/^Row of We are$/)).toHaveFocus();
     fireEvent.click(bar(/^Unlock We are$/));
     await vi.waitFor(() => expect(state("locked")).toHaveLength(0));
   });
@@ -135,6 +136,7 @@ describe("text and graphics on the timeline", () => {
     expect(document.querySelectorAll("[data-layer-row]")).toHaveLength(1);
     fireEvent.contextMenu(bar(/^Badge, graphic/), { button: 2, clientX: 300, clientY: 40 });
     fireEvent.click(within(screen.getByRole("menu", { name: "Badge" })).getByRole("menuitem", { name: "Hide" }));
+    expect(bar(/^Badge, graphic/)).toHaveFocus();
     await vi.waitFor(() => expect(hidden()).toEqual(["badge"]));
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(bar(/^Show Badge$/)); // Properties: the bar is selected
