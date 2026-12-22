@@ -36,7 +36,11 @@ describe("Settings (24)", () => {
     openWithKeys();
     await user.click(within(dialog()).getByRole("button", { name: "About" }));
     const { version } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")) as { version: string };
-    expect(within(dialog()).getByText(`Tomada ${version}`)).toBeVisible();
+    expect(within(dialog()).getByText(`Tomada Nightly ${version}`)).toBeVisible();
+    // What it says it is, is what the installer packs.
+    const { bundle } = JSON.parse(readFileSync("src-tauri/tauri.release.conf.json", "utf8")) as { bundle: { icon: string[]; resources: Record<string, string> } };
+    expect(bundle.icon).toEqual(["icons/nightly/icon.ico"]);
+    expect(bundle.resources["icons/nightly/project.ico"]).toBe("project.ico");
   });
 
   it("opens with Ctrl+, on General, and Escape closes it with focus back where it was", () => {

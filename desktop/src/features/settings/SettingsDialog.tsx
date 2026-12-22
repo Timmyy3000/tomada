@@ -7,7 +7,8 @@ import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
 import { draftOf, patchOf } from "../home/projectSettings";
 import { useProjectForm } from "../home/ProjectSettingsDialog";
-import appIcon from "../../../src-tauri/icons/128x128.png";
+// Nightly while Tomada is in alpha, as tauri.release.conf.json packs it. The first Stable takes icons/128x128.png.
+import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
@@ -165,7 +166,7 @@ function About() {
   return (
     <div className={styles.about}>
       <img src={appIcon} alt="" width={52} height={52} />
-      <p className={`selectable ${styles.version}`}>Tomada {version}</p>
+      <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
     </div>
   );
 }
