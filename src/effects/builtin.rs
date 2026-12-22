@@ -6,7 +6,12 @@ use std::sync::{Arc, OnceLock};
 
 use super::File;
 
-const SOURCES: &[&str] = &[include_str!("builtin/colour_adjust.wgsl")];
+const SOURCES: &[&str] = &[
+    include_str!("builtin/colour_adjust.wgsl"),
+    include_str!("builtin/glow.wgsl"),
+    include_str!("builtin/soft_shadow.wgsl"),
+    include_str!("builtin/block_wipe.wgsl"),
+];
 
 /// Hashes of versions earlier engines shipped, which projects may still hold.
 /// When a built-in file changes, its hash before goes here.

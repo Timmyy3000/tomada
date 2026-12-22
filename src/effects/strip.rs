@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::file::{File, Input, Param};
+use super::file::{File, Input, Kind, Param};
 use super::look::{Look, Place};
 use super::types::{EffectCell, EffectParams, ParamValue, Rgb};
 use crate::contract::{Align, Title};
@@ -70,6 +70,38 @@ pub fn test_picture(width: u32, height: u32) -> Rgba {
         height,
         data: Arc::new(data),
     }
+}
+
+/// What a transition goes to from [`test_picture`]: nothing in it is where it
+/// is there.
+pub fn second_picture(width: u32, height: u32) -> Rgba {
+    let mut data = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = ((x as f64 + 0.5) / width as f64, (y as f64 + 0.5) / height as f64);
+            let round = ((u - 0.6) * width as f64 / height as f64).hypot(v - 0.5);
+            let band = ((u + v) * 7.0) as u32 % 2 < 1;
+            let c = match (round < 0.26, band) {
+                (true, _) => [250.0 - 90.0 * v, 236.0, 214.0],
+                (false, true) => [24.0, 96.0 + 60.0 * u, 92.0],
+                (false, false) => [18.0, 74.0 + 60.0 * u, 74.0],
+            };
+            data.extend(c.map(|v| v as u8));
+            data.push(255);
+        }
+    }
+    Rgba {
+        width,
+        height,
+        data: Arc::new(data),
+    }
+}
+
+/// Whether a transition's result is not the picture it should be at its start
+/// or its end.
+pub fn misses(raw: &Raw, picture: &Rgba) -> bool {
+    let far = |(px, was): (&[f32; 4], &[u8])| (0..4).any(|i| (px[i] - was[i] as f32 / 255.0).abs() > 0.02);
+    raw.pixels.iter().zip(picture.data.chunks_exact(4)).filter(|pair| far(*pair)).count() * 1000 > raw.pixels.len()
 }
 
 /// Two marks with nothing round them, as a layer is: for how far an effect
@@ -247,10 +279,11 @@ pub fn shots(file: &File, moments: &[f64]) -> Vec<Shot> {
         picture: middle,
         time: moments[middle],
     }];
+    let transition = file.manifest.kind == Kind::Transition;
     if moments.len() > 1 {
         out.extend(moments.iter().enumerate().map(|(i, t)| Shot {
-            row: "time".into(),
-            label: format!("{t:.2} s"),
+            row: if transition { "progress" } else { "time" }.into(),
+            label: if transition { format!("{:.0}%", t * 100.0) } else { format!("{t:.2} s") },
             params: defaults.clone(),
             picture: i,
             time: *t,
@@ -317,6 +350,8 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw, within: Option<[i64; 4]>) 
         for i in 0..3 {
             change += ((px[i] * px[3] * 255.0) as f64 - was[i] as f64 * was[3] as f64 / 255.0).abs();
         }
+        // A shadow on nothing changes no colour, only how much is there.
+        change += ((px[3] * 255.0) as f64 - was[3] as f64).abs();
         drawn.push(px);
     }
     let blank = high[3] < 0.004 || (0..3).all(|i| high[i] - low[i] < 0.004);
@@ -388,13 +423,17 @@ pub struct Sheet {
     pub words: Vec<Title>,
 }
 
-pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
+/// `second` is what a transition goes to.
+pub fn sheet(file: &File, before: &Rgba, second: Option<&Rgba>, seen: &[Seen]) -> Sheet {
     let m = &file.manifest;
     let before = reduced(before, CELL);
+    let second = second.map(|p| reduced(p, CELL));
     let largest = |of: fn(&Rgba) -> u32| seen.iter().map(|s| of(&s.small)).fold(of(&before), u32::max);
     let (cw, ch) = (largest(|p| p.width).max(200), largest(|p| p.height));
     // Rows in the order they were drawn, the picture before first of all.
-    let mut rows: Vec<(String, Vec<(String, &Rgba)>)> = vec![("Before and after, at the defaults".into(), vec![("before".into(), &before)])];
+    let mut first = vec![("before".to_string(), &before)];
+    first.extend(second.as_ref().map(|p| ("the next picture".to_string(), p)));
+    let mut rows: Vec<(String, Vec<(String, &Rgba)>)> = vec![("Before and after, at the defaults".into(), first)];
     let mut held = "defaults".to_string();
     for s in seen {
         if s.cell.row != held {
@@ -472,6 +511,7 @@ fn heading(file: &File, row: &str) -> String {
         Some(Param::Number { label, unit, .. } | Param::Point { label, unit, .. }) => format!("{label}: {row}, {unit}"),
         Some(Param::Color { label, .. } | Param::Toggle { label, .. } | Param::Choice { label, .. }) => format!("{label}: {row}"),
         None if row == ON_A_MARK => "On a mark, and as far round it as reach says".into(),
+        None if row == "progress" => "From the first picture to the second".into(),
         None => "Across time".into(),
     }
 }

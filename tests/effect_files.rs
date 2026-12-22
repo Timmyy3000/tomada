@@ -1371,7 +1371,10 @@ fn an_effect_does_not_answer_for_the_frame_before_it() {
     ws.edit_apply(P, head, &[add_clip("w", &busy, 0, Time::int(2))], None, None).unwrap();
     ws.effect_create(P, Some(&tint("1")), None).unwrap();
     // The first clip is turned, so its frames are drawn on the card too.
-    let made = edit(&mut ws, json!([{ "op": "set_transform", "clip": "v", "rotation": 10.0 }, { "op": "add_effect", "clip": "w", "effect": "wash" }]));
+    let made = edit(
+        &mut ws,
+        json!([{ "op": "set_transform", "clip": "v", "rotation": 10.0 }, { "op": "add_effect", "clip": "w", "effect": "wash" }]),
+    );
     // From the last frame of the one to the second of the other.
     let (start, end) = (Time::new(59, 30).unwrap(), Time::new(62, 30).unwrap());
     ws.fail_gpu(0, GpuFault::LostLate);
@@ -1490,12 +1493,15 @@ fn an_agent_makes_a_look_over_mcp() {
         [
             ("blur", "built_in"),
             ("colour_adjust", "built_in"),
+            ("glow", "built_in"),
+            ("soft_shadow", "built_in"),
+            ("block_wipe", "built_in"),
             ("dusk", "library"),
             ("half_done", "library")
         ]
     );
-    assert!(listed["effects"][3]["problem"].as_str().unwrap().contains("manifest"));
-    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][2]["path"] })).unwrap();
+    assert!(listed["effects"][6]["problem"].as_str().unwrap().contains("manifest"));
+    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][5]["path"] })).unwrap();
     assert_eq!((&created["name"], created["params"].as_array().unwrap().len()), (&json!("dusk"), 5));
     let sheet = s
         .call("effect_test", json!({ "project": P, "effect": "dusk", "output": "dusk.png", "clip": "v" }))
@@ -1736,4 +1742,233 @@ fn a_helper_ends_without_its_engine() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(4));
+}
+
+/// `soft` is the engine's own Gaussian, on a clip and round a layer.
+#[test]
+fn a_soft_copy_is_the_blur() {
+    let root = Root::new("soft");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    let source = file("softly", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f { return soft(uv); }\n").replacen(
+        "\"params\"",
+        "\"reach\": 12, \"soft\": 12, \"params\"",
+        1,
+    );
+    ws.effect_create(P, Some(&source), None).unwrap();
+    edit(
+        &mut ws,
+        json!([{ "op": "set_keyframes", "layer": "card", "property": "rotation", "keys": [{ "at": 0, "value": 30 }] }]),
+    );
+    for on in [json!({ "layer": "card" }), json!({ "clip": "v" })] {
+        let drawn = [json!({ "effect": "softly" }), json!({ "effect": "blur", "radius": 12 })].map(|effect| {
+            let mut op = json!({ "op": "add_effect", "id": "s" });
+            for part in [&on, &effect] {
+                op.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
+            }
+            let r = edit(&mut ws, json!([op]));
+            let rgb = frame(&mut ws, r, 10);
+            let mut op = json!({ "op": "remove_effect", "id": "s" });
+            op.as_object_mut().unwrap().extend(on.as_object().unwrap().clone());
+            edit(&mut ws, json!([op]));
+            rgb
+        });
+        assert!(drawn[0].iter().zip(&drawn[1]).all(|(a, b)| a.abs_diff(*b) <= 1), "{on}");
+    }
+}
+
+/// Light beside the ink in its colour, and a shadow where it is said to fall.
+#[test]
+fn glow_and_soft_shadow_draw_round_words_and_pictures() {
+    let root = Root::new("ready");
+    let mut ws = root.workspace();
+    let (_, below) = card(&root, &mut ws);
+    let sum = |c: [u8; 3]| c.iter().map(|v| *v as i32).sum::<i32>();
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "add_effect", "layer": "card", "effect": "glow", "id": "g", "params": { "radius": 12 } }]),
+    );
+    let lit = frame(&mut ws, on, 10);
+    // The card is 40 x 20 at 30, 20, orange.
+    assert!(sum(at(&lit, 74, 30)) > sum(at(&below, 74, 30)) + 30 && at(&lit, 110, 60) == at(&below, 110, 60));
+    let (glow, was) = (at(&lit, 74, 30), at(&below, 74, 30));
+    assert!(
+        glow[0] as i32 - was[0] as i32 > glow[2] as i32 - was[2] as i32,
+        "light of the ink's colour: {was:?} to {glow:?}"
+    );
+    let none = edit(
+        &mut ws,
+        json!([{ "op": "update_effect", "layer": "card", "id": "g", "params": { "strength": 0 } }]),
+    );
+    let still = frame(&mut ws, none, 10);
+    assert!(at(&still, 74, 30) == at(&below, 74, 30) && near(at(&still, 50, 30), [255.0, 128.0, 64.0], 1.0));
+
+    let shadow = json!({ "radius": 9, "offset": { "x": 6, "y": 8 }, "opacity": 1 });
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "remove_effect", "layer": "card", "id": "g" }, { "op": "add_effect", "layer": "card", "effect": "soft_shadow", "id": "s", "params": shadow }]),
+    );
+    let shaded = frame(&mut ws, on, 10);
+    assert!(sum(at(&shaded, 55, 42)) * 2 < sum(at(&below, 55, 42)) && at(&shaded, 55, 15) == at(&below, 55, 15));
+    assert!(near(at(&shaded, 50, 30), [255.0, 128.0, 64.0], 1.0));
+
+    // The same behind a clip that is smaller than the frame, turned or not: past its edge.
+    let light = ws.media_import(P, "flat.mkv").unwrap().hash;
+    let busy = ws.media_import(P, "busy.mkv").unwrap().hash;
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("small", &busy, 1, Time::ZERO)], None, None).unwrap();
+    assert!(!light.is_empty());
+    for rotation in [0, 25] {
+        let plain = edit(
+            &mut ws,
+            json!([{ "op": "remove_effect", "layer": "card", "id": "s" }, { "op": "set_transform", "clip": "small", "scale": 0.4, "x": 12, "rotation": rotation }]),
+        );
+        let bare = frame(&mut ws, plain, 10);
+        let shadow = json!({ "radius": 30, "offset": { "x": 0, "y": 30 }, "opacity": 1 });
+        let on = edit(
+            &mut ws,
+            json!([{ "op": "add_effect", "clip": "small", "effect": "soft_shadow", "id": "s", "params": shadow }]),
+        );
+        let shaded = frame(&mut ws, on, 10);
+        // Its middle is at 76, 36, and it is 51 x 29; the shadow falls 12 pixels lower.
+        assert!(
+            sum(at(&shaded, 76, 57)) + 60 < sum(at(&bare, 76, 57)),
+            "{rotation}: {:?} {:?}",
+            at(&shaded, 76, 57),
+            at(&bare, 76, 57)
+        );
+        let inside = [(76, 36), (70, 32), (84, 40)];
+        assert!(inside.iter().all(|(x, y)| near(at(&shaded, *x, *y), at(&bare, *x, *y).map(f64::from), 2.0)));
+        assert!(at(&shaded, 5, 5) == at(&bare, 5, 5));
+        edit(
+            &mut ws,
+            json!([{ "op": "remove_effect", "clip": "small", "id": "s" }, { "op": "add_effect", "layer": "card", "effect": "soft_shadow", "id": "s" }]),
+        );
+    }
+}
+
+/// Every effect that comes with the engine keeps to what it says of itself.
+#[test]
+fn the_ready_made_effects_pass_their_own_test() {
+    let root = Root::new("own");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    for name in ["glow", "soft_shadow", "block_wipe"] {
+        let seen = ws.effect_test(P, name, "own.png", None, true).unwrap();
+        assert!(seen.warnings.iter().all(|w| w.contains("ms; Tomada's own")), "{name}: {:?}", seen.warnings);
+        assert!(
+            seen.cells.iter().all(|c| c.cut_pixels + c.misread_pixels + c.invalid_pixels == 0),
+            "{name}: {:?}",
+            seen.cells
+        );
+    }
+}
+
+/// Two clips that meet at 2 s, and what is needed to name them.
+fn cut(ws: &mut Workspace) -> i64 {
+    let (_, busy) = project(ws);
+    let flat = ws.media_import(P, "flat.mkv").unwrap().hash;
+    assert_ne!(busy, flat);
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("w", &flat, 0, Time::int(2))], None, None).unwrap().revision
+}
+
+/// A transition by an effect file: it starts and ends on the clips' own
+/// pictures, moves on in every frame, and is an edit like any other.
+#[test]
+fn block_wipe_opens_the_next_picture() {
+    let root = Root::new("wipe");
+    let mut ws = root.workspace();
+    let bare = cut(&mut ws);
+    let refused_with = |ws: &mut Workspace, op: Value, says: &str| {
+        let e = refused(ws, json!([op]));
+        assert!(e.message.contains(says), "{says}: {e}");
+    };
+    let add = |name: &str, params: Value| json!({ "op": "add_transition", "transition": name, "from": "v", "to": "w", "before": "1/2", "after": "1/2", "id": "t", "params": params });
+    refused_with(&mut ws, add("glow", json!({})), "no transition but a filter");
+    refused_with(&mut ws, add("swirl", json!({})), "has no effect \"swirl\"");
+    refused_with(&mut ws, add("block_wipe", json!({ "blocks": 400 })), "blocks is a number from 1 to 40");
+    refused_with(&mut ws, add("dissolve", json!({ "blocks": 4 })), "a dissolve has no hash or params");
+    refused_with(&mut ws, json!({ "op": "add_effect", "clip": "v", "effect": "block_wipe" }), "add_transition");
+    let on = edit(&mut ws, json!([add("block_wipe", json!({ "blocks": 6, "scatter": 0.5 }))]));
+    let stored = ws.project_status(P, None).unwrap().state.timeline.unwrap().transitions[0].clone();
+    assert!(stored.hash.is_some() && stored.params.len() == 4 && stored.transition.as_str() == "block_wipe");
+
+    // Frames 45 up to 75. Its first is the picture going out, and just past its end is the one coming in.
+    let frames: Vec<Vec<u8>> = (44..76).map(|k| frame(&mut ws, on, k)).collect();
+    let was = |ws: &mut Workspace, k: i64| frame(ws, bare, k);
+    assert!(frames[0] == was(&mut ws, 44) && frames[1] == was(&mut ws, 45) && frames[31] == was(&mut ws, 75));
+    let of_next = |rgb: &[u8]| {
+        rgb.chunks_exact(3)
+            .filter(|px| near([px[0], px[1], px[2]], at(&frames[31], 5, 5).map(f64::from), 3.0))
+            .count()
+    };
+    let counts: Vec<usize> = frames[1..].iter().map(|f| of_next(f)).collect();
+    // Few pixels are left to open at either end; between, no frame repeats the one before it.
+    let middle = |n: usize| n > 100 && n < 9100;
+    assert!(
+        counts.windows(2).all(|w| w[1] > w[0] || (w[1] == w[0] && !middle(w[0]))),
+        "more of the next picture in every single frame: {counts:?}"
+    );
+    assert!(counts[15] > W * H / 4 && counts[15] < W * H * 3 / 4);
+    assert!(ws.render_verify(P, Some(on), Some(Time::int(1)), Some(Time::int(3))).unwrap().identical);
+
+    // Clips that lie differently are drawn as they lie, with what is below round them.
+    let placed = edit(
+        &mut ws,
+        json!([{ "op": "set_transform", "clip": "w", "scale": 0.5 }, { "op": "set_transform", "clip": "v", "scale": 0.5, "x": 10 }]),
+    );
+    let small = frame(&mut ws, placed, 60);
+    assert!(at(&small, 2, 2) == [0; 3] && at(&small, 125, 70) == [0; 3] && small.iter().any(|v| *v > 100));
+
+    // Changed, undone, taken off, put back.
+    let other = edit(&mut ws, json!([{ "op": "update_transition", "id": "t", "params": { "direction": "left" } }]));
+    assert!(frame(&mut ws, other, 60) != small);
+    let back = ws.edit_undo(P, other).unwrap().revision;
+    assert!(frame(&mut ws, back, 60) == small);
+    let gone = edit(&mut ws, json!([{ "op": "remove_transition", "id": "t" }]));
+    let back = ws.edit_undo(P, gone).unwrap().revision;
+    assert!(frame(&mut ws, back, 60) == small);
+    let same = ws.render_compare(P, placed, back, None, None).unwrap();
+    assert!(same.differing_frames.is_empty() && same.affected_frames.is_empty(), "{same:?}");
+    let list = ws.effect_list(Some(P)).unwrap().effects;
+    let wipe = list.iter().find(|e| e.name == "block_wipe").unwrap();
+    assert_eq!(wipe.used_by[0].transition.as_deref(), Some("t"));
+    ws.project_replay(P).unwrap();
+}
+
+/// One an agent writes, from a project that came from elsewhere too.
+#[test]
+fn a_transition_of_ones_own_is_an_effect_file() {
+    let root = Root::new("push");
+    let mut ws = root.workspace();
+    cut(&mut ws);
+    let push = |code: &str| file("push", "1", "\"picture\"", "", code).replacen("\"filter\"", "\"transition\"", 1);
+    let good = push("fn effect(uv: vec2f) -> vec4f {\n    if (uv.x < 1.0 - progress) { return before(uv + vec2f(progress, 0.0)); }\n    return after(uv - vec2f(1.0 - progress, 0.0));\n}\n");
+    ws.effect_create(P, Some(&good), None).unwrap();
+    let seen = ws.effect_test(P, "push", "push.png", None, false).unwrap();
+    let rows: Vec<&str> = seen.cells.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(rows, ["after", "0%", "25%", "50%", "75%", "100%"]);
+    assert!(seen.warnings.is_empty(), "{:?}", seen.warnings);
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "add_transition", "transition": "push", "from": "v", "to": "w", "before": 1, "after": 0 }]),
+    );
+    // Half way: the picture going out from its middle on the left, the other on the right.
+    let (rgb, out) = (frame(&mut ws, on, 45), ws.render_frame_pixels_clean(P, Some(on), 45).unwrap().1);
+    assert_eq!(rgb, out);
+    let next = frame(&mut ws, on, 70);
+    assert!(near(at(&rgb, 100, 30), at(&next, 36, 30).map(f64::from), 1.0));
+    drop(ws);
+    // Another computer has not allowed it.
+    let mut other = root.on("elsewhere");
+    let e = other.render_frame_png(P, "no.png", Some(on), 45, true).unwrap_err();
+    assert!(e.code == Code::EffectNotAllowed && e.message.contains("transition"), "{e}");
+    other.render_frame_png(P, "yes.png", Some(on), 10, true).unwrap();
+
+    let mut ws = root.workspace();
+    let bad = push("fn effect(uv: vec2f) -> vec4f { return mix(before(uv), after(uv), 0.2 + 0.5 * progress); }\n").replace("\"push\"", "\"jumpy\"");
+    ws.effect_create(P, Some(&bad), None).unwrap();
+    let seen = ws.effect_test(P, "jumpy", "jumpy.png", None, false).unwrap();
+    assert_eq!(seen.warnings.iter().filter(|w| w.contains("jumps")).count(), 2, "{:?}", seen.warnings);
 }

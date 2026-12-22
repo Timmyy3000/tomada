@@ -19,7 +19,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
+use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -755,7 +755,7 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 }
 
 /// A decoded picture, how it lies on the canvas, what effect files do to it, and its mask.
-type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>);
+type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>);
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
@@ -769,6 +769,8 @@ struct Over<'a> {
     placed: Placed,
     /// What its stack does to it, when an effect file is part of it.
     steps: Vec<Step>,
+    /// The transition it is in, and which picture of it this is.
+    join: Option<(Step, Side)>,
 }
 
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
@@ -816,6 +818,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         for step in &o.steps {
             field(&mut h, if matches!(step, Step::Blur(_)) { "over effect blur" } else { "over effect file" }, &step.identity());
         }
+    }
+    for (i, (step, side)) in over.iter().enumerate().filter_map(|(i, o)| Some((i, o.join.as_ref()?))) {
+        field(&mut h, "transition", &step.identity());
+        field(&mut h, "transition of", format!("{i} {side:?}").as_bytes());
     }
     for (layer, seat) in scene.layers.iter().zip(seats) {
         let Some(seat) = seat.filter(|_| layer.covers(frame)) else { continue };
@@ -2692,7 +2698,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask)| Plate { image, steps, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -2885,11 +2891,22 @@ impl Workspace {
             let c = &tl.clips[clip];
             look::steps(c, Time::int(first + offset as i64).over(tl.frame_rate)?.minus(c.start)?, &effect_files)
         };
+        // The transition an effect file makes of a clip and the one before it.
+        let join = |clip: usize, offset: usize| -> Result<Option<(Step, Side)>> {
+            let Some(j) = timeline::joined(tl, clip, first + offset as i64)? else { return Ok(None) };
+            let side = match (j.leaving, j.alone) {
+                (false, alone) => Side::In { with: !alone },
+                (true, true) => Side::Out,
+                // Drawn by the one coming in.
+                (true, false) => return Ok(None),
+            };
+            Ok(Some((look::transition(&tl.transitions[j.transition], j.progress, &effect_files)?, side)))
+        };
         // The lowest picture of a frame, when it is the canvas exactly, is
         // what lies under the rest. Every other picture of a frame is drawn
         // over that by its framed size and its transform.
         let split = |offset: usize, stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
-            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas));
+            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas) && !matches!(timeline::joined(tl, *clip, first + offset as i64), Ok(Some(_))));
             let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, place(*clip, offset))).collect();
             (base, over)
         };
@@ -2937,7 +2954,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, steps: steps(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3227,7 +3244,7 @@ impl Workspace {
                     }
                     _ => None,
                 };
-                pictures.push((image, placed, steps(clip, offset)?, mask));
+                pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
             // The card starts on this frame before the one before it is fetched.
@@ -4314,7 +4331,12 @@ impl Workspace {
                     let exact = (!c.keyframes.is_empty() || look::has_looks(c)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
-                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, dissolve, c.mask.clone())
+                    // And what a transition by an effect file makes of it.
+                    let joined = timeline::joined(tl, *clip, k).ok().flatten().map(|j| {
+                        let t = &tl.transitions[j.transition];
+                        (t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
+                    });
+                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };

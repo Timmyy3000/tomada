@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::file::{File, Input};
+use super::file::{File, Input, Kind};
 use super::types::{EffectKind, EffectParams, ParamValue};
-use crate::contract::{Clip, Code, Effect, Error, Keyframes, Rect, Result, Time, BLUR_RADIUS};
+use crate::contract::{Clip, Code, Effect, Error, Keyframes, Rect, Result, Time, Transition, BLUR_RADIUS};
 use crate::svg::{compose, Affine, IDENTITY};
 use crate::timeline::value_at;
 
@@ -25,7 +25,8 @@ pub struct Look {
     pub file: Arc<File>,
     /// One slot for each parameter, in the manifest's order.
     pub values: Vec<[f32; 4]>,
-    /// Seconds, for a file that reads the time; otherwise 0.
+    /// Seconds, for a file that reads the time, or the progress of a
+    /// transition; otherwise 0.
     pub time: f32,
     /// From 0 up to 1, for a file that reads the seed; otherwise 0.
     pub seed: f32,
@@ -35,7 +36,11 @@ impl Look {
     pub fn new(file: Arc<File>, params: &EffectParams, time: f64, id: &str) -> Look {
         let value = |p: &super::file::Param| p.slot(&p.held(params.get(p.name()).cloned().unwrap_or_else(|| p.default())));
         let values = file.manifest.params.iter().map(value).collect();
-        let time = if file.manifest.takes(Input::Time) { time as f32 } else { 0.0 };
+        let time = if file.manifest.takes(Input::Time) || file.manifest.kind == Kind::Transition {
+            time as f32
+        } else {
+            0.0
+        };
         let seed = if file.manifest.takes(Input::Seed) { seed_of(id) } else { 0.0 };
         Look { file, values, time, seed }
     }
@@ -43,14 +48,18 @@ impl Look {
     /// How far from what it is made from a pixel can lie, in the picture's own
     /// pixels, when the file says.
     pub fn reach(&self) -> Option<f64> {
-        let m = &self.file.manifest;
-        let of = |name: &str| {
-            m.params
-                .iter()
-                .position(|p| p.name() == name)
-                .map_or(0.0, |i| self.values[i][0].abs().max(self.values[i][1].abs()) as f64)
-        };
-        Some(m.reach.as_ref()?.pixels(of))
+        Some(self.file.manifest.reach.as_ref()?.pixels(|name| self.length(name)))
+    }
+
+    /// The radius of the softened copy it reads, in the picture's own pixels.
+    pub fn soft(&self) -> Option<f64> {
+        Some(self.file.manifest.soft.as_ref()?.pixels(|name| self.length(name)))
+    }
+
+    /// A parameter's value as a length: of a point, the larger side.
+    fn length(&self, name: &str) -> f64 {
+        let at = self.file.manifest.params.iter().position(|p| p.name() == name);
+        at.map_or(0.0, |i| self.values[i][0].abs().max(self.values[i][1].abs()) as f64)
     }
 
     /// The same in whole pixels of the texture, and one more: a sample lies
@@ -181,6 +190,13 @@ pub fn has_looks(clip: &Clip) -> bool {
 pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
     let time = clip.source_in.plus(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64(), |t| t.as_f64());
     stack(&clip.effects, &clip.keyframes, Some(at), time, files)
+}
+
+/// What the effect file of a transition draws at one point of it.
+pub fn transition(t: &Transition, progress: f64, files: &Files) -> Result<Step> {
+    let file = t.hash.as_ref().and_then(|hash| files.get(hash));
+    let file = file.ok_or_else(|| Error::new(Code::NotFound, format!("the effect of transition {:?} was not read", t.id)))?;
+    Ok(Step::Look(Look::new(file.clone(), &t.params, progress, &t.id)))
 }
 
 /// Effect files that have been read, by hash.

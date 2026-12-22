@@ -12,7 +12,7 @@ use wgpu::naga::{
     Statement, TypeInner, VectorSize,
 };
 
-use super::file::{at_line, wrong, Input, Manifest, Param};
+use super::file::{at_line, wrong, Input, Kind, Manifest, Param};
 use super::{MAX_HELD_BYTES, MAX_NESTED, MAX_STEPS, MAX_VARIABLE_BYTES, MAX_WORK};
 use crate::contract::{Error, Result};
 
@@ -78,6 +78,19 @@ fn added(m: &Manifest) -> String {
         }
     }
     out.push_str(PRELUDE);
+    // The second picture, read as the first is.
+    let second = |out: &mut String, name: &str| {
+        let sample = PRELUDE.find("fn sample(").map(|i| &PRELUDE[i..]).expect("sample is there");
+        let sample = &sample[..sample.find("\n}\n").expect("and ends") + 3];
+        out.push_str("@group(0) @binding(3) var tomada_second: texture_2d<f32>;\n");
+        out.push_str(&sample.replace("fn sample(", &format!("fn {name}(")).replace("tomada_picture", "tomada_second"));
+    };
+    if m.kind == Kind::Transition {
+        out.push_str("var<private> progress: f32;\nfn before(uv: vec2f) -> vec4f {\n    return sample(uv);\n}\n");
+        second(&mut out, "after");
+    } else if m.soft.is_some() {
+        second(&mut out, "soft");
+    }
     out
 }
 
@@ -89,6 +102,9 @@ fn entries(m: &Manifest) -> String {
     let mut out = String::from("fn tomada_uv(at: vec2f) -> vec2f {\n    let m = tomada_given.back;\n    let p = round(at - vec2f(0.5, 0.5) + tomada_given.corner.xy) + vec2f(0.5, 0.5) - tomada_given.at.xy;\n    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size;\n}\nfn tomada_ready() {\n    size = tomada_given.size.xy;\n    tomada_turns = u32(tomada_given.at.z);\n");
     if m.takes(Input::Time) {
         out.push_str("    time = tomada_given.clock.x;\n");
+    }
+    if m.kind == Kind::Transition {
+        out.push_str("    progress = tomada_given.clock.x;\n");
     }
     if m.takes(Input::Seed) {
         out.push_str("    seed = tomada_given.clock.y;\n");

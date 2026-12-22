@@ -2,7 +2,7 @@
 
 An effect file is a look written in WGSL with a manifest of its parameters. An agent writes one, stores it in the project, sees it on a sheet, puts it on a clip and changes it, all without a new build of the engine. New in contract 0.39.0.
 
-This version draws filters of one full-size pass, on video clips and on text and vector layers. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
+This version draws filters, on video clips and on text and vector layers, and transitions between two clips. Generators, several passes of code and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
 
 ## From nothing to a look
 
@@ -50,10 +50,12 @@ fn effect(uv: vec2f) -> vec4f {
 | `version` | 1 to 32 characters, such as `1.0.0`. It is for people; the hash of the file is what a project goes by. |
 | `description`, `use_when`, `fails_when` | What it does, when to reach for it and when not to. 1 to 600 characters each. |
 | `derived_from` | Optional: what it was made from. |
-| `kind` | `filter`. |
+| `kind` | `filter`, or `transition`: see [Transitions](#transitions). |
 | `inputs` | `picture`, and `time` or `seed` if the code reads them. Only what is listed is there. |
 | `params` | Up to 16. See below. |
 | `reach` | Optional: how far from the ink the effect draws, so that only that much of a frame is worked out. See [Reach](#reach). |
+| `soft` | Optional: the radius of a blurred copy of the picture, 0 to 192, or the name of a `number` param that stays within that. The code reads it with `soft(uv)`. |
+| `past_edge` | Optional, `true` with a `reach`: on a clip, the picture is empty past its edge and the effect can draw there, as a shadow does. |
 | `passes` | Optional. One pass, `{ "function": "effect" }`, is the default. |
 
 | Param `type` | Besides `name` and `label` | In the code | Keys |
@@ -76,7 +78,8 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `seed` | A number from 0 up to 1, when `inputs` lists it: different for each use of the effect, by its id. |
 | `sample(uv)` | The picture there, between its nearest pixels. Past the edge of a clip, the edge. Round a layer, whatever ink is there, or nothing. |
 | `load(at: vec2i)` | One exact pixel. |
-| `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, put the `blur` effect before this one in the stack. |
+| `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, use `soft`. |
+| `soft(uv)` | When the manifest has `soft`: the picture blurred by the engine's own Gaussian, smooth at any radius, and quick. It is the same blur as the `blur` effect of that radius. Give `reach` as well, at least that radius. |
 | `noise(p)`, `random(p)` | Smooth and rough noise, 0 to 1, always the same for the same `p`. |
 | `luma(rgb)` | How light a colour looks. |
 | `to_linear(rgb)`, `to_srgb(rgb)` | For adding light as light adds up. |
@@ -84,7 +87,7 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 
 Helper functions, constants, structs and private variables of your own are fine. Names with `tomada_` in them are Tomada's.
 
-Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does: an effect cannot draw past its rectangle.
+Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does, unless the manifest says `past_edge`: from that effect on, the stack sees the picture with nothing round it, and draws as far past its edge as the reaches add up to. Not on a clip with a mask, which is laid on after the effects.
 
 **Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused. Count with whole numbers and give the condition nothing but `i` and its end: such a loop costs nothing extra, where any other counts its turns as it runs, which can make a short loop several times slower.
 
@@ -128,14 +131,41 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 - Leave it out for an effect that paints where there is no ink, such as a plate behind words. Without `reach` the effect is drawn for as long as the layer is on screen, also before its first letter has appeared. With it, it is drawn round the ink there is, and the plate would grow with the letters.
 - On a clip there is ink everywhere. There `reach` only saves work where a clip is larger than the canvas, or partly outside it.
 
+## Transitions
+
+```wgsl
+/* tomada effect
+{ "name": "push", "version": "1.0.0", "description": "The next picture pushes this one out to the left.",
+  "use_when": "Moving on to the next step of the same thing.", "fails_when": "In quiet scenes.",
+  "kind": "transition", "inputs": ["picture"] }
+*/
+fn effect(uv: vec2f) -> vec4f {
+    if (uv.x < 1.0 - progress) { return before(uv + vec2f(progress, 0.0)); }
+    return after(uv - vec2f(1.0 - progress, 0.0));
+}
+```
+
+```jsonc
+{ "op": "add_transition", "transition": "push", "from": "a", "to": "b", "before": "1/4", "after": "1/4" }
+{ "op": "update_transition", "id": "tr-5-0", "params": { "blocks": 12 } }   // when it has params
+```
+
+- `before(uv)` is the frame with the clip going out, `after(uv)` the one with the clip coming in: each clip as it lies on the canvas, with its effects, mask and transform. Where a clip does not cover the canvas its frame is empty, and what is below shows.
+- `progress` runs from 0 to 1 and is worked out for every output frame, so a movement is as smooth as the film. There is no `time`; `seed` is different for each transition.
+- **Return `before(uv)` at 0 and `after(uv)` at 1**, or the film jumps. `effect_test` draws a transition between two test pictures at five points, tries each param half way, and warns of a jump at either end.
+- Which cut, how long and what an edit does to it is as for a dissolve: see [transitions](effects-keyframes-transitions.md).
+
 ## Built in
 
 | | |
 | --- | --- |
 | `blur` | A Gaussian, drawn by the engine itself. |
 | `colour_adjust` | `exposure` in stops, `temperature` and `tint` for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
+| `glow` | Light round words and graphics, or from the bright parts of footage. `radius`, `strength`, `tint`, and `threshold`: 0 lets all of it glow, about 0.6 only highlights. |
+| `soft_shadow` | A shadow behind words and graphics, and behind a clip that is smaller than the frame. `radius`, `offset` with `x` and `y`, `opacity` and `color`; in white, with no offset, a light edge round dark words. |
+| `block_wipe` | A transition: the next picture opens through a grid of blocks. `blocks` across the frame, `direction` (`right`, `left`, `down`, `up`, `outward`), `scatter` for how far from in order, and `overlap` for how long each takes. |
 
-`colour_adjust` is an effect file like any other: `effect_read` returns it, to learn from or to copy under another name. It needs no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. It is always allowed.
+All but `blur` are effect files like any other: `effect_read` returns one, to learn from or to copy under another name. They need no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. They are always allowed.
 
 ## Seeing it
 
@@ -161,7 +191,7 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.45.0 for a file with `reach`.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.45.0 for a file with `reach`, `soft` or `past_edge`, and for a transition other than `dissolve`.
 
 ## Safety
 

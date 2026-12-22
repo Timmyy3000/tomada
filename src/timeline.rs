@@ -237,9 +237,15 @@ fn windows(tl: &Timeline) -> Result<Vec<Window>> {
 /// it is the clip coming in and `k` is inside the dissolve.
 pub fn dissolve_weight(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>> {
     let c = &tl.clips[clip];
-    let Some(t) = tl.transitions.iter().find(|t| t.to == c.id) else { return Ok(None) };
-    let (start, length) = (c.start.minus(t.before)?, t.before.plus(t.after)?);
-    let (first, end) = (grid(start, tl.frame_rate)?, grid(c.start.plus(t.after)?, tl.frame_rate)?);
+    let Some(t) = tl.transitions.iter().find(|t| t.to == c.id && t.transition == TransitionKind::Dissolve) else { return Ok(None) };
+    progress(tl, t, c.start, k)
+}
+
+/// How far a transition on the cut at `cut` is at output frame `k`: from 0 up
+/// to 1, and `None` outside it.
+fn progress(tl: &Timeline, t: &Transition, cut: Time, k: i64) -> Result<Option<f64>> {
+    let (start, length) = (cut.minus(t.before)?, t.before.plus(t.after)?);
+    let (first, end) = (grid(start, tl.frame_rate)?, grid(cut.plus(t.after)?, tl.frame_rate)?);
     if !(first <= k && k < end) {
         return Ok(None);
     }
@@ -247,10 +253,47 @@ pub fn dissolve_weight(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>
     Ok(Some(p.clamp(0.0, 1.0)))
 }
 
+/// The transition by an effect file that a clip is in at an output frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joined {
+    /// Its place in `tl.transitions`.
+    pub transition: usize,
+    /// The clip is the one going out.
+    pub leaving: bool,
+    /// The other clip is not on the timeline: a frame drawn without it.
+    pub alone: bool,
+    pub progress: f64,
+}
+
+/// The transition by an effect file, if any, that clip `clip` is in at output
+/// frame `k`.
+pub fn joined(tl: &Timeline, clip: usize, k: i64) -> Result<Option<Joined>> {
+    let c = &tl.clips[clip];
+    for (i, t) in tl.transitions.iter().enumerate().filter(|(_, t)| t.transition != TransitionKind::Dissolve) {
+        let leaving = t.from == c.id;
+        if !leaving && t.to != c.id {
+            continue;
+        }
+        let cut = if leaving { c.start.plus(c.duration)? } else { c.start };
+        if let Some(progress) = progress(tl, t, cut, k)? {
+            let other = if leaving { &t.to } else { &t.from };
+            return Ok(Some(Joined { transition: i, leaving, alone: !tl.clips.iter().any(|c| c.id == *other), progress }));
+        }
+    }
+    Ok(None)
+}
+
+/// The transitions by an effect file that draw any of the frames `first .. end`.
+pub fn transitions_in(tl: &Timeline, first: i64, end: i64) -> Result<Vec<&Transition>> {
+    let windows = windows(tl)?;
+    let drawn = tl.transitions.iter().zip(windows).filter(|(t, w)| t.transition != TransitionKind::Dissolve && w.first < end && first < w.end);
+    Ok(drawn.map(|(t, _)| t).collect())
+}
+
 /// Whether a clip lies differently from frame to frame: it has keys, or a
-/// dissolve brings it in.
+/// transition brings it in, or takes it out by an effect file.
 pub fn varies(tl: &Timeline, clip: usize) -> bool {
-    !tl.clips[clip].keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == tl.clips[clip].id)
+    !tl.clips[clip].keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == tl.clips[clip].id || (t.from == tl.clips[clip].id && t.transition != TransitionKind::Dissolve))
 }
 
 /// How clip `clip` lies on the canvas at output frame `k`, with its keys and
@@ -317,7 +360,8 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
             stack.push((*i, index.frame_at(source)?));
             let covers = match covers {
                 Some(covers) => *covers,
-                None => placed_at_frame(tl, *i, library, canvas, k)?.covers(canvas),
+                // What an effect file makes of two pictures can be see-through anywhere.
+                None => joined(tl, *i, k)?.is_none() && placed_at_frame(tl, *i, library, canvas, k)?.covers(canvas),
             };
             if covers {
                 break;

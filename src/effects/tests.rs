@@ -44,7 +44,15 @@ fn line_endings_do_not_change_the_hash() {
 #[test]
 fn built_in_files_keep_their_hashes() {
     let held: Vec<(&str, &str)> = builtin::all().iter().map(|f| (f.manifest.name.as_str(), &f.hash[..16])).collect();
-    assert_eq!(held, [("colour_adjust", "6e44a9b8695bedcd")]);
+    assert_eq!(
+        held,
+        [
+            ("colour_adjust", "6e44a9b8695bedcd"),
+            ("glow", "64df6ac2b02a3a33"),
+            ("soft_shadow", "3c285cffc5bbf174"),
+            ("block_wipe", "76fe5281cc0f52cc")
+        ]
+    );
 }
 
 /// Every error names the author's own line, whatever Tomada adds below.
@@ -381,12 +389,21 @@ fn a_manifest_says_what_is_wrong_with_it() {
         File::parse(&format!("{}{effect}", HEAD.replace(from, to)))
     };
     for (from, to, code, says) in [
+        ("\"params\"", "\"soft\": 500, \"params\"", Code::InvalidEffect, "soft is a number"),
+        ("\"params\"", "\"soft\": \"amounts\", \"params\"", Code::InvalidEffect, "soft is a number"),
+        ("\"params\"", "\"past_edge\": true, \"params\"", Code::InvalidEffect, "past_edge needs reach"),
+        (
+            "\"filter\", \"inputs\": [\"picture\"]",
+            "\"transition\", \"inputs\": [\"picture\", \"time\"]",
+            Code::InvalidEffect,
+            "it reads progress",
+        ),
+        ("\"filter\"", "\"transition\", \"reach\": 3", Code::InvalidEffect, "are for filters"),
         ("\"mine\"", "\"Mine\"", Code::InvalidEffect, "a-z"),
         ("\"mine\"", "\"glow\"", Code::InvalidEffect, "Tomada's own"),
         ("\"version\": \"1\"", "\"version\": \"\"", Code::InvalidEffect, "version"),
         ("\"use_when\": \"u\"", "\"use_when\": \" \"", Code::InvalidEffect, "use_when"),
         ("\"fails_when\": \"f\",", "", Code::InvalidEffect, "fails_when"),
-        ("\"filter\"", "\"transition\"", Code::Unsupported, "transition"),
         ("\"filter\"", "\"generator\"", Code::Unsupported, "generator"),
         ("[\"picture\"]", "[\"picture\", \"backdrop\"]", Code::Unsupported, "backdrop"),
         ("[\"picture\"]", "[\"time\"]", Code::InvalidEffect, "reads a picture"),
@@ -459,7 +476,7 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
     let mut draw = |code: &str, turns: u32| {
         let file = File::parse_on_a_budget(&format!("{HEAD}{code}"), turns).unwrap_or_else(|e| panic!("{code}: {e}"));
         let look = Look::new(std::sync::Arc::new(file), &EffectParams::new(), 0.0, "x");
-        renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap().pixels
+        renderer.look_raw(&picture, None, &look, &Place::whole(32, 18)).unwrap().pixels
     };
     let end = "return sample(uv);\n}\n";
     for (code, why) in [
@@ -481,7 +498,7 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
     // What passes the checks has room to spare, with every loop at its longest, in loops and functions.
     let nested = "fn inner(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 9; i++) { for (var j = 8; j >= 0; j--) { c += vec4f(1.0 / 324.0); } } return c; }\nfn effect(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var k = 0; k < 4; k++) { c += inner(uv); } c += blur(uv, 3.0) * 0.0; return c; }\n";
     let look = Look::new(std::sync::Arc::new(with(nested).unwrap()), &EffectParams::new(), 0.0, "x");
-    let pixels = renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap();
+    let pixels = renderer.look_raw(&picture, None, &look, &Place::whole(32, 18)).unwrap();
     assert!(pixels.pixels.iter().all(|p| (p[0] - 1.0).abs() < 0.001));
 }
 

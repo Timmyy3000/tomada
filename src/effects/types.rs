@@ -196,6 +196,9 @@ pub struct EffectUse {
     pub clip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// The transition, which `id` names too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
     pub id: String,
     pub hash: String,
 }

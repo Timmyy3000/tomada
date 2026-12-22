@@ -208,14 +208,23 @@ impl Workspace {
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<look::Files> {
         let mut out = look::Files::new();
-        let mut users: Vec<(String, &[Effect])> = Vec::new();
+        let mut users: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let of = |effects: &[Effect]| -> Vec<(String, String)> {
+            effects
+                .iter()
+                .filter(|e| !e.bypass)
+                .filter_map(|e| Some((e.effect.as_str().to_string(), e.hash.clone()?)))
+                .collect()
+        };
         if let Some(tl) = &state.timeline {
             let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
-            users.extend(
-                clips
-                    .into_iter()
-                    .map(|i| (format!("clip {:?}", tl.clips[i].id), tl.clips[i].effects.as_slice())),
-            );
+            users.extend(clips.into_iter().map(|i| (format!("clip {:?}", tl.clips[i].id), of(&tl.clips[i].effects))));
+        }
+        if let (Some(tl), Some((first, end))) = (&state.timeline, range) {
+            for t in timeline::transitions_in(tl, first, end)? {
+                let file = t.hash.clone().map(|hash| (t.transition.as_str().to_string(), hash));
+                users.push((format!("transition {:?}", t.id), file.into_iter().collect()));
+            }
         }
         for layer in &state.layers {
             let Some(staging) = layer.staging() else { continue };
@@ -227,15 +236,12 @@ impl Workspace {
                 .zip(span)
                 .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
             {
-                users.push((format!("layer {:?}", layer.id()), &staging.effects));
+                users.push((format!("layer {:?}", layer.id()), of(&staging.effects)));
             }
         }
         for (what, effects) in users {
-            for e in effects.iter().filter(|e| !e.bypass) {
-                let Some(hash) = e.hash.as_ref().filter(|h| !out.contains_key(*h)) else {
-                    continue;
-                };
-                let name = e.effect.as_str();
+            for (name, hash) in effects.iter().filter(|(_, hash)| !out.contains_key(hash)).cloned().collect::<Vec<_>>() {
+                let hash = &hash;
                 if !self.effect_allowed(hash) {
                     return Err(not_allowed(
                         &format!("{what} uses the effect {name:?}, which"),
@@ -316,9 +322,9 @@ impl Workspace {
     }
 
     /// An effect file's own values over a picture.
-    fn look_raw(&mut self, picture: &Arc<Rgba>, look: Look, place: Place) -> Result<Raw> {
-        let (files, picture) = ([look.file.clone()], picture.clone());
-        self.with_effects(&files, Limit::Frame, move |r| r.look_raw(&picture, &look, &place))
+    fn look_raw(&mut self, picture: &Arc<Rgba>, second: Option<&Arc<Rgba>>, look: Look, place: Place) -> Result<Raw> {
+        let (files, picture, second) = ([look.file.clone()], picture.clone(), second.cloned());
+        self.with_effects(&files, Limit::Frame, move |r| r.look_raw(&picture, second.as_deref(), &look, &place))
     }
 
     /// Check an effect file, compile it and store it in the project under
@@ -583,6 +589,26 @@ impl Workspace {
                 )
             }),
         };
+        // What draws past an edge shows only round something smaller than the frame.
+        let (pictures, places) = if file.manifest.past_edge && clip.is_none() && layer.is_none() {
+            let (w, h) = (pictures[0].width, pictures[0].height);
+            let open = Place {
+                open: true,
+                ..Place::whole(w, h)
+            };
+            (vec![Arc::new(strip::mark(w, h))], vec![open])
+        } else {
+            (pictures, places)
+        };
+        let transition = file.manifest.kind == Kind::Transition;
+        if transition && layer.is_some() {
+            return Err(Error::new(
+                Code::InvalidRequest,
+                "a transition goes from one clip to another; give clip, or neither",
+            ));
+        }
+        let second = transition.then(|| Arc::new(strip::second_picture(pictures[0].width, pictures[0].height)));
+        let moments = if transition { vec![0.0, 0.25, 0.5, 0.75, 1.0] } else { moments };
         // How far it reaches shows only where something is empty.
         let bare = layer.is_none() && file.manifest.reach.is_some();
         let (w, h) = (pictures[0].width as f64, pictures[0].height as f64);
@@ -603,17 +629,26 @@ impl Workspace {
         let look = |shot: &strip::Shot| Look::new(file.clone(), &shot.params, shot.time, "effect-test");
         let job = self.job.clone();
         self.compiled(std::slice::from_ref(&file))?;
-        let mut seen = Vec::new();
+        let (mut seen, mut jumps) = (Vec::new(), Vec::new());
         for (i, shot) in shots.iter().enumerate() {
             job.check()?;
             job.progress(0.9 * i as f64 / shots.len() as f64, "drawing the effect");
             let ((picture, place), look) = (on(shot), look(shot));
             let within = strip::within(picture, &look, &place);
             let cropped = strip::cropped(picture, &look, &place);
-            let raw = self.look_raw(picture, look.clone(), place)?;
+            let raw = self.look_raw(picture, second.as_ref(), look.clone(), place)?;
+            if let Some(second) = second.as_ref().filter(|_| shot.row == "progress") {
+                let (at, should, says) = if shot.time == 0.0 { (0, picture, "start") } else { (1, second, "end") };
+                if shot.time == at as f64 && strip::misses(&raw, should) {
+                    jumps.push(format!(
+                        "at progress {at} it is not the {} picture alone, so the film jumps where the transition {says}s",
+                        if at == 0 { "first" } else { "second" }
+                    ));
+                }
+            }
             let mut drawn = strip::look_at(shot, picture, &raw, within);
             if let Some((cut, middle)) = cropped {
-                let other = self.look_raw(&Arc::new(cut), look, place)?;
+                let other = self.look_raw(&Arc::new(cut), None, look, place)?;
                 drawn.cell.misread_pixels = strip::misread(&raw, &other, middle, picture.width);
             }
             seen.push(drawn);
@@ -622,21 +657,23 @@ impl Workspace {
         let mut order_independent = true;
         for i in (0..shots.len()).rev().step_by((shots.len() / 4).max(1)) {
             job.check()?;
-            let raw = self.look_raw(on(&shots[i]).0, look(&shots[i]), on(&shots[i]).1)?;
+            let raw = self.look_raw(on(&shots[i]).0, second.as_ref(), look(&shots[i]), on(&shots[i]).1)?;
             order_independent &= strip::bits(&raw) == seen[i].bits;
         }
         job.progress(0.95, "measuring the effect");
         let timed = look(&shots[0]);
         let ms = self.with_effects(std::slice::from_ref(&file), Limit::Frame, move |r| {
-            r.time_look(&strip::test_picture(1920, 1080), &timed)
+            let second = (timed.file.manifest.kind == Kind::Transition).then(|| strip::second_picture(1920, 1080));
+            r.time_look(&strip::test_picture(1920, 1080), second.as_ref(), &timed)
         })?;
         self.effects.stopped.remove(&file.hash);
         let adapter = self.renderer()?.adapter().clone();
-        let sheet = strip::sheet(&file, on(&shots[0]).0, &seen);
+        let sheet = strip::sheet(&file, on(&shots[0]).0, second.as_deref(), &seen);
         let rgb = self.printed(&sheet)?;
         let png = image::encode_png(sheet.paper.width, sheet.paper.height, &rgb, true)?;
         let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
-        let warnings = strip::warnings(&file, &seen, order_independent, ms, adapter.software);
+        let mut warnings = strip::warnings(&file, &seen, order_independent, ms, adapter.software);
+        warnings.extend(jumps);
         Ok(EffectTest {
             path: path.to_string_lossy().into_owned(),
             name: file.manifest.name.clone(),
@@ -827,6 +864,16 @@ fn read_effect(path: &Path) -> Result<String> {
 /// Every use of an effect file in a state, with the file's name.
 fn uses(state: &State) -> Vec<(String, EffectUse)> {
     let clips = state.timeline.iter().flat_map(|tl| &tl.clips).map(|c| (Some(&c.id), None, &c.effects));
+    let transitions = state.timeline.iter().flat_map(|tl| &tl.transitions).filter_map(|t| {
+        let used = EffectUse {
+            clip: None,
+            layer: None,
+            transition: Some(t.id.clone()),
+            id: t.id.clone(),
+            hash: t.hash.clone()?,
+        };
+        Some((t.transition.as_str().to_string(), used))
+    });
     let layers = state.layers.iter().filter_map(|l| Some((None, Some(l.id()), &l.staging()?.effects)));
     clips
         .chain(layers)
@@ -835,11 +882,13 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
                 let used = EffectUse {
                     clip: clip.cloned(),
                     layer: layer.map(String::from),
+                    transition: None,
                     id: e.id.clone(),
                     hash: e.hash.clone()?,
                 };
                 Some((e.effect.as_str().to_string(), used))
             })
         })
+        .chain(transitions)
         .collect()
 }

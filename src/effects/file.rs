@@ -213,6 +213,14 @@ pub struct Manifest {
     /// anywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
+    /// How far a softened copy of the picture is blurred, a number or the
+    /// name of one of the params. The code reads it with `soft(uv)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<Reach>,
+    /// On a clip: the picture is empty past its edge, and the effect draws
+    /// there, as far as its reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past_edge: bool,
 }
 
 /// A distance in the picture's own pixels.
@@ -287,6 +295,9 @@ pub fn at_line(source: &str, line: usize, what: &str) -> Error {
         format!("line {line}: {what}\n  {line} | {text}")
     })
 }
+
+/// The largest radius of a softened copy, in the picture's own pixels.
+const MAX_SOFT: f64 = 192.0;
 
 /// Names of effects the engine has or will have, and of the example.
 const RESERVED: &[&str] = &[
@@ -452,14 +463,21 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
     let unsupported = |what: &str| Err(Error::new(Code::Unsupported, format!("this engine cannot draw {what} yet")));
     match m.kind {
         Kind::Filter => {}
-        Kind::Transition => return unsupported("effect files of kind \"transition\""),
+        Kind::Transition => {
+            if m.takes(Input::Time) {
+                return Err(wrong("a transition has no time; it reads progress, which runs from 0 to 1"));
+            }
+            if m.reach.is_some() || m.soft.is_some() || m.past_edge {
+                return Err(wrong("reach, soft and past_edge are for filters; a transition reads two whole frames"));
+            }
+        }
         Kind::Generator => return unsupported("effect files of kind \"generator\""),
     }
     if m.takes(Input::Backdrop) {
         return unsupported("an effect that reads the backdrop");
     }
     if !m.takes(Input::Picture) {
-        return Err(wrong("a filter reads a picture: put \"picture\" in inputs"));
+        return Err(wrong("an effect reads a picture: put \"picture\" in inputs"));
     }
     if m.inputs.iter().enumerate().any(|(i, input)| m.inputs[..i].contains(input)) {
         return Err(wrong("inputs names one thing twice"));
@@ -511,5 +529,19 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
         }
         p.valid(&p.default()).map_err(|e| wrong(format!("the default of param {name:?}: {e}")))?;
     }
-    m.reach.iter().try_for_each(|r| r.valid(m))
+    m.reach.iter().try_for_each(|r| r.valid(m))?;
+    match &m.soft {
+        None => {}
+        Some(Reach::Pixels(v)) if (0.0..=MAX_SOFT).contains(v) => {}
+        Some(Reach::Param(name)) if matches!(m.param(name), Some(Param::Number { min, max, .. }) if *min >= 0.0 && *max <= MAX_SOFT) => {}
+        Some(_) => {
+            return Err(wrong(format!(
+                "soft is a number from 0 to {MAX_SOFT}, or the name of a number param that stays within that"
+            )))
+        }
+    }
+    if m.past_edge && m.reach.is_none() {
+        return Err(wrong("past_edge needs reach, to know how far past the edge there is to draw"));
+    }
+    Ok(())
 }
