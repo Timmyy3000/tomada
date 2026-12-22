@@ -382,12 +382,12 @@ fn a_single_file_can_be_read_and_nothing_beside_it() {
     {
         use std::os::unix::fs::symlink;
         std::fs::write(&list, json!({ "files": [clip] }).to_string()).unwrap();
-        // To the allowed file: read as it. From inside the root or outside.
+        // To the allowed file: read as it from inside the root. From outside, the link is a
+        // path like any other there: refused by its text, before it is looked at.
         symlink(&clip, root.path().join("in.mp4")).unwrap();
         symlink(&clip, downloads.path().join("beside.mp4")).unwrap();
-        for path in ["in.mp4", &downloads.file("beside.mp4")] {
-            assert_eq!(ws.media_import("p.toma", path).unwrap().path, clip, "{path}");
-        }
+        assert_eq!(ws.media_import("p.toma", "in.mp4").unwrap().path, clip);
+        refused(ws.media_import("p.toma", &downloads.file("beside.mp4")).unwrap_err());
         // To another file: refused, by whatever name, also the allowed one's own.
         symlink(downloads.path().join("secret.mp4"), root.path().join("trick.mp4")).unwrap();
         assert_eq!(ws.media_import("p.toma", "trick.mp4").unwrap_err().code, Code::UnsafePath);

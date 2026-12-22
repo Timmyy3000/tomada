@@ -125,7 +125,7 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 
 - It can be imported (`media_import`, `asset_import`, `effect_create` with `path`) and decoded wherever a project links it. It is named by its absolute path.
 - It is only read. No output goes to its folder or replaces it, and a `.toma` file allowed this way is still not opened: a project is written to, so its folder must be a root.
-- Where a path leads decides, not its name. A link to an allowed file reads that file; a link in the place of an allowed file that leads elsewhere is refused. `--file` allows the file its path leads to when the server starts. In a list or a record the file must be named itself: an entry that is a link is passed over.
+- Where a path leads decides, not its name. A link in a root to an allowed file reads that file, and one outside the roots is refused like any other path there; a link in the place of an allowed file that leads elsewhere is refused. `--file` allows the file its path leads to when the server starts. In a list or a record the file must be named itself: an entry that is a link is passed over.
 - Withdrawn from the list or the record, or moved, it is refused from the next call on, as media that is missing.
 - What is allowed is read once for each call, at its start. A long export goes on with what was allowed when it began.
 - Withdrawing a file also ends the use of what the engine kept of it: its cached frames, sound and peaks are not returned.
@@ -134,7 +134,9 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 
 ## Paths
 
-- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots, or for reading when it leads to a [file allowed by itself](#single-files); anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots, or for reading when it names a [file allowed by itself](#single-files); anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path is judged as text before the disk is asked about it, whether a caller gives it or a project holds it: asking about `\\server\share\x.mp4` makes Windows contact that server, and a project can come from somebody else. Two kinds pass: a relative path that stays in the first root, and a whole path (`C:\...`, or `/...` elsewhere) inside a root or of a single allowed file, by its real path or the one it was given by. Links on the way are read and judged the same way before they are followed.
+- A path on a network share passes only when a root, or the allowed file, is on that share. Any other spelling is refused, naming the server when there is one: `\\.\` and `\\?\` paths other than the `\\?\C:\...` and `\\?\UNC\...` the engine writes itself, paths from the top of the current drive (`\x.mp4`), and drive paths without a slash (`D:x.mp4`).
 - Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
 - File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
 

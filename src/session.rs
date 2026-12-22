@@ -103,17 +103,17 @@ pub fn sessions(home: &Path) -> Vec<Session> {
         .collect()
 }
 
-/// Where a file named in a record is, as a real path: only a regular file
+/// Where a file named in a record is, its real path and the one written: only a regular file
 /// named by its absolute path. A link in the place of the file itself is
 /// passed over, so a record never comes to stand for another file than the one
 /// it was written about; links among its folders are followed.
-fn read_only(file: &Path) -> Option<PathBuf> {
+fn read_only(file: &Path) -> Option<(PathBuf, PathBuf)> {
     let plain = file.is_absolute() && std::fs::symlink_metadata(file).ok()?.is_file();
-    plain.then(|| std::fs::canonicalize(file).ok()).flatten()
+    plain.then(|| Some((std::fs::canonicalize(file).ok()?, file.to_path_buf()))).flatten()
 }
 
-/// The single files the running apps let an engine read, as real paths.
-pub fn open_files(home: &Path) -> Vec<PathBuf> {
+/// The single files the running apps let an engine read: the real path of each, and the one written.
+pub fn open_files(home: &Path) -> Vec<(PathBuf, PathBuf)> {
     sessions(home).iter().flat_map(|s| &s.files).filter_map(|f| read_only(f)).collect()
 }
 
@@ -124,17 +124,19 @@ struct FilesFile {
 }
 
 /// The files a list written for one server names, `{"version": 1, "files":
-/// ["<absolute file>", ...]}`, as real paths. None while it cannot be read.
-pub fn listed_files(list: &Path) -> Vec<PathBuf> {
+/// ["<absolute file>", ...]}`: the real path of each, and the one written. None while it cannot be read.
+pub fn listed_files(list: &Path) -> Vec<(PathBuf, PathBuf)> {
     let Ok(bytes) = std::fs::read(list) else { return Vec::new() };
     let Ok(list) = serde_json::from_slice::<FilesFile>(&bytes) else { return Vec::new() };
     list.files.iter().filter_map(|f| read_only(f)).collect()
 }
 
-/// The folders of every project a running app has open, as real paths. A
-/// project at the top of a disk gives no folder: that would be the whole disk.
-pub fn open_folders(home: &Path) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = sessions(home).iter().flat_map(|s| &s.projects).filter_map(|p| std::fs::canonicalize(p.path.parent()?).ok()).filter(|d| d.is_dir() && d.parent().is_some()).collect();
+/// The folders of every project a running app has open: the real path of
+/// each, and the path as the app wrote it. A project at the top of a disk
+/// gives no folder: that would be the whole disk.
+pub fn open_folders(home: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let real = |p: &Open| Some((std::fs::canonicalize(p.path.parent()?).ok()?, p.path.parent()?.to_path_buf()));
+    let mut out: Vec<(PathBuf, PathBuf)> = sessions(home).iter().flat_map(|s| &s.projects).filter_map(real).filter(|(d, _)| d.is_dir() && d.parent().is_some()).collect();
     out.sort();
     out.dedup();
     out

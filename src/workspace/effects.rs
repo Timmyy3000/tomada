@@ -355,7 +355,7 @@ impl Workspace {
     }
 
     fn library_files(&self) -> Vec<PathBuf> {
-        let Ok(dir) = std::fs::read_dir(self.root.path().join(LIBRARY)) else {
+        let Some(Ok(dir)) = self.root.folder(LIBRARY).map(std::fs::read_dir) else {
             return Vec::new();
         };
         let mut names: Vec<String> = dir
