@@ -1,0 +1,95 @@
+# Live preview
+
+The engine draws the film while it plays and hands each frame to the app's page, with no file between. This page describes the channel they use. The frame layout and both ends of it are here; the engine mode that serves it is being built.
+
+- Engine: [src/live.rs](../src/live.rs)
+- Page: [desktop/src/live/frames.ts](../desktop/src/live/frames.ts) takes frames, [view.ts](../desktop/src/live/view.ts) draws them into a canvas
+- Sample: `bun run dev` in `desktop`, then open `http://127.0.0.1:5173/live-sample.html`. A made-up engine stands in for the real one.
+
+Frames come through memory shared with the page on Windows, and through a local connection elsewhere. A frame is the same block in both.
+
+## A frame
+
+64 bytes, then the pixels: RGBA, 8 bits each, top row first, no padding. Numbers are little-endian.
+
+| Byte | Type | What |
+|---|---|---|
+| 0 | i32 | In shared memory the slot's count: 0 when never written, odd while it is written. In a stream the bytes `TMLV` |
+| 4 | i32 | `request`: the id of the request it answers |
+| 8 | i32 | `frame`: its number in the film |
+| 12 | i32 | `revision` of the project it was drawn from |
+| 16, 20 | i32 | `width`, `height` in pixels |
+| 24 | i32 | `part`: 1 is the size asked for, 2 a half and 4 a quarter of it each way |
+| 32 | f64 | When it was ready, in milliseconds since 1970 |
+
+The other bytes are zero.
+
+## Shared memory
+
+A head of 64 bytes, then the slots. Each slot has room for the largest frame.
+
+| Byte | Written by | What |
+|---|---|---|
+| 0 | engine | `TMLV`, written last |
+| 4 | engine | Version, 1 |
+| 8 | engine | Number of slots |
+| 12 | engine | Bytes from one slot to the next |
+| 16, 20 | engine | Largest width and height |
+| 24 | page | `at`: the frame its clock is at |
+
+A slot takes `width × height × 4` bytes, rounded up to 64, and 64 more. There are as many slots as fit in **64 MiB**, 8 at the most: 8 at 1280x720, 4 at 2560x1440. A size of which not even 3 fit is refused, so ask for a smaller one. `layout` works this out on both sides.
+
+**The engine** writes only over a slot that answers an older request or holds a frame before `at`. When there is none, it waits. **The page** takes the latest frame that answers its newest request and is not after `at`. It uploads the pixels, then looks at the slot's count again. If that has changed, it draws nothing. So a frame that is torn, early or for something else never reaches the screen; the last right picture stays.
+
+The app makes the memory, because only it can give it to the page:
+
+1. `ICoreWebView2Environment12::CreateSharedBuffer` with `layout(width, height).bytes`.
+2. `DuplicateHandle` of its `FileMappingHandle` into the engine's process.
+3. `ICoreWebView2_17::PostSharedBufferToScript` with read and write access. The page gets it with the `sharedbufferreceived` event.
+4. The host adds `shared` to the `open` line itself. The page never names a handle.
+
+## Lines
+
+The app and the engine speak in JSON, one object to a line, over the engine's stdin and stdout. Ids go up. Only the newest `show`, `play` or `rest` counts.
+
+```json
+{"do":"open","id":1,"project":"film.toma","width":1280,"height":720,"shared":{"handle":812,"bytes":29491776}}
+{"do":"show","id":2,"frame":120,"revision":41,"width":960,"height":540}
+{"do":"play","id":3,"frame":120,"revision":41,"width":960,"height":540}
+{"do":"rest","id":4}
+```
+
+| Line | Meaning |
+|---|---|
+| `open` | A project, and the largest frame that will be asked for. Without `shared` the answer names a local connection |
+| `show` | One frame: paused, or under the hand while scrubbing. A small one may come first, then the sharp one |
+| `play` | Frames from here on. The page moves `at` by the sound; the engine draws ahead of it and skips what is late |
+| `at` | `{"do":"at","frame":130}`, only for a local connection |
+| `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
+
+Send `rest` when the window is minimised or covered and the film is not playing. The next `show` or `play` wakes the engine.
+
+```json
+{"id":1,"opened":{"frames":2196,"frame_rate":"30"}}
+{"id":3,"ended":{}}
+{"id":3,"failed":{"code":"gpu_lost","message":"..."}}
+```
+
+With a local connection `opened` also has `stream`, an address on this computer that works once. `fetch` it and give the body to `StreamFrames.read`.
+
+## In the viewer
+
+```ts
+const source = new SharedFrames(memory); // or new StreamFrames((frame) => send({ do: "at", frame }))
+const view = new LiveView(canvas, source);
+
+// A new place, size or revision: the source first, then the engine.
+source.ask(id, frame);
+send({ do: "play", id, frame, revision, width, height });
+
+// On every animation frame.
+source.at(frameOfTheSound());
+view.tick();
+```
+
+Menus, handles and boxes are ordinary page elements over the canvas.

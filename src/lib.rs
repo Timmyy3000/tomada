@@ -25,6 +25,7 @@ pub mod effects;
 pub mod export;
 pub mod frames;
 pub mod image;
+pub mod live;
 pub mod mask;
 mod mask_pass;
 pub mod mcp;
