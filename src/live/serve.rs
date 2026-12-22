@@ -25,6 +25,9 @@ const SETTLED: Duration = Duration::from_millis(40);
 const ASK_WAIT: Duration = Duration::from_secs(5);
 /// Connections listened to at once while the page's is waited for.
 const ASKING: usize = 16;
+/// How many frames the clock must go back for playing to start again there. By less it
+/// is only put right by the sound, and soon where it was.
+const BACK: i32 = 8;
 /// While the clock is ahead of the picture, the most frames that are left out between two
 /// that are drawn, so that the picture moves while it catches up. More when drawing alone takes longer.
 const STRIDE: i32 = 8;
@@ -152,8 +155,16 @@ impl Way {
         }
     }
 
-    /// Hand a frame over, waiting for room. False when it is no longer wanted.
-    fn put(&mut self, desk: &Desk, head: &Head, pixels: &[u8]) -> Result<bool> {
+    /// The clock went back: the frames that wait for it are not in the way of others.
+    fn restart(&mut self) {
+        if let Way::Ring(ring, _) = self {
+            ring.restart();
+        }
+    }
+
+    /// Hand a frame over, waiting for room. False when it is no longer wanted: something
+    /// else was asked, or the clock went back to before `least` while it waited.
+    fn put(&mut self, desk: &Desk, head: &Head, pixels: &[u8], least: i32) -> Result<bool> {
         stall::stage("handing the frame over");
         match self {
             Way::Ring(ring, _) => {
@@ -161,6 +172,9 @@ impl Way {
                     if ring.put(head, pixels)? {
                         stall::handed();
                         return Ok(true);
+                    }
+                    if ring.at() < least {
+                        return Ok(false);
                     }
                     stall::stage("waiting for room: every frame is still to be shown");
                     std::thread::sleep(Duration::from_millis(1));
@@ -494,7 +508,7 @@ impl Answered {
     fn soft(&self, ws: &mut Workspace, way: &mut Way, desk: &Desk, frame: i32) -> Result<Option<f64>> {
         let Ok(Some(soft)) = ws.live_soft(&self.film, i64::from(frame), self.view) else { return Ok(Some(0.0)) };
         let at = now();
-        Ok(way.put(desk, &self.head(frame, 2), &soft)?.then_some(at))
+        Ok(way.put(desk, &self.head(frame, 2), &soft, i32::MIN)?.then_some(at))
     }
 
     fn time(&self, frame: i32, soft_at: f64) {
@@ -519,7 +533,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
         return Ok(());
     }
     let pixels = one(ws, desk, &to, frame)?;
-    if !opened.way.put(desk, &to.head(frame, 1), &pixels)? {
+    if !opened.way.put(desk, &to.head(frame, 1), &pixels, i32::MIN)? {
         return Ok(());
     }
     to.time(frame, soft_at);
@@ -544,8 +558,9 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     // Whether the picture is still to come at the place playing starts from.
     let mut start = true;
     let mut k = frame;
-    // Where the clock was last.
+    // The clock: where it was last, and the furthest it has been.
     let mut before = opened.way.at(desk);
+    let mut furthest = before;
     // The last frame clips were looked for ahead from.
     let mut looked: Option<i32> = None;
     // Since when the picture is far behind, and where it will go on instead.
@@ -556,6 +571,13 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             return Ok(false);
         }
         let at = opened.way.at(desk);
+        if at < furthest.saturating_sub(BACK) {
+            // From there anew.
+            opened.way.restart();
+            (start, k, furthest) = (true, at, at);
+            (looked, behind, leap) = (None, None, None);
+        }
+        furthest = furthest.max(at);
         let took = at.saturating_sub(before);
         before = at;
         if start {
@@ -593,8 +615,9 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             opened.compile(ws, &to.film, || desk.past(id));
         }
         let pixels = one(ws, desk, &to, k)?;
-        if !opened.way.put(desk, &to.head(k, 1), &pixels)? {
-            return Ok(false);
+        if !opened.way.put(desk, &to.head(k, 1), &pixels, furthest.saturating_sub(BACK))? {
+            // Something else was asked, or the clock went back: the start of the loop knows.
+            continue;
         }
         if std::mem::take(&mut start) {
             to.time(k, soft_at);
@@ -655,5 +678,29 @@ mod tests {
             at += drawn % 2;
         }
         assert!(drawn < 15, "{drawn} frames");
+    }
+
+    /// Memory that belongs to the test, and so is not given back here.
+    #[cfg(not(windows))]
+    fn way(memory: &mut [u64]) -> Way {
+        // SAFETY: aligned, and it outlives the ring.
+        let ring = unsafe { Ring::new(memory.as_mut_ptr() as *mut u8, memory.len() * 8, 4, 4).unwrap() };
+        Way::Ring(ring, Mapped(std::ptr::null_mut()))
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_full_ring_is_left_when_the_clock_goes_back() {
+        let mut memory = vec![0u64; layout(4, 4).unwrap().bytes / 8];
+        let (mut way, desk) = (way(&mut memory), Desk::default());
+        desk.take(Ask::Play { id: 1, frame: 0, revision: 1, width: 4, height: 4 });
+        let head = |frame: i32| Head { request: 1, frame, revision: 1, width: 4, height: 4, part: 1, ready: 0.0, heard: 0.0 };
+        for frame in 100..108 {
+            assert!(way.put(&desk, &head(frame), &[0; 64], 0).unwrap());
+        }
+        // The clock is at 0 and nothing moves it.
+        assert!(!way.put(&desk, &head(108), &[0; 64], 92).unwrap());
+        way.restart();
+        assert!(way.put(&desk, &head(0), &[0; 64], 0).unwrap());
     }
 }

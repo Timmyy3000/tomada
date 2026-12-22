@@ -261,6 +261,24 @@ fn a_late_clock_over_large_footage_is_caught_up_with() {
     assert!(handed < MOST && screen < MOST, "stood still for {handed:.0} ms, {screen:.0} ms on the screen");
 }
 
+/// The clock goes back while it plays, as when a passage is repeated: the frames go on from there.
+#[test]
+fn playing_goes_on_from_where_the_clock_went_back_to() {
+    let root = Root::new("back", "testsrc2=size=320x180:rate=30:duration=16");
+    root.starts_in("0");
+    let head = root.film(&[(0, Time::ZERO, Time::int(1), Time::int(14), 1.0)]);
+    let mut live = Live::open(&root);
+    live.say(json!({ "do": "play", "id": 2, "frame": 0, "revision": head, "width": W, "height": H }));
+    let next = |live: &mut Live| live.frames.recv_timeout(Duration::from_secs(60)).expect("a frame").frame;
+    live.say(json!({ "do": "at", "frame": 150 }));
+    while next(&mut live) < 150 {}
+    live.say(json!({ "do": "at", "frame": 20 }));
+    // Those already on their way come first.
+    let back = (0..200).map(|_| next(&mut live)).find(|frame| *frame < 150).expect("it goes back");
+    assert_eq!(back, 20);
+    assert!(next(&mut live) <= 21);
+}
+
 /// A decoder that takes seconds to start does hold the picture up, and the log says what it
 /// was waiting for. A decoder that fails is started again. Neither names the person's files.
 #[test]

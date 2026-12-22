@@ -131,6 +131,11 @@ impl Ring {
         self.int(AT * 4).load(Ordering::SeqCst)
     }
 
+    /// The clock went back: every frame written may be written over, for those still to come are others now.
+    pub fn restart(&mut self) {
+        self.written.iter_mut().for_each(|(count, ..)| *count = 0);
+    }
+
     /// Write a frame where none is waiting to be shown: over one of another
     /// request, or one the clock has passed, the oldest first. False when
     /// every slot holds a frame still to come.
@@ -278,6 +283,13 @@ mod tests {
         // A new request takes the place of the old one's, oldest first.
         assert!(ring.put(&head(2, 50), &[50; 64]).unwrap());
         assert_eq!((held(&ring, 1), held(&ring, 2)), (vec![3, 4, 5, 6, 7, 8, 9], vec![50]));
+        // The clock goes back: what was to come is no longer in the way.
+        for k in 51..58 {
+            assert!(ring.put(&head(2, k), &[k as u8; 64]).unwrap());
+        }
+        assert!(!ring.put(&head(2, 10), &[10; 64]).unwrap());
+        ring.restart();
+        assert!(ring.put(&head(2, 10), &[10; 64]).unwrap() && held(&ring, 2).contains(&10));
     }
 
     #[test]

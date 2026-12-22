@@ -66,13 +66,15 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 |---|---|
 | `open` | A project, and the largest frame that will be asked for. Without `shared` the answer names a local connection |
 | `show` | One frame: paused, or under the hand while scrubbing. A soft one may come first, then the sharp one |
-| `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it and skips what is late |
+| `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it. When the clock runs ahead of the picture, the engine leaves frames out until it has caught up, and some of those it hands over meanwhile are late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
-When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It keeps at most 8 clips open, or 4 when they are 1080p or larger.
+When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, or 4 when they are 1080p or larger, and always the one that comes in next. While the film plays every clip in the picture has a decoder that stays open to the end of its file: up to 16, or 8 when they are 1080p. Clips beyond that share decoders that start anew for each frame, which is slow.
 
-While the film rests, the engine also makes small copies of its footage in memory, 96 MB at the most, the nearest first. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
+When the clock goes back by more than 8 frames during a `play`, the engine starts again from there. `StreamFrames` and `SharedFrames` show nothing earlier than the picture on screen until `ask`, so for a repeated passage it is better to ask again: `ask` with a new id, then a new `play`.
+
+While the film rests, the engine also makes small copies of its footage in memory, 96 MB at the most, the nearest first; when they are full, the furthest make room for nearer ones. None are made while the film plays, and opening another project lets go of them. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
 
 A line it does not understand is answered with `failed` and the line's id, or 0.
 
@@ -84,7 +86,9 @@ Send `rest` when the window is minimised or covered and the film is not playing.
 {"id":3,"failed":{"code":"gpu_lost","message":"..."}}
 ```
 
-With a local connection `opened` also has `stream`, an address on this computer that works once. `fetch` it and give the body to `StreamFrames.read`.
+When a `play` hands no frame over for half a second, the engine writes a line to stderr that starts with `[tomada] live: no frame for`: what it is waiting for, the request, the frame, the number of clips, and for each open decoder the start of its media's hash, the frame wanted and the last one given, how long ago it was started, when its first frame came, why it was not used, and how it ended. It writes another after 2 and after 8 seconds, and so on. When the next frame is there, a line says what the time went on. Names and folders of files are left out.
+
+With a local connection `opened` also has `stream`, an address on this computer that works once. Whoever connects has 5 seconds to send the whole request. `fetch` it and give the body to `StreamFrames.read`.
 
 ## In the viewer
 
