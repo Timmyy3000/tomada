@@ -1,0 +1,479 @@
+//! The method, with stand-ins for the models: people are coloured blocks,
+//! and each stand-in makes the mistakes the real model makes.
+
+use super::*;
+use std::path::PathBuf;
+use std::process::Command;
+
+const W: usize = 320;
+const H: usize = 180;
+const RED: [f32; 3] = [200.0, 40.0, 40.0];
+const BLUE: [f32; 3] = [40.0, 40.0, 200.0];
+
+/// Sees red and blue people on a dark wall with a bright door.
+#[derive(Default)]
+struct Blocks {
+    picture: Vec<f32>,
+    coming: std::collections::VecDeque<Vec<f32>>,
+    /// The edge model misses this much of the middle of a red person.
+    hole: bool,
+    /// The person model takes this door for part of whoever is asked about.
+    door: bool,
+    asked: usize,
+}
+
+fn like(p: &[f32], n: usize, i: usize, c: [f32; 3]) -> bool {
+    (0..3).all(|k| (p[k * n + i] - c[k]).abs() < 45.0)
+}
+
+const DOOR: [f32; 3] = [200.0, 200.0, 60.0];
+
+impl Models for Blocks {
+    fn device(&self) -> String {
+        "stand-in".into()
+    }
+    fn ahead(&mut self, picture: Vec<f32>) -> Result<()> {
+        let part = SEE / G;
+        self.coming.push_back(
+            (0..3)
+                .flat_map(|c| (0..CELLS).map(move |i| (c, i)))
+                .map(|(c, i)| picture[c * SEE * SEE + (i / G * part + 2) * SEE + i % G * part + 2])
+                .collect(),
+        );
+        Ok(())
+    }
+    fn see(&mut self) -> Result<()> {
+        self.picture = self.coming.pop_front().expect("a picture was given first");
+        Ok(())
+    }
+    fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+        self.asked += 1;
+        let at = |p: &(f32, f32)| (p.1 as usize).min(G - 1) * G + (p.0 as usize).min(G - 1);
+        let is = |i: usize, c| like(&self.picture, CELLS, i, c);
+        let votes = |c| ask.yes.iter().filter(|p| is(at(p), c)).count();
+        let door = self.door && !ask.no.iter().any(|p| is(at(p), DOOR)) || votes(DOOR) > 0;
+        let who = if votes(RED) == 0 && votes(BLUE) == 0 {
+            DOOR
+        } else if votes(RED) >= votes(BLUE) {
+            RED
+        } else {
+            BLUE
+        };
+        let mask = |f: &dyn Fn(usize) -> bool| (0..CELLS).map(|i| if f(i) { 6.0 } else { -6.0 }).collect::<Vec<f32>>();
+        // As with a face: surest of a small part, the whole person less so.
+        let p = ask.yes.first().copied().unwrap_or((0.0, 0.0));
+        let bit = mask(&|i| ((i % G) as f32 - p.0).abs() < 5.0 && ((i / G) as f32 - p.1).abs() < 5.0);
+        Ok(vec![
+            Candidate { score: 0.9, mask: bit },
+            Candidate {
+                score: 0.4,
+                mask: mask(&|i| is(i, who) || (door && is(i, DOOR))),
+            },
+        ])
+    }
+    fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        let n = w * h;
+        let mut out: Vec<f32> = (0..n).map(|i| (like(&p, n, i, RED) || like(&p, n, i, BLUE)) as u8 as f32).collect();
+        if self.hole {
+            let red: Vec<usize> = (0..n).filter(|i| like(&p, n, *i, RED)).collect();
+            let (x, y) = red.iter().fold((0, 0), |(x, y), i| (x + i % w, y + i / w));
+            let (x, y) = (x as i64 / red.len().max(1) as i64, y as i64 / red.len().max(1) as i64);
+            red.iter()
+                .filter(|i| ((**i % w) as i64 - x).abs() < w as i64 / 20 && ((**i / w) as i64 - y).abs() < h as i64 / 10)
+                .for_each(|i| out[*i] = 0.0);
+        }
+        Ok(out)
+    }
+}
+
+struct Clip {
+    dir: PathBuf,
+    index: Index,
+}
+
+impl Clip {
+    /// Two seconds at 30: red comes from the left and stops touching blue,
+    /// who sways. A door stands at the right edge.
+    fn new(name: &str) -> Clip {
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let graph = format!("color=0x202020:s={W}x{H}:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[r];color=0x2828C8:s=60x120:r=30:d=2[b];color=0xC8C83C:s=20x60:r=30:d=2[d];[w][d]overlay=300:60[a];[a][b]overlay='160+4*sin(t*3)':60[c];[c][r]overlay='min(20+t*120,100)':60,format=rgb24");
+        let ok = Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &graph, "-c:v", "ffv1"])
+            .arg(dir.join("two.mkv"))
+            .status()
+            .expect("run ffmpeg");
+        assert!(ok.success());
+        Clip {
+            dir,
+            index: Index {
+                time_base: crate::contract::Time::new(1, 30),
+                pts: (0..60).collect(),
+            },
+        }
+    }
+
+    fn order<'a>(&'a self, file: &'a Path) -> Order<'a> {
+        Order {
+            file,
+            index: &self.index,
+            width: W,
+            height: H,
+            first: 0,
+            last: 59,
+            step: 5,
+            person: None,
+            touches: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const GO_ON: &(dyn Fn() -> bool + Sync) = &|| false;
+
+fn run(o: &Order, models: &mut dyn Models) -> (Made, Vec<Vec<u8>>) {
+    let mut out = Vec::new();
+    let made = make(
+        o,
+        models,
+        &mut |_, a| {
+            out.push(a.to_vec());
+            Ok(())
+        },
+        &|_, _| {},
+        GO_ON,
+    )
+    .unwrap();
+    (made, out)
+}
+
+fn touch(frame: i64, x: f32, y: f32, belongs: bool) -> Touch {
+    Touch {
+        frame,
+        x: x / W as f32,
+        y: y / H as f32,
+        belongs,
+    }
+}
+
+/// The left edge of each block on a frame.
+fn places(frame: usize) -> (usize, usize) {
+    let t = frame as f32 / 30.0;
+    ((20.0 + t * 120.0).min(100.0) as usize, (160.0 + 4.0 * (t * 3.0).sin()) as usize)
+}
+
+/// How much of the 60 by 120 block at `x`, two pixels in from its sides, shows.
+fn shown(a: &[u8], x: usize) -> f32 {
+    let sum: u64 = (62..178).flat_map(|y| (x + 3..x + 57).map(move |x| a[y * W + x] as u64)).sum();
+    sum as f32 / (116.0 * 54.0 * 255.0)
+}
+
+#[test]
+fn one_of_two_people_who_meet_is_cut_out_alone_through_the_range() {
+    let clip = Clip::new("meet");
+    let file = clip.dir.join("two.mkv");
+    // Pointed out in the middle, so the choice holds both ways.
+    for (x, red) in [(125.0, true), (200.0, false)] {
+        let o = Order {
+            person: Some(touch(33, x, 120.0, true)),
+            ..clip.order(&file)
+        };
+        let (made, out) = run(&o, &mut Blocks::default());
+        assert_eq!(out.len(), 60);
+        assert_eq!(made.people.iter().map(|p| p.chosen).collect::<Vec<_>>(), [true, false], "{:?}", made.people);
+        assert!(made.lost.is_empty());
+        for (f, a) in out.iter().enumerate() {
+            let (r, b) = places(f);
+            let (mine, other) = if red { (r, b) } else { (b, r) };
+            assert!(shown(a, mine) > 0.97, "frame {f}: {} of the one asked for", shown(a, mine));
+            assert!(shown(a, other) < 0.03, "frame {f}: {} of the other", shown(a, other));
+        }
+    }
+    let (made, out) = run(&clip.order(&file), &mut Blocks::default());
+    assert_eq!(made.people.len(), 2);
+    for (f, a) in out.iter().enumerate() {
+        assert!(shown(a, places(f).0) > 0.97 && shown(a, places(f).1) > 0.97, "everyone, frame {f}");
+    }
+}
+
+#[test]
+fn what_the_edge_model_misses_inside_a_person_is_filled_and_doubted() {
+    let clip = Clip::new("hole");
+    let file = clip.dir.join("two.mkv");
+    let o = Order {
+        person: Some(touch(0, 40.0, 120.0, true)),
+        ..clip.order(&file)
+    };
+    let (sound, _) = run(&o, &mut Blocks::default());
+    let (holed, out) = run(
+        &o,
+        &mut Blocks {
+            hole: true,
+            ..Default::default()
+        },
+    );
+    let least = out.iter().enumerate().map(|(f, a)| shown(a, places(f).0)).fold(1.0, f32::min);
+    assert!(
+        least > 0.95,
+        "{least} {:?}",
+        out.iter().enumerate().map(|(f, a)| (shown(a, places(f).0) * 100.0) as i32).collect::<Vec<_>>()
+    );
+    assert!(
+        holed.doubts[0].doubt > sound.doubts[0].doubt + 0.02,
+        "{:?} {:?}",
+        holed.doubts[0],
+        sound.doubts[0]
+    );
+    let split = |m: &Made| m.doubts.iter().filter(|d| d.why.contains("disagree")).count();
+    assert!(split(&holed) > 6 && split(&sound) < 4, "{:?} {:?}", holed.doubts, sound.doubts);
+    assert!(holed.doubts.windows(2).all(|d| d[0].doubt >= d[1].doubt), "worst first");
+    let png = crate::image::decode_png(&holed.sheet.png(&clip.index).unwrap()).unwrap();
+    assert_eq!((png.width as usize, png.height as usize), (holed.sheet.cell().0 * 4, holed.sheet.cell().1 * 3));
+}
+
+#[test]
+fn furniture_the_person_model_takes_along_is_left_out() {
+    let clip = Clip::new("door");
+    let file = clip.dir.join("two.mkv");
+    let o = Order {
+        person: Some(touch(0, 200.0, 120.0, true)),
+        ..clip.order(&file)
+    };
+    let (_, out) = run(
+        &o,
+        &mut Blocks {
+            door: true,
+            ..Default::default()
+        },
+    );
+    for (f, a) in out.iter().enumerate() {
+        let door = (70..110).flat_map(|y| (304..318).map(move |x| a[y * W + x] as u32)).max().unwrap();
+        assert!(door < 10 && shown(a, places(f).1) > 0.97, "frame {f}: {door}");
+    }
+}
+
+#[test]
+fn a_point_adds_or_removes_on_both_sides_of_its_frame() {
+    let clip = Clip::new("points");
+    let file = clip.dir.join("two.mkv");
+    let door = |a: &[u8]| (70..110).flat_map(|y| (304..318).map(move |x| a[y * W + x] as u32)).sum::<u32>() as f32 / (40.0 * 14.0 * 255.0);
+    let blue = Some(touch(0, 200.0, 120.0, true));
+    // Added: the door, from a point half way.
+    let o = Order {
+        person: blue,
+        touches: vec![touch(30, 310.0, 90.0, true)],
+        ..clip.order(&file)
+    };
+    let (_, plain) = run(
+        &Order {
+            person: blue,
+            ..clip.order(&file)
+        },
+        &mut Blocks::default(),
+    );
+    let (_, added) = run(&o, &mut Blocks::default());
+    assert!(plain.iter().all(|a| door(a) < 0.02));
+    for f in [26, 30, 34, 40] {
+        assert!(door(&added[f]) > 0.8, "frame {f}: {}", door(&added[f]));
+    }
+    // Removed: two boxes the models both take for people, one of them not wanted.
+    let o = Order {
+        touches: vec![touch(30, 200.0, 120.0, false)],
+        ..clip.order(&file)
+    };
+    let (made, out) = run(&o, &mut Blocks::default());
+    assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1);
+    for (f, a) in out.iter().enumerate() {
+        assert!(
+            shown(a, places(f).0) > 0.95 && shown(a, places(f).1) < 0.05,
+            "frame {f}: {} {}",
+            shown(a, places(f).0),
+            shown(a, places(f).1)
+        );
+    }
+}
+
+#[test]
+fn a_point_on_the_first_frame_counts_too() {
+    let clip = Clip::new("first");
+    let file = clip.dir.join("two.mkv");
+    // Everyone but blue, said on the frame everyone is first found on.
+    let o = Order {
+        touches: vec![touch(0, 200.0, 120.0, false)],
+        ..clip.order(&file)
+    };
+    let (_, out) = run(&o, &mut Blocks::default());
+    // Blue and the door, both said on the frame blue is pointed out on.
+    let o = Order {
+        person: Some(touch(0, 200.0, 120.0, true)),
+        touches: vec![touch(0, 310.0, 90.0, true)],
+        ..clip.order(&file)
+    };
+    let (_, both) = run(&o, &mut Blocks::default());
+    for f in [0, 5, 30, 59] {
+        assert!(
+            shown(&out[f], places(f).0) > 0.95 && shown(&out[f], places(f).1) < 0.05,
+            "frame {f}: blue is still there"
+        );
+        let a = &both[f];
+        let door = (70..110).flat_map(|y| (304..318).map(move |x| a[y * W + x] as u32)).sum::<u32>() as f32 / (40.0 * 14.0 * 255.0);
+        assert!(f >= 30 || door > 0.8, "frame {f}: {door} of the door");
+        assert!(shown(&both[f], places(f).1) > 0.95, "frame {f}: {} of blue", shown(&both[f], places(f).1));
+    }
+}
+
+#[test]
+fn an_edge_that_shimmers_is_steadied_where_the_picture_is_still() {
+    /// The edge model gives each side of a person a different width each frame.
+    struct Shimmer(Blocks, usize);
+    impl Models for Shimmer {
+        fn device(&self) -> String {
+            self.0.device()
+        }
+        fn ahead(&mut self, p: Vec<f32>) -> Result<()> {
+            self.0.ahead(p)
+        }
+        fn see(&mut self) -> Result<()> {
+            self.0.see()
+        }
+        fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+            self.0.pick(ask)
+        }
+        fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+            self.1 += 1;
+            let mut out = self.0.edges(p, w, h)?;
+            if self.1 % 2 == 0 {
+                let was = out.clone();
+                (0..w * h).filter(|i| was[(i + 4).min(w * h - 1)] > 0.5).for_each(|i| out[i] = 1.0);
+            }
+            Ok(out)
+        }
+    }
+    let clip = Clip::new("shimmer");
+    let file = clip.dir.join("two.mkv");
+    // Red stands still from frame 20 on.
+    let o = Order {
+        person: Some(touch(30, 120.0, 120.0, true)),
+        first: 25,
+        ..clip.order(&file)
+    };
+    let flicker = |out: &[Vec<u8>]| {
+        let total: u64 = out
+            .windows(2)
+            .skip(4)
+            .map(|w| {
+                (80..160)
+                    .flat_map(|y| (92..104).map(move |x| y * W + x))
+                    .map(|i| w[0][i].abs_diff(w[1][i]) as u64)
+                    .sum::<u64>()
+            })
+            .sum();
+        total as f32 / (out.len() - 5) as f32 / 80.0 / 255.0
+    };
+    let (_, out) = run(&o, &mut Shimmer(Blocks::default(), 0));
+    // Unsteadied, the edge jumps by more than a pixel each frame.
+    assert!(flicker(&out) < 0.5, "{} pixels of edge change a frame", flicker(&out));
+}
+
+#[test]
+fn nobody_a_cancel_and_a_failed_write_are_errors() {
+    let clip = Clip::new("errors");
+    let file = clip.dir.join("two.mkv");
+    let mut none = |_: i64, _: &[u8]| Ok(());
+    let wall = Order {
+        person: Some(touch(0, 280.0, 20.0, true)),
+        ..clip.order(&file)
+    };
+    struct Nobody;
+    impl Models for Nobody {
+        fn device(&self) -> String {
+            String::new()
+        }
+        fn ahead(&mut self, _: Vec<f32>) -> Result<()> {
+            Ok(())
+        }
+        fn see(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn pick(&mut self, _: &Prompt) -> Result<Vec<Candidate>> {
+            Ok(vec![Candidate {
+                score: 0.1,
+                mask: vec![-6.0; CELLS],
+            }])
+        }
+        fn edges(&mut self, _: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+            Ok(vec![0.0; w * h])
+        }
+    }
+    for o in [&wall, &clip.order(&file)] {
+        assert_eq!(make(o, &mut Nobody, &mut none, &|_, _| {}, GO_ON).err().unwrap().code, Code::NotFound);
+    }
+    // Cancelled part way through the drawing.
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let progress = |f: f64, _: &str| {
+        if f > 0.7 {
+            asked.store(true, std::sync::atomic::Ordering::Relaxed)
+        }
+    };
+    let e = make(&clip.order(&file), &mut Blocks::default(), &mut none, &progress, &|| {
+        asked.load(std::sync::atomic::Ordering::Relaxed)
+    })
+    .err()
+    .unwrap();
+    assert_eq!(e.code, Code::Cancelled);
+    let e = make(
+        &clip.order(&file),
+        &mut Blocks::default(),
+        &mut |f, _| if f == 9 { Err(Error::new(Code::Io, "full")) } else { Ok(()) },
+        &|_, _| {},
+        GO_ON,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.message, "full");
+}
+
+#[test]
+fn key_frames_are_visited_out_from_the_point_and_back_from_each_correction() {
+    let all = |count, anchor, corrected: &[usize]| passes(count, anchor, corrected).into_iter().map(|p| (p.from, p.keys)).collect::<Vec<_>>();
+    assert_eq!(all(4, 0, &[]), [(None, vec![0, 1, 2, 3])]);
+    assert_eq!(all(6, 2, &[2]), [(None, vec![2, 2, 3, 4, 5]), (Some(2), vec![1, 0])]);
+    assert_eq!(all(10, 2, &[8]), [(None, (2..10).collect()), (Some(2), vec![1, 0]), (Some(8), vec![7, 6])]);
+    assert_eq!(all(10, 8, &[2]), [(None, vec![8, 9]), (Some(8), (0..8).rev().collect()), (Some(2), vec![3, 4])]);
+}
+
+#[test]
+fn an_edge_seen_small_is_drawn_along_the_full_size_picture() {
+    // A dark shape with a slanting, toothed edge on a bright wall, 960 wide;
+    // the model saw it, and answered, at a quarter of that.
+    let (w, h, nw, nh) = (960, 640, 240, 160);
+    let inside = |x: usize, y: usize| (x as f32) < 400.0 + y as f32 * 0.35 + if y / 12 % 2 == 0 { 7.0 } else { 0.0 };
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| if inside(i % w, i / w) { [40, 35, 30] } else { [200, 205, 210] })
+        .collect();
+    let part = (0, 0, w, h);
+    let p = planes(&rgb, w, part, nw, nh);
+    let n = nw * nh;
+    let guide: Vec<f32> = (0..n).map(|i| luma(p[i], p[n + i], p[2 * n + i])).collect();
+    let answer = box_mean(&guide.iter().map(|g| 1.0 - (g - 0.14) / 0.66).collect::<Vec<_>>(), nw, nh, 1);
+    let wrong = |a: &[f32]| (0..w * h).map(|i| (a[i] - inside(i % w, i / w) as u8 as f32).abs()).sum::<f32>() / h as f32;
+    let plain = resize(&answer, (nw, nh), (0.0, 0.0, nw as f32, nh as f32), (w, h));
+    let made = Refined::new(&answer, &guide, (nw, nh), part);
+    let (rows, mut held, mut refined) = (made.rows(), RefinedHeld::default(), vec![0f32; w * h]);
+    refined
+        .chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, out)| rows.row(y, &rgb[y * w * 3..][..w * 3], out, &mut held));
+    assert!(
+        wrong(&refined) < 0.65 * wrong(&plain),
+        "{} pixels a row off, against {} stretched",
+        wrong(&refined),
+        wrong(&plain)
+    );
+}

@@ -1,0 +1,70 @@
+# Cutouts
+
+`matte_make` cuts people out of a video: a matte that is white where the person is, linked to the project like any media and ready for `set_mask`. Use it for one person sharp over a soft background, with words behind them. The models run on your machine; the footage never leaves it.
+
+```json
+{ "project": "promo.toma", "clip": "sharp", "person": { "at": "55/2", "x": 215, "y": 170 } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `clip` | A video clip: the part of its source it plays. |
+| `media`, `start`, `end` | Or a media file, by SHA-256 or file name, and a range of it in source seconds. |
+| `person` | The one person wanted: a point on their face or chest. Without it, everyone. |
+| `points` | Corrections. See below. |
+| `download` | The user has agreed to download the models. |
+
+Points are in pixels of the source picture, from its top left, at a time in source seconds inside the range. The choice of a person holds through the whole range, both ways from the point, also where two people touch.
+
+The reply has:
+
+- `mask`, to pass as it is to `set_mask` on any clip of the same source.
+- `sheet`, the contact sheet.
+- `people`, everyone found, each with a point to ask for them by, and whether they are in the matte.
+- `device`, the graphics card used, or `processor`.
+- `warnings`, such as a stretch where the person was not found.
+
+One matte covers at most 3600 frames, two minutes at 30 frames a second. For longer, make one for each clip.
+
+## Look, then correct
+
+Look at `sheet.path` before rendering. It shows the cutout over bright green, twelve frames from all parts of the range, **the most likely to be wrong first**, each marked with its source time. `sheet.frames` gives the same frames with a `doubt` and the reason.
+
+Every frame shows the same part of the source picture, `sheet.shows`. A place `px`, `py` in a frame is `x = shows.x0 + px * (shows.x1 - shows.x0) / cell_width` in the source, and `y` likewise.
+
+To correct it, call again with the same arguments and `points` added:
+
+```json
+"points": [
+  { "at": "181/6", "x": 402, "y": 310, "belongs": true },
+  { "at": "30", "x": 610, "y": 380, "belongs": false } ]
+```
+
+`belongs: true` is on something that is missing, `false` on something extra. A point also mends the frames before and after it. Cutting out everyone, `false` on a person leaves that person out.
+
+The files are in `mattes`, beside the project. The same media, range, person and points give the matte that is already there, with `reused: true`.
+
+## The models
+
+The first call is refused with the size of the download, about 140 MB. When the user agrees, call again with `download: true`. Every file is checked by SHA-256 and kept only when all passed. They go to `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the per-user Tomada data folder; delete that folder to remove them.
+
+| | For | Licence |
+| --- | --- | --- |
+| [SAM 2.1 tiny](https://github.com/facebookresearch/sam2), Meta | which person is which | Apache-2.0, code and weights |
+| [MODNet](https://github.com/ZHKKKe/MODNet), Ke et al. | the soft edge | Apache-2.0, code and weights |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime), Microsoft | running them | MIT; on Windows it comes with DirectML, under Microsoft's licence |
+
+On Windows they run on the graphics card with the most memory of its own, if that is 3 GB or more, and take under 2 GB of it. Otherwise, on Linux and macOS for now, and when the card fails, they run on the processor, which is many times slower. They stay loaded for a minute, so a correction starts at once. Frames pass through one at a time. The engine takes about 1 GB of memory while it works, and up to 400 MB more for a two-minute range.
+
+## How it works
+
+Five times a second SAM finds each person as a mask of their own and follows them. On every frame MODNet draws the edge. The masks say whose edge it is, fill what MODNet leaves out of a dark sleeve, and drop what it adds from the wall. Where the picture is still, the edge is held still. When the source is larger than what MODNet sees, the edge is drawn again along the full-size picture.
+
+## Known limits
+
+- A hand that moves fast away from the body can break up for a few frames, most of all over a background of a similar colour, and leave a gap in the sleeve it passes. The contact sheet puts such frames first.
+- Faint scraps of furniture can stay beside a person who sits on it. Put a point with `belongs: false` on them.
+- Thin dark lines right behind hair, such as writing on a wall, can be taken for hair.
+- Things people hold or sit on are not people: add them with a point.
+- A person who leaves the picture and comes back needs a point with `belongs: true` when they are back.
+- Frames closer together than 1/250 s share one frame of the matte.

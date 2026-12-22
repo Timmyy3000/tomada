@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -21,12 +21,14 @@ use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{cutout, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// How long the cutout models stay loaded after their last use.
+const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// One output frame, and how it came to be.
 struct OneFrame {
     rgb: Vec<u8>,
@@ -550,6 +552,9 @@ pub struct Workspace {
     /// The last peaks made or read, by cache key, so a call that follows
     /// on the same media reads no file, with or without a cache.
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
+    /// The cutout models, loaded, for [`MODELS_KEPT`] after their last use:
+    /// a cutout is often corrected and made again.
+    cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -1165,7 +1170,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3786,6 +3791,187 @@ impl Workspace {
         Ok(hex(&hasher.finalize()))
     }
 
+    /// Cut people out of a stretch of video: everyone, or the one person at
+    /// a point. The matte is written to `mattes` beside the project, with a
+    /// contact sheet, and linked to the project. The same media, range and
+    /// settings give the matte made before. The models run on this machine;
+    /// they are downloaded only when `order.download` says the user agreed.
+    pub fn matte_make(&mut self, project: &str, order: &MatteOrder) -> Result<Matte> {
+        let out = self.matte_staged(project, order, None);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    /// [`Workspace::matte_make`] with a stand-in for the models. For tests.
+    #[doc(hidden)]
+    pub fn matte_make_with(&mut self, project: &str, order: &MatteOrder, models: &mut dyn cutout::Models) -> Result<Matte> {
+        let out = self.matte_staged(project, order, Some(models));
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    /// Keep the models loaded for the next cutout, for a while.
+    fn keep_models(&self, models: cutout::models::Real) {
+        let since = Instant::now();
+        *self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()) = Some((since, models));
+        let kept = Arc::downgrade(&self.cutout_models);
+        std::thread::spawn(move || {
+            std::thread::sleep(MODELS_KEPT);
+            if let Some(kept) = kept.upgrade() {
+                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                if kept.as_ref().is_some_and(|k| k.0 == since) {
+                    *kept = None;
+                }
+            }
+        });
+    }
+
+    fn matte_staged(&mut self, project: &str, order: &MatteOrder, stand_in: Option<&mut dyn cutout::Models>) -> Result<Matte> {
+        let invalid = |m: String| Error::new(Code::InvalidRequest, m);
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        let (info, clip) = match (&order.clip, &order.media) {
+            (Some(id), None) => {
+                let (_, state, _) = store::replay(&conn, order.revision)?;
+                let clip = timeline::of(&state)?.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?.clone();
+                if clip.stream != Stream::Video {
+                    return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
+                }
+                (Self::media_named(&library, &clip.media)?, Some((clip.source_in, clip.source_in.plus(clip.duration)?)))
+            }
+            (None, Some(media)) => (Self::media_named(&library, media)?, None),
+            _ => return Err(invalid("give clip or media: what to cut out of".into())),
+        };
+        let video = info.video.clone().ok_or_else(|| invalid(format!("{:?} has no picture", info.name)))?;
+        let index = &library[&info.hash].index;
+        let (start, end) = clip.unwrap_or((video.start, video.end));
+        let (start, end) = (order.start.unwrap_or(start).max(video.start), order.end.unwrap_or(end).min(video.end));
+        if end <= start {
+            return Err(invalid(format!("the range is empty: the picture of {:?} runs from {} to {} s of source time", info.name, video.start, video.end)));
+        }
+        let first = index.frame_at(start)?;
+        let last = index.frame_at(end)?;
+        let last = if last > first && index.time_of(last)? >= end { last - 1 } else { last };
+        if last - first + 1 > cutout::MAX_FRAMES {
+            return Err(invalid(format!("one matte covers at most {} frames and this range has {}; make one for each part, each clip taking the matte of its own part", cutout::MAX_FRAMES, last - first + 1)));
+        }
+        let touch = |at: Time, x: f64, y: f64, belongs: bool| -> Result<cutout::Touch> {
+            if !(0.0..=video.width as f64).contains(&x) || !(0.0..=video.height as f64).contains(&y) {
+                return Err(invalid(format!("the point ({x}, {y}) is outside the source picture, which is {} by {} pixels", video.width, video.height)));
+            }
+            if at < start || at >= end {
+                return Err(invalid(format!("a point is at {at} s and the range is {start} to {end} s of source time")));
+            }
+            Ok(cutout::Touch { frame: index.frame_at(at)?.clamp(first, last), x: (x / video.width as f64) as f32, y: (y / video.height as f64) as f32, belongs })
+        };
+        let person = order.person.as_ref().map(|p| touch(p.at, p.x, p.y, true)).transpose()?;
+        let touches = order.points.iter().map(|p| touch(p.at, p.x, p.y, p.belongs)).collect::<Result<Vec<_>>>()?;
+        let covered = (index.time_of(first)?, if last as usize + 1 < index.pts.len() { index.time_of(last + 1)? } else { video.end });
+
+        // Where it goes: named by everything that decides it.
+        let mut h = Sha256::new();
+        field(&mut h, "tomada matte", &cutout::VERSION.to_le_bytes());
+        field(&mut h, "media", info.hash.as_bytes());
+        field(&mut h, "frames", &[first.to_le_bytes(), last.to_le_bytes()].concat());
+        for (name, t) in person.iter().map(|t| ("person", t)).chain(touches.iter().map(|t| ("point", t))) {
+            field(&mut h, name, &[&t.frame.to_le_bytes()[..], &t.x.to_le_bytes(), &t.y.to_le_bytes(), &[t.belongs as u8]].concat());
+        }
+        let key = &hex(&h.finalize())[..12];
+        let io = |what: &Path, e: std::io::Error| Error::new(Code::Io, format!("{}: {e}", what.display()));
+        let beside = conn.path().and_then(|p| Path::new(p).parent()).ok_or_else(|| Error::new(Code::Io, "the project has no folder"))?.to_path_buf();
+        let beside = std::fs::canonicalize(&beside).map_err(|e| io(&beside, e))?;
+        let folder = beside.join("mattes");
+        std::fs::create_dir_all(&folder).map_err(|e| io(&folder, e))?;
+        let stem: String = Path::new(&info.name).file_stem().map_or("video".into(), |s| s.to_string_lossy().chars().take(60).collect());
+        let name = portable_name(&format!("{stem}-{key}"));
+        let note = folder.join(format!("{name}.json"));
+        if let Some(mut made) = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice::<Matte>(&b).ok()) {
+            let beside = |path: &str| folder.join(Path::new(path).file_name().unwrap_or_default());
+            let (matte, sheet) = (beside(&made.media.path), beside(&made.sheet.path));
+            if matte.is_file() && sheet.is_file() {
+                drop(conn);
+                made.media = self.media_import(project, &self.root.short(&matte))?;
+                if made.media.hash == made.mask.matte {
+                    (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
+                    return Ok(made);
+                }
+                return Err(Error::new(Code::Media, format!("{:?} is no longer the matte that was made; delete it and make it again", made.media.path)));
+            }
+        }
+        // A matte is never written over: one whose sheet was deleted may still mask a clip.
+        let free = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name}-{n}") }).find(|n| !folder.join(format!("{n}.mkv")).exists() && !folder.join(format!("{n}.png")).exists());
+        let name = free.expect("there is always another number");
+        let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
+        let kept = self.kept(project, &library);
+
+        let file = self.locate(&info)?;
+        let job = self.job.clone();
+        let (rate, repeats) = index.even(first, last, video.frame_rate)?;
+        // Five key frames a second.
+        let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);
+        let step = (((last - first + 1) as f64 / seconds / 5.0).round() as i64).max(1);
+        let wanted = cutout::Order { file: &file, index, width: video.width as usize, height: video.height as usize, first, last, step, person, touches };
+        let mut warnings = Vec::new();
+        let make = |models: &mut dyn cutout::Models, job: &Job| -> Result<(cutout::Made, crate::paths::Pending)> {
+            let pending = self.root.begin(&matte, "mkv", false, &kept)?;
+            let mut encoder = Encoder::grey(pending.tmp(), video.width, video.height, rate)?;
+            let mut write = |at: i64, grey: &[u8]| (0..repeats[(at - first) as usize]).try_for_each(|_| encoder.frame(grey));
+            let made = cutout::make(&wanted, models, &mut write, &|f, doing| job.progress(f, doing), &|| job.is_cancelled())?;
+            encoder.finish()?;
+            Ok((made, pending))
+        };
+        let mut job = job;
+        let ((made, pending), device) = match stand_in {
+            Some(models) => (make(models, &job)?, models.device()),
+            None => {
+                job.stage(0.0, 0.2);
+                let dir = cutout::models::ready(order.download, &|f| job.progress(f, "downloading the models"), &|| job.is_cancelled())?;
+                job.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
+                let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let mut models = held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?;
+                let device = cutout::Models::device(&models);
+                match make(&mut models, &job) {
+                    Err(e) if models.on_card() && e.code == Code::Render => {
+                        drop(models);
+                        warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
+                        let mut models = cutout::models::Real::open(&dir, false)?;
+                        (make(&mut models, &job)?, cutout::Models::device(&models))
+                    }
+                    other => {
+                        let made = other?;
+                        self.keep_models(models);
+                        (made, device)
+                    }
+                }
+            }
+        };
+        job.check()?;
+        for (a, b) in &made.lost {
+            warnings.push(format!("the person was not found from {} to {} s; if they are there, give a point on them with belongs: true", index.time_of(*a)?.as_f64(), index.time_of(*b)?.as_f64()));
+        }
+        self.root.write_png(&sheet, &made.sheet.png(index)?, false, &kept)?;
+        pending.commit()?;
+        drop(conn);
+        let media = self.media_import(project, &matte)?;
+        let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
+        let out = Matte {
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            media,
+            start: covered.0,
+            end: covered.1,
+            frames: (last - first + 1) as u64,
+            people: made.people,
+            sheet: MatteSheet { path: sheet, frames: made.doubts, shows: PixelRect { x0: x0 as u32, y0: y0 as u32, x1: x1 as u32, y1: y1 as u32 }, cell_width: cell_width as u32, cell_height: cell_height as u32 },
+            device,
+            reused: false,
+            warnings,
+        };
+        // Last: its being there says the rest is.
+        let json = serde_json::to_vec_pretty(&out).map_err(|e| Error::new(Code::Io, e.to_string()))?;
+        std::fs::write(&note, json).map_err(|e| io(&note, e))?;
+        Ok(out)
+    }
+
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
@@ -4126,6 +4312,7 @@ impl Workspace {
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {

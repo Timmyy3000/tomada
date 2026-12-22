@@ -110,6 +110,30 @@ impl Index {
         Time::int(*pts).times(tb)
     }
 
+    /// An even rate, and how often to repeat each frame of `first ..= last` at
+    /// it, so that a video made that way and starting with `first` has each
+    /// frame as the nearest in time to itself. `nominal` when the frames keep
+    /// to it, each once; otherwise fast enough for the two closest frames.
+    pub fn even(&self, first: i64, last: i64, nominal: Time) -> Result<(Time, Vec<usize>)> {
+        let start = self.time_of(first)?.as_f64();
+        let at = (first..=last).map(|i| Ok(self.time_of(i)?.as_f64() - start)).collect::<Result<Vec<f64>>>()?;
+        if nominal.is_positive() && at.iter().enumerate().all(|(i, t)| (t * nominal.as_f64() - i as f64).abs() < 0.4) {
+            return Ok((nominal, vec![1; at.len()]));
+        }
+        // ponytail: frames closer than 1/250 s share a matte frame; no camera makes them.
+        let closest = at.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
+        let rate = (2.0 / closest).ceil().clamp(2.0, 500.0);
+        let upto = |i: usize| ((at[i] + at[i + 1]) / 2.0 * rate).floor() as usize + 1;
+        let mut done = 0;
+        let repeats = (0..at.len()).map(|i| {
+            let end = if i + 1 < at.len() { upto(i) } else { (at[i] * rate).round() as usize + 1 };
+            let n = end.saturating_sub(done);
+            done = done.max(end);
+            n
+        });
+        Ok((Time::int(rate as i64), repeats.collect()))
+    }
+
     /// The frame whose timestamp is nearest to source time `s`, the earlier of two as near.
     pub fn frame_near(&self, s: Time) -> Result<i64> {
         let i = self.frame_at(s)?;
@@ -763,6 +787,17 @@ impl Encoder {
         Ok(Encoder { child, stdin })
     }
 
+    /// Encodes packed 8-bit grey frames, losslessly and without sound, to Matroska.
+    pub fn grey(output: &Path, width: u32, height: u32, frame_rate: Time) -> Result<Encoder> {
+        let mut c = ffmpeg();
+        c.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", &format!("{width}x{height}"), "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den()), "-i", "-"]);
+        c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
+        c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = spawn(c)?;
+        let stdin = child.stdin.take();
+        Ok(Encoder { child, stdin })
+    }
+
     pub fn frame(&mut self, rgb: &[u8]) -> Result<()> {
         // A failed write means the encoder exited; `finish` reports why.
         let _ = self.stdin.as_mut().unwrap().write_all(rgb);
@@ -816,6 +851,25 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn an_even_copy_has_each_frame_nearest_to_itself() {
+        let index = |pts: &[i64]| Index { time_base: Time::new(1, 1000), pts: pts.to_vec() };
+        // 30 a second in whole milliseconds is still 30 a second.
+        let steady = index(&(0..90).map(|i| (i * 1000 + 15) / 30 + 7).collect::<Vec<_>>());
+        assert_eq!(steady.even(3, 80, Time::int(30)).unwrap(), (Time::int(30), vec![1; 78]));
+        // A phone's: some frames late, some close together, one long gap.
+        let phone = index(&[0, 33, 70, 81, 133, 400, 433, 470]);
+        for (first, last) in [(0, 7), (2, 5), (4, 4)] {
+            let (rate, repeats) = phone.even(first, last, Time::int(30)).unwrap();
+            let shown: Vec<i64> = repeats.iter().zip(first..).flat_map(|(n, i)| std::iter::repeat_n(i, *n)).collect();
+            let copy = Index { time_base: Time::int(1).over(rate).ok(), pts: (0..shown.len() as i64).collect() };
+            for i in first..=last {
+                let near = copy.frame_near(phone.time_of(i).unwrap().minus(phone.time_of(first).unwrap()).unwrap()).unwrap();
+                assert_eq!(shown[near as usize], i, "frame {i} of {first}..={last} at {rate}");
+            }
+        }
+    }
 
     #[test]
     fn audio_fields_that_cannot_be_used_are_refused_before_anything_starts() {

@@ -1,0 +1,606 @@
+//! The two models a cutout is made with, where they come from, and running
+//! them. Nothing here reaches the network unless a call asks for a download.
+//!
+//! SAM 2.1 tiny tells one person from another; MODNet draws the soft edge.
+//! Both are Apache-2.0, code and weights.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::OnceLock;
+
+use ort::session::{Session, SessionOutputs};
+use ort::value::Tensor;
+use sha2::{Digest, Sha256};
+
+use super::grid::G;
+use super::{Candidate, Models, Prompt, SEE};
+use crate::contract::{Code, Error, Result};
+
+/// One file to download: where it is kept in the models folder, where it
+/// comes from, pinned, and what it must be.
+struct Source {
+    path: &'static str,
+    url: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+}
+
+macro_rules! sam {
+    ($file:literal) => {
+        concat!(
+            "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/",
+            $file
+        )
+    };
+}
+
+const SEER: &str = "sam2.1-tiny/vision_encoder_fp16.onnx";
+const PICKER: &str = "sam2.1-tiny/prompt_encoder_mask_decoder.onnx";
+const EDGES: &str = "modnet/model.onnx";
+
+const FILES: &[Source] = &[
+    Source {
+        path: SEER,
+        url: sam!("vision_encoder_fp16.onnx"),
+        sha256: "7773e79d589dada8e1e630cc7eb18b17b2c5b4faeb1eaab5ebf9df618ecbd50a",
+        bytes: 314_925,
+    },
+    Source {
+        path: "sam2.1-tiny/vision_encoder_fp16.onnx_data",
+        url: sam!("vision_encoder_fp16.onnx_data"),
+        sha256: "a4dd3759e9b6a476d991fb3493787992e78777e51462695e1bede71ae258103e",
+        bytes: 67_005_504,
+    },
+    Source {
+        path: PICKER,
+        url: sam!("prompt_encoder_mask_decoder.onnx"),
+        sha256: "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf",
+        bytes: 213_114,
+    },
+    Source {
+        path: "sam2.1-tiny/prompt_encoder_mask_decoder.onnx_data",
+        url: sam!("prompt_encoder_mask_decoder.onnx_data"),
+        sha256: "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47",
+        bytes: 20_958_208,
+    },
+    Source {
+        path: EDGES,
+        url: "https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
+        sha256: "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
+        bytes: 25_888_640,
+    },
+];
+
+/// ONNX Runtime as its makers publish it for this platform: an archive,
+/// unpacked beside itself, and where the library is in it.
+struct Runtime {
+    archive: Source,
+    library: &'static str,
+}
+
+/// The build with DirectML, which runs on any maker's graphics card.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RUNTIME: Option<Runtime> = Some(Runtime {
+    archive: Source { path: "onnxruntime-1.24.4-directml/onnxruntime.whl", url: "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl", sha256: "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614", bytes: 25_111_930 },
+    library: "onnxruntime-1.24.4-directml/onnxruntime/capi/onnxruntime.dll",
+});
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const RUNTIME: Option<Runtime> = Some(Runtime {
+    archive: Source {
+        path: "onnxruntime-1.23.2-cpu/onnxruntime.tgz",
+        url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz",
+        sha256: "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b",
+        bytes: 8_309_231,
+    },
+    library: "onnxruntime-1.23.2-cpu/onnxruntime-linux-x64-1.23.2/lib/libonnxruntime.so.1.23.2",
+});
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const RUNTIME: Option<Runtime> = Some(Runtime {
+    archive: Source {
+        path: "onnxruntime-1.23.2-cpu/onnxruntime.tgz",
+        url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
+        sha256: "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
+        bytes: 9_999_931,
+    },
+    library: "onnxruntime-1.23.2-cpu/onnxruntime-osx-arm64-1.23.2/lib/libonnxruntime.1.23.2.dylib",
+});
+#[cfg(not(any(
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+const RUNTIME: Option<Runtime> = None;
+
+/// The models folder: `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the
+/// per-user local data folder.
+fn folder() -> Result<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let found = if let Some(dir) = var("TOMADA_MODELS") {
+        Some(dir)
+    } else if let Some(home) = var("TOMADA_HOME") {
+        Some(home.join("models"))
+    } else if cfg!(windows) {
+        var("LOCALAPPDATA").map(|d| d.join("Tomada").join("models"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|d| d.join("Library/Application Support/Tomada/models"))
+    } else {
+        var("XDG_DATA_HOME")
+            .or_else(|| var("HOME").map(|d| d.join(".local/share")))
+            .map(|d| d.join("tomada").join("models"))
+    };
+    found.ok_or_else(|| Error::new(Code::NotFound, "no models folder: set TOMADA_MODELS to a folder for the cutout models"))
+}
+
+fn io(what: &str, path: &Path, e: impl std::fmt::Display) -> Error {
+    Error::new(Code::Io, format!("{what} {}: {e}", path.display()))
+}
+
+/// The files still to download. One is in place when it is there at its
+/// size: it is only put there after its checksum passed.
+fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
+    let mut out: Vec<&Source> = FILES
+        .iter()
+        .filter(|s| !std::fs::metadata(dir.join(s.path)).is_ok_and(|m| m.is_file() && m.len() == s.bytes))
+        .collect();
+    if !dir.join(runtime.library).is_file() {
+        out.push(&runtime.archive);
+    }
+    out
+}
+
+/// Have the models in place: as they are, or downloaded when `download`
+/// says the user agreed. Gives their folder.
+pub fn ready(download: bool, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    static RUNTIME_HERE: Option<Runtime> = RUNTIME;
+    let runtime = RUNTIME_HERE
+        .as_ref()
+        .ok_or_else(|| Error::new(Code::Unsupported, "cutouts have no model runtime for this platform"))?;
+    let dir = folder()?;
+    let todo = missing(&dir, runtime);
+    if todo.is_empty() {
+        return Ok(dir);
+    }
+    let mb = todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000);
+    if !download {
+        return Err(Error::new(Code::NotFound, format!("the cutout models are not on this machine. They are a {mb} MB download from huggingface.co and the makers of ONNX Runtime, kept in {}; the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: true", dir.display())));
+    }
+    fetch(&dir, &todo, Some(runtime), progress, cancelled)?;
+    Ok(dir)
+}
+
+/// Download `todo` into a staging folder, each checked by size and SHA-256.
+/// They are put in place only when every one passed.
+fn fetch(dir: &Path, todo: &[&Source], runtime: Option<&Runtime>, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| io("making", dir, e))?;
+    let need: u64 = todo.iter().map(|s| s.bytes).sum();
+    // An archive is unpacked beside itself, to about four times its size.
+    crate::paths::room_for(dir, need + need / 2)?;
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let staging = dir.join(format!(
+        ".partial-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut done = 0;
+        for s in todo {
+            let to = staging.join(s.path);
+            let parent = to.parent().expect("a file has a folder");
+            std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
+            download(s, &to, &|got| progress((done + got) as f64 / need as f64), cancelled)?;
+            done += s.bytes;
+        }
+        for s in todo {
+            if let Some(r) = runtime.filter(|r| r.archive.path == s.path) {
+                unpack(&staging.join(s.path), &staging.join(r.library))?;
+                let top = Path::new(r.library).components().next().expect("a library has a folder");
+                let to = dir.join(top);
+                let _ = std::fs::remove_dir_all(&to);
+                std::fs::rename(staging.join(top), &to).map_err(|e| io("putting in place", &to, e))?;
+            } else {
+                let to = dir.join(s.path);
+                let parent = to.parent().expect("a file has a folder");
+                std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
+                std::fs::rename(staging.join(s.path), &to).map_err(|e| io("putting in place", &to, e))?;
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<()> {
+    let failed = |e: String| Error::new(Code::Io, format!("downloading {}: {e}", s.url));
+    let mut body = ureq::get(s.url).call().map_err(|e| failed(e.to_string()))?.into_body().into_reader();
+    let mut file = std::fs::File::create(to).map_err(|e| io("writing", to, e))?;
+    let (mut hash, mut got, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 18]);
+    loop {
+        if cancelled() {
+            return Err(Error::new(Code::Cancelled, "cancelled: the download was stopped and nothing was kept"));
+        }
+        let n = body.read(&mut buf).map_err(|e| failed(e.to_string()))?;
+        got += n as u64;
+        if n == 0 || got > s.bytes {
+            break;
+        }
+        hash.update(&buf[..n]);
+        file.write_all(&buf[..n]).map_err(|e| io("writing", to, e))?;
+        progress(got);
+    }
+    file.sync_all().map_err(|e| io("writing", to, e))?;
+    let sum = crate::state::hex(&hash.finalize());
+    if got != s.bytes || sum != s.sha256 {
+        return Err(failed(format!(
+            "it is not the file expected ({got} bytes, SHA-256 {sum}; expected {} bytes, {}). Nothing was kept",
+            s.bytes, s.sha256
+        )));
+    }
+    Ok(())
+}
+
+/// Unpack beside the archive with the system's `tar`, which reads `.tgz`
+/// and, on Windows, zip files.
+fn unpack(archive: &Path, library: &Path) -> Result<()> {
+    // Windows' own, not another tar on PATH that cannot read a zip.
+    let tar = std::env::var_os("SystemRoot")
+        .filter(|_| cfg!(windows))
+        .map_or("tar".into(), |r| Path::new(&r).join("System32").join("tar.exe"));
+    let mut c = std::process::Command::new(tar);
+    c.arg("-xf").arg(archive).arg("-C").arg(archive.parent().expect("an archive has a folder"));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    let out = c.output().map_err(|e| io("running tar on", archive, e))?;
+    if !out.status.success() || !library.is_file() {
+        return Err(io("unpacking", archive, String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    std::fs::remove_file(archive).map_err(|e| io("removing", archive, e))
+}
+
+/// Load ONNX Runtime, once per process.
+fn load(dir: &Path) -> Result<()> {
+    static LOADED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    let library = dir.join(RUNTIME.expect("checked by ready").library);
+    LOADED
+        .get_or_init(|| {
+            ort::init_from(&library)
+                .map_err(|e| format!("loading {}: {e}", library.display()))?
+                .with_name("tomada")
+                .commit();
+            Ok(())
+        })
+        .clone()
+        .map_err(|e| Error::new(Code::Io, e))
+}
+
+/// Memory of its own a graphics card needs to be used, in bytes. The models
+/// take under 2 GB of it. An integrated chip has less and also draws the
+/// screen, which a long run on it would freeze.
+#[cfg(windows)]
+const CARD_MEMORY: usize = 3_000_000_000;
+
+/// The graphics card with the most memory of its own: its number and name.
+#[cfg(windows)]
+fn card() -> Option<(i32, String)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: plain DXGI queries; every interface is released when dropped.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut best: Option<(usize, i32, String)> = None;
+        for i in 0.. {
+            let Ok(adapter) = factory.EnumAdapters1(i) else { break };
+            let Ok(d) = adapter.GetDesc1() else { continue };
+            if d.DedicatedVideoMemory >= CARD_MEMORY && best.as_ref().is_none_or(|b| d.DedicatedVideoMemory > b.0) {
+                let name = String::from_utf16_lossy(&d.Description);
+                best = Some((d.DedicatedVideoMemory, i as i32, name.trim_end_matches('\0').to_string()));
+            }
+        }
+        best.map(|(_, i, name)| (i, name))
+    }
+}
+#[cfg(not(windows))]
+fn card() -> Option<(i32, String)> {
+    None
+}
+
+fn failed(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::new(Code::Render, format!("{what}: {e}"))
+}
+
+/// A model that is loaded, or being loaded on another thread.
+enum Slot {
+    Coming(std::thread::JoinHandle<Result<Session>>),
+    Here(Session),
+}
+
+impl Slot {
+    fn get(&mut self) -> Result<&mut Session> {
+        if let Slot::Coming(_) = self {
+            // Something to stand in its place while the thread is waited for.
+            let held = std::mem::replace(
+                self,
+                Slot::Coming(std::thread::spawn(|| Err(failed("loading the models", "an earlier try failed")))),
+            );
+            if let Slot::Coming(thread) = held {
+                *self = Slot::Here(thread.join().map_err(|_| failed("loading the models", "it stopped"))??);
+            }
+        }
+        match self {
+            Slot::Here(s) => Ok(s),
+            Slot::Coming(_) => Err(failed("loading the models", "it stopped")),
+        }
+    }
+}
+
+/// The models. Loading them takes about as long as a second of video, so
+/// they are loaded side by side, and as early as can be.
+pub struct Real {
+    dir: PathBuf,
+    card: Option<(i32, String)>,
+    /// Pictures go to a thread of its own, and what it made of them comes back.
+    seer: Option<(Sender<Vec<f32>>, Receiver<Result<Vec<Tensor<f32>>>>)>,
+    picker: Option<Slot>,
+    /// The picker for a question of any other shape: about someone new, or
+    /// with many points. On the processor, where the shape costs nothing.
+    unboxed: Option<Slot>,
+    /// What the seer made of the picture last seen.
+    seen: Vec<Tensor<f32>>,
+    /// One per picture size: a graphics card runs a fixed size much faster.
+    edges: Vec<((usize, usize), Slot)>,
+}
+
+impl Real {
+    /// Models from `dir`, on the graphics card if `card` allows and one will do.
+    pub fn open(dir: &Path, on_card: bool) -> Result<Real> {
+        load(dir)?;
+        let mut real = Real {
+            dir: dir.to_path_buf(),
+            card: card().filter(|_| on_card),
+            seer: None,
+            picker: None,
+            unboxed: None,
+            seen: Vec::new(),
+            edges: Vec::new(),
+        };
+        real.seer = Some(looking(real.load(SEER, vec![("batch_size", 1)], true)));
+        real.picker = Some(real.load(
+            PICKER,
+            vec![("batch_size", 1), ("num_points_per_image", POINTS), ("num_boxes_per_image", 1)],
+            true,
+        ));
+        real.unboxed = Some(real.load(PICKER, vec![("batch_size", 1)], false));
+        real.edges_soon(super::LOW.0, super::LOW.1);
+        Ok(real)
+    }
+
+    pub fn on_card(&self) -> bool {
+        self.card.is_some()
+    }
+
+    /// Start loading a model, for inputs of these sizes.
+    fn load(&self, file: &'static str, sizes: Vec<(&'static str, usize)>, on_card: bool) -> Slot {
+        let (path, card) = (self.dir.join(file), self.card.as_ref().filter(|_| on_card).map(|c| c.0));
+        let make = move || -> ort::Result<Session> {
+            let mut b = Session::builder()?;
+            for (name, size) in sizes {
+                b = b.with_dimension_override(name, size as i64)?;
+            }
+            if let Some(id) = card {
+                // One thread: a pool per model would spin beside the card, taking time from reading and drawing.
+                b = b
+                    .with_intra_threads(1)?
+                    .with_memory_pattern(false)?
+                    .with_parallel_execution(false)?
+                    .with_execution_providers([ort::ep::DirectML::default().with_device_id(id).build().error_on_failure()])?;
+            }
+            b.commit_from_file(path)
+        };
+        Slot::Coming(std::thread::spawn(move || {
+            let clock = crate::timing::start();
+            let made = make().map_err(|e| failed(&format!("loading {file}"), e));
+            crate::timing::add(file, clock);
+            made
+        }))
+    }
+}
+
+fn gone() -> Error {
+    failed("finding people", "the models were let go of")
+}
+
+fn tensor(shape: Vec<usize>, data: Vec<f32>) -> Result<Tensor<f32>> {
+    Tensor::from_array((shape, data)).map_err(|e| failed("model input", e))
+}
+
+fn floats<'a>(out: &'a SessionOutputs, name: &str) -> Result<(Vec<usize>, &'a [f32])> {
+    let (shape, data) = out[name].try_extract_tensor::<f32>().map_err(|e| failed("model output", e))?;
+    Ok((shape.iter().map(|d| *d as usize).collect(), data))
+}
+
+/// A thread that looks at pictures as they come, one ahead of the questions
+/// about them, so the card is not left waiting: it slows down when it is.
+fn looking(mut seer: Slot) -> (Sender<Vec<f32>>, Receiver<Result<Vec<Tensor<f32>>>>) {
+    let ((send, pictures), (give, receive)) = (channel::<Vec<f32>>(), channel());
+    std::thread::spawn(move || {
+        for picture in pictures {
+            if give.send(look(&mut seer, picture)).is_err() {
+                break;
+            }
+        }
+    });
+    (send, receive)
+}
+
+fn look(seer: &mut Slot, mut picture: Vec<f32>) -> Result<Vec<Tensor<f32>>> {
+    for (c, (mean, std)) in [(0.485, 0.229), (0.456, 0.224), (0.406, 0.225)].into_iter().enumerate() {
+        picture[c * SEE * SEE..(c + 1) * SEE * SEE]
+            .iter_mut()
+            .for_each(|v| *v = (*v / 255.0 - mean) / std);
+    }
+    let out = seer
+        .get()?
+        .run(ort::inputs!["pixel_values" => tensor(vec![1, 3, SEE, SEE], picture)?])
+        .map_err(|e| failed("finding people", e))?;
+    ["image_embeddings.0", "image_embeddings.1", "image_embeddings.2"]
+        .iter()
+        .map(|name| {
+            let (shape, data) = floats(&out, name)?;
+            tensor(shape, data.to_vec())
+        })
+        .collect()
+}
+
+/// Points in the usual question: six on a person, two on another. A fixed
+/// number is much faster on a graphics card.
+const POINTS: usize = 8;
+
+impl Models for Real {
+    fn device(&self) -> String {
+        self.card.as_ref().map_or("processor".into(), |c| c.1.clone())
+    }
+
+    fn ahead(&mut self, picture: Vec<f32>) -> Result<()> {
+        self.seer.as_ref().ok_or_else(gone)?.0.send(picture).map_err(|_| gone())
+    }
+
+    fn see(&mut self) -> Result<()> {
+        self.seen = self.seer.as_ref().ok_or_else(gone)?.1.recv().map_err(|_| gone())??;
+        Ok(())
+    }
+
+    fn pick(&mut self, prompt: &Prompt) -> Result<Vec<Candidate>> {
+        let scale = SEE as f32 / G as f32;
+        let mut all: Vec<(f32, f32, i64)> = prompt
+            .yes
+            .iter()
+            .map(|p| (p.0, p.1, 1))
+            .chain(prompt.no.iter().map(|p| (p.0, p.1, 0)))
+            .collect();
+        let usual = prompt.within.is_some() && all.len() <= POINTS;
+        if usual {
+            // Up to the number by saying a few again. Saying many again, or
+            // the model's own padding, changes the answer for the worse.
+            all = all.iter().copied().cycle().take(POINTS).collect();
+        }
+        let points = tensor(vec![1, 1, all.len(), 2], all.iter().flat_map(|p| [p.0 * scale, p.1 * scale]).collect())?;
+        let labels = Tensor::from_array((vec![1usize, 1, all.len()], all.iter().map(|p| p.2).collect::<Vec<i64>>())).map_err(|e| failed("model input", e))?;
+        let boxes: Vec<f32> = prompt.within.iter().flat_map(|b| [b.0, b.1, b.2, b.3]).map(|v| v * scale).collect();
+        let boxes = if boxes.is_empty() {
+            Tensor::<f32>::new(&ort::memory::Allocator::default(), [1usize, 0, 4]).map_err(|e| failed("model input", e))?
+        } else {
+            tensor(vec![1, 1, 4], boxes)?
+        };
+        let picker = if usual { &mut self.picker } else { &mut self.unboxed };
+        let out = picker
+            .as_mut()
+            .ok_or_else(gone)?
+            .get()?
+            .run(ort::inputs!["input_points" => points, "input_labels" => labels, "input_boxes" => boxes, "image_embeddings.0" => &self.seen[0], "image_embeddings.1" => &self.seen[1], "image_embeddings.2" => &self.seen[2]])
+            .map_err(|e| failed("telling people apart", e))?;
+        let (_, scores) = floats(&out, "iou_scores")?;
+        let (shape, masks) = floats(&out, "pred_masks")?;
+        if shape[3..] != [G, G] {
+            return Err(failed("telling people apart", format!("masks of an unexpected size {shape:?}")));
+        }
+        Ok(scores
+            .iter()
+            .zip(masks.chunks_exact(G * G))
+            .map(|(score, m)| Candidate {
+                score: *score,
+                mask: m.to_vec(),
+            })
+            .collect())
+    }
+
+    fn edges(&mut self, mut picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        self.edges_soon(w, h);
+        let session = self.edges.iter_mut().find(|e| e.0 == (w, h)).ok_or_else(gone)?.1.get()?;
+        picture.iter_mut().for_each(|v| *v = *v / 127.5 - 1.0);
+        let out = session
+            .run(ort::inputs!["input" => tensor(vec![1, 3, h, w], picture)?])
+            .map_err(|e| failed("drawing edges", e))?;
+        Ok(floats(&out, "output")?.1.to_vec())
+    }
+
+    fn edges_soon(&mut self, w: usize, h: usize) {
+        if !self.edges.iter().any(|e| e.0 == (w, h)) {
+            let slot = self.load(EDGES, vec![("batch_size", 1), ("height", h), ("width", w)], true);
+            // Kept for a next cutout of the same shape, and one before it.
+            if self.edges.len() > 2 {
+                self.edges.remove(1);
+            }
+            self.edges.push(((w, h), slot));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+
+    /// Serve files (path, body) over HTTP on a local port.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let mut h = String::new();
+                while reader.read_line(&mut h).unwrap() > 2 {
+                    h.clear();
+                }
+                let mut stream = stream;
+                let (status, body) = files.iter().find(|f| f.0 == path).map_or(("404 Not Found", &[][..]), |f| ("200 OK", &f.1[..]));
+                let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+
+    #[test]
+    fn a_download_is_kept_only_when_every_file_is_the_one_expected() {
+        let (a, b) = (b"first".to_vec(), vec![7u8; 600_000]);
+        let base = serve(vec![("/m/a", a.clone()), ("/m/b", b.clone())]);
+        let source = |path: &'static str, body: &[u8]| Source {
+            path,
+            url: leak(format!("{base}/{path}")),
+            sha256: leak(crate::state::hex(&Sha256::digest(body))),
+            bytes: body.len() as u64,
+        };
+        let (first, second) = (source("m/a", &a), source("m/b", &b));
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-fetch-{}", std::process::id()));
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&dir);
+        };
+        let left = || std::fs::read_dir(&dir).unwrap().count();
+        let get = |todo: &[&Source], stop: bool| fetch(&dir, todo, None, &|_| {}, &|| stop);
+
+        fresh();
+        get(&[&first, &second], false).unwrap();
+        assert_eq!(std::fs::read(dir.join("m/b")).unwrap(), b);
+        assert_eq!(left(), 1, "only the finished folder stays");
+
+        fresh();
+        let wrong = Source {
+            sha256: first.sha256,
+            ..source("m/b", &b)
+        };
+        let e = get(&[&first, &wrong], false).unwrap_err();
+        assert!(e.code == Code::Io && e.message.contains("Nothing was kept"), "{e}");
+        assert_eq!(left(), 0);
+        assert_eq!(get(&[&first, &source("m/none", b"x")], false).unwrap_err().code, Code::Io);
+        assert_eq!(get(&[&second], true).unwrap_err().code, Code::Cancelled);
+        assert_eq!(left(), 0);
+        fresh();
+    }
+}

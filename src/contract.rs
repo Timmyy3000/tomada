@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.38.0";
+pub const CONTRACT_VERSION: &str = "0.40.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1976,6 +1976,35 @@ pub enum Request {
         #[serde(default)]
         format: Option<PeaksFormat>,
     },
+    /// Cut people out of a stretch of video: a matte for [`Op::SetMask`],
+    /// made on this machine and linked to the project like any media.
+    MatteMake {
+        project: String,
+        /// What to cut out of: a video clip, for the part of its source it plays.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Or a media file, by SHA-256 or by a file name only one media has.
+        #[serde(default)]
+        media: Option<String>,
+        /// With `clip`: the revision to look it up in. Default the head.
+        #[serde(default)]
+        revision: Option<i64>,
+        /// Source seconds. Default the whole clip or file.
+        #[serde(default)]
+        start: Option<Time>,
+        /// Source seconds, exclusive.
+        #[serde(default)]
+        end: Option<Time>,
+        /// The one person wanted. Default everyone.
+        #[serde(default)]
+        person: Option<MattePoint>,
+        /// Corrections.
+        #[serde(default)]
+        points: Vec<MatteTouch>,
+        /// The user has agreed to download the models.
+        #[serde(default)]
+        download: bool,
+    },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
         project: String,
@@ -2239,6 +2268,7 @@ pub const TOOLS: &[&str] = &[
     "media_verify",
     "media_peaks",
     "media_silences",
+    "matte_make",
     "branch_create",
     "timeline_inspect",
     "render_range",
@@ -2978,6 +3008,100 @@ pub enum MediaCheckStatus {
     Missing,
     /// A file is there, with other content.
     Changed,
+}
+
+/// A point on a source picture: when, and where in its own pixels from the
+/// top left.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MattePoint {
+    /// Source seconds.
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A correction to a matte: what is at the point belongs in it, or does not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatteTouch {
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+    pub belongs: bool,
+}
+
+/// What to make a matte of. See [`Request::MatteMake`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatteOrder {
+    pub clip: Option<String>,
+    pub media: Option<String>,
+    pub revision: Option<i64>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub person: Option<MattePoint>,
+    pub points: Vec<MatteTouch>,
+    pub download: bool,
+}
+
+/// Somebody the models found, and a point on them to ask for them by.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MattePerson {
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+    /// Whether they are in the matte.
+    pub chosen: bool,
+}
+
+/// A frame of the contact sheet, and how likely it is to be wrong.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteDoubt {
+    /// Source seconds, as written on the sheet.
+    pub at: Time,
+    /// About the share of the person in doubt; 0 is none.
+    pub doubt: f64,
+    pub why: String,
+}
+
+/// The cutout over a bright colour, to look at before it is used.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteSheet {
+    pub path: String,
+    /// The frames shown, left to right and down, the most doubtful first.
+    pub frames: Vec<MatteDoubt>,
+    /// The part of the source picture every frame shows, in its pixels.
+    pub shows: PixelRect,
+    /// How large that part is on the sheet.
+    pub cell_width: u32,
+    pub cell_height: u32,
+}
+
+/// The mask to give [`Op::SetMask`] for a matte.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteMask {
+    pub matte: String,
+    pub matte_start: Time,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Matte {
+    /// Pass this as the mask of any clip of the same source.
+    pub mask: MatteMask,
+    /// The matte as linked to the project.
+    pub media: MediaInfo,
+    /// Source seconds it covers.
+    pub start: Time,
+    pub end: Time,
+    pub frames: u64,
+    pub people: Vec<MattePerson>,
+    pub sheet: MatteSheet,
+    /// The graphics card it was made on, or `processor`.
+    pub device: String,
+    /// True when the same matte had been made before and was used again.
+    pub reused: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// How [`Request::MediaPeaks`] returns its levels.

@@ -293,8 +293,16 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.tmp);
-        let _ = fs::remove_file(&self.side);
+        for file in [&self.tmp, &self.side] {
+            // Windows may hold a file for a moment after the program that
+            // wrote it was stopped.
+            for _ in 0..20 {
+                match fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(25)),
+                    _ => break,
+                }
+            }
+        }
     }
 }
 
