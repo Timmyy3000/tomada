@@ -48,6 +48,10 @@
   --color-viewer: #171717;
   --color-viewer-label: #ececec;
   --color-viewer-muted: #a8a8a8;
+  --color-viewer-dim: #8d8d8d;
+  --color-viewer-field: #242424;
+  /* Where a picture would be, and there is none to show. */
+  --color-viewer-empty: #101010;
   --color-viewer-focus: #a9c1ff;
   --color-viewer-playhead: #ffab87;
   --color-viewer-black: #000000;

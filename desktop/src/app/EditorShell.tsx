@@ -2,7 +2,7 @@ import { AllowMedia } from "../features/media/AllowMedia";
 import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Check, CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
+import { CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
@@ -212,15 +212,15 @@ export function EditorShell() {
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
           <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
-            <Undo2 size={17} />
+            <Undo2 size={17} strokeWidth={1.8} />
           </IconButton>
           <IconButton label="Redo" title="Redo  Ctrl+Shift+Z" aria-keyshortcuts="Control+Shift+Z Control+Y" disabled={!canRedo} onClick={() => void api.getState().redo()}>
-            <Redo2 size={17} />
+            <Redo2 size={17} strokeWidth={1.8} />
           </IconButton>
           <span className={styles.save} data-kind={saveState.kind} role="status">
             {saveState.kind === "saved" && (
               <>
-                <Check size={16} aria-hidden /> Saved
+                Saved
               </>
             )}
             {saveState.kind === "saving" && "Saving…"}
@@ -258,7 +258,7 @@ export function EditorShell() {
                   setCollapsed(side, isOpen);
                 }}
               >
-                <Icon size={17} />
+                <Icon size={17} strokeWidth={1.8} />
               </IconButton>
             );
           })}

@@ -67,7 +67,7 @@ export function StageLabels({
             onPlay(Math.max(0, span.start - fps), span.end);
           }}
         >
-          <Play size={14} aria-hidden /> Play preview
+          <Play size={14} strokeWidth={1.8} aria-hidden /> Play preview
         </Button>
       )}
       {motionClip && motion && (
@@ -75,7 +75,7 @@ export function StageLabels({
           className={styles.playPreview}
           onClick={() => onPlay(motionClip.start + motion.keys[0]!.at, motionClip.start + motion.keys.at(-1)!.at)}
         >
-          <Play size={14} aria-hidden /> Play preview
+          <Play size={14} strokeWidth={1.8} aria-hidden /> Play preview
         </Button>
       )}
     </>
@@ -123,7 +123,7 @@ export function FrameMessages({
     <>
       {source?.kind === "audio" && (
         <div className={styles.placeholder}>
-          <Music size={32} aria-hidden />
+          <Music size={32} strokeWidth={1.8} aria-hidden />
           <span>{source.name}</span>
         </div>
       )}
@@ -136,7 +136,7 @@ export function FrameMessages({
       )}
       {cantShow && (
         <div className={styles.placeholder} role="status" data-unplayable={cantShow.problem.part}>
-          <MonitorX size={26} strokeWidth={1.5} aria-hidden />
+          <MonitorX size={24} strokeWidth={1.8} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
           <strong className={styles.cantTitle}>
             This PC can't play {cantShow.asset.name}
@@ -155,7 +155,7 @@ export function FrameMessages({
       )}
       {!cantShow && !cantHear && !hiddenLayers && dropped > 0 && (
         <div className={styles.cantHear} role="status">
-          <Volume2 size={14} aria-hidden />
+          <Volume2 size={14} strokeWidth={1.8} aria-hidden />
           <span>
             Preview plays the {MAX_VOICES} loudest sounds here. {dropped} more {dropped === 1 ? "is" : "are"} in the export.
           </span>
@@ -163,7 +163,7 @@ export function FrameMessages({
       )}
       {!cantShow && cantHear && (
         <div className={styles.cantHear} role="status" data-unplayable="sound" title={`${cantHear.problem.reason} ${cantHear.problem.fix}`}>
-          <VolumeX size={14} aria-hidden />
+          <VolumeX size={14} strokeWidth={1.8} aria-hidden />
           <span>No sound in preview: {cantHear.asset.name}. {cantHear.problem.reason}</span>
         </div>
       )}

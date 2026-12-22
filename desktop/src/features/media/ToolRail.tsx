@@ -69,7 +69,7 @@ export function ToolRail() {
       s.setRailTool(id);
       setMediaCollapsed(false);
     });
-    if (id === "media") (document.getElementById(`collapse-${mediaSide()}`) ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
+    if (id === "media") (document.getElementById("tab-media") ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
   };
   const toggleMixer = () => {
     api.getState().setMixerOpen(!mixerOpen);
