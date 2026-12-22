@@ -21,6 +21,7 @@ import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
+import { useLivePicture } from "../../live/useLivePicture";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
@@ -465,7 +466,11 @@ function ViewerBody({ project }: { project: Project }) {
   const trying = useEditor((s) => !!(s.effectPreview || s.motionPreview || s.transitionPreview));
   // A track hidden only in this app (an engine that can't store it) is still in the engine's picture.
   const stored = api.getState().unsupported("layerState") === null;
-  const engine = useEnginePicture(project, frame, playing, !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V"))));
+  const theEngines = !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
+  // The live preview, where there is one, is the whole picture; the rest of this file's pictures step in without it.
+  const live = useLivePicture(project, frame, forward, theEngines);
+  const prepared = useEnginePicture(project, frame, playing, theEngines && !live.covers);
+  const engine = live.covers ? { ...prepared, still: null, holding: false, whole: true, missing: null } : prepared;
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
@@ -475,7 +480,9 @@ function ViewerBody({ project }: { project: Project }) {
   // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
   if ((!playing && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
   const onScreen = lastPresented.current;
-  const layers: ShownLayer[] = engine.holding
+  const layers: ShownLayer[] = live.covers
+    ? []
+    : engine.holding
     ? lastRight.current
       ? [lastRight.current.layer]
       : !engine.still && onScreen && onTimeline(onScreen) && seq.clips.some((c) => c.id === onScreen.clip.id)
@@ -723,7 +730,8 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {engine.still && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={engine.still} alt="" />}
-          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} drawn={engine.missing === null} />}
+          {live.canvas}
+          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>

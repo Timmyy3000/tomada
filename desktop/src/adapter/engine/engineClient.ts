@@ -377,6 +377,11 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
+  livePicture(projectId: Id): { project: string; revision: number } | null {
+    const o = this.open.get(projectId);
+    return o && !this.held(o) ? { project: o.rel, revision: o.head } : null;
+  }
+
   private previewStore: Promise<PreviewStore> | null = null;
 
   /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */

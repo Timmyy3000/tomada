@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { LiveTransport } from "../../live/engine";
 import { stripVerbatimPrefix } from "./paths";
 
 /**
@@ -32,6 +33,44 @@ export function spawnEngine(root: string): Promise<LineTransport> {
   return spawnNative("engine", stripVerbatimPrefix(root), "the Tomada engine", "Build it and run scripts/link-engine.ps1 or scripts/link-engine.sh, then restart the app.");
 }
 
+/** WebView2's own channel, by which the native side hands this page shared memory. */
+interface WebView2 {
+  addEventListener(type: "sharedbufferreceived", cb: (e: SharedBufferEvent) => void): void;
+  removeEventListener(type: "sharedbufferreceived", cb: (e: SharedBufferEvent) => void): void;
+}
+interface SharedBufferEvent {
+  additionalData?: { live?: number };
+  getBuffer(): ArrayBuffer;
+}
+/** The memory is posted before the native side answers; its event may still come after (ms). */
+const BUFFER_WAIT_MS = 2000;
+
+/** Start `tomada-mcp --live` on the workspace: the engine that draws the live preview (src-tauri/src/live.rs). */
+export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
+  const engine = await spawnNative("live", stripVerbatimPrefix(root), "the live preview", "It needs an engine that knows --live.");
+  return {
+    ...engine,
+    async open(id, line, bytes) {
+      const page = (window as { chrome?: { webview?: Partial<WebView2> } }).chrome?.webview;
+      const listens = !!page?.addEventListener;
+      let got: (memory: ArrayBuffer | null) => void = () => {};
+      const memory = new Promise<ArrayBuffer | null>((r) => (got = r));
+      const hear = (e: SharedBufferEvent) => {
+        if (e.additionalData?.live === id) got(e.getBuffer());
+      };
+      if (listens) page.addEventListener!("sharedbufferreceived", hear);
+      try {
+        const shared = await invoke<boolean>("live_open", { id: engine.id, line, bytes: listens ? bytes : 0 });
+        if (!shared) return null;
+        const timer = setTimeout(() => got(null), BUFFER_WAIT_MS);
+        return await memory.finally(() => clearTimeout(timer));
+      } finally {
+        if (listens) page.removeEventListener?.("sharedbufferreceived", hear);
+      }
+    },
+  };
+}
+
 /** What the native side streams from a sidecar it started (src-tauri/src/sidecar.rs). */
 type SidecarEvent = { type: "line"; line: string } | { type: "exit"; code: number | null; stderr: string };
 
@@ -45,7 +84,7 @@ export function spawnAgentHost(project: string): Promise<LineTransport> {
 }
 
 /** A sidecar the native side starts for `kind` on `path` (see sidecar_start), as a line transport. */
-async function spawnNative(kind: string, path: string, what: string, fix: string): Promise<LineTransport> {
+async function spawnNative(kind: string, path: string, what: string, fix: string): Promise<LineTransport & { id: number }> {
   const lineListeners = new Set<(line: string) => void>();
   const exitListeners = new Set<(code: number | null, stderrTail: string) => void>();
   const queued: string[] = [];
@@ -69,6 +108,7 @@ async function spawnNative(kind: string, path: string, what: string, fix: string
   }
   let closing: Promise<void> | null = null;
   return {
+    id,
     async send(line) {
       if (line.includes("\n")) throw new Error("A transport line can't contain a newline.");
       if (exited) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} has stopped.`);

@@ -1,5 +1,6 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
+import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { ProviderEvent } from "../../agent-host/events";
@@ -178,6 +179,11 @@ export interface TomadaClient {
    * can't draw itself. Null when this client can't, or the project isn't open.
    */
   enginePicture?(projectId: Id): EnginePicture | null;
+
+  /** Desktop app, behind a switch: start the engine that draws the live preview of a project (live/engine.ts). Absent: there is none. */
+  liveEngine?: ((projectId: Id) => Promise<LiveTransport>) | undefined;
+  /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
+  livePicture?(projectId: Id): { project: string; revision: number } | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
   layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;

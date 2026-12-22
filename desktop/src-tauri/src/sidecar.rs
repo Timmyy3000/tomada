@@ -45,6 +45,18 @@ impl Sidecars {
 
 impl Sidecars {
     /// The app is closing: nothing it started outlives it.
+    /// The process behind an id, while it runs.
+    pub fn pid(&self, id: u32) -> Option<u32> {
+        self.children.lock().unwrap().get(&id).map(CommandChild::pid)
+    }
+
+    /// Write one line to its stdin.
+    pub fn write(&self, id: u32, line: &str) -> Result<(), String> {
+        let mut children = self.children.lock().unwrap();
+        let child = children.get_mut(&id).ok_or("that process has stopped")?;
+        child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+    }
+
     pub fn kill_all(&self) {
         for (_, child) in self.children.lock().unwrap().drain() {
             let _ = child.kill();
@@ -160,6 +172,7 @@ fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
+/// - "live": the same program drawing the live preview, on the same folder.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
 /// Off the main thread: starting a program can take most of a second, and the window would stand still for it.
 #[tauri::command(async)]
@@ -174,6 +187,12 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
             engine_root = Some(PathBuf::from(&path));
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
+            with_bundled_ffmpeg(engine)?
+        }
+        // Draws the live preview (live.rs): reads the project and writes no files.
+        "live" => {
+            work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
+            let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--live", "--root", path.as_str(), "--no-app"]);
             with_bundled_ffmpeg(engine)?
         }
         "agent" => {
@@ -239,10 +258,8 @@ pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: 
     if line.contains('\n') {
         return Err("a line can't contain a newline".into());
     }
-    let mut children = state.children.lock().unwrap();
-    let child = children.get_mut(&id).ok_or("that process has stopped")?;
     listed.sent(id, &line);
-    child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+    state.write(id, &line)
 }
 
 /// Stop a sidecar and what it started. Stopping one that has ended does nothing.
