@@ -31,6 +31,12 @@ mod effects;
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// A frame given to the card, or already drawn.
+enum Drawing {
+    Flying(crate::render::Flight),
+    Done(Vec<u8>),
+}
+
 /// One output frame, and how it came to be.
 struct OneFrame {
     rgb: Arc<Vec<u8>>,
@@ -2287,7 +2293,7 @@ impl Workspace {
 
     /// Draw one frame on the GPU. After any failure the renderer is let go,
     /// which gives back the memory it held; the next use starts a new one.
-    fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+    fn launched(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Drawing> {
         let fault = match &mut self.gpu_fault {
             Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
             Some((frames, _)) => {
@@ -2302,10 +2308,28 @@ impl Workspace {
         }
         let files = crate::render::files(crate::render::steps_of(plates, groups));
         if !files.is_empty() {
-            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files);
+            // On a thread of its own with a time limit: it is waited for here.
+            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files).map(Drawing::Done);
         }
-        let out = renderer.render(width, height, background, plates, groups);
-        out.map_err(|e| self.let_go(e, &[]))
+        let out = renderer.launch(width, height, background, plates, groups);
+        out.map(Drawing::Flying).map_err(|e| self.let_go(e, &[]))
+    }
+
+    /// One frame drawn and waited for.
+    fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let drawing = self.launched(width, height, background, plates, groups)?;
+        self.landed(drawing)
+    }
+
+    /// The pixels of a frame given to the card.
+    fn landed(&mut self, drawing: Drawing) -> Result<Vec<u8>> {
+        match drawing {
+            Drawing::Done(rgb) => Ok(rgb),
+            Drawing::Flying(flight) => {
+                let out = self.renderer()?.land(flight);
+                out.map_err(|e| self.let_go(e, &[]))
+            }
+        }
     }
 
     /// Make the GPU fail after `frames` more drawn frames, once. For tests.
@@ -2410,6 +2434,12 @@ impl Workspace {
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
+        let drawing = self.composite_ahead(scene, picture, over, seats, frame)?;
+        self.landed(drawing)
+    }
+
+    /// [`Workspace::composite`], returning while the card draws.
+    fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame)?;
         let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
@@ -2421,7 +2451,7 @@ impl Workspace {
             .iter()
             .map(|(image, p, steps, mask)| Plate { image, steps, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
-        self.drawn(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
+        self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -2491,7 +2521,8 @@ impl Workspace {
         pass
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // `land!` keeps the frame it fetched for the next also where a frame of its own follows.
+    #[allow(clippy::too_many_arguments, unused_assignments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
         let clock = timing::start();
         let tl = timeline::of(state)?;
@@ -2648,14 +2679,38 @@ impl Workspace {
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         let job = self.job.clone();
+        // The frame the card is drawing while the next is prepared: its number, its key.
+        let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
+        // Fetch it and pass it on, in its turn.
+        macro_rules! land {
+            () => {
+                if let Some((k, key, drawing)) = flying.take() {
+                    let rgb = Arc::new(self.landed(drawing)?);
+                    let clock = timing::start();
+                    sink(k, &rgb)?;
+                    timing::add("encode: hand the frame on", clock);
+                    if let Some(key) = key {
+                        self.keep_frame(&key, width, height, &rgb, preview);
+                        memo = Some((key, rgb));
+                    }
+                }
+            };
+        }
         for (offset, stack) in stacks.iter().enumerate() {
             job.check()?;
             job.progress(offset as f64 / stacks.len() as f64, "drawing frames");
             let k = first + offset as i64;
             let key = keys[offset];
+            // The same picture as the one being drawn: it is needed now.
+            if key.is_some() && flying.as_ref().is_some_and(|(_, of, _)| *of == key) {
+                land!();
+            }
             if let Some(key) = key {
                 if let Some((_, rgb)) = memo.as_ref().filter(|(held, _)| *held == key) {
-                    sink(k, rgb)?;
+                    let rgb = rgb.clone();
+                    land!();
+                    sink(k, &rgb)?;
+                    memo = Some((key, rgb));
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
@@ -2663,6 +2718,7 @@ impl Workspace {
                 if let Some(m) = self.png_memo.as_ref().filter(|_| remembered) {
                     // The last PNG's frame, still in memory and still in the cache: no need to read it.
                     let rgb = m.rgb.clone();
+                    land!();
                     sink(k, &rgb)?;
                     memo = Some((key, rgb));
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
@@ -2670,6 +2726,7 @@ impl Workspace {
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
                 if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten().map(Arc::new) {
+                    land!();
                     let clock = timing::start();
                     sink(k, &rgb)?;
                     timing::add("encode: hand the frame on", clock);
@@ -2680,22 +2737,23 @@ impl Workspace {
             }
             if stack.is_empty() {
                 if direct[offset] {
+                    land!();
                     sink(k, black.get_or_insert_with(|| Arc::new(vec![0; width as usize * height as usize * 3])))?;
                     how.push(How::Direct);
                     continue;
                 }
-                if still.is_none() || key.is_some() || moving {
+                if key.is_some() || moving {
+                    let drawing = self.composite_ahead(&scene, None, &[], &seats[offset], at(k))?;
+                    land!();
+                    flying = Some((k, key, drawing));
+                    (composited, _) = (true, how.push(How::Rendered));
+                    continue;
+                }
+                if still.is_none() {
                     still = Some(Arc::new(self.composite(&scene, None, &[], &seats[offset], at(k))?));
                 }
-                let rgb = still.as_ref().unwrap();
-                let clock = timing::start();
-                sink(k, rgb)?;
-                timing::add("encode: hand the frame on", clock);
+                sink(k, still.as_ref().expect("drawn above"))?;
                 (composited, _) = (true, how.push(How::Rendered));
-                if let Some(key) = key {
-                    self.keep_frame(&key, width, height, rgb, preview);
-                    memo = still.take().map(|rgb| (key, rgb));
-                }
                 continue;
             }
             // Expected from the cache, and not there after all, or not whole: this frame is decoded
@@ -2781,7 +2839,9 @@ impl Workspace {
                     Some(ahead) => ahead.frame(source)?.rgb.expect("made for a frame that goes out as it is"),
                     None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
                 };
-                let clock = timing::add("decode: read a source frame", clock);
+                timing::add("decode: read a source frame", clock);
+                land!();
+                let clock = timing::start();
                 sink(k, rgb)?;
                 timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
@@ -2855,16 +2915,13 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
-            let rgb = Arc::new(self.composite(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?);
-            let clock = timing::start();
-            sink(k, &rgb)?;
-            timing::add("encode: hand the frame on", clock);
+            // The card starts on this frame before the one before it is fetched.
+            let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
+            land!();
+            flying = Some((k, key, drawing));
             (composited, _) = (true, how.push(How::Rendered));
-            if let Some(key) = key {
-                self.keep_frame(&key, width, height, &rgb, preview);
-                memo = Some((key, rgb));
-            }
         }
+        land!();
         timing::report("frames", end - first);
         let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.

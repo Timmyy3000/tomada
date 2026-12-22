@@ -368,9 +368,24 @@ fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     }
 }
 
+/// A frame given to the card whose pixels have not been fetched.
+pub struct Flight {
+    width: u32,
+    height: u32,
+    /// Bytes from one row of the readback to the next.
+    row: u32,
+    readback: wgpu::Buffer,
+    submitted: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    /// What it draws with, for a later frame once it has landed.
+    used: Pool,
+    marks: Option<Marks>,
+}
+
 pub struct Renderer {
     asked: Asked,
-    pool: Pool,
+    /// One for each frame that was in flight at once.
+    pools: Vec<Pool>,
     faults: Faults,
     injected: Option<GpuFault>,
     device: wgpu::Device,
@@ -595,7 +610,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -611,6 +626,13 @@ impl Renderer {
     /// error, and no pixels are returned. The renderer is then best dropped:
     /// that gives back all its memory, and a lost device never recovers.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let flight = self.launch(width, height, background, plates, groups)?;
+        self.land(flight)
+    }
+
+    /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
+    /// waits for its pixels. The next frame can be launched before this one lands.
+    pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         let faults = self.faults.clone();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups)))?;
@@ -622,9 +644,20 @@ impl Renderer {
         out
     }
 
+    /// The pixels of a launched frame, as [`Renderer::render`] gives them.
+    pub fn land(&mut self, flight: Flight) -> Result<Vec<u8>> {
+        let faults = self.faults.clone();
+        let (width, height) = (flight.width, flight.height);
+        let out = faults.watch(|| self.read(flight));
+        if out.is_err() {
+            eprintln!("{}", self.asked.line(&self.adapter, width, height));
+        }
+        out
+    }
+
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
-        self.pool = Pool::default();
+        self.pools.clear();
     }
 
     /// Put a fault into the next frame.
@@ -641,7 +674,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         self.asked.start();
         let (w, h) = (width, height);
         let clock = crate::timing::start();
@@ -651,7 +684,7 @@ impl Renderer {
         use wgpu::TextureUsages as U;
         // What this frame takes leaves `spare` for `used`, so nothing serves
         // twice in one frame; what it does not take is let go at the end.
-        let spare = RefCell::new(std::mem::take(&mut self.pool));
+        let spare = RefCell::new(self.pools.pop().unwrap_or_default());
         let used = RefCell::new(Pool::default());
         let asked = &self.asked;
         let tex = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
@@ -1089,22 +1122,27 @@ impl Renderer {
         }
         let commands = enc.finish();
         self.sound()?;
-        queue.submit([commands]);
-        let clock = crate::timing::add("gpu: encode and submit", clock);
+        let submitted = queue.submit([commands]);
+        crate::timing::add("gpu: encode and submit", clock);
         self.sound()?;
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        let (tx, mapped) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::Maintain::Wait);
+        Ok(Flight { width, height, row: padded, readback, submitted, mapped, used: used.take(), marks })
+    }
+
+    fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
+        let clock = crate::timing::start();
+        let Flight { width: w, height: h, row, readback, submitted, mapped, used, marks } = flight;
+        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
         self.sound()?;
-        rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
-        let clock = crate::timing::add("gpu: draw and wait for readback", clock);
+        mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
+        let clock = crate::timing::add("gpu: wait for the frame", clock);
         let mut rgb = vec![0u8; (w * h * 3) as usize];
         {
-            let data = slice.get_mapped_range();
-            for (row, out) in data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
+            let data = readback.slice(..).get_mapped_range();
+            for (row, out) in data.chunks_exact(row as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
                 for (px, o) in row[..(w * 4) as usize].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
                     o.copy_from_slice(&px[..3]);
                 }
@@ -1112,9 +1150,9 @@ impl Renderer {
         }
         readback.unmap();
         if let Some(marks) = &marks {
-            marks.report(device, queue.get_timestamp_period());
+            marks.report(&self.device, self.queue.get_timestamp_period());
         }
-        self.pool = used.take();
+        self.pools.push(used);
         self.asked.frames.set(self.asked.frames.get() + 1);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
@@ -1219,7 +1257,7 @@ mod tests {
         for frame in 0..300 {
             let (under, over) = if frame % 2 == 0 { (&one, &two) } else { (&two, &one) };
             renderer.render(64, 48, Some(under), &[plate(over, 3.0)], &[]).unwrap();
-            held.push((renderer.asked.made.get(), renderer.pool.textures.len(), renderer.pool.buffers.len()));
+            held.push((renderer.asked.made.get(), renderer.pools[0].textures.len(), renderer.pools[0].buffers.len()));
         }
         assert_eq!(held[0].0 as usize, held[0].1 + held[0].2, "all the first frame made is kept");
         assert!(held.iter().all(|h| *h == held[0]), "{:?} at first, {:?} at the end", held[0], held[299]);

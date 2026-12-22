@@ -82,11 +82,12 @@ fn a_fault_fails_the_call_keeps_nothing_and_the_next_call_works() {
         assert_eq!(ws.render_frame_pixels(P, Some(b), 5).unwrap().1, preview, "{fault:?}: the next preview is right");
         ws.cache_clear();
 
-        // An export that fails after ten frames: no file, and only frames drawn before it are kept.
+        // An export that fails after ten frames: no file, and only frames fetched before it are kept.
         ws.fail_gpu(10, fault);
         assert_eq!(ws.render_range(P, "out.mkv", Some(b), None, None, false, false).unwrap_err().code, code);
         assert_eq!(names(&root.0), before, "{fault:?}: no file, whole or partial");
-        assert_eq!(ws.cache_status().entries, 10, "{fault:?}");
+        // The tenth was still on the card when the eleventh failed: it is not trusted.
+        assert_eq!(ws.cache_status().entries, 9, "{fault:?}");
         let again = ws.render_range(P, "out.mkv", Some(b), None, None, false, true).unwrap();
         assert_eq!((&again.frames_sha256, &again.frame_hashes), (&whole.frames_sha256, &whole.frame_hashes), "{fault:?}: what was kept before the fault is right too");
         ws.cache_clear();
