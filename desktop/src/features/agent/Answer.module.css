@@ -4,6 +4,7 @@
 .answer > * + *, .answer blockquote > * + * { margin-top: 18px; }
 .answer :is(h3, strong) { color: var(--color-text); }
 .answer h3 { font-size: inherit; line-height: inherit; font-weight: var(--weight-semibold); }
+.answer > * + h3 { margin-top: 22px; }
 .answer h3 + * { margin-top: 6px; }
 .answer h3 + :is(ul, ol) { margin-top: var(--space-12); }
 .answer p { white-space: pre-wrap; }
@@ -15,6 +16,7 @@
 .point > * + * { margin-top: 6px; }
 .lead { display: block; font-weight: var(--weight-semibold); }
 .lead + * { margin-top: 0; }
+.lead + p { color: var(--color-text); opacity: 0.88; }
 .answer code { padding: 1px 5px; border-radius: var(--radius-thumb); background: var(--color-field); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: var(--type-small-size); }
 /* Long lines wrap: nothing in an answer has to be scrolled sideways to be read, tables aside. */
 .answer pre { padding: 10px var(--space-12); border-radius: var(--radius-control); background: var(--color-raised); line-height: var(--type-ui-leading); white-space: pre-wrap; }
