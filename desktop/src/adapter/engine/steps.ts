@@ -52,8 +52,8 @@ export const batchId = {
   aside: (id: string) => `aside-${id}`,
   /** The step `root` made again past such a setting, where the engine's own redo has ended; steps after it would have changed nothing. */
   again: (root: number, id: string) => `again-${root}-${id}`,
-  /** The group an edit had put out of reach, brought back. */
-  back: (by: number, id: string) => `back-${by}-${id}`,
+  /** The group the edit `by` had put out of reach, brought back: all of it, or only the steps `roots`. */
+  back: (by: number, id: string, roots?: readonly number[]) => `back-${by}${roots ? `:${roots.join(".")}` : ""}-${id}`,
 };
 
 /** The steps up to `head`, or null when `rows` don't go back from it to where the project was opened. */
@@ -82,11 +82,14 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
       const i = undone.findLastIndex((s) => s.root === root);
       done.push({ ...((i < 0 ? undone.pop() : undone.splice(i)[0]) ?? made), at: row.revision });
     } else if (row.kind === "edit") {
-      const back = /^back-(\d+)-/.exec(id);
+      const back = /^back-(\d+)(?::([\d.]+))?-/.exec(id);
       if (back) {
+        const only = back[2]?.split(".").map(Number);
+        const came = (s: Step) => !only || only.includes(s.root);
         const group = lost.find((g) => g.by === Number(back[1]));
-        made.agent = !!group?.steps.some((s) => s.agent);
-        lost = lost.filter((g) => g !== group);
+        made.agent = !!group?.steps.some((s) => came(s) && s.agent);
+        // What didn't fit is still lost, in its group.
+        lost = lost.flatMap((g) => (g !== group ? [g] : g.steps.every(came) ? [] : [{ ...g, steps: g.steps.filter((s) => !came(s)) }]));
       }
       done.push(made);
       if (id.startsWith("aside-") || !undone.length) continue;

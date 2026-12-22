@@ -28,6 +28,15 @@ it("keeps Redo past a setting of an empty track, and brings back exactly the gro
   expect(roots(at(0, rows))).toEqual({ done: [3, 6, 7], undone: [], lost: [[6, 4]] });
 });
 
+it("keeps the steps of a group that didn't come back with the others", () => {
+  const rows = [made, row(1, "edit", agent), row(2, "edit"), row(3, "undo", { undoes: 2 }), row(4, "undo", { undoes: 1 }), row(5, "edit"), row(6, "edit", { batch_id: batchId.back(5, "77-x", [1]) })];
+  expect(roots(at(0, rows))).toEqual({ done: [5, 6], undone: [], lost: [[5, 2]] });
+  expect(at(0, rows)!.done.at(-1)!.agent).toBe(true);
+  // An id of digits only isn't a list of steps.
+  rows[6] = row(6, "edit", { batch_id: batchId.back(5, "12345678-1") });
+  expect(roots(at(0, rows))!.lost).toEqual([]);
+});
+
 it("passes over what would have changed nothing when an earlier step is made again", () => {
   const rows = [made, row(1, "edit"), row(2, "undo", { undoes: 1 }), row(3, "edit", { batch_id: batchId.aside("x") }), row(4, "undo", { undoes: 3 }), row(5, "edit", { batch_id: batchId.aside("y") })];
   expect(roots(at(0, rows))).toEqual({ done: [5], undone: [1, 3], lost: [] });

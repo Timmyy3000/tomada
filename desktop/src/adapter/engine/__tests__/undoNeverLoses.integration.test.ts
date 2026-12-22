@@ -93,6 +93,44 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
     app.c.close();
   });
 
+  it("brings back what fits of several steps, and says what doesn't", async () => {
+    let app = await start();
+    const { id, media } = await project(app, "One in the way");
+    await byAgent(id, add(["c1"], [100], media.id), "older");
+    app.s().goHome();
+    await app.s().openProject(id);
+    await byAgent(id, add(Array.from({ length: MANY }, (_, i) => `s${i}`), Array.from({ length: MANY }, (_, i) => i), media.id), "sound");
+    await app.s().openProject(id);
+    await app.s().edit({ type: "move", clipIds: ["c1"], delta: 30 }, "Moved c1", "Move c1");
+    await app.s().undo();
+    await app.s().undo();
+    expect(present(app)).toEqual(new Set(["c1"]));
+    await app.s().edit({ type: "delete", clipIds: ["c1"] }, "Deleted c1", "Delete c1");
+    app.c.close();
+    app = await start();
+    await app.s().openProject(id);
+    expect(await app.s().bringBack()).toBe(true);
+    expect(present(app).size).toBe(MANY);
+    expect(app.s().toast?.text).toBe("Brought back \u201csound\u201d. \u201cMove c1\u201d doesn't fit with what you changed since.");
+    // Only that is left, and it is still there to be refused.
+    expect(await app.s().bringBack()).toBe(false);
+    expect(app.s().toast?.text).toMatch(/^It doesn't fit/);
+    expect(present(app).size).toBe(MANY);
+    app.c.close();
+  });
+
+  it("redoes at once in an app just started, before the history was read", async () => {
+    const { app, id } = await undone("At once");
+    await mute(app);
+    app.c.close();
+    const next = await start();
+    next.c.readHistory = undefined as never;
+    await next.s().openProject(id);
+    expect(await next.s().redo()).toBe(true);
+    expect(present(next).size).toBe(MANY);
+    next.c.close();
+  });
+
   it("isn't stopped by a setting that is as it was", async () => {
     const { app } = await undone("Muted twice");
     await mute(app);
@@ -114,11 +152,12 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
       const { id, media } = await project(app, `Run ${seed}`);
       const log: string[] = [];
       const slot = new Map<string, number>();
+      const deleted = new Set<string>();
       const where = () => `seed ${seed}: ${log.join(", ")}`;
       const reload = () => app.s().openProject(id);
       let n = 0;
-      for (let step = 0; step < 16; step++) {
-        const what = ["edit", "edit", "agent", "mute", "undo", "undo", "undo", "redo", "agent's undo", "home", "restart", "bring back"][pick(12)]!;
+      for (let step = 0; step < 20; step++) {
+        const what = ["edit", "edit", "agent", "move", "move", "delete", "mute", "undo", "undo", "undo", "undo", "redo", "agent's undo", "home", "restart", "bring back"][pick(16)]!;
         log.push(what);
         if (what === "edit") {
           const at = pick(6);
@@ -128,6 +167,14 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
           const ids = [`a${++n}`, `a${++n}`];
           await byAgent(id, add(ids, ats, media.id), "agent").then(() => ids.forEach((x, i) => slot.set(x, ats[i]!)), () => {});
           await reload();
+        } else if (what === "move" || what === "delete") {
+          const there = [...present(app)];
+          const x = there[pick(there.length)];
+          if (!x) continue;
+          log.push(x);
+          if (what === "move") await app.s().edit({ type: "move", clipIds: [x], delta: 30 * (1 + pick(8)) }, `Moved ${x}`, `Move ${x}`);
+          // Not undone, taken away on purpose.
+          else if (await app.s().edit({ type: "delete", clipIds: [x] }, `Deleted ${x}`, `Delete ${x}`)) deleted.add(x);
         } else if (what === "mute") await mute(app);
         else if (what === "undo") await app.s().undo();
         else if (what === "redo") {
@@ -147,11 +194,16 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
           await reload();
         } else if (what === "bring back") await app.s().bringBack();
       }
+      if (seed % 2) {
+        app.c.close();
+        app = await start();
+        await reload();
+      }
       // Everything ever added is there, or comes back.
       const seen = new Set(present(app));
-      const missing = () => [...slot.keys()].filter((x) => !seen.has(x));
+      const missing = () => [...slot.keys()].filter((x) => !seen.has(x) && !deleted.has(x));
       let refusals = 0;
-      for (let press = 0; missing().length && press < 4 * slot.size + 10; press++) {
+      for (let press = 0; missing().length && press < 60; press++) {
         const did = await app.s().bringBack();
         present(app).forEach((x) => seen.add(x));
         if (did) continue;
@@ -160,7 +212,8 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
         expect(why, where()).toMatch(/^It doesn't fit/);
         // As it says: undo it, or delete it.
         if (++refusals <= 2 && (await app.s().undo())) continue;
-        const inTheWay = [...present(app)].filter((x) => missing().some((m) => slot.get(m) === slot.get(x)));
+        // Where it lies now: it may have been moved there.
+        const inTheWay = app.s().project!.sequence.clips.filter((c) => missing().some((m) => c.start < (slot.get(m)! + 1) * 30 && c.start + c.duration > slot.get(m)! * 30)).map((c) => c.id);
         if (inTheWay.length) await app.s().edit({ type: "delete", clipIds: inTheWay }, "Deleted", "Delete");
       }
       expect(missing(), where()).toEqual([]);

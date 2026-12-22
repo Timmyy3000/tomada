@@ -124,9 +124,6 @@ interface Watch {
 
 type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
 
-/** The edits `steps` made, once more, in the order given. */
-const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): EngineOp[] => steps.flatMap((s) => ops.get(s.root) ?? []);
-
 /** An edit that only sets how a track with nothing on it is (muted, hidden, its colour): no reason to end Redo. */
 const setsEmptyTrack = (seq: Sequence, op: EditOp): boolean =>
   op.type === "batch" ? op.ops.length > 0 && op.ops.every((o) => setsEmptyTrack(seq, o)) : op.type === "track" && !seq.clips.some((c) => c.trackId === op.trackId);
@@ -369,7 +366,7 @@ export class EngineClient implements TomadaClient {
       ...(settings.audioRate ? { audio_rate: settings.audioRate } : {}),
     });
     // A project made where another one was has nothing of its history.
-    this.visits.set(rel, { floor: status.head_revision, rows: new Map() });
+    this.visits.set(rel, { floor: status.head_revision, rows: new Map(), read: true });
     this.open.delete(rel);
     let project = await this.load(rel, status);
     // The target is an edit (0.24 set_target_duration): the project's first undoable step.
@@ -394,7 +391,7 @@ export class EngineClient implements TomadaClient {
    * Where Undo stops, and the engine's rows as far as they are known: all else is worked out from them (steps.ts). Kept
    * when the engine is started again.
    */
-  private readonly visits = new Map<Id, { floor: number; rows: Map<number, Row>; /** The head at which no undone step would change anything. */ idle?: number; /** Bring back was refused, and the way cleared since is for that. */ refused?: boolean }>();
+  private readonly visits = new Map<Id, { floor: number; rows: Map<number, Row>; /** The rows hold the history from its beginning. */ read?: boolean; /** The head at which no undone step would change anything. */ idle?: number; /** Bring back was refused, and the way cleared since is for that. */ refused?: boolean }>();
 
   /** Opened, not read again: Undo starts from here, unless it is as this client last showed it (`left`). */
   private opened(id: Id, left: { head: number; hash: string } | undefined): void {
@@ -402,7 +399,10 @@ export class EngineClient implements TomadaClient {
     const v = this.visits.get(id)!;
     const known = v.rows.get(p.head)?.state_hash;
     // Another file in its place: none of what is known is its history.
-    if (p.head < v.floor || (known && known !== p.hash)) v.rows.clear();
+    if (p.head < v.floor || (known && known !== p.hash)) {
+      v.rows.clear();
+      v.read = false;
+    }
     if (p.head !== left?.head || p.hash !== left.hash) v.floor = p.head;
   }
 
@@ -583,8 +583,9 @@ export class EngineClient implements TomadaClient {
   /** The whole history from the engine. What the edits did is only passed on: it can be megabytes. */
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
-    const { rows } = this.visits.get(p.rel)!;
-    for (const { ops: _ops, ...row } of revisions) rows.set(row.revision, row);
+    const v = this.visits.get(p.rel)!;
+    for (const { ops: _ops, ...row } of revisions) v.rows.set(row.revision, row);
+    v.read = true;
     return new Map(revisions.map((r) => [r.revision, r.ops ?? []]));
   }
 
@@ -594,7 +595,7 @@ export class EngineClient implements TomadaClient {
    */
   async readHistory(projectId: Id): Promise<History> {
     const p = await this.require(projectId);
-    if (!this.stepsAt(p) || (p.head > 0 && !this.visits.get(p.rel)?.rows.size)) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
+    if (!this.stepsAt(p) || !this.visits.get(p.rel)?.read) await this.learn(p, (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp).catch(() => {});
     return this.historyOf(this.open.get(projectId) ?? p);
   }
 
@@ -608,19 +609,39 @@ export class EngineClient implements TomadaClient {
     return { ...h, canRedo: h.canRedo || (!!s?.undone.length && v?.idle !== p.head), ...(undoLabel && !start ? { undoLabel } : {}) };
   }
 
-  /** Commits `ops`, without those that ask for what is so already. Null when that is all of them. */
-  private async commitRest(projectId: Id, p: Open, ops: EngineOp[], label: string | undefined, batch: string): Promise<EditResult | null> {
-    let rest = ops;
-    while (rest.length) {
+  /**
+   * Commits the edits of `steps` as one, in their order: without the operations that ask for what is so already, and
+   * without the steps that something changed since stands in the way of, each whole. `left` are those, and `why` the
+   * first refusal; no result when that leaves nothing to commit.
+   */
+  private async commitRest(projectId: Id, p: Open, steps: readonly Step[], ops: ReadonlyMap<number, EngineOp[]>, name: (came: readonly Step[]) => string | undefined, batch: (came: readonly Step[], left: readonly Step[]) => string) {
+    let rest = steps.map((step) => ({ step, ops: ops.get(step.root) ?? [] }));
+    const left: Step[] = [];
+    let why: EngineError | undefined;
+    for (;;) {
+      const came = rest.map((r) => r.step);
+      const all = rest.flatMap((r) => r.ops);
+      if (!all.length) return { result: null, came, left, why };
       try {
-        return await this.commit(projectId, p, rest, label, batch);
+        return { result: await this.commit(projectId, p, all, name(came), batch(came, left)), came, left, why };
       } catch (e) {
-        if (!(e instanceof EngineError) || e.code !== "invalid_op" || !/\bchanges nothing\b/.test(e.message)) throw e;
-        const at = /^ops\[(\d+)\]/.exec(e.message)?.[1];
-        rest = at === undefined ? [] : rest.filter((_, i) => i !== Number(at));
+        if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;
+        const said = /^ops\[(\d+)\]/.exec(e.message)?.[1];
+        const nothing = /\bchanges nothing\b/.test(e.message);
+        // Newer engines leave such operations out themselves, and refuse only a batch of nothing else, as a whole.
+        if (nothing && said === undefined) return { result: null, came, left, why };
+        // Which one it means: without a number, the last.
+        let at = said === undefined ? all.length - 1 : Number(said);
+        const i = rest.findIndex((r) => (at < r.ops.length ? true : ((at -= r.ops.length), false)));
+        const one = rest[i]!;
+        if (nothing) rest[i] = { ...one, ops: one.ops.filter((_, n) => n !== at) };
+        else {
+          why ??= e;
+          left.push(one.step);
+          rest = rest.filter((r) => r !== one);
+        }
       }
     }
-    return null;
   }
 
   /**
@@ -634,19 +655,19 @@ export class EngineClient implements TomadaClient {
       const now = this.stepsAt(p);
       if (!now) return null;
       let first: unknown = null;
+      const quoted = (steps: readonly Step[], many: string) => (steps.length > 1 ? `${steps.length} ${many}` : steps[0]!.label ? `\u201c${steps[0]!.label}\u201d` : "One step");
       const bring = async ({ by, steps }: Lost): Promise<EditResult | null> => {
-        const again = [...steps].reverse();
-        const names = again.flatMap((s) => s.label ?? []);
-        try {
-          const name = again.length === 1 ? names[0] : undefined;
-          const r = await this.commitRest(projectId, p, opsOf(ops, again), name ?? `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
-          return r && { ...r, brought: name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps` };
-        } catch (e) {
-          // Something changed since stands in its way: it stays, and the ones before it may fit.
-          if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;
-          first ??= e;
-          return null;
-        }
+        const { result, came, left, why } = await this.commitRest(
+          projectId,
+          p,
+          [...steps].reverse(),
+          ops,
+          (now) => (now.length === 1 ? now[0]!.label : undefined) ?? `Bring back ${now.length} steps`,
+          (now, out) => batchId.back(by, this.newId(), out.length ? now.map((s) => s.root) : undefined),
+        );
+        // All of it has something in its way: it stays, and the ones before it may fit.
+        if (!result) first ??= why;
+        return result && { ...result, brought: quoted(came, "steps"), ...(left.length ? { left: { what: quoted(left, "other steps"), many: left.length > 1 } } : {}) };
       };
       // The edit that put them out of reach has itself been undone, as asked: all is as it was then, and they fit.
       const top = now.undone.at(-1);
@@ -718,14 +739,20 @@ export class EngineClient implements TomadaClient {
     if (!p.history.canRedo) {
       // The engine's redo ended with a setting of an empty track. The next step is made again here; one that would
       // change nothing, as that setting made again, is passed over.
+      const v = this.visits.get(p.rel)!;
+      // Pressed before the history was read: it may hold more than is known.
+      if (!v.read) await this.learn(p).catch(() => {});
       const undone = (await this.steps(p))?.undone ?? [];
       const ops = undone.length ? await this.learn(p) : new Map<number, EngineOp[]>();
       for (const step of undone.reverse()) {
-        const r = await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, batchId.again(step.root, this.newId()));
-        if (r) return r;
+        const { result, why } = await this.commitRest(projectId, p, [step], ops, () => step.label, () => batchId.again(step.root, this.newId()));
+        if (result) return result;
+        if (why) throw why;
       }
-      this.visits.get(p.rel)!.idle = p.head;
-      if (undone.length) return null;
+      if (undone.length) {
+        v.idle = p.head;
+        return null;
+      }
     }
     let redo: EngineRedo;
     try {

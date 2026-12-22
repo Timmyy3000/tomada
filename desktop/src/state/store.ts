@@ -739,7 +739,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
-      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
+      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought?.replace(/^One/, "one") ?? "the last step you undid"}${r.left ? `. ${r.left.what[0]!.toUpperCase()}${r.left.what.slice(1)} ${r.left.many ? "don't" : "doesn't"} fit with what you changed since.` : ""}`, undoable: true, projectId: p.id } });
       return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
