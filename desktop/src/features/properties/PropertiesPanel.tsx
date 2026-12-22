@@ -28,7 +28,7 @@ export function PropertiesPanel() {
   const links = new Set(clips.map((c) => c.linkId ?? c.id));
   const cue = cueId ? project.sequence.captions?.cues.find((c) => c.id === cueId) : undefined;
   const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
-  if (layerIds.length) return <Panel kind="layers"><Old><LayerProperties project={project} ids={layerIds} /></Old></Panel>;
+  if (layerIds.length) return <Panel kind="layers"><LayerProperties project={project} ids={layerIds} /></Panel>;
   if (cue) return <Panel kind="caption"><Old><CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} /></Old></Panel>;
   if (transition) return <Panel kind="cut"><Old><TransitionProperties project={project} transition={transition} /></Old></Panel>;
   if (selectedCut) return <Panel kind="cut"><Old><CutProperties project={project} cut={selectedCut} /></Old></Panel>;
@@ -47,7 +47,7 @@ export function PropertiesPanel() {
 const Old = ({ children }: { children: ReactNode }) => <div className={styles.old}>{children}</div>;
 
 /** What is open at first, for a kind that has little else to show. */
-const FIRST: Record<string, string> = { sound: "time" };
+const FIRST: Record<string, string> = { sound: "time", layers: "inside" };
 
 /** The panel, with the section left open for this kind of selection. */
 function Panel({ kind, children }: { kind: string; children: ReactNode }) {
