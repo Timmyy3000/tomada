@@ -175,7 +175,7 @@ fn validate_title(t: &Title, check: Option<&dyn AssetCheck>) -> Result<()> {
     }
     if let Some(check) = check {
         if check.kind(&t.font)? != Some(AssetKind::Font) {
-            return Err(invalid(format!("font {:?} is not an imported font asset; call asset_import first", t.font)));
+            return Err(invalid(format!("font {:?} is not an imported font asset; call asset_import first. {}", t.font, crate::captions::BUNDLED)));
         }
         let missing = check.missing_glyphs(&t.font, &t.text)?;
         if !missing.is_empty() {
@@ -320,7 +320,7 @@ fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
         }
         for font in std::iter::once(&t.font).chain(&t.fallback) {
             if check.kind(font)? != Some(AssetKind::Font) {
-                return Err(invalid(format!("font {font:?} is not an imported font asset; call asset_import first")));
+                return Err(invalid(format!("font {font:?} is not an imported font asset; call asset_import first. {}", crate::captions::BUNDLED)));
             }
         }
         check.shape_text(t)?;

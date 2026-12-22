@@ -787,6 +787,19 @@ fn a_bundled_font_is_imported_by_name() {
     assert_eq!(plain, hash(&mut ws, "DM Sans 600"));
     assert!(plain != bold && bold != noto);
     commit(&mut ws, "b.toma", &[text("t", "Hello", &bold, &[&noto], 40.0, 20.0, 100.0)]);
+    // However it is written.
+    for name in ["dm sans", "DMSans", "dm-sans 600", "DM SANS", "DMSans-600"] {
+        assert_eq!(hash(&mut ws, name), plain, "{name}");
+    }
+    assert_eq!((hash(&mut ws, "dmsans700"), hash(&mut ws, "notosans 400")), (bold, noto));
+    // One that is not there is told of those that are.
+    for name in ["Inter", "none.ttf", "DM Sans Black", "DM Sansation"] {
+        let e = ws.asset_import("b.toma", name, AssetKind::Font).unwrap_err();
+        assert!(e.message.contains("\"DM Sans\" or \"Noto Sans\"") && e.message.contains(name), "{name}: {e}");
+    }
+    let e = ws.edit_apply("b.toma", 1, &[text("u", "Hello", "DM Sans", &[], 40.0, 20.0, 100.0)], None, None).unwrap_err();
+    assert!(e.message.contains("call asset_import first") && e.message.contains("\"DM Sans\" or"), "{e}");
+    assert!(!ws.asset_import("b.toma", "mark.gif", AssetKind::Svg).unwrap_err().message.contains("DM Sans"));
     for (name, kind) in [("DM Sans 650", AssetKind::Font), ("Comic Sans", AssetKind::Font), ("DM Sans", AssetKind::Image)] {
         assert_eq!(ws.asset_import("b.toma", name, kind).unwrap_err().code, tomada::Code::InvalidRequest, "{name}");
     }

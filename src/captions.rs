@@ -25,19 +25,26 @@ pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
     }
 }
 
+/// What to say of the bundled fonts where a font was not found.
+pub const BUNDLED: &str = "Bundled fonts need no file: asset_import with kind font takes \"DM Sans\" or \"Noto Sans\" as path, with a weight of 400, 500, 600 or 700, such as \"DM Sans 700\"";
+
 /// A bundled font by the name `asset_import` takes: "DM Sans" or "Noto Sans", with a weight (400, 500, 600 or 700)
-/// or without, which is 600. Its file name and bytes.
+/// or without, which is 600. Capitals, spaces and hyphens do not matter: "dm sans" and "DMSans-700" are names too.
+/// Its file name and bytes.
 pub fn bundled_named(name: &str) -> Option<(String, &'static [u8])> {
-    let (family, weight) = match name.rsplit_once(' ') {
-        Some((family, w @ ("400" | "500" | "600" | "700"))) => (family, w.parse().ok()?),
-        _ => (name, 600),
+    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
+    let (noto, weight) = match (plain.strip_prefix("dmsans"), plain.strip_prefix("notosans")) {
+        (Some(weight), _) => (false, weight),
+        (_, Some(weight)) => (true, weight),
+        _ => return None,
     };
-    let [dm, noto] = bundled(weight);
-    match family {
-        "DM Sans" => Some((format!("DMSans-{weight}.ttf"), dm)),
-        "Noto Sans" => Some((format!("NotoSans-{weight}.ttf"), noto)),
-        _ => None,
-    }
+    let weight = match weight {
+        "" => 600,
+        "400" | "500" | "600" | "700" => weight.parse().ok()?,
+        _ => return None,
+    };
+    let [dm, other] = bundled(weight);
+    Some(if noto { (format!("NotoSans-{weight}.ttf"), other) } else { (format!("DMSans-{weight}.ttf"), dm) })
 }
 
 fn invalid(msg: impl Into<String>) -> Error {

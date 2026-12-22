@@ -1711,9 +1711,15 @@ impl Workspace {
             AssetKind::Svg => &["svg"],
         };
         if !allowed.contains(&extension.as_str()) {
-            return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}")));
+            let bundled = if kind == AssetKind::Font { format!(". {}", crate::captions::BUNDLED) } else { String::new() };
+            return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}, and {path:?} is not{bundled}")));
         }
-        let file = self.root.readable(path, &extension)?;
+        let file = self.root.readable(path, &extension).map_err(|mut e| {
+            if kind == AssetKind::Font && e.code == Code::NotFound {
+                e.message = format!("{}. {}", e.message, crate::captions::BUNDLED);
+            }
+            e
+        })?;
         let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if size > store::MAX_ASSET_BYTES {
             return Err(Error::new(Code::InvalidRequest, format!("{path:?} is {size} bytes; the limit for an embedded asset is {}", store::MAX_ASSET_BYTES)));
