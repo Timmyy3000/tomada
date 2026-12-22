@@ -205,9 +205,9 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
           cache-bin: false
-      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. Of its four
-      # minutes, compressing takes almost three: LZMA, on one core. A feature branch's installer, which nobody
-      # downloads from a release, is compressed with zlib instead: the same files inside, larger and sooner ready.
+      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. Compressing
+      # takes about three minutes: LZMA, on one core. A feature branch's installer, which nobody downloads from a
+      # release, is compressed with zlib instead: the same files inside, 168 MB and not 126, in one minute.
       - name: Build the installer
         run: |
           # An installer of another version may be in the restored cache.
