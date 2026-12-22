@@ -163,6 +163,26 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
   for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
 }
 
+const PREVIEW_DIR = ".tomada-preview";
+/** Preview pictures are named by what they show, not by who drew them, so another run's are never used again. */
+const PREVIEW_KEPT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A new folder in the workspace for this run's preview pictures, relative to the root: the engine writes only there.
+ * Earlier runs' folders go once they are a day old (another window may still play a newer one).
+ */
+export async function previewFolder(root: string): Promise<string> {
+  const all = joinNative(stripVerbatimPrefix(root), PREVIEW_DIR);
+  const now = Date.now();
+  const mine = `run-${now.toString(36)}`;
+  await mkdir(joinNative(all, mine), { recursive: true });
+  for (const e of await readDir(all).catch(() => [])) {
+    const made = /^run-([0-9a-z]+)$/.exec(e.name);
+    if (e.isDirectory && made && now - parseInt(made[1]!, 36) > PREVIEW_KEPT_MS) await remove(joinNative(all, e.name), { recursive: true }).catch(() => {});
+  }
+  return toEngineRelative(`${PREVIEW_DIR}/${mine}`);
+}
+
 /** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
 export async function fileExists(absPath: string): Promise<boolean> {
   try {
@@ -280,6 +300,7 @@ export interface Host {
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
+  previewFolder(root: string): Promise<string>;
   fileExists(absPath: string): Promise<boolean>;
   allowMedia(absPath: string): Promise<boolean>;
   resolveInWorkspace(root: string, rel: string): string;
@@ -304,6 +325,7 @@ export const host: Host = {
   ensureInWorkspace,
   prepareExport,
   removeExportScraps,
+  previewFolder,
   fileExists,
   allowMedia,
   resolveInWorkspace,

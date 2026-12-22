@@ -7,7 +7,7 @@ import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResul
 import { CAPTION_FONT, exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
-import { parseTime, toNumber, type Rational } from "./time";
+import { parseTime, toNumber, type Rational, framesToTime } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
@@ -77,6 +77,8 @@ export interface EngineClientOptions {
   cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
   removeExportScraps?: (output: string) => Promise<void>;
+  /** A folder of this run's own for preview pictures, made and relative to the root. With exportEngine: enginePicture. */
+  previewFolder?: () => Promise<string>;
 }
 
 interface Open {
@@ -92,6 +94,8 @@ interface Open {
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
+  /** The rest of the engine's state at `head` (layers, background, whatever else it reports), for enginePicture. */
+  state: Record<string, unknown>;
   /** The display name (0.24 set_project_name), when one is set. */
   name?: string | undefined;
   /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
@@ -100,6 +104,22 @@ interface Open {
 
 /** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
 const PEAKS_TIMEOUT_MS = 60_000;
+
+/** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
+const PICTURE_TIMEOUT_MS = 120_000;
+
+type SideEngine = "peaks" | "agent" | "picture";
+
+/** The engine's own picture of a project at the revision shown (render_png, render_range). */
+export interface EnginePicture {
+  /** project_status's state, unknown parts included. */
+  state: Record<string, unknown>;
+  fps: Rational;
+  /** Draw one timeline frame and give its URL. `file` is a name without an extension; one drawn before is replaced. */
+  frame(frame: number, file: string, signal: AbortSignal): Promise<string>;
+  /** Draw frames [from, to) as a video and give its URL. */
+  stretch(from: number, to: number, file: string, signal: AbortSignal): Promise<string>;
+}
 
 /** How soon a watched project whose catch-up read failed is tried again. */
 const WATCH_RETRY_MS = 1000;
@@ -231,9 +251,9 @@ export class EngineClient implements TomadaClient {
   protected reportShown(_shown: { path: string; revision: number } | null): void {}
 
   /** Engines of their own beside this client's (with the export spawner), started on first use and again after one stops. */
-  private readonly sideEngines = new Map<"peaks" | "agent", Promise<McpClient>>();
+  private readonly sideEngines = new Map<SideEngine, Promise<McpClient>>();
 
-  private sideEngine(kind: "peaks" | "agent", label: string): Promise<McpClient> | null {
+  private sideEngine(kind: SideEngine, label: string): Promise<McpClient> | null {
     const spawn = this.options.exportEngine;
     if (!spawn) return null;
     const running = this.sideEngines.get(kind);
@@ -296,6 +316,36 @@ export class EngineClient implements TomadaClient {
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
+  }
+
+  private previewDir: Promise<string> | null = null;
+
+  /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
+  enginePicture(projectId: Id): EnginePicture | null {
+    const o = this.open.get(projectId);
+    const folder = this.options.previewFolder;
+    const url = this.options.mediaUrl;
+    if (!o || !folder || !url || !this.options.exportEngine) return null;
+    const { rel, head: revision, fps } = o;
+    const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
+      if (this.closing) throw new EngineError("cancelled", "The client is closed.");
+      const engine = await this.sideEngine("picture", "preview engine")!;
+      this.previewDir ??= folder();
+      this.previewDir.catch(() => (this.previewDir = null));
+      const output = `${await this.previewDir}/${file}`;
+      await engine.callTool(tool, { project: rel, revision, output, overwrite: true, ...args }, call);
+      const at = url(joinRoot(this.root, output));
+      if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
+      return at;
+    };
+    return {
+      state: { ...o.state, canvas: o.canvas, timeline: o.timeline },
+      fps,
+      frame: (frame, file, signal) => draw("render_png", `${file}.png`, { frame }, { signal, timeoutMs: PICTURE_TIMEOUT_MS }),
+      stretch: (from, to, file, signal) =>
+        // A progress token, as the engine's cancellable calls expect.
+        draw("render_range", `${file}.mp4`, { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
+    };
   }
 
   unsupported(cap: Capability): string | null {
@@ -777,6 +827,7 @@ export class EngineClient implements TomadaClient {
     this.followMoves(p, timeline, moves);
     p.timeline = timeline;
     p.canvas = status.state.canvas;
+    p.state = { ...status.state };
     p.name = status.state.name;
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
     p.fps = parseTime(timeline.frame_rate);
@@ -925,6 +976,7 @@ export class EngineClient implements TomadaClient {
       history: { canUndo: false, canRedo: false },
       timeline,
       canvas: status.state.canvas,
+      state: {},
       // A reload keeps what this client knows of its own track moves, for their undo and redo.
       trackMoves: this.open.get(rel)?.trackMoves ?? new Map(),
     };

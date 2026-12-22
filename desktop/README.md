@@ -67,6 +67,17 @@ On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and dro
 
 Edits an agent makes to the open project over its own MCP connection appear in the app on their own (`src/app/externalChanges.ts`). The app watches the open project (`project_watch`, contract 0.17.0): the engine sends a notice when another client commits or links media, and the app catches up at once by applying `timeline_diff` from the revision it shows to the newest notice. Its own commits come back marked `own` and are skipped. A reset, or a change to the canvas, background, layers, frame rate or master level, reads the whole project again with `project_status`. If the watch can't start or the engine ends it, the app falls back to checking the head about once a second while the window is visible. Either way it also checks when the window regains focus. A change reloads the timeline and history through the same path as a stale-revision recovery: selection and playhead stay, and "Updated from agent" shows briefly. A change that arrives while something is being dragged, or while a sync is running, waits and is applied right after. Syncs run in the edit queue so the app's own edits are never mistaken for someone else's.
 
+### The engine's picture in the viewer
+
+The viewer plays footage itself and can't draw everything the engine can: text and vector layers, or whatever a newer engine adds. There it shows the engine's own picture (`src/features/viewer/useEnginePicture.ts`), drawn in an engine process of its own so edits never wait for it.
+
+- **Paused**, it shows the engine's frame for the playhead (`render_png`), the same pixels as the export.
+- **Playing**, 2-second stretches that need it are drawn ahead as videos (`render_range`), from the playhead on, and play like clips on a track above the others. Other stretches play as before. The sound always comes from the project's own clips.
+- **What needs the engine** is decided from the project's state as the engine reports it (`picturePlan.ts`): that file lists what the viewer can draw, and anything else goes to the engine, along with files this computer can't decode. Add to the list only what the viewer draws exactly as the engine does.
+- **After an edit**, only the stretches where the edited thing shows are drawn again. "Preparing preview…" shows where one isn't ready.
+
+A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, and a run's are deleted after a day; you can delete the folder while the app is closed.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).

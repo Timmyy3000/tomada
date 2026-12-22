@@ -34,7 +34,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> & Partial<Pick<Host, "previewFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -46,6 +46,7 @@ export class DesktopEngineClient extends EngineClient {
       mediaPresent: (abs) => os.fileExists(abs),
       // Outside the workspace: preview gets that one file (export still can't read it, and says so).
       allowMedia: (abs) => os.allowMedia(abs),
+      ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace) } : {}),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
