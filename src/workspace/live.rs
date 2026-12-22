@@ -48,20 +48,15 @@ impl Workspace {
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
     }
 
-    /// Open the clips that come in within two seconds after `frame`, so that
-    /// playing on does not wait for them. Stops when `stop` says so. A clip
-    /// that cannot be opened is left for the frame that needs it to report.
-    pub fn live_ahead(&mut self, film: &Film, frame: i64, stop: impl Fn() -> bool) -> Result<()> {
+    /// Every clip that shows in frames `first .. end`, and the matte it reads,
+    /// with the source frame it shows first there: the soonest first.
+    fn live_shown(&mut self, film: &Film, first: i64, end: i64) -> Result<Vec<(Source, i64)>> {
         let tl = timeline::of(&film.state)?;
-        let until = Time::int(AHEAD_SECONDS).times(film.frame_rate)?.ceil();
-        let end = (frame + 1 + until).min(film.frames);
-        if frame + 1 >= end {
-            return Ok(());
+        let (mut seen, mut folders, mut shown) = (HashSet::new(), HashMap::new(), Vec::new());
+        if first >= end {
+            return Ok(shown);
         }
-        let stacks = timeline::stacks(tl, &film.library, film.state.canvas, frame + 1, end)?;
-        // Every clip that shows in them and the matte it reads, at the first frame it shows: the soonest first.
-        let (mut seen, mut folders, mut wanted) = (HashSet::new(), HashMap::new(), Vec::new());
-        for (clip, source) in stacks.iter().flatten() {
+        for (clip, source) in timeline::stacks(tl, &film.library, film.state.canvas, first, end)?.iter().flatten() {
             if !seen.insert(*clip) {
                 continue;
             }
@@ -71,15 +66,42 @@ impl Workspace {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
-                wanted.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame));
+                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame));
             }
         }
-        self.warm.only(&wanted);
-        for (of, frame) in &wanted {
-            if stop() || self.warm.len().0 >= LIVE_DECODERS {
+        Ok(shown)
+    }
+
+    /// The end of what is opened ahead of `frame`.
+    fn live_until(film: &Film, frame: i64) -> Result<i64> {
+        Ok((frame + 1 + Time::int(AHEAD_SECONDS).times(film.frame_rate)?.ceil()).min(film.frames))
+    }
+
+    /// The playhead has come to `frame`: let go of the decoders of where it was,
+    /// so that they do not take the processor from the ones needed here.
+    pub fn live_arrive(&mut self, film: &Film, frame: i64) -> Result<()> {
+        if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
+            let now = self.live_shown(film, frame, (frame + 1).min(film.frames))?;
+            let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?)?;
+            self.warm.only(&now, &soon);
+        }
+        Ok(())
+    }
+
+    /// Open the clips that come in within two seconds after `frame`, so that
+    /// playing on does not wait for them. Stops when `stop` says so. A clip
+    /// that cannot be opened is left for the frame that needs it to report.
+    pub fn live_ahead(&mut self, film: &Film, frame: i64, stop: impl Fn() -> bool) -> Result<()> {
+        let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?)?;
+        self.warm.only(&[], &soon);
+        for (of, frame) in &soon {
+            if self.warm.ready(of, *frame) {
+                continue;
+            }
+            if stop() || self.warm.full(of) {
                 break;
             }
-            if self.warm.ready(of, *frame) || self.ask_matrices(&film.library, [of].into_iter()).is_err() {
+            if self.ask_matrices(&film.library, [of].into_iter()).is_err() {
                 continue;
             }
             if let Ok(reader) = self.new_reader(of, &film.library[&of.media], *frame, *frame, true) {

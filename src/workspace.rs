@@ -131,6 +131,9 @@ impl Taken {
 const WARM_DECODERS: usize = 4;
 /// The same while a live preview is watched, which opens clips ahead.
 const LIVE_DECODERS: usize = 8;
+/// And together no larger than this, in pixels of their pictures, once there are
+/// [`WARM_DECODERS`]: one of 1080p takes FFmpeg some 300 MB.
+const LIVE_PIXELS: u64 = 4 * 1920 * 1080;
 /// Sound decoders kept waiting between requests: one for each source a
 /// passage of a few tracks plays from.
 const WARM_SOUNDS: usize = 8;
@@ -164,7 +167,21 @@ enum Waiting {
     Sound(String, SoundReader),
 }
 
+impl Source {
+    fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
 impl Waiting {
+    /// How large the pictures of a picture decoder are. None for a sound decoder.
+    fn pixels(&self) -> Option<u64> {
+        match self {
+            Waiting::Frames(of, _) => Some(of.pixels()),
+            Waiting::Sound(..) => None,
+        }
+    }
+
     /// Whether this is a decoder of `key` with a frame or two left before `frame`.
     fn ready(&self, key: &Source, frame: i64) -> bool {
         matches!(self, Waiting::Frames(of, r) if of == key && r.away(frame).is_some_and(|n| n <= 4))
@@ -187,17 +204,48 @@ impl Warm {
         self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| k.ready(key, frame))
     }
 
-    /// Let go of the decoders that are ready for none of `wanted`. One of a clip that has
-    /// ended was opened past its end, so it does not finish by itself.
-    fn only(&mut self, wanted: &[(Source, i64)]) {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| match k {
-            Waiting::Frames(..) => wanted.iter().any(|(of, frame)| k.ready(of, *frame)),
+    /// Let go of the decoders that neither read on to a frame of `now` nor are ready for
+    /// one of `soon`. One of a clip that has ended was opened past its end, so it does not
+    /// finish by itself.
+    fn only(&mut self, now: &[(Source, i64)], soon: &[(Source, i64)]) {
+        let serves = |k: &Waiting| match k {
+            Waiting::Frames(of, r) => now.iter().any(|(w, frame)| w == of && r.serves(*frame, *frame)) || soon.iter().any(|(w, frame)| k.ready(w, *frame)),
             Waiting::Sound(..) => true,
-        });
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (stay, gone) = std::mem::take(&mut *kept).into_iter().partition(|(k, _)| serves(k));
+        *kept = stay;
+        drop(kept);
+        self.let_go(gone);
     }
 
     fn clear(&mut self) {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let gone = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        self.let_go(gone);
+    }
+
+    /// Ending a decoder of large frames takes some 30 ms. While a live preview is watched
+    /// nobody waits for that.
+    fn let_go(&self, gone: Vec<(Waiting, std::time::Instant)>) {
+        if self.live && !gone.is_empty() {
+            // Dropped here if no thread can be had.
+            let _ = std::thread::Builder::new().name("tomada-decoders-end".into()).spawn(move || drop(gone));
+        }
+    }
+
+    /// Whether so many picture decoders, with so many pixels together, are too many to keep.
+    fn too_many(&self, count: usize, pixels: u64) -> bool {
+        match self.live {
+            true => count > LIVE_DECODERS || count > WARM_DECODERS && pixels > LIVE_PIXELS,
+            false => count > WARM_DECODERS,
+        }
+    }
+
+    /// Whether one more, of `key`, would be let go of at once or in place of another.
+    fn full(&self, key: &Source) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let frames = || kept.iter().filter_map(|(k, _)| k.pixels());
+        self.too_many(frames().count() + 1, frames().sum::<u64>() + key.pixels())
     }
 
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
@@ -242,17 +290,22 @@ impl Warm {
     }
 
     fn put(&mut self, new: Waiting) {
+        let mut gone = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            let sound = matches!(new, Waiting::Sound(..));
+            let sound = new.pixels().is_none();
             kept.push((new, std::time::Instant::now()));
             // Let go of the oldest of the same kind beyond its limit.
-            let limit = if sound { WARM_SOUNDS } else if self.live { LIVE_DECODERS } else { WARM_DECODERS };
-            let same: Vec<usize> = kept.iter().enumerate().filter(|(_, (k, _))| matches!(k, Waiting::Sound(..)) == sound).map(|(i, _)| i).collect();
-            for i in same[..same.len().saturating_sub(limit)].iter().rev() {
-                kept.remove(*i);
+            loop {
+                let same: Vec<(usize, u64)> = kept.iter().enumerate().filter(|(_, (k, _))| k.pixels().is_none() == sound).map(|(i, (k, _))| (i, k.pixels().unwrap_or(0))).collect();
+                let over = if sound { same.len() > WARM_SOUNDS } else { self.too_many(same.len(), same.iter().map(|(_, n)| n).sum()) };
+                if !over {
+                    break;
+                }
+                gone.push(kept.remove(same[0].0));
             }
         }
+        self.let_go(gone);
         if !self.watched && !self.live {
             let kept = std::sync::Arc::downgrade(&self.kept);
             // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.

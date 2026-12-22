@@ -352,6 +352,7 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
     }
     let began = Instant::now();
     let film = ws.live_film(project, Some(revision))?;
+    ws.live_arrive(&film, i64::from(frame))?;
     let mut k = frame;
     loop {
         if desk.past(id) {
