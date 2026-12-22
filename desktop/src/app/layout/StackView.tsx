@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { Ellipsis, PanelLeftClose, PanelRightClose, Rows2 } from "lucide-react";
+import { PanelLeftClose, PanelRightClose, Rows2 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
@@ -21,39 +21,6 @@ export function focusTabSoon(panel: PanelId) {
 }
 
 const names = (tabs: PanelId[]) => tabs.map((t) => PANEL_LABEL[t]).join(" and ");
-
-function PanelMenu({ panel }: { panel: PanelId }) {
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const label = `${PANEL_LABEL[panel]} panel options`;
-  return (
-    <Popover
-      open={open}
-      onClose={close}
-      label={label}
-      placement="below"
-      align="end"
-      trigger={
-        <IconButton label={label} data-popover-trigger aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          <Ellipsis size={16} />
-        </IconButton>
-      }
-    >
-      {open && (
-        <Menu label={label}>
-          <MenuItem
-            onClick={() => {
-              setOpen(false);
-              useLayout.getState().hidePanel(panel);
-            }}
-          >
-            Hide {PANEL_LABEL[panel]}
-          </MenuItem>
-        </Menu>
-      )}
-    </Popover>
-  );
-}
 
 /** Agent and Properties, one above the other or as two tabs, from one button. */
 function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
@@ -123,6 +90,19 @@ export function StackView({
     });
   };
 
+  /** The tab whose menu is open: a right-click on it, Shift+F10 or the menu key. */
+  const [menu, setMenu] = useState<PanelId | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const hide = (panel: PanelId) => {
+    const l = useLayout.getState();
+    const shown = stack.active;
+    setMenu(null);
+    // Only what is in front can be hidden; what was there comes back.
+    l.setActive(panel);
+    l.hidePanel(panel);
+    if (shown !== panel) l.setActive(shown);
+  };
+
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = strip.indexOf(stack.active);
     const n = strip.length;
@@ -138,34 +118,46 @@ export function StackView({
     <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
       <div className={styles.header} data-dock-header>
         <div className={styles.tabs} data-single={strip.length === 1 || undefined} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
-          {strip.map((panel) => (
-            <button
-              key={panel}
-              type="button"
-              role="tab"
-              id={`tab-${panel}`}
-              aria-controls={`panel-${panel}`}
-              aria-selected={stack.active === panel}
-              tabIndex={stack.active === panel ? 0 : -1}
-              className={styles.tab}
-              data-dragging={dragging === panel || undefined}
-              title={`${tabLabel(panel)}. Drag to move.`}
-              onPointerDown={onPointerDown(panel)}
-              onClick={() => {
-                if (suppressClick.current) return;
-                useLayout.getState().setActive(panel);
-              }}
-            >
-              {tabLabel(panel)}
-            </button>
-          ))}
+          {strip.map((panel) => {
+            const tab = (
+              <button
+                type="button"
+                role="tab"
+                id={`tab-${panel}`}
+                aria-controls={`panel-${panel}`}
+                aria-selected={stack.active === panel}
+                tabIndex={stack.active === panel ? 0 : -1}
+                className={styles.tab}
+                data-dragging={dragging === panel || undefined}
+                data-popover-trigger={menu === panel || undefined}
+                title={`${tabLabel(panel)}. Drag to move, right-click to hide.`}
+                onPointerDown={onPointerDown(panel)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu(panel);
+                }}
+                onClick={() => {
+                  if (suppressClick.current) return;
+                  useLayout.getState().setActive(panel);
+                }}
+              >
+                {tabLabel(panel)}
+              </button>
+            );
+            return (
+              <Popover key={panel} open={menu === panel} onClose={closeMenu} label={`${PANEL_LABEL[panel]} panel options`} placement="below" trigger={tab}>
+                <Menu label={`${PANEL_LABEL[panel]} panel options`}>
+                  <MenuItem onClick={() => hide(panel)}>Hide {PANEL_LABEL[panel]}</MenuItem>
+                </Menu>
+              </Popover>
+            );
+          })}
         </div>
         <div className={styles.actions}>
           {stack.active === "agent" && <AgentHeaderActions />}
           {/* The active panel can put its own actions here (Media's Import). */}
           <span className={styles.slot} key={stack.active} ref={slotRef} />
           <BothButton panel={stack.active} stack={stack} />
-          <PanelMenu panel={stack.active} />
           {first && (
             <IconButton id={`collapse-${side}`} label={`Collapse ${side} panel`} onClick={() => onCollapse(side)}>
               {side === "left" ? <PanelLeftClose size={16} /> : <PanelRightClose size={16} />}

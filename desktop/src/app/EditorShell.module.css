@@ -30,6 +30,8 @@
 .spacer { flex: 1; }
 .panelButton[aria-expanded="true"]:not(:hover) { background: transparent; }
 .top > button:last-of-type { margin: 0 var(--space-8); }
+/* The card of a running export hangs under it. */
+.export { anchor-name: --export; }
 .windowControls { margin-left: var(--space-4); }
 
 .rail { grid-area: rail; min-height: 0; }

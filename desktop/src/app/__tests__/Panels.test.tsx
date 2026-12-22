@@ -173,6 +173,14 @@ describe("Panel dividers", () => {
     expect(store.getState().tool).toBe("razor");
     await user.click(rail.getByRole("button", { name: "Selection tool" }));
     expect(store.getState().tool).toBe("select");
+    // After a click the timeline's keys go on working; reached by keyboard, the button keeps the focus.
+    await user.keyboard("c");
+    expect(store.getState().tool).toBe("razor");
+    await user.keyboard("v");
+    expect(store.getState().tool).toBe("select");
+    rail.getByRole("button", { name: "Razor tool" }).focus();
+    await user.keyboard("{Enter}");
+    expect(rail.getByRole("button", { name: "Razor tool" })).toHaveFocus();
     const snapping = store.getState().snapping;
     await user.click(rail.getByRole("button", { name: "Snapping" }));
     expect(store.getState().snapping).toBe(!snapping);
