@@ -288,7 +288,7 @@ fn redo_through_the_mcp_server() {
     let mut server = start();
     let (redone, failed) = call(&mut server, "edit_redo", json!({ "project": P, "expected_revision": 4 }));
     assert!(!failed, "{redone}");
-    assert_eq!(redone, json!({ "revision": 5, "redone_revision": 3, "state_hash": three.state_hash }));
+    assert_eq!(redone, json!({ "revision": 5, "redone_revision": 3, "state_hash": three.state_hash, "label": "Open a gap", "changes": { "audio_clips": { "added": 1, "changed": 1 } } }));
     let (history, _) = call(&mut server, "history_list", json!({ "project": P }));
     let last = &history["revisions"][5];
     assert_eq!((&last["kind"], &last["redoes"], &last["label"], &last["ops"]), (&json!("redo"), &json!(4), &json!("Open a gap"), &history["revisions"][3]["ops"]));

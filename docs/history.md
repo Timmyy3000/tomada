@@ -25,6 +25,47 @@ Every revision after the starting point is applied and checked as always. A snap
 - They are not a defence against someone who rewrites the file on purpose. The history hash has no secret in it. A person who changes an old operation and then rewrites the snapshots' history hashes to match gets a file whose newest revisions read without complaint, while `project_replay` and any read from before the snapshot still refuse it. Without snapshots the same person would have to recompute every later state hash instead. Both catch damage and edits made outside the engine, not forgery; run `project_replay` when a file comes from somewhere you do not trust.
 - A snapshot whose stored state is damaged can delay the next snapshot by up to 32 revisions in a process that already holds a newer state. It is passed over either way.
 
+## Reading it
+
+`history_list` with a `limit` gives a page of a branch's steps, the newest first, without their operations:
+
+```json
+{"name":"history_list","arguments":{"project":"film.toma","limit":50}}
+{"branch":"main","total":1015,"next":965,"steps":[
+  {"revision":1014,"parent":1013,"kind":"undo","undoes":1013,"label":"voice, music and effects","author":"claude-code","at":"2026-12-22T17:03:11.250Z","changes":{"audio_clips":{"removed":68}}}, ...]}
+```
+
+- `next` goes in `before` for the page that follows. `branch` lists another branch: its own line, back to the first step.
+- `at` is when the step was made, in UTC. Steps made before contract 0.45.0 have none, because the file does not say.
+- `changes` counts what the step added, removed and changed: `video_clips`, `audio_clips`, `layers`, `cues` and `transitions`. `other` names further parts that differ. What a step did nothing to is left out. Only a step the file has no counts for and that cannot be made again to count it has no `changes` at all, and with it those up to the next snapshot; their rows are listed all the same.
+- `undoes`, `redoes` and `restores` name the edit an undo took back, the undo a redo took back, and the revision a step made everything as it was at. `parent` is the step before. `batch_id` is the key a client committed the step with.
+- `undone` marks an edit or redo that an undo took back and whose work is not there now. When a redo, or going back to a step that had it, brings the work back, the mark goes. Work a client makes again as a new edit of its own is a new step; the mark stays on the old one. An undo and a redo carry the label of the edit they are about.
+- Without `limit`, `before` and `branch`, the tool gives every revision with its operations, as before.
+
+The time and the counts are in a table beside the history, `steps`, as the authors are in theirs. They are no part of any hash, and an older engine passes the table by. For steps from before there was one, the counts are worked out when they are listed. The page that first reaches past the snapshots takes longer, since the history is made again from its start; what is passed on the way is kept, so the pages after it do not.
+
+## Going back to a step
+
+`edit_undo` with `to` makes everything as it was at an earlier revision of the branch:
+
+```json
+{"name":"edit_undo","arguments":{"project":"film.toma","expected_revision":1014,"to":870}}
+```
+
+It is one new edit. Nothing that came after that revision is lost, undo takes the step back, and it can go to a step that was undone. It goes back whatever is locked, as undo does. What is stored is what differs between the two states, and it must lead to the state hash that revision committed, now and whenever the history is replayed. A project with such a step answers `newer_format` in an engine older than contract 0.45.0.
+
+`batch_id` is optional and goes with `to`. It is a retry key as in `edit_apply`: the same call with the same key gives the step already made, with `retried: true`, and a key used for something else is refused with `batch_conflict`. It is kept on the step and listed.
+
+### What an app with its own Redo has to do
+
+`edit_redo` ends at the first edit made after an undo. An app that lets Redo go on after such an edit sends the undone step's operations again through `edit_apply`, marked in `batch_id`. For a step that went back to a revision, that does not work: its operation is `restore_state`, which only the engine makes, and `edit_apply` refuses it. So:
+
+1. **Know such a step by `restores`** in the paged list, or by its one operation `restore_state` with a `revision` in the full one. That is the revision to pass as `to`. An undo of such a step holds the same kind of operation; go by the row of kind `edit`.
+2. **Redo of one step** (`again-…`): call `edit_undo` with `to`, the current `expected_revision` and the mark as `batch_id`. Do not put it through `edit_apply`.
+3. **Bringing back a group** (`back-…`) that has such a step in it: the last such step decides everything before it. Call `edit_undo` with its `to` and a mark that names it and the steps of the group before it. Then send the steps after it through `edit_apply` as usual, with a mark that names those. Two commits, not one.
+4. **Say what it does.** Everything becomes as it was at that revision, so an edit made after the undo, such as a track muted in between, is not in the result. It stays in the history, and one undo brings it back. Making a usual edit again keeps such changes; this does not.
+5. **Take "this changes nothing" for done.** The call is refused with `invalid_op` when everything is as it was at that revision already. No step is made.
+
 ## Undo and redo
 
 Undo and redo never remove a revision. Each adds one.

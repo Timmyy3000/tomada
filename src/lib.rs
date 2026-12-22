@@ -26,6 +26,7 @@ pub mod effects;
 pub mod export;
 pub mod frames;
 pub mod groups;
+pub mod history;
 pub mod image;
 pub mod live;
 mod locks;
