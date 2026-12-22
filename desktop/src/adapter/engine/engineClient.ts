@@ -1,3 +1,4 @@
+import { batchId, count, visitFrom, visitOf, type Row, type Step, type Visit } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
@@ -117,7 +118,11 @@ interface Watch {
   reload: boolean;
 }
 
-type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
+type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel" | "canBringBack">;
+
+/** An edit that only sets how a track with nothing on it is (muted, hidden, its colour): no reason to end Redo. */
+const setsEmptyTrack = (seq: Sequence, op: EditOp): boolean =>
+  op.type === "batch" ? op.ops.length > 0 && op.ops.every((o) => setsEmptyTrack(seq, o)) : op.type === "track" && !seq.clips.some((c) => c.trackId === op.trackId);
 
 let counter = 0;
 const defaultId = () =>
@@ -368,6 +373,17 @@ export class EngineClient implements TomadaClient {
 
   /** The id is the .toma path relative to the workspace root. */
   async openProject(id: Id): Promise<Project> {
+    const left = this.visits.get(id)?.tip;
+    const project = await this.read(id);
+    // Opened, not read again: Undo starts from here, unless it is as it was when it was left.
+    const head = this.open.get(id)!.head;
+    if (id !== this.shown && head !== left) this.visits.set(id, visitFrom(head));
+    return project;
+  }
+  /** Since each project was opened. Kept when the engine is started again. */
+  private readonly visits = new Map<Id, Visit>();
+
+  private async read(id: Id): Promise<Project> {
     await this.connect();
     const open = this.open.get(id);
     const watch = this.watches.get(id);
@@ -481,21 +497,30 @@ export class EngineClient implements TomadaClient {
     const plan = newPlan(p);
     const ops = toEngineOps(op, p, plan);
     if (ops.length === 0) {
-      if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...p.history, changed: false };
+      if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...this.historyOf(p), changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.
       this.setLocal(projectId, plan.local);
       p.seq = withLocalTracks(p.seq, this.localTracks.get(projectId), p.storedSolo);
-      return { sequence: structuredClone(p.seq), ...p.history };
+      return { sequence: structuredClone(p.seq), ...this.historyOf(p) };
     }
+    const waiting = this.historyOf(p).canRedo;
+    const id = this.newId();
+    const r = await this.commit(projectId, p, ops, label, setsEmptyTrack(p.seq, op) ? batchId.aside(id) : id, plan.local);
+    if (waiting && !r.canRedo && r.canBringBack) r.endedRedo = true;
+    return r;
+  }
+
+  private async commit(projectId: Id, p: Open, ops: EngineOp[], label: string | undefined, batch: string, local: Map<Id, LocalTrack> = new Map()): Promise<EditResult> {
     // Never retried here: a stale head is thrown for the UI to reload.
     const commit = await this.mcp.callTool<EngineCommit>("edit_apply", {
       project: p.rel,
       expected_revision: p.head,
-      batch_id: this.newId(),
+      batch_id: batch,
       ops,
       ...(label ? { label } : {}),
     });
-    this.setLocal(projectId, plan.local);
+    this.setLocal(projectId, local);
+    this.counted(projectId, { revision: commit.revision, parent: commit.parent, kind: "edit", label: label ?? null, batch_id: batch });
     const move = ops.find((o): o is Extract<EngineOp, { op: "move_track" }> => o.op === "move_track");
     const moves = move && movePermutation(move.stream, move.from, move.to);
     if (moves) p.trackMoves.set(commit.revision, moves);
@@ -508,18 +533,73 @@ export class EngineClient implements TomadaClient {
 
   /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */
   private async result(p: Open, fpsBefore: number): Promise<EditResult> {
-    const r: EditResult = { sequence: structuredClone(p.seq), ...p.history };
+    const r: EditResult = { sequence: structuredClone(p.seq), ...this.historyOf(p) };
     if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
     return r;
   }
 
-  /** Undoes the newest edit not yet undone, whoever made it, as a new revision. */
+  /** This client's own commit: counted in, unless something it hasn't seen came before it. */
+  private counted(projectId: Id, row: Row): void {
+    const v = this.visits.get(projectId);
+    if (v && v.tip === row.parent) count(v, row);
+  }
+
+  /** The steps since the project was opened, up to the head shown. Asks the engine only after an edit from elsewhere. */
+  private async visit(projectId: Id, p: Open): Promise<Visit> {
+    const known = this.visits.get(projectId) ?? visitFrom(p.head);
+    const v = known.tip === p.head ? known : visitOf(known.floor, p.head, await this.rows(p));
+    this.visits.set(projectId, v);
+    return v;
+  }
+  private async rows(p: Open) {
+    return (await this.mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel })).revisions;
+  }
+
+  /** What can be taken back and made again: the engine's word, and what this visit adds to it. */
+  private historyOf(p: Open): History {
+    const v = this.visits.get(p.rel);
+    if (!v) return { ...p.history };
+    const seen = v.tip === p.head;
+    const { undoLabel, ...h } = p.history;
+    // Undo goes no further than the opening: it names nothing there, and says so when pressed.
+    const start = seen ? v.done.length === 0 : p.head === v.floor;
+    return { ...h, canRedo: h.canRedo || (seen && v.undone.length > 0), ...(undoLabel && !start ? { undoLabel } : {}), ...(v.lost.length || (!seen && v.undone.length) ? { canBringBack: true } : {}) };
+  }
+
+  /** The edits `steps` made, once more, in the order they came. */
+  private async opsOf(p: Open, steps: readonly Step[]): Promise<EngineOp[]> {
+    const rows = new Map((await this.rows(p)).map((r) => [r.revision, r.ops ?? []]));
+    return steps.flatMap((s) => rows.get(s.root) ?? []);
+  }
+
+  /** The steps a new edit put out of Redo's reach, made again as one step on top of it. Null when there are none. */
+  bringBack(projectId: Id): Promise<EditResult | null> {
+    return this.inOrder(async () => {
+      const p = await this.require(projectId);
+      const v = await this.visit(projectId, p);
+      const group = v.lost.at(-1);
+      if (!group) return null;
+      const steps = [...group].reverse();
+      try {
+        const names = steps.flatMap((s) => s.label ?? []);
+        return await this.commit(projectId, p, await this.opsOf(p, steps), names.length === 1 ? names[0] : `Bring back ${steps.length} steps`, batchId.back(this.newId()));
+      } catch (e) {
+        // What stands in its way may not stand in the way of the ones before it: those are next.
+        if (e instanceof EngineError && e.code !== "stale_revision") v.lost.unshift(v.lost.pop()!);
+        throw e;
+      }
+    });
+  }
+
+  /** Undoes the newest edit not yet undone, whoever made it, as a new revision. Null at the state the project was opened in. */
   undo(projectId: Id): Promise<EditResult | null> {
     return this.inOrder(() => this.undoNow(projectId));
   }
 
   private async undoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
+    const step = (await this.visit(projectId, p)).done.at(-1);
+    if (!step) return null;
     let undo: EngineUndo;
     try {
       undo = await this.mcp.callTool<EngineUndo>("edit_undo", { project: p.rel, expected_revision: p.head });
@@ -531,10 +611,11 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
+    this.counted(projectId, { revision: undo.revision, parent: p.head, kind: "undo", undoes: undo.undone_revision });
     const moved = p.trackMoves.get(undo.undone_revision);
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moved && new Map([...moved].map(([from, to]) => [to, from])));
-    return this.result(p, fps);
+    return { ...(await this.result(p, fps)), undone: { ...(step.label ? { label: step.label } : {}), agent: step.agent } };
   }
 
   /** Makes again the edit the newest undo took back, as a new revision (contract 0.12.0). */
@@ -544,6 +625,11 @@ export class EngineClient implements TomadaClient {
 
   private async redoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
+    if (!p.history.canRedo) {
+      // The engine's redo ended with a setting of an empty track; the step is still the next one.
+      const step = (await this.visit(projectId, p)).undone.at(-1);
+      if (step) return this.commit(projectId, p, await this.opsOf(p, [step]), step.label, batchId.again(this.newId()));
+    }
     let redo: EngineRedo;
     try {
       redo = await this.mcp.callTool<EngineRedo>("edit_redo", { project: p.rel, expected_revision: p.head });
@@ -554,6 +640,7 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
+    this.counted(projectId, { revision: redo.revision, parent: p.head, kind: "redo" });
     const fps = p.seq.fps;
     await this.refresh(projectId, p, p.trackMoves.get(redo.redone_revision));
     return this.result(p, fps);
@@ -566,8 +653,7 @@ export class EngineClient implements TomadaClient {
    * edit would then land on a change the user never saw without stale_revision.
    */
   async historyState(projectId: Id): Promise<History> {
-    const p = await this.require(projectId);
-    return { ...p.history };
+    return this.historyOf(await this.require(projectId));
   }
 
   /**
@@ -931,6 +1017,7 @@ export class EngineClient implements TomadaClient {
     };
     this.apply(rel, p, status);
     this.open.set(rel, p);
+    if (!this.visits.has(rel)) this.visits.set(rel, visitFrom(p.head));
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
     if (rel === this.shown) this.reportShown(this.shownProject());
     return this.projectOf(p);

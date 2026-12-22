@@ -69,6 +69,7 @@ async function watched(diff?: Partial<TimelineDiff>) {
   await client.openProject("p.toma");
   const changed = vi.fn();
   const ended = vi.fn();
+  client.showing("p.toma");
   const stop = client.watchChanges("p.toma", changed, ended);
   await settle();
   e.calls.length = 0;
