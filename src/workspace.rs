@@ -20,6 +20,7 @@ use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
+use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -748,6 +749,12 @@ pub struct Workspace {
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
     view: Option<(u32, u32)>,
+    /// Small copies of footage, for the first look at a new place of a live preview.
+    small: Small,
+    /// Which of them the film needs and at which of its frames: by project and revision.
+    small_plan: Option<(String, i64, live::Plan)>,
+    /// Set for one frame of a live preview: the source frames to draw it from.
+    soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -1529,7 +1536,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3174,7 +3181,10 @@ impl Workspace {
                         wanted.push((&mattes[clip], frame));
                     }
                 }
-                held = self.held(&wanted, library, remember)?;
+                held = match self.soft.take() {
+                    Some(small) => small,
+                    None => self.held(&wanted, library, remember)?,
+                };
             }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -3304,9 +3314,13 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
+                                let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
                                     (Some(ahead), _) => ahead.frame(frame)?,
-                                    (None, Some(matte)) => Arc::new(mask::brightness(&matte.data, 4)),
+                                    (None, Some(matte)) => {
+                                        size = (matte.width, matte.height);
+                                        Arc::new(mask::brightness(&matte.data, 4))
+                                    }
                                     (None, None) => {
                                         let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
                                         if remember {
@@ -3316,7 +3330,7 @@ impl Workspace {
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
                             }
                         })
                     }

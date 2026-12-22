@@ -21,7 +21,7 @@ Frames come through memory shared with the page on Windows, and through a local 
 | 8 | i32 | `frame`: its number in the film |
 | 12 | i32 | `revision` of the project it was drawn from |
 | 16, 20 | i32 | `width`, `height` in pixels |
-| 24 | i32 | `part`: 1 is the size asked for, 2 a half and 4 a quarter of it each way |
+| 24 | i32 | `part`: 1 is the sharp frame. More is a first look at the same frame, softer or smaller, and the sharp one follows. Of the same frame show the lowest |
 | 32 | f64 | When it was ready, in milliseconds since 1970 |
 
 The other bytes are zero.
@@ -64,12 +64,14 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | Line | Meaning |
 |---|---|
 | `open` | A project, and the largest frame that will be asked for. Without `shared` the answer names a local connection |
-| `show` | One frame: paused, or under the hand while scrubbing. A small one may come first, then the sharp one. For now only the sharp one does |
-| `play` | Frames from here on. The page moves `at` by the sound; the engine draws ahead of it and skips what is late |
+| `show` | One frame: paused, or under the hand while scrubbing. A soft one may come first, then the sharp one |
+| `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it and skips what is late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
 When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It keeps at most 8 clips open, or 4 when they are 1080p or larger.
+
+While the film rests, the engine also makes small copies of its footage in memory, 96 MB at the most, the nearest first. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
 
 A line it does not understand is answered with `failed` and the line's id, or 0.
 

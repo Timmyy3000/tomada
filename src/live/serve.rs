@@ -16,6 +16,9 @@ const LOOK_EVERY: i32 = 10;
 /// How long a frame rests before clips are opened for playing on from it. A
 /// hand that drags asks for the next sooner, and those would only be in its way.
 const RESTED: Duration = Duration::from_millis(150);
+/// How long the soft picture of a new place stands before the sharp one is
+/// begun. A dragging hand asks for the next place sooner.
+const SETTLED: Duration = Duration::from_millis(40);
 /// How long the page may take to send the few lines that ask for the stream.
 const ASK_WAIT: Duration = Duration::from_secs(5);
 
@@ -298,9 +301,11 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                 // What was open is let go of first: its memory may be the app's to free.
                 opened = None;
                 match open(ws, &desk, project, (width, height), shared) {
-                    Ok((now, said)) => {
+                    Ok((now, said, film)) => {
                         opened = Some(now);
                         say(id, said)?;
+                        // While the page hears it and asks for its first frame.
+                        ws.live_prepare(&film);
                     }
                     Err(e) => say(id, failed(e))?,
                 }
@@ -320,7 +325,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
     }
 }
 
-fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32), shared: Option<Shared>) -> Result<(Opened, Say)> {
+fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32), shared: Option<Shared>) -> Result<(Opened, Say, Film)> {
     if layout(most.0, most.1).is_none() {
         return Err(Error::new(Code::InvalidRequest, format!("frames of {}x{} are too large for a live preview", most.0, most.1)));
     }
@@ -339,7 +344,7 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
         }
         None => (Way::Stream(None), Some(listen(desk.clone(), opens)?)),
     };
-    Ok((Opened { project, way, most, compiled: None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }))
+    Ok((Opened { project, way, most, compiled: None }, Say::Opened { frames: film.frames, frame_rate: film.frame_rate, stream }, film))
 }
 
 /// Draw one frame, or with `play` those from it on, until something else is
@@ -365,10 +370,17 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
                 return Ok(true);
             }
         }
+        let head = |part: i32| Head { request: id, frame: k, revision: revision as i32, width: view.0, height: view.1, part, ready: now() };
+        if k == frame {
+            // At once from small copies, if they are there. What fails here is told by the sharp one.
+            if let Ok(Some(soft)) = ws.live_soft(&film, i64::from(k), view) {
+                if !way.put(desk, &head(2), &soft)? || !play && !desk.rests(id, SETTLED) {
+                    return Ok(false);
+                }
+            }
+        }
         let pixels = one(ws, &film, k, view)?;
-        let ready = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64() * 1e3);
-        let head = Head { request: id, frame: k, revision: revision as i32, width: view.0, height: view.1, part: 1, ready };
-        if !way.put(desk, &head, &pixels)? {
+        if !way.put(desk, &head(1), &pixels)? {
             return Ok(false);
         }
         if k == frame && crate::timing::on() {
@@ -384,10 +396,18 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
                 let _ = ws.live_effects(&film);
                 *compiled = Some(revision);
             }
+            if !desk.past(id) {
+                let _ = ws.live_copies(&film, i64::from(k));
+            }
             return Ok(false);
         }
         k += 1;
     }
+}
+
+/// In milliseconds since 1970.
+fn now() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64() * 1e3)
 }
 
 /// One frame. A card that was lost or was full is tried once more: the

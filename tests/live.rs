@@ -114,7 +114,19 @@ impl Live {
         said
     }
 
+    /// The next sharp frame. A soft one may come before it, for the same place.
     fn frame(&mut self) -> Got {
+        let (first, soft) = self.any_frame();
+        if !soft {
+            return first;
+        }
+        let (next, soft) = self.any_frame();
+        assert!(!soft || next.request > first.request, "one soft frame at the most for a request");
+        assert!(next.request > first.request || next.frame >= first.frame);
+        if soft { self.frame() } else { next }
+    }
+
+    fn any_frame(&mut self) -> (Got, bool) {
         let stream = self.stream.as_mut().unwrap();
         let mut head = [0; 64];
         stream.read_exact(&mut head).unwrap();
@@ -122,7 +134,7 @@ impl Live {
         let int = |i: usize| i32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
         let mut pixels = vec![0; (int(4) * int(5) * 4) as usize];
         stream.read_exact(&mut pixels).unwrap();
-        Got { request: int(1), frame: int(2), size: (int(4), int(5)), pixels }
+        (Got { request: int(1), frame: int(2), size: (int(4), int(5)), pixels }, int(6) != 1)
     }
 }
 
@@ -257,6 +269,44 @@ fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
     live.open(9);
     live.say(show(10, 3, W));
     assert_eq!(live.frame().frame, 3);
+}
+
+/// The first look at a new place comes from small copies: the very frame that was asked for, only softer.
+#[test]
+fn a_soft_frame_is_the_same_frame() {
+    let root = Root::new("soft");
+    let (_, head) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_prepare(&film);
+    assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
+    ws.live_copies(&film, 7).unwrap();
+    let began = std::time::Instant::now();
+    while ws.live_copied().0 < 180 {
+        assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+    for frame in [7, 24, 38, 55] {
+        let soft = ws.live_soft(&film, frame, (W, H)).unwrap().expect("copied");
+        let own = off(&soft, &ws.live_frame(&film, frame, (W, H)).unwrap());
+        assert!(own < 5.0, "frame {frame} is off by {own}");
+        // The colour bars of the second clip stand still.
+        if frame < 30 {
+            for other in [frame - 2, frame + 2] {
+                let theirs = off(&soft, &ws.live_frame(&film, other, (W, H)).unwrap());
+                assert!(own < theirs, "frame {frame} looks more like {other}: {own} and {theirs}");
+            }
+        }
+    }
+    // Where the sharp one is as quick, there is no soft one.
+    ws.live_frame(&film, 12, (W, H)).unwrap();
+    assert!(ws.live_soft(&film, 12, (W, H)).unwrap().is_none() && ws.live_soft(&film, 13, (W, H)).unwrap().is_none());
+    // Asked for again, nothing is copied twice.
+    ws.live_copies(&film, 50).unwrap();
+    ws.live_rest();
+    assert_eq!(ws.live_copied().0, 180);
 }
 
 /// Many short clips of long files: those that have ended make room, so the next is open before every cut.

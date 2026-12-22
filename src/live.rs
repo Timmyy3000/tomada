@@ -57,7 +57,7 @@ pub struct Head {
     pub revision: i32,
     pub width: u32,
     pub height: u32,
-    /// 1: the size asked for. 2 or 4: a half or a quarter of it each way.
+    /// 1: sharp. More: a first look at the same frame, softer or smaller; the sharp one follows.
     pub part: i32,
     /// When it was ready, in milliseconds since 1970.
     pub ready: f64,

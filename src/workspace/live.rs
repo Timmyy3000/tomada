@@ -2,12 +2,18 @@
 //! and handed over as pixels. Nothing of them reaches the disk.
 
 use super::*;
+use crate::small::{Piece, PIECE};
 
 /// How far ahead of the playhead clips are opened, in seconds.
 const AHEAD_SECONDS: i64 = 2;
 
+/// Pieces of footage a film shows, by media and first source frame, with the first and last of its frames that show them.
+pub(super) type Plan = HashMap<(String, i64), (i64, i64)>;
+
 /// A revision of a project, read for one request of a live preview.
 pub struct Film {
+    project: String,
+    revision: i64,
     conn: Connection,
     state: State,
     library: Library,
@@ -25,11 +31,11 @@ impl Workspace {
     /// Read a revision of a project, the head without one.
     pub fn live_film(&mut self, project: &str, revision: Option<i64>) -> Result<Film> {
         let conn = self.open(project)?;
-        let (_, state, _) = store::replay(&conn, revision)?;
+        let (revision, state, _) = store::replay(&conn, revision)?;
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
-        Ok(Film { conn, state, library, frames, frame_rate })
+        Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
 
     /// One frame as RGBA, `view` pixels large: what [`Workspace::render_frame_pixels`] draws, made smaller on the card.
@@ -121,9 +127,83 @@ impl Workspace {
         self.compiled(&files)
     }
 
+    /// Lay the film's words and graphics out and read its effect files, before a
+    /// frame is asked for. What fails is told by the frame that needs it.
+    pub fn live_prepare(&mut self, film: &Film) {
+        let _ = self.scene(&film.conn, &film.state);
+        if let Ok(stacks) = timeline::of(&film.state).and_then(|tl| timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)) {
+            let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)));
+        }
+    }
+
+    /// Have small copies made of the footage the film shows, what is nearest to `frame` first.
+    pub fn live_copies(&mut self, film: &Film, frame: i64) -> Result<()> {
+        let tl = timeline::of(&film.state)?;
+        if !self.small_plan.as_ref().is_some_and(|(p, r, _)| (p, *r) == (&film.project, film.revision)) {
+            let mut plan = Plan::new();
+            for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
+                for (clip, source) in stack {
+                    let c = &tl.clips[clip];
+                    for (hash, source) in std::iter::once((c.media.clone(), source)).chain(mask::matte_frame(c, &film.library, source)?) {
+                        plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k)).1 = k;
+                    }
+                }
+            }
+            self.small_plan = Some((film.project.clone(), film.revision, plan));
+        }
+        let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan).expect("made above");
+        let away = |(first, last): &(i64, i64)| (first - frame).max(frame - last).max(0);
+        let mut next: Vec<(i64, (String, i64))> = plan.iter().filter(|((media, first), _)| !self.small.begun(media, *first)).map(|(key, shown)| (away(shown), key.clone())).collect();
+        next.sort();
+        let (mut pieces, mut folders) = (Vec::new(), HashMap::new());
+        for (_, (hash, first)) in next {
+            let Some(media) = film.library.get(&hash) else { continue };
+            let (Some(video), Ok(file)) = (media.info.video.as_ref(), self.locate_in(&media.info, &mut folders)) else { continue };
+            let of = Source { media: hash, file, width: video.width, height: video.height };
+            let last = (first + PIECE).min(media.index.pts.len() as i64) - 1;
+            if last < first || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
+                continue;
+            }
+            let (seek, matrix) = (media.index.seek(first, last), self.matrix(media)?);
+            pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix });
+        }
+        self.small.want(pieces);
+        Ok(())
+    }
+
+    /// [`Workspace::live_frame`] at once, from small copies: the same frame with
+    /// softer footage. None when a copy is missing, and when the sharp one is as
+    /// quick: its footage is in memory, or a decoder has it next.
+    pub fn live_soft(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Option<Arc<Vec<u8>>>> {
+        if !(0..film.frames).contains(&frame) {
+            return Ok(None);
+        }
+        let shown = self.live_shown(film, frame, frame + 1)?;
+        if shown.iter().all(|(of, source)| self.warm.ready(of, *source) || self.sources.get(&of.media, *source).is_some()) {
+            return Ok(None);
+        }
+        let mut soft = HashMap::new();
+        for (of, source) in shown {
+            let Some(picture) = self.small.get(&of.media, source) else { return Ok(None) };
+            soft.insert((of.media, source), Arc::new(picture));
+        }
+        self.soft = Some(soft);
+        let drawn = self.live_frame(film, frame, view);
+        self.soft = None;
+        drawn.map(Some)
+    }
+
+    /// Small copies made, and the bytes they take. For tests.
+    #[doc(hidden)]
+    pub fn live_copied(&self) -> (usize, usize) {
+        self.small.held()
+    }
+
     /// Nobody is watching: let go of the open clips, the frames kept in
-    /// memory and the card's memory. The card itself stays ready.
+    /// memory and the card's memory. The card itself stays ready, and so do the
+    /// small copies made so far.
     pub fn live_rest(&mut self) {
+        self.small.halt();
         self.warm.clear();
         self.sources.clear();
         if let Some(renderer) = self.renderer.as_mut() {

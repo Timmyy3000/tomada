@@ -42,6 +42,7 @@ pub mod render;
 pub mod resample;
 pub mod session;
 pub mod shape;
+pub mod small;
 mod spelling;
 pub mod staging;
 pub mod state;

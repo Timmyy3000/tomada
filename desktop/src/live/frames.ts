@@ -23,7 +23,7 @@ export interface LiveFrame {
   revision: number;
   width: number;
   height: number;
-  /** 1: the size asked for. 2 or 4: a half or a quarter of it each way. */
+  /** 1: sharp. More: a first look at the same frame, softer or smaller; the sharp one follows. */
   part: number;
   /** When the engine had it ready, in milliseconds since 1970. */
   ready: number;
