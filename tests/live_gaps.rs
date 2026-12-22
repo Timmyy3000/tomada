@@ -42,7 +42,7 @@ impl Root {
         root.starts_in(START);
         // Only what gives raw pictures is slow: not the small copies, nor a question about the version.
         let program = root.0.join("slow-ffmpeg");
-        std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *rawvideo*) sleep \"$(cat '{}')\";; esac\nexec ffmpeg \"$@\"\n", root.0.join("start").display())).unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *rawvideo*) sleep \"$(cat '{0}/start')\"\nif rm '{0}/broken' 2>/dev/null; then echo 'cannot read {0}/one.mp4' >&2; exit 3; fi;; esac\nexec ffmpeg \"$@\"\n", root.0.display())).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         root
     }
@@ -259,4 +259,31 @@ fn a_late_clock_over_large_footage_is_caught_up_with() {
     let (handed, screen) = live.play("a clock that is late over 1440p", 3, 0, 290, head, late);
     drop(live.end());
     assert!(handed < MOST && screen < MOST, "stood still for {handed:.0} ms, {screen:.0} ms on the screen");
+}
+
+/// A decoder that takes seconds to start does hold the picture up, and the log says what it
+/// was waiting for. A decoder that fails is started again. Neither names the person's files.
+#[test]
+fn a_stop_is_written_down() {
+    let root = Root::new("log", "testsrc2=size=320x180:rate=30:duration=16");
+    root.starts_in("0");
+    // The second comes in after four seconds, from another place.
+    let head = root.film(&[(0, Time::ZERO, Time::int(1), Time::int(4), 1.0), (0, Time::int(4), Time::int(9), Time::int(4), 1.0)]);
+    let mut live = Live::open(&root);
+    live.rest_at(2, 0, head);
+    root.starts_in("4");
+    let (handed, _) = live.play("a decoder that starts after 4 s", 3, 0, 230, head, steady(0));
+    assert!(handed > 1000.0, "the gap this looks for: {handed:.0} ms");
+    root.starts_in("0");
+    std::fs::write(root.0.join("broken"), "").unwrap();
+    live.play("a decoder that fails once", 4, 60, 100, head, steady(60));
+    let log = live.end();
+    let line = log.lines().find(|line| line.contains("no frame for")).unwrap_or_else(|| panic!("{log}"));
+    assert!(line.contains("request 3") && line.contains("the first frame of a decoder") && line.contains("no frame yet"), "{line}");
+    assert!(log.lines().any(|line| line.contains("handed over after") && line.contains("spent on: the first frame of a decoder")), "{log}");
+    assert!(log.lines().any(|line| line.contains("a decoder stopped") && line.contains("exit code 3")), "{log}");
+    let folder = root.0.file_name().unwrap().to_str().unwrap();
+    for line in log.lines().filter(|line| line.contains("[tomada] live:")) {
+        assert!(!line.contains("one.mp4") && !line.contains(folder), "{line}");
+    }
 }

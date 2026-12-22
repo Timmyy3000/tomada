@@ -17,7 +17,7 @@ use crate::effects::{self, strip, File};
 use crate::image::{self, Rgba};
 use crate::render::{self, Frame, Group, Limit, Paint, Raw, Renderer};
 use crate::timeline::{self, Library, Stack};
-use crate::{store, text};
+use crate::{stall, store, text};
 
 /// Folder of the workspace whose `.wgsl` files are its library.
 const LIBRARY: &str = "effects";
@@ -290,6 +290,7 @@ impl Workspace {
         if self.renderer()?.compiled(files) {
             return Ok(());
         }
+        stall::stage("compiling effect files");
         let all = files.to_vec();
         self.with_effects(files, Limit::Compile, move |r| r.compile_effects(all))
     }
@@ -297,6 +298,7 @@ impl Workspace {
     /// Draw a frame that has effect files in it.
     pub(super) fn drawn_apart(&mut self, frame: Frame, files: Vec<Arc<File>>) -> Result<Vec<u8>> {
         self.compiled(&files)?;
+        stall::stage("waiting for the graphics card to draw effect files");
         self.with_effects(&files, Limit::Frame, move |r| frame.draw(r))
     }
 

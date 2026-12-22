@@ -24,7 +24,7 @@ use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, stall, store, svg, text, timing};
 
 mod effects;
 mod live;
@@ -2694,6 +2694,7 @@ impl Workspace {
 
     fn renderer(&mut self) -> Result<&mut Renderer> {
         if self.renderer.is_none() {
+            stall::stage("starting the graphics card");
             let started = self.gpu_starting.take().map(|t| t.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "starting the GPU failed"))));
             self.renderer = Some(match started {
                 Some(Ok(renderer)) => renderer,
@@ -2717,6 +2718,7 @@ impl Workspace {
         };
         let view = self.view;
         let renderer = self.renderer()?;
+        stall::stage("giving the frame to the graphics card");
         renderer.view = view;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
@@ -2744,6 +2746,7 @@ impl Workspace {
         match drawing {
             Drawing::Done(rgb) => Ok(rgb),
             Drawing::Flying(flight) => {
+                stall::stage("waiting for the graphics card");
                 let out = self.renderer()?.land(flight);
                 out.map_err(|e| self.let_go(e, &[]))
             }
@@ -3020,8 +3023,10 @@ impl Workspace {
         // Hidden layers are not even laid out.
         let state = &*order::shown(state);
         let clock = timing::start();
+        stall::stage("laying the frame out");
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
@@ -3038,6 +3043,7 @@ impl Workspace {
         };
         // Every file the range shows must still be the file that was
         // imported, also when all of its frames turn out to be cached.
+        stall::stage("checking the media files");
         let mut files: HashMap<usize, Source> = HashMap::new();
         let mut folders = HashMap::new();
         for (clip, _) in stacks.iter().flatten() {
@@ -3048,8 +3054,10 @@ impl Workspace {
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
+        stall::stage("reading the effect files");
         let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)))?;
         scene.files = effect_files.clone();
+        stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, Source> = HashMap::new();
         for clip in files.keys().copied().collect::<Vec<_>>() {
@@ -3381,6 +3389,7 @@ impl Workspace {
                 let clock = timing::add("decode: read a source frame", clock);
                 let made = Arc::new(image::Rgba { width: of.width, height: of.height, data: image::rgba_of(rgb) });
                 timing::add("cpu: RGB to RGBA", clock);
+                stall::stage("making the pictures");
                 if remember {
                     sources.put(&of.media, frame, &made);
                 }
@@ -3494,6 +3503,7 @@ impl Workspace {
         if asked.is_empty() {
             return Ok(());
         }
+        stall::stage("asking files about their colours");
         let (hashes, files): (Vec<&String>, Vec<PathBuf>) = asked.into_iter().map(|(hash, file)| (hash, file.clone())).unzip();
         let said: Vec<(String, String)> = hashes.into_iter().cloned().zip(media::matrices(&files)?).collect();
         // A project that cannot be written to is asked about again by the next process.
@@ -3559,6 +3569,7 @@ impl Workspace {
         if missing.len() <= WARM_DECODERS && !self.warm.playing {
             return Ok(held);
         }
+        stall::stage("many clips in one go");
         let clock = timing::start();
         let mut asked = Vec::new();
         for (of, frame) in &missing {
@@ -3607,6 +3618,7 @@ impl Workspace {
         }
         self.frame_starts += 1;
         if self.warm.live {
+            stall::stage("starting a decoder");
             let many = self.warm.len().0 >= WARM_DECODERS;
             return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, many);
         }

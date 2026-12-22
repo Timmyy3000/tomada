@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{layout, Answer, Ask, Head, Ring, Say, Shared, MAGIC};
-use crate::{Code, Error, Film, Result, Workspace};
+use crate::{stall, Code, Error, Film, Result, Workspace};
 
 /// How often clips are looked for ahead while playing, in frames.
 const LOOK_EVERY: i32 = 10;
@@ -136,12 +136,15 @@ impl Way {
 
     /// Hand a frame over, waiting for room. False when it is no longer wanted.
     fn put(&mut self, desk: &Desk, head: &Head, pixels: &[u8]) -> Result<bool> {
+        stall::stage("handing the frame over");
         match self {
             Way::Ring(ring, _) => {
                 while !desk.past(head.request) {
                     if ring.put(head, pixels)? {
+                        stall::handed();
                         return Ok(true);
                     }
+                    stall::stage("waiting for room: every frame is still to be shown");
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Ok(false)
@@ -162,6 +165,7 @@ impl Way {
                 }
                 let to = stream.as_mut().expect("waited for above");
                 to.write_all(&head.bytes(MAGIC)).and_then(|()| to.write_all(pixels)).map_err(|e| Error::new(Code::Io, format!("the live preview's connection ended: {e}")))?;
+                stall::handed();
                 Ok(true)
             }
         }
@@ -265,6 +269,7 @@ struct Opened {
 /// Serve a live preview until `input` ends. See `docs/live-preview.md`.
 pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut output: impl Write + Send + 'static) -> std::io::Result<()> {
     ws.watch_live();
+    stall::watch();
     let desk = Arc::new(Desk::default());
     let (wrong, refused) = std::sync::mpsc::channel::<Answer>();
     {
@@ -369,12 +374,16 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
     if view.0 == 0 || view.1 == 0 || view.0 > most.0 || view.1 > most.1 {
         return Err(Error::new(Code::InvalidRequest, format!("frames of {}x{} do not fit the {}x{} this was opened for", view.0, view.1, most.0, most.1)));
     }
+    if play {
+        stall::play(id, frame);
+    }
     ws.live_playing(play);
     let done = match play {
         true => run(ws, desk, opened, id, frame, revision, view, heard),
         false => still(ws, desk, opened, id, frame, revision, view, heard).map(|()| false),
     };
     ws.live_playing(false);
+    stall::stop();
     done
 }
 
@@ -390,6 +399,7 @@ struct Answered {
 
 impl Answered {
     fn new(ws: &mut Workspace, project: &str, id: i32, revision: i64, view: (u32, u32), heard: f64) -> Result<Answered> {
+        stall::stage("reading the project");
         let begun = now();
         let film = ws.live_film(project, Some(revision))?;
         Ok(Answered { film, id, view, heard, begun, read: now() })
@@ -494,6 +504,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         if i64::from(k) >= to.film.frames {
             return Ok(true);
         }
+        stall::drawing(k);
         let mut soft_at = 0.0;
         if start {
             ws.live_arrive(&to.film, i64::from(k))?;
@@ -511,6 +522,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         }
         // Counted from the last look, not in whole tens: frames are left out when it is late.
         if leap.is_none() && looked.is_none_or(|last| k - last >= LOOK_EVERY) {
+            stall::stage("opening clips ahead");
             // A clip that cannot be opened is told by the frame that needs it.
             let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
             looked = Some(k);
