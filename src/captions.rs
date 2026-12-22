@@ -25,6 +25,21 @@ pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
     }
 }
 
+/// A bundled font by the name `asset_import` takes: "DM Sans" or "Noto Sans", with a weight (400, 500, 600 or 700)
+/// or without, which is 600. Its file name and bytes.
+pub fn bundled_named(name: &str) -> Option<(String, &'static [u8])> {
+    let (family, weight) = match name.rsplit_once(' ') {
+        Some((family, w @ ("400" | "500" | "600" | "700"))) => (family, w.parse().ok()?),
+        _ => (name, 600),
+    };
+    let [dm, noto] = bundled(weight);
+    match family {
+        "DM Sans" => Some((format!("DMSans-{weight}.ttf"), dm)),
+        "Noto Sans" => Some((format!("NotoSans-{weight}.ttf"), noto)),
+        _ => None,
+    }
+}
+
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
 }

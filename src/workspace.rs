@@ -1700,6 +1700,10 @@ impl Workspace {
 
     pub fn asset_import(&mut self, project: &str, path: &str, kind: AssetKind) -> Result<AssetInfo> {
         let mut conn = self.open(project)?;
+        // No file is meant: one would end in .otf or .ttf.
+        if let (AssetKind::Font, Some((name, bytes))) = (&kind, crate::captions::bundled_named(path)) {
+            return store::import_asset(&mut conn, &name, kind, bytes);
+        }
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let allowed: &[&str] = match kind {
             AssetKind::Image => &["png"],
