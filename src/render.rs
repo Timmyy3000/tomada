@@ -299,9 +299,9 @@ fn reuse<K: PartialEq, T>(spare: &mut Vec<(K, T)>, key: &K, sort: impl Fn(&K) ->
 }
 
 /// What the renderer has asked of the card, for the log line of a failure.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Asked {
-    /// Frames finished since the renderer started.
+    /// Frames begun since the renderer started, the one being drawn among them.
     frames: Cell<u64>,
     /// Textures and buffers made since then.
     made: Cell<u64>,
@@ -316,6 +316,7 @@ struct Asked {
 
 impl Asked {
     fn start(&self) {
+        self.frames.set(self.frames.get() + 1);
         (self.textures.set(0), self.buffers.set(0), self.bytes.set(0));
     }
 
@@ -332,7 +333,7 @@ impl Asked {
             "[tomada] graphics failure on {} ({}): frame {} of this renderer at {width}x{height} held {} textures and {} buffers, {:.1} MB, and asked last for {}; the most a frame held was {:.1} MB; {} textures and buffers made in all",
             adapter.name,
             adapter.backend,
-            self.frames.get() + 1,
+            self.frames.get(),
             self.textures.get(),
             self.buffers.get(),
             mb(self.bytes.get()),
@@ -379,6 +380,8 @@ pub struct Flight {
     mapped: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
     /// What it draws with, for a later frame once it has landed.
     used: Pool,
+    /// What it asked for: a later frame may be drawing when this one fails.
+    asked: Asked,
     marks: Option<Marks>,
 }
 
@@ -634,6 +637,7 @@ impl Renderer {
     /// waits for its pixels. The next frame can be launched before this one lands.
     pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         let faults = self.faults.clone();
+        self.asked.start();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups)))?;
             self.draw(width, height, background, plates, groups)
@@ -647,10 +651,10 @@ impl Renderer {
     /// The pixels of a launched frame, as [`Renderer::render`] gives them.
     pub fn land(&mut self, flight: Flight) -> Result<Vec<u8>> {
         let faults = self.faults.clone();
-        let (width, height) = (flight.width, flight.height);
+        let (width, height, asked) = (flight.width, flight.height, flight.asked.clone());
         let out = faults.watch(|| self.read(flight));
         if out.is_err() {
-            eprintln!("{}", self.asked.line(&self.adapter, width, height));
+            eprintln!("{}", asked.line(&self.adapter, width, height));
         }
         out
     }
@@ -675,7 +679,6 @@ impl Renderer {
     }
 
     fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
-        self.asked.start();
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
@@ -1129,12 +1132,12 @@ impl Renderer {
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        Ok(Flight { width, height, row: padded, readback, submitted, mapped, used: used.take(), marks })
+        Ok(Flight { width, height, row: padded, readback, submitted, mapped, used: used.take(), asked: asked.clone(), marks })
     }
 
     fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
         let clock = crate::timing::start();
-        let Flight { width: w, height: h, row, readback, submitted, mapped, used, marks } = flight;
+        let Flight { width: w, height: h, row, readback, submitted, mapped, used, marks, .. } = flight;
         let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
         self.sound()?;
         mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
@@ -1153,7 +1156,6 @@ impl Renderer {
             marks.report(&self.device, self.queue.get_timestamp_period());
         }
         self.pools.push(used);
-        self.asked.frames.set(self.asked.frames.get() + 1);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
     }
@@ -1261,5 +1263,21 @@ mod tests {
         }
         assert_eq!(held[0].0 as usize, held[0].1 + held[0].2, "all the first frame made is kept");
         assert!(held.iter().all(|h| *h == held[0]), "{:?} at first, {:?} at the end", held[0], held[299]);
+    }
+
+    /// Two frames on the card at once: each lands as itself, and keeps its own
+    /// number and count for the log line, whichever was launched last.
+    #[test]
+    fn frames_in_flight_keep_their_own_account() {
+        let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
+        let mut renderer = Renderer::new().unwrap();
+        let plain = renderer.render(64, 48, Some(&one), &[], &[]).unwrap();
+        let busy = renderer.render(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
+        let first = renderer.launch(64, 48, Some(&one), &[], &[]).unwrap();
+        let second = renderer.launch(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
+        assert_eq!((first.asked.frames.get(), second.asked.frames.get()), (3, 4));
+        assert!(first.asked.textures.get() < second.asked.textures.get());
+        assert!(renderer.land(first).unwrap() == plain);
+        assert!(renderer.land(second).unwrap() == busy);
     }
 }
