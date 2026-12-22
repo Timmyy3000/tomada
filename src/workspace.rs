@@ -2308,6 +2308,9 @@ impl Workspace {
         }
         let files = crate::render::files(crate::render::steps_of(plates, groups));
         if !files.is_empty() {
+            // A frame still on the card is not these files' doing, nor is the time it takes.
+            let settled = renderer.settle();
+            settled.map_err(|e| self.let_go(e, &[]))?;
             // On a thread of its own with a time limit: it is waited for here.
             return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files).map(Drawing::Done);
         }

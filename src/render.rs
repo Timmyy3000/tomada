@@ -268,6 +268,8 @@ pub enum GpuFault {
     Lost,
     /// Ask for a texture larger than the card allows.
     Refused,
+    /// Report a lost card once the frame is given to it, before it is fetched.
+    LostLate,
 }
 
 /// The textures and buffers of the last frame, for the next to draw into.
@@ -347,7 +349,7 @@ impl Asked {
 /// Put a test's fault into the frame being drawn, once its textures are made.
 fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     match fault {
-        None => {}
+        None | Some(GpuFault::LostLate) => {}
         Some(GpuFault::Memory) => {
             let words = "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n";
             faults.note(Fault::of(words), words);
@@ -637,6 +639,7 @@ impl Renderer {
     /// waits for its pixels. The next frame can be launched before this one lands.
     pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         let faults = self.faults.clone();
+        let late = self.injected == Some(GpuFault::LostLate);
         self.asked.start();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups)))?;
@@ -644,6 +647,22 @@ impl Renderer {
         });
         if out.is_err() {
             eprintln!("{}", self.asked.line(&self.adapter, width, height));
+        } else if late {
+            faults.note(Fault::Lost, "a test's fault");
+        }
+        out
+    }
+
+    /// Wait until the card has drawn all it was given, and fail if that failed.
+    /// What is given to it next then answers for its own faults and time only.
+    pub fn settle(&mut self) -> Result<()> {
+        let faults = self.faults.clone();
+        let out = faults.watch(|| {
+            let _ = self.device.poll(wgpu::Maintain::Wait);
+            self.sound()
+        });
+        if out.is_err() {
+            eprintln!("[tomada] graphics failure on {} ({}): frame {} of this renderer or one before it, still being drawn", self.adapter.name, self.adapter.backend, self.asked.frames.get());
         }
         out
     }
