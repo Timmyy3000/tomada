@@ -11,6 +11,7 @@
 - A text or vector layer can be drawn below a video track, so words can pass behind a clip. `timeline_inspect` and `layer_inspect` report the drawing order.
 - A film can be graphics alone: the timeline also ends with the last layer that has a duration of its own.
 - Masks on video clips: a shape that can be keyframed, or a matte from a second video, with invert, grow and feather. See [masks](docs/masks.md).
+- `matte_make` cuts people out of a video, everyone or one person of several, on your own machine: a matte for `set_mask`, with a contact sheet that shows the frames most likely to be wrong first, and points to correct it. See [cutouts](docs/cutouts.md). The project format is unchanged by it.
 - A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
 - An engine can be allowed to read single files outside its folders (`--file`, `--file-list`, and `files` in the app's record), so a project that links one clip in Downloads does not open all of Downloads.
 - Groups of layers, one inside another: hide, lock, move, trim, rename or remove a group as one, and move, scale, turn and fade it with keyframes, which draws words sharp at every size of a push. See [groups](docs/groups.md).

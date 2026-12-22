@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
 mod parts;
@@ -32,6 +32,8 @@ mod parts;
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// How long the cutout models stay loaded after their last use.
+const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// One output frame, and how it came to be.
 struct OneFrame {
     rgb: Vec<u8>,
@@ -506,6 +508,31 @@ impl Job {
         }
     }
 
+    /// Do `work`, and when it fails in a way `again` says another go may
+    /// mend, do it again, told of the failure: once for each of `whys`. That
+    /// it starts again is reported at once, as the next of them, and the
+    /// progress goes on from where it was.
+    fn restarting<T>(&mut self, whys: &[&str], mut work: impl FnMut(&dyn Fn(f64, &str), Option<Error>) -> Result<T>, again: impl Fn(&Error) -> bool) -> Result<T> {
+        let (mut from, mut failed) = (0.0, None);
+        for why in whys.iter().map(Some).chain([None]) {
+            let reached = std::cell::Cell::new(0.0f64);
+            let progress = |f: f64, doing: &str| {
+                reached.set(reached.get().max(f));
+                self.progress(from + (1.0 - from) * f, doing);
+            };
+            let (e, why) = match (work(&progress, failed.take()), why) {
+                (Err(e), Some(why)) if again(&e) && !self.is_cancelled() => (e, why),
+                (done, _) => return done,
+            };
+            // A little further, or a client that only takes progress that grows would not hear it.
+            from += (1.0 - from) * reached.get();
+            from += (1.0 - from) * 0.01;
+            self.progress(from, why);
+            failed = Some(e);
+        }
+        unreachable!("the last go returns")
+    }
+
     /// The stage from `lo` to `hi` of the whole call.
     fn stage(&mut self, lo: f64, hi: f64) {
         self.range = (lo, hi);
@@ -564,6 +591,9 @@ pub struct Workspace {
     /// The last peaks made or read, by cache key, so a call that follows
     /// on the same media reads no file, with or without a cache.
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
+    /// The cutout models, loaded, for [`MODELS_KEPT`] after their last use:
+    /// a cutout is often corrected and made again.
+    cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
     /// The layers of the last scene laid out, by all that decides how: the
@@ -1308,7 +1338,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3707,9 +3737,20 @@ impl Workspace {
             let Some(video) = m.matte.as_ref().and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
             // On the source's clock; a matte holds its first and last frame past its ends.
             let (from, until) = (video.start.plus(m.matte_start)?, video.end.plus(m.matte_start)?);
-            let frame = Time::int(1).over(tl.frame_rate)?;
-            if from > c.source_in.plus(frame)? || until.plus(frame)? < c.source_in.plus(c.duration)? {
-                warnings.push(format!("the matte of clip {} covers source times {from} .. {until} s and the clip plays {} .. {} s: outside the matte its first or last frame is held", c.id, c.source_in, c.source_in.plus(c.duration)?));
+            let Some(source) = library.get(&c.media) else { continue };
+            // The source frames the clip plays, with a dissolve's past its own ends.
+            let (start, end) = timeline::plays(tl, c)?;
+            let (a, b) = source.index.shown(start, end)?;
+            // Files round their times, to a millisecond at most.
+            let slack = Time::new(1, 500).expect("a time");
+            if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
+                let (first, last) = source.index.shown(c.source_in, c.source_in.plus(c.duration)?)?;
+                let how = if last - first + 1 > cutout::MAX_FRAMES {
+                    format!("It is longer than one matte may be, {} frames: split it with split_clip, then call matte_make and set_mask for each part", cutout::MAX_FRAMES)
+                } else {
+                    format!("For a matte of all of it call matte_make with clip {} and the same person and points, and set_mask with the mask it gives", c.id)
+                };
+                warnings.push(format!("the matte of clip {0} covers source times {from} .. {until} s and the clip plays {start} .. {end} s, its transitions included: outside the matte its first or last frame is held, and the cutout falls out of step. {how}", c.id));
             }
         }
         for layer in state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.timed())) {
@@ -4218,6 +4259,219 @@ impl Workspace {
         Ok(hex(&hasher.finalize()))
     }
 
+    /// Cut people out of a stretch of video: everyone, or the one person at
+    /// a point. The matte is written to `mattes` beside the project, with a
+    /// contact sheet, and linked to the project. The same media, range and
+    /// settings give the matte made before. The models run on this machine;
+    /// they are downloaded only when `order.download` says the user agreed.
+    pub fn matte_make(&mut self, project: &str, order: &MatteOrder) -> Result<Matte> {
+        let out = self.matte_staged(project, order, None);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    /// [`Workspace::matte_make`] with a stand-in for the models. For tests.
+    #[doc(hidden)]
+    pub fn matte_make_with(&mut self, project: &str, order: &MatteOrder, models: &mut dyn cutout::Models) -> Result<Matte> {
+        let out = self.matte_staged(project, order, Some(models));
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    /// Keep the models loaded for the next cutout, for a while.
+    fn keep_models(&self, models: cutout::models::Real) {
+        let since = Instant::now();
+        *self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()) = Some((since, models));
+        let kept = Arc::downgrade(&self.cutout_models);
+        std::thread::spawn(move || {
+            std::thread::sleep(MODELS_KEPT);
+            if let Some(kept) = kept.upgrade() {
+                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                if kept.as_ref().is_some_and(|k| k.0 == since) {
+                    *kept = None;
+                }
+            }
+        });
+    }
+
+    fn matte_staged(&mut self, project: &str, order: &MatteOrder, stand_in: Option<&mut dyn cutout::Models>) -> Result<Matte> {
+        let invalid = |m: String| Error::new(Code::InvalidRequest, m);
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        let (info, clip) = match (&order.clip, &order.media) {
+            (Some(id), None) => {
+                let (_, state, _) = store::replay(&conn, order.revision)?;
+                let tl = timeline::of(&state)?;
+                let clip = tl.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
+                if clip.stream != Stream::Video {
+                    return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
+                }
+                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, (clip.source_in, clip.source_in.plus(clip.duration)?))))
+            }
+            (None, Some(media)) => (Self::media_named(&library, media)?, None),
+            _ => return Err(invalid("give clip or media: what to cut out of".into())),
+        };
+        let video = info.video.clone().ok_or_else(|| invalid(format!("{:?} has no picture", info.name)))?;
+        let index = &library[&info.hash].index;
+        let ((start, end), own) = clip.unwrap_or(((video.start, video.end), (video.start, video.end)));
+        let given = |(start, end): (Time, Time)| (order.start.unwrap_or(start).max(video.start), order.end.unwrap_or(end).min(video.end));
+        let (start, end) = given((start, end));
+        if end <= start {
+            return Err(invalid(format!("the range is empty: the picture of {:?} runs from {} to {} s of source time", info.name, video.start, video.end)));
+        }
+        let (first, last) = index.shown(start, end)?;
+        // What transitions play past a clip's ends comes on top of the limit:
+        // a clip that may have a matte keeps that when it gets a dissolve.
+        let (own_start, own_end) = given(own);
+        let (a, b) = index.shown(own_start, own_end)?;
+        if b - a + 1 > cutout::MAX_FRAMES {
+            let how = if order.clip.is_some() { "split it with split_clip, and make a matte for each part" } else { "make one for each part, each clip taking the matte of its own part" };
+            return Err(invalid(format!("one matte covers at most {} frames and this range has {}; {how}", cutout::MAX_FRAMES, b - a + 1)));
+        }
+        // Whole frames: every time in the reply, from the first frame's own on, can be passed back.
+        let covered = (index.time_of(first)?, if last as usize + 1 < index.pts.len() { index.time_of(last + 1)? } else { video.end });
+        let touch = |at: Time, x: f64, y: f64, belongs: bool| -> Result<cutout::Touch> {
+            if !(0.0..=video.width as f64).contains(&x) || !(0.0..=video.height as f64).contains(&y) {
+                return Err(invalid(format!("the point ({x}, {y}) is outside the source picture, which is {} by {} pixels", video.width, video.height)));
+            }
+            if at < covered.0 || at >= covered.1 {
+                return Err(invalid(format!("a point is at {at} s and the range is {} to {} s of source time", covered.0, covered.1)));
+            }
+            Ok(cutout::Touch { frame: index.frame_at(at)?.clamp(first, last), x: (x / video.width as f64) as f32, y: (y / video.height as f64) as f32, belongs })
+        };
+        let person = order.person.as_ref().map(|p| touch(p.at, p.x, p.y, true)).transpose()?;
+        let touches = order.points.iter().map(|p| touch(p.at, p.x, p.y, p.belongs)).collect::<Result<Vec<_>>>()?;
+
+        // Where it goes: named by everything that decides it.
+        let mut h = Sha256::new();
+        field(&mut h, "tomada matte", &cutout::VERSION.to_le_bytes());
+        field(&mut h, "media", info.hash.as_bytes());
+        field(&mut h, "frames", &[first.to_le_bytes(), last.to_le_bytes()].concat());
+        for (name, t) in person.iter().map(|t| ("person", t)).chain(touches.iter().map(|t| ("point", t))) {
+            field(&mut h, name, &[&t.frame.to_le_bytes()[..], &t.x.to_le_bytes(), &t.y.to_le_bytes(), &[t.belongs as u8]].concat());
+        }
+        let key = &hex(&h.finalize())[..12];
+        let io = |what: &Path, e: std::io::Error| Error::new(Code::Io, format!("{}: {e}", what.display()));
+        let beside = conn.path().and_then(|p| Path::new(p).parent()).ok_or_else(|| Error::new(Code::Io, "the project has no folder"))?.to_path_buf();
+        let beside = std::fs::canonicalize(&beside).map_err(|e| io(&beside, e))?;
+        let folder = beside.join("mattes");
+        // It may have come with a project from somebody else. No link in it is looked through.
+        let plain = |file: &Path| cache::unlinked(file).is_ok();
+        if !plain(&folder.join("matte")) {
+            return Err(Error::new(Code::UnsafePath, format!("{} is a link, and the engine does not follow it. Move it away, and mattes are written to a folder there", folder.display())));
+        }
+        std::fs::create_dir_all(&folder).map_err(|e| io(&folder, e))?;
+        let stem: String = Path::new(&info.name).file_stem().map_or("video".into(), |s| s.to_string_lossy().chars().take(60).collect());
+        let name = portable_name(&format!("{stem}-{key}"));
+        let note = folder.join(format!("{name}.json"));
+        if let Some(mut made) = cache::unlinked(&note).and_then(std::fs::read).ok().and_then(|b| serde_json::from_slice::<Matte>(&b).ok()) {
+            let beside = |path: &str| folder.join(Path::new(path).file_name().unwrap_or_default());
+            let (matte, sheet) = (beside(&made.media.path), beside(&made.sheet.path));
+            // Linked only when it is still the matte that was made; otherwise it is made anew, beside it.
+            if plain(&matte) && plain(&sheet) && matte.is_file() && sheet.is_file() && self.hash_of(&matte)? == made.mask.matte {
+                drop(conn);
+                made.media = self.media_import(project, &self.root.short(&matte))?;
+                (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
+                return Ok(made);
+            }
+        }
+        // What a crash left behind. A matte being written now is written to all the time.
+        for left in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = left.file_name().to_string_lossy().into_owned();
+            let old = left.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 3600));
+            if name.starts_with('.') && name.ends_with(".tmp") && old {
+                let _ = std::fs::remove_file(left.path());
+            }
+        }
+        // A matte is never written over: one whose sheet was deleted may still mask a clip.
+        let free = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name}-{n}") }).find(|n| ["mkv", "png"].iter().all(|e| std::fs::symlink_metadata(folder.join(format!("{n}.{e}"))).is_err()));
+        let name = free.expect("there is always another number");
+        let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
+        let kept = self.kept_of(&conn, project, &library);
+
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height };
+        self.ask_matrices(&library, std::iter::once(&source))?;
+        let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..index.clone() };
+        let job = self.job.clone();
+        // Five key frames a second.
+        let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);
+        let step = (((last - first + 1) as f64 / seconds / 5.0).round() as i64).max(1);
+        let wanted = cutout::Order { video: &info.hash, file: &source.file, index, width: video.width as usize, height: video.height as usize, first, last, step, person, touches };
+        let mut warnings = Vec::new();
+        let make = |models: &mut dyn cutout::Models, progress: &dyn Fn(f64, &str)| -> Result<(cutout::Made, crate::paths::Pending)> {
+            let pending = self.root.begin(&matte, "mkv", false, &kept)?;
+            let mut encoder = Encoder::grey(pending.tmp(), video.width, video.height)?;
+            // Each frame once, at its own time.
+            let mut write = |at: i64, grey: &[u8]| encoder.grey_frame(index.time_of(at)?.minus(covered.0)?.as_f64(), grey);
+            let made = cutout::make(&wanted, models, &mut write, progress, &|| job.is_cancelled())?;
+            encoder.finish()?;
+            Ok((made, pending))
+        };
+        let mut stages = self.job.clone();
+        let ((made, pending), device) = match stand_in {
+            Some(models) => (make(models, &|f, doing| job.progress(f, doing))?, models.device()),
+            None => {
+                stages.stage(0.0, 0.2);
+                let dir = cutout::models::ready(order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
+                stages.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
+                let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let mut models = Some(held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?);
+                let on_card = models.as_ref().is_some_and(|m| m.on_card());
+                let mut tries = 0;
+                let made = stages.restarting(
+                    &["the graphics card failed: starting again", "the graphics card failed again: starting on the processor, which is much slower"],
+                    |progress, failed| {
+                        if let Some(e) = failed {
+                            // Once more on the card, all of it anew: most of its failures pass.
+                            tries += 1;
+                            models = None;
+                            if tries > 1 {
+                                warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
+                            }
+                            models = Some(cutout::models::Real::open(&dir, tries < 2)?);
+                        }
+                        make(models.as_mut().expect("opened above"), progress)
+                    },
+                    |e| on_card && e.code == Code::Render,
+                )?;
+                let models = models.expect("opened above");
+                let device = cutout::Models::device(&models);
+                if models.on_card() || !on_card {
+                    self.keep_models(models);
+                }
+                (made, device)
+            }
+        };
+        job.check()?;
+        for (a, b) in &made.lost {
+            warnings.push(format!("the person was not found from {} to {} s; if they are there, give a point on them with belongs: true", index.time_of(*a)?, index.time_of(*b)?));
+        }
+        if let Some((at, share)) = made.taken.filter(|t| t.1 > cutout::MUCH) {
+            warnings.push(format!("points with belongs: false took {:.1}% of the person with them at {} s, where they have the colour of what is behind: look at that frame. To keep them whole there, add a point on them with belongs: true, or move the other point further from them", share * 100.0, index.time_of(at)?));
+        }
+        self.root.write_png(&sheet, &made.sheet.png(index)?, false, &kept)?;
+        pending.commit(&kept)?;
+        drop(conn);
+        let media = self.media_import(project, &matte)?;
+        let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
+        let out = Matte {
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            media,
+            start: covered.0,
+            end: covered.1,
+            frames: (last - first + 1) as u64,
+            people: made.people,
+            sheet: MatteSheet { path: sheet, frames: made.doubts, shows: PixelRect { x0: x0 as u32, y0: y0 as u32, x1: x1 as u32, y1: y1 as u32 }, cell_width: cell_width as u32, cell_height: cell_height as u32 },
+            device,
+            reused: false,
+            warnings,
+        };
+        // Last: its being there says the rest is.
+        let json = serde_json::to_vec_pretty(&out).map_err(|e| Error::new(Code::Io, e.to_string()))?;
+        std::fs::write(&note, json).map_err(|e| io(&note, e))?;
+        Ok(out)
+    }
+
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
@@ -4584,6 +4838,7 @@ impl Workspace {
             Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
             Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
             Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::MatteMake { project, clip, media, revision, start, end, person, points, download } => out(self.matte_make(&project, &MatteOrder { clip, media, revision, start, end, person, points, download })?),
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
@@ -4644,5 +4899,50 @@ impl Drop for Workspace {
         if let Some(starting) = self.gpu_starting.take() {
             let _ = starting.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_starts_again_says_so_at_once_and_never_goes_back() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let job = {
+            let heard = heard.clone();
+            Job::new().on_progress(move |f, doing| heard.lock().unwrap().push((f, doing.to_string())))
+        };
+        let mut stages = job.clone();
+        stages.stage(0.2, 1.0);
+        let card = |e: &Error| e.code == Code::Render;
+        let mut goes = 0;
+        let done = stages.restarting(&["starting again", "on the processor"], |progress, failed| {
+            goes += 1;
+            assert_eq!(failed.is_some(), goes > 1);
+            progress(0.1, "finding people");
+            if goes < 3 {
+                progress(0.5, "drawing");
+                return Err(Error::new(Code::Render, "the card is gone"));
+            }
+            progress(1.0, "drawing");
+            Ok(failed.unwrap().message)
+        }, card);
+        assert_eq!(done.unwrap(), "the card is gone");
+        let heard = std::mem::take(&mut *heard.lock().unwrap());
+        assert_eq!((heard[2].1.as_str(), heard[5].1.as_str()), ("starting again", "on the processor"), "{heard:?}");
+        // By more than the tenth of a percent a client is told of.
+        assert!(heard.windows(2).all(|w| w[1].0 > w[0].0 + 0.001) && heard.last().unwrap().0 > 0.999, "{heard:?}");
+        // And it ends: with the last failure, when none of the goes went well.
+        let mut goes = 0;
+        let e = stages.restarting(&["again"], |_, _| -> Result<()> { goes += 1; Err(Error::new(Code::Render, "")) }, card).unwrap_err();
+        assert_eq!((e.code, goes), (Code::Render, 2));
+        // Another kind of failure, and a cancel, are not tried again.
+        let mut tries = 0;
+        let mut fail = |code: Code| job.clone().restarting(&["again"], |_, _| -> Result<()> { tries += 1; Err(Error::new(code.clone(), "")) }, card).unwrap_err().code;
+        assert_eq!(fail(Code::Media), Code::Media);
+        job.cancel();
+        assert_eq!(fail(Code::Render), Code::Render);
+        assert_eq!(tries, 2);
     }
 }

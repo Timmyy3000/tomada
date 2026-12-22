@@ -264,6 +264,18 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     Ok(p)
 }
 
+/// The stretch of its source a video clip plays, end exclusive: its own, and
+/// what a dissolve at either end plays past that.
+pub fn plays(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
+    let (mut from, mut until) = (clip.source_in, clip.source_in.plus(clip.duration)?);
+    let named = |i: Option<usize>| i.is_some_and(|i| tl.clips[i].id == clip.id);
+    for w in windows(tl)?.iter().filter(|w| named(w.from) || named(w.to)) {
+        let source = |k: i64| clip.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
+        (from, until) = (from.min(source(w.first)?), until.max(source(w.end)?));
+    }
+    Ok((from, until))
+}
+
 pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
     let windows = windows(tl)?;
     let mut clips = Vec::new();

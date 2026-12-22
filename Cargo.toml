@@ -27,12 +27,18 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.17"
 sha2 = "0.10"
 notify = "=8.2.0"
+# Person cutouts: ONNX Runtime is loaded at run time from the models folder,
+# so the engine builds and runs without it.
+ort = { version = "=2.0.0-rc.11", default-features = false, features = ["std", "load-dynamic", "directml"] }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+# Finding the graphics card to run models on; the version wgpu uses.
+windows = { version = "0.58", features = ["Win32_Graphics_Dxgi"] }
 
 [profile.dev]
 opt-level = 1
