@@ -246,17 +246,17 @@ fn six_pictures_at_once_play_without_a_stop() {
     assert!(handed < MOST && screen < MOST, "stood still for {handed:.0} ms, {screen:.0} ms on the screen");
 }
 
-/// The clock runs away from the picture by most of a second, over large footage: the
+/// The clock runs away from the picture by more than a second, over large footage: the
 /// decoder that is open reads on, and no other is started in its place.
 #[test]
 fn a_late_clock_over_large_footage_is_caught_up_with() {
-    let root = Root::new("late", "testsrc2=size=2560x1440:rate=15:duration=9");
-    let head = root.film(&[(0, Time::ZERO, Time::int(1), Time::int(7), 1.0)]);
+    let root = Root::new("late", "testsrc2=size=2560x1440:rate=15:duration=12");
+    let head = root.film(&[(0, Time::ZERO, Time::int(1), Time::int(10), 1.0)]);
     let mut live = Live::open(&root);
     live.rest_at(2, 0, head);
-    // Twice: 0.8 s are gone at once.
-    let late = |seconds: f64| (seconds * RATE) as i32 + if seconds > 1.5 { 24 } else { 0 } + if seconds > 3.5 { 24 } else { 0 };
-    let (handed, screen) = live.play("a clock that is late over 1440p", 3, 0, 200, head, late);
+    // Twice 1.3 s are gone at once, more than the frames that wait make up for.
+    let late = |seconds: f64| (seconds * RATE) as i32 + if seconds > 1.5 { 40 } else { 0 } + if seconds > 4.0 { 40 } else { 0 };
+    let (handed, screen) = live.play("a clock that is late over 1440p", 3, 0, 290, head, late);
     drop(live.end());
     assert!(handed < MOST && screen < MOST, "stood still for {handed:.0} ms, {screen:.0} ms on the screen");
 }
