@@ -39,6 +39,14 @@ fn line_endings_do_not_change_the_hash() {
     assert_eq!(unix.hash, crate::state::sha256_hex(unix.source.as_bytes()));
 }
 
+/// A project holds a built-in effect by its hash. When a file here changes,
+/// put the hash it had in `EARLIER`, or old projects would ask to be allowed.
+#[test]
+fn built_in_files_keep_their_hashes() {
+    let held: Vec<(&str, &str)> = builtin::all().iter().map(|f| (f.manifest.name.as_str(), &f.hash[..16])).collect();
+    assert_eq!(held, [("colour_adjust", "4f33a3e99f9bcd97")]);
+}
+
 /// Every error names the author's own line, whatever Tomada adds below.
 #[test]
 fn an_error_names_the_line_in_the_file() {
@@ -124,6 +132,15 @@ fn a_loop_needs_an_end_that_can_be_counted() {
         ("for (var a = 100000000.0; a < 100000010.0; a += 0.1) { }", "a step lost to rounding"),
         ("for (var i = 0; i < 100000; i++) { }", "too many turns"),
         ("for (;;) { }", "nothing"),
+        ("for (var a = 0.0; a < 1.0e-37; a += 1.0e-39) { }", "a step some cards take for zero"),
+        ("var i = 0; let go = i < 10; for (; go; i++) { }", "a condition worked out once, before it"),
+        ("var i = 0; let n = i + 1; for (; i < 10; i = n) { }", "a step worked out once, before it"),
+        ("var i = 0; let was = i; for (; was < 10; i++) { }", "a count read once, before it"),
+        ("var i = 0; let was = i; for (; i < 10; i = was + 1) { }", "a step from a count read once"),
+        (
+            "var i = 0; let was = i; for (; was < 10 && params.amount > 0.0; i++) { }",
+            "one half of a condition, read once",
+        ),
     ] {
         let file = with(&format!(
             "fn back(p: ptr<function, i32>) {{ *p = 0; }}\nfn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n"
@@ -143,6 +160,200 @@ fn the_work_of_one_pixel_is_counted_and_capped() {
     // Also through functions that call functions.
     let e = with("fn a(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 90; i++) { c += sample(uv); } return c; }\nfn b(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 90; i++) { c += a(uv); } return c; }\nfn effect(uv: vec2f) -> vec4f { return b(uv); }\n").unwrap_err();
     assert!(e.message.contains("operations for one pixel"), "{e}");
+}
+
+/// What is moved counts by its size, in every way of moving it.
+#[test]
+fn large_values_are_weighed() {
+    let arrays = "struct Many { all: array<vec4f, 1024> }\nfn fresh() -> Many { var m: Many; return m; }\nfn first(m: Many) -> f32 { return m.all[0].x; }\nfn idle() { var m: array<vec4f, 1024>; m[0] = vec4f(1.0); }\n";
+    for (code, why) in [
+        (
+            "var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; for (var i = 0; i < 1000; i++) { b = a; a = b; }",
+            "copied to and fro",
+        ),
+        ("var m: Many; for (var i = 0; i < 200; i++) { m = fresh(); }", "returned"),
+        ("var m: Many; var x = 0.0; for (var i = 0; i < 200; i++) { x += first(m); }", "handed over"),
+        ("for (var i = 0; i < 200; i++) { idle(); }", "set to zero at each call"),
+        ("var m: Many; for (var i = 0; i < 200; i++) { m = Many(); }", "set to zero in place"),
+    ] {
+        let e = with(&format!("{arrays}fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n")).expect_err(why);
+        assert!(e.message.contains("operations for one pixel"), "{why}: {e}");
+    }
+    // One pixel of a large array costs what one pixel does.
+    let small = body("var a: array<vec4f, 1024>; for (var i = 0; i < 1000; i++) { a[i] = vec4f(1.0); }")
+        .unwrap()
+        .work;
+    assert!(small < 20_000, "{small}");
+}
+
+/// Room made by hand between the members of a struct wraps round too, and one
+/// backend writes it out line by line.
+#[test]
+fn a_struct_has_its_natural_layout() {
+    for (members, why) in [
+        ("@size(4294967280u) a: vec4f, b: vec4f, c: vec4f", "a size that wraps"),
+        ("@ /* so */ size(4096) a: vec4f, b: vec4f", "a size, with a comment in it"),
+        ("a: vec4f, @align(4096) b: vec4f", "an alignment"),
+        ("a: vec4f, @size(2048) b: vec4f", "a size at the end"),
+    ] {
+        let file = with(&format!(
+            "struct Big {{ {members} }}\nfn effect(uv: vec2f) -> vec4f {{ var b: Big; b.a = sample(uv); return b.a; }}\n"
+        ));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.starts_with("line 8: ") && e.message.contains("@size or @align"), "{why}: {e}");
+    }
+    with("struct Many { a: f32, b: vec3f, c: bool, d: mat3x3f, e: array<vec2f, 3>, f: vec2f }\nstruct More { a: f32, m: Many, z: array<Many, 2> }\nfn effect(uv: vec2f) -> vec4f { var b: More; b.m.f = uv; return vec4f(b.m.f, 0.0, 1.0); }\n").unwrap();
+}
+
+/// The condition is worked out once more than the loop turns.
+#[test]
+fn a_loop_that_never_turns_still_asks() {
+    let long = " && uv.x < 2.0".repeat(200);
+    let of = |condition: &str| body(&format!("for (var i = 0; i < 1000; i++) {{ for (var j = 0; j < 0{condition}; j++) {{ }} }}"));
+    assert!(of("").unwrap().work < 50_000);
+    let e = of(&long).expect_err("a thousand times two hundred comparisons");
+    assert!(e.message.contains("operations for one pixel"), "{e}");
+}
+
+/// naga writes code no card can take for two dynamic indexes into one value
+/// that is in no variable.
+#[test]
+fn a_value_is_indexed_once_unless_it_is_in_a_variable() {
+    let effect = "fn effect(uv: vec2f) -> vec4f {\nlet i = i32(uv.x * 3.0); let j = i32(uv.y * 3.0);\n";
+    for (code, why) in [
+        ("var a: array<f32, 4>; let w = a;\nreturn vec4f(w[i] * w[j]);\n}", "held by let"),
+        ("var a: mat4x4f; let w = a;\nreturn w[i] * w[j];\n}", "a matrix"),
+        (
+            "var a: array<f32, 4>;\nreturn vec4f(both(a, i, j));\n}\nfn both(w: array<f32, 4>, i: i32, j: i32) -> f32 { return w[i] * w[j]; }",
+            "an argument",
+        ),
+    ] {
+        let e = with(&format!("{effect}{code}\n")).err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("put it in a var first") && e.message.starts_with("line "), "{why}: {e}");
+    }
+    for code in [
+        "var a: array<f32, 4>; let w = a;\nreturn vec4f(w[i] * w[2]);\n}",
+        "var a: array<f32, 4>;\nreturn vec4f(a[i] * a[j]);\n}",
+        "let v = vec4f(uv, uv);\nreturn vec4f(v[i] * v[j]);\n}",
+    ] {
+        with(&format!("{effect}{code}\n")).unwrap_or_else(|e| panic!("{code}: {e}"));
+    }
+}
+
+/// Tables are what effects are made of: where one is refused, what is said to
+/// do is enough.
+#[test]
+fn a_table_that_is_refused_is_taken_from_a_variable() {
+    let table = |n: usize, ty: &str| format!("const TABLE = array<{ty}, {n}>({});\n", vec![format!("{ty}(0.5)"); n].join(", "));
+    let reads = |name: &str| (0..8).map(|k| format!("s += {name}[(j + {k}) % 512];\n")).collect::<String>();
+    let colours = |held: &str, name: &str| {
+        format!(
+            "{}fn effect(uv: vec2f) -> vec4f {{\nlet j = i32(uv.x * 500.0); var s = vec3f(0.0); {held}\n{}return vec4f(s, 1.0);\n}}\n",
+            table(512, "vec3f"),
+            reads(name)
+        )
+    };
+    let points = |held: &str, name: &str| {
+        format!(
+            "{}fn effect(uv: vec2f) -> vec4f {{\nvar s = vec4f(0.0); {held}\nfor (var j = 0; j < 500; j++) {{ s += {name}[j]; }}\nreturn s;\n}}\n",
+            table(500, "vec4f")
+        )
+    };
+    for (why, refused, taken) in [
+        ("a colour table read eight times", colours("", "TABLE"), colours("var table = TABLE;", "table")),
+        ("a loop over 500 points", points("", "TABLE"), points("var table = TABLE;", "table")),
+    ] {
+        let e = with(&refused).err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("var table = TABLE;"), "{why}: {e}");
+        with(&taken).unwrap_or_else(|e| panic!("{why}, as told: {e}"));
+    }
+}
+
+/// A size past 4 GB wraps round to a small one where it is counted in 32 bits.
+#[test]
+fn a_huge_value_is_not_small() {
+    for (declared, used, why) in [
+        ("", "var a: array<vec4f, 268435457>; a[0] = vec4f(1.0);", "an array that measures 16 bytes"),
+        ("", "var a: array<array<vec4f, 65536>, 4097>; a[0][0] = vec4f(1.0);", "an array of arrays"),
+        (
+            "struct Big { a: array<vec4f, 268435456>, b: vec4f }\n",
+            "var a: Big; a.b = vec4f(1.0);",
+            "a struct",
+        ),
+        (
+            "struct Big { a: array<vec4f, 134217728>, b: array<vec4f, 134217728>, c: vec4f }\n",
+            "var a: Big; a.c = vec4f(1.0);",
+            "a struct whose members add up to it",
+        ),
+        (
+            "struct One { a: array<vec4f, 268435457> }\n",
+            "var a: array<One, 2>; a[0].a[0] = vec4f(1.0);",
+            "an array of such structs",
+        ),
+        ("var<private> a: array<vec4f, 268435457>;\n", "a[0] = vec4f(1.0);", "a private one"),
+    ] {
+        let file = with(&format!("{declared}fn effect(uv: vec2f) -> vec4f {{\n{used}\nreturn sample(uv);\n}}\n"));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("takes more than"), "{why}: {e}");
+    }
+}
+
+/// To index a value that is in no variable, the card first copies all of it into one.
+#[test]
+fn indexing_a_value_costs_a_copy_of_it() {
+    let table = format!("const TABLE = array<vec4f, 256>({});\n", vec!["vec4f(1.0)"; 256].join(", "));
+    for (code, why) in [
+        (
+            "var a: array<vec4f, 1024>; let held = a; var s = vec4f(0.0); for (var j = 0; j < 1000; j++) { s += held[j]; }",
+            "held by let",
+        ),
+        ("var s = vec4f(0.0); for (var j = 0; j < 1000; j++) { s += TABLE[j % 256]; }", "a constant"),
+    ] {
+        let file = with(&format!("{table}fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv) + s;\n}}\n"));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("operations for one pixel"), "{why}: {e}");
+        assert!(
+            e.message.starts_with("line 10: ") && e.message.contains("copy it into a var first"),
+            "{why}: {e}"
+        );
+    }
+    // Told of also where the function that does it is only called.
+    let called = with(&format!("{table}fn pick(j: i32) -> vec4f {{\nreturn TABLE[j];\n}}\nfn effect(uv: vec2f) -> vec4f {{ var s = vec4f(0.0); for (var j = 0; j < 1000; j++) {{ s += pick(j % 256); }} return s; }}\n")).unwrap_err();
+    assert!(
+        called.message.starts_with("line 10: ") && called.message.contains("copy it into a var first"),
+        "{called}"
+    );
+    // The copies are variables too: five of 16 KB are more than is allowed at once.
+    let five: String = (0..5)
+        .map(|i| format!("var a{i}: array<vec4f, 1024>; let h{i} = a{i}; s += h{i}[j];\n"))
+        .collect();
+    let e = body(&format!("let j = i32(uv.x * 9.0); var s = vec4f(0.0);\n{five}")).unwrap_err();
+    assert!(e.message.contains("of variables at once"), "{e}");
+    let e = body("let j = i32(uv.x * 9.0); var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; let h = a; let g = b; var s = h[j] + g[j] + a[j] + b[j]; let k = a; s += k[j];").unwrap_err();
+    assert!(e.message.contains("of variables at once"), "two in variables, three copies: {e}");
+    // In a variable of its own it costs what it is.
+    with(&format!("{table}fn effect(uv: vec2f) -> vec4f {{\nvar t = TABLE; var s = vec4f(0.0); for (var j = 0; j < 1000; j++) {{ s += t[j % 256]; }}\nreturn sample(uv) + s;\n}}\n")).unwrap();
+}
+
+#[test]
+fn the_variables_held_at_once_are_capped() {
+    // Five arrays of 16 KB: in one function, in private variables, and down a chain of calls.
+    let five = "var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; var c: array<vec4f, 1024>; var d: array<vec4f, 1024>; var e: array<vec4f, 1024>; a[0] = b[0] + c[0] + d[0] + e[0];";
+    let own = body(five).unwrap_err();
+    assert!(own.message.contains("of variables at once"), "{own}");
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv) + last(); }\n";
+    let private: String = (0..5).map(|i| format!("var<private> p{i}: array<vec4f, 1024>;\n")).collect();
+    let e = with(&format!("{private}fn last() -> vec4f {{ return p0[0]; }}\n{effect}")).unwrap_err();
+    assert!(e.message.contains("of variables at once"), "{e}");
+    let chain = |n: usize| {
+        let first = "fn f0() -> vec4f { var a: array<vec4f, 1024>; return a[0]; }\n".to_string();
+        let more: String = (1..n)
+            .map(|i| format!("fn f{i}() -> vec4f {{ var a: array<vec4f, 1024>; return a[0] + f{}(); }}\n", i - 1))
+            .collect();
+        with(&format!("{first}{more}fn last() -> vec4f {{ return f{}(); }}\n{effect}", n - 1))
+    };
+    chain(3).unwrap();
+    assert!(chain(5).unwrap_err().message.contains("of variables at once"));
 }
 
 #[test]
@@ -233,4 +444,40 @@ fn a_blur_is_stored_as_it_was() {
     ] {
         assert_eq!(serde_json::to_string(&serde_json::from_str::<Op>(op).unwrap()).unwrap(), op);
     }
+}
+
+/// Were a loop to get past every check, it still ends as it runs. On a
+/// processor only: with nothing but the budget to stop it, no card is risked.
+#[test]
+fn a_budget_ends_a_loop_the_checks_never_saw() {
+    use crate::effects::look::{Look, Place};
+    let mut renderer = crate::render::Renderer::new().unwrap();
+    if !renderer.adapter().software {
+        return eprintln!("skipped: not on a graphics card");
+    }
+    let picture = strip::test_picture(32, 18);
+    let mut draw = |code: &str, turns: u32| {
+        let file = File::parse_on_a_budget(&format!("{HEAD}{code}"), turns).unwrap_or_else(|e| panic!("{code}: {e}"));
+        let look = Look::new(std::sync::Arc::new(file), &EffectParams::new(), 0.0, "x");
+        renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap().pixels
+    };
+    let end = "return sample(uv);\n}\n";
+    for (code, why) in [
+        ("fn effect(uv: vec2f) -> vec4f { var x = uv.x; loop { x = fract(x * 1.7 + 0.1); if (x > 2.0) { break; } } return vec4f(x); }\n".to_string(), "no end at all"),
+        (format!("fn effect(uv: vec2f) -> vec4f {{ var i = 0; let go = i < 10; for (; go; i++) {{ }}\n{end}"), "a condition worked out once"),
+        (format!("fn effect(uv: vec2f) -> vec4f {{ for (var i = 0; i < 10; i++) {{ i = 0; continue; }}\n{end}"), "always going on"),
+        (format!("fn turned(v: f32) -> f32 {{ var x = v; loop {{ x = fract(x + 0.1); if (x > 2.0) {{ break; }} }} return x; }}\nfn effect(uv: vec2f) -> vec4f {{ let x = turned(uv.x);\n{end}"), "in a function it calls"),
+        (format!("fn effect(uv: vec2f) -> vec4f {{ loop {{ loop {{ if (uv.x > 3.0) {{ break; }} }} if (uv.x > 3.0) {{ break; }} }}\n{end}"), "one inside another"),
+    ] {
+        let pixels = draw(&code, 5000);
+        assert!(pixels.iter().all(|p| *p == [1.0, 0.0, 1.0, check::SPENT]), "{why}: {:?}", pixels[0]);
+    }
+    // What ends by itself is not touched: the same pixels on a tight budget and a wide one.
+    let honest = "fn effect(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 40; i++) { c += sample(uv + vec2f(f32(i), 0.0) / size) / 40.0; } return c; }\n";
+    assert!(draw(honest, 42) == draw(honest, 1_000_000) && draw(honest, 42)[0][3] > 0.9);
+    // What passes the checks has room to spare, with every loop at its longest, in loops and functions.
+    let nested = "fn inner(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 9; i++) { for (var j = 8; j >= 0; j--) { c += vec4f(1.0 / 324.0); } } return c; }\nfn effect(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var k = 0; k < 4; k++) { c += inner(uv); } c += blur(uv, 3.0) * 0.0; return c; }\n";
+    let look = Look::new(std::sync::Arc::new(with(nested).unwrap()), &EffectParams::new(), 0.0, "x");
+    let pixels = renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap();
+    assert!(pixels.pixels.iter().all(|p| (p[0] - 1.0).abs() < 0.001));
 }

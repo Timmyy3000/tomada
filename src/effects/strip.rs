@@ -154,6 +154,8 @@ pub fn shots(file: &File, moments: &[f64]) -> Vec<Shot> {
 pub struct Seen {
     pub cell: EffectCell,
     pub small: Rgba,
+    /// How much of what was see-through before no longer is, 0 to 1.
+    pub filled: f64,
     /// A hash of every bit of the result.
     pub bits: [u8; 32],
 }
@@ -166,8 +168,12 @@ pub fn bits(raw: &Raw) -> [u8; 32] {
 pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
     let (mut invalid, mut clipped, mut change) = (0u64, 0u64, 0.0f64);
     let mut drawn = Vec::with_capacity(before.data.len());
+    let (mut empty, mut filled, mut endless) = (0u64, 0u64, 0u64);
     let (mut low, mut high) = ([1.0f32; 4], [0.0f32; 4]);
     for (px, was) in raw.pixels.iter().zip(before.data.chunks_exact(4)) {
+        let spent = px[3] == super::check::SPENT;
+        let px = if spent { &[1.0, 0.0, 1.0, 1.0] } else { px };
+        endless += spent as u64;
         if px.iter().any(|v| !v.is_finite()) {
             invalid += 1;
         } else if px.iter().any(|v| !(-0.001..=1.001).contains(v)) {
@@ -175,12 +181,14 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
         }
         // What drawing makes of it: no number is 0, and the rest is cut off.
         let px = px.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        empty += (was[3] == 0) as u64;
+        filled += (was[3] == 0 && px[3] > 0.95) as u64;
         for (i, v) in px.iter().enumerate() {
             low[i] = low[i].min(*v);
             high[i] = high[i].max(*v);
         }
         for i in 0..3 {
-            change += ((px[i] * px[3] * 255.0) as f64 - was[i] as f64).abs();
+            change += ((px[i] * px[3] * 255.0) as f64 - was[i] as f64 * was[3] as f64 / 255.0).abs();
         }
         drawn.push(px);
     }
@@ -194,9 +202,11 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
             mean_change,
             blank,
             invalid_pixels: invalid,
+            endless_pixels: endless,
             clipped_pixels: clipped,
         },
         small,
+        filled: filled as f64 / empty.max(1) as f64,
         bits: bits(raw),
     }
 }
@@ -339,6 +349,10 @@ pub fn warnings(file: &File, seen: &[Seen], order_independent: bool, ms: f64, so
             invalid.join(", ")
         ));
     }
+    let endless = named(&|c| c.endless_pixels > 0);
+    if !endless.is_empty() {
+        out.push(format!("loops that did not end and were stopped, drawn magenta, at {}", endless.join(", ")));
+    }
     let blank = named(&|c| c.blank);
     if !blank.is_empty() {
         out.push(format!("a blank picture at {}", blank.join(", ")));
@@ -348,6 +362,9 @@ pub fn warnings(file: &File, seen: &[Seen], order_independent: bool, ms: f64, so
     }
     if seen.first().is_some_and(|s| s.cell.mean_change == 0.0) {
         out.push("the defaults do not change the picture".into());
+    }
+    if seen.first().is_some_and(|s| s.filled > 0.5) {
+        out.push("it paints where the layer is empty, and would cover the whole frame: return the alpha of sample(uv) there".into());
     }
     let same = |row: &str| {
         let mut of = seen.iter().filter(|s| s.cell.row == row).map(|s| s.bits);

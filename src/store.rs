@@ -18,6 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::effects::builtin;
 use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
@@ -676,8 +677,17 @@ impl AssetCheck for Check<'_> {
         Ok(())
     }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
-        let Some(row) = effects::find(self.0, name)? else { return Ok(None) };
-        Ok(Some((row.hash, crate::effects::file::stored_manifest(&row.source)?)))
+        let row = effects::find(self.0, name)?;
+        // The engine's own, unless the project has another of that name: a
+        // clip or layer given one takes the version of today, copied into the
+        // project with the edit.
+        if row.as_ref().is_none_or(|r| r.hash != name && builtin::own(&r.hash)) {
+            if let Some(file) = builtin::find(name) {
+                effects::put(self.0, &file)?;
+                return Ok(Some((file.hash.clone(), file.manifest.clone())));
+            }
+        }
+        row.map(|r| Ok((r.hash, crate::effects::file::stored_manifest(&r.source)?))).transpose()
     }
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)

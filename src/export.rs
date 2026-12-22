@@ -121,7 +121,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     }
     for c in tl.clips.iter().filter(|c| !c.keyframes.is_empty()) {
         let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
-            Some(id) => format!("{id:?} radius"),
+            Some(id) => format!("{id:?} {}", l.param.as_ref().map_or("", |p| p.as_str())),
             None if l.property == Animated::Mask => "mask".to_string(),
             None => serde_json::to_value(l.property).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
         }).collect();
