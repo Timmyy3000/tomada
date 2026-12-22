@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.37.0";
+pub const CONTRACT_VERSION: &str = "0.37.1";
 
 // ------------------------------------------------------------------ errors
 
@@ -35,6 +35,13 @@ pub enum Code {
     NewerFormat,
     Io,
     Render,
+    /// The graphics card has too little free memory to draw a frame, often
+    /// because another program fills it. Nothing was kept; the same call
+    /// works once there is room.
+    GpuMemory,
+    /// The graphics card stopped, was reset or was taken away during the
+    /// call. Nothing was kept; the next call starts it again.
+    GpuLost,
     /// FFmpeg is missing or could not read or write a media file.
     Media,
     /// The input uses something this build does not draw, such as an SVG

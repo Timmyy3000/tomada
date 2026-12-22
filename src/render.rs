@@ -18,6 +18,9 @@
 //!
 //! All colour maths is on sRGB-encoded 8-bit values; targets are never *Srgb.
 
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
+
 use crate::contract::{Adapter, Code, Error, Result};
 use crate::image::Rgba;
 use crate::text::Shape;
@@ -136,7 +139,193 @@ struct Stage<'a> {
     ink: Option<[u32; 4]>,
 }
 
+/// What went wrong on the graphics card.
+#[derive(Clone, Debug, PartialEq)]
+enum Fault {
+    Memory,
+    Lost,
+    /// Anything else, in wgpu's words.
+    Refused(String),
+}
+
+impl Fault {
+    /// wgpu files most failed allocations and lost devices under validation
+    /// errors, so its words decide, not its type.
+    fn of(words: &str) -> Fault {
+        let words_lower = words.to_lowercase();
+        let says = |any: &[&str]| any.iter().any(|w| words_lower.contains(w));
+        if says(&["not enough memory", "out of memory"]) {
+            Fault::Memory
+        } else if says(&["device is lost", "device lost", "device with 'tomada' label is invalid"]) {
+            Fault::Lost
+        } else {
+            Fault::Refused(words.trim().to_string())
+        }
+    }
+
+    fn error(self) -> Error {
+        match self {
+            Fault::Memory => Error::new(Code::GpuMemory, "There isn't enough graphics memory. Close other apps that use the graphics card, then try again."),
+            Fault::Lost => Error::new(Code::GpuLost, "The graphics card stopped responding. Try again; if it keeps happening, restart the computer or update the graphics driver."),
+            Fault::Refused(words) => err(format!("the graphics card could not draw this: {words}")),
+        }
+    }
+}
+
+/// The first fault since the last frame, set by wgpu's callbacks. Without a
+/// handler of our own wgpu ends the process on any error.
+#[derive(Clone, Default)]
+struct Faults(Arc<Mutex<Option<Fault>>>);
+
+impl Faults {
+    fn note(&self, fault: Fault, words: &str) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The first cause stands, except that one we have a name for beats one we have not.
+        if held.is_none() || (matches!(*held, Some(Fault::Refused(_))) && !matches!(fault, Fault::Refused(_))) {
+            eprintln!("[tomada] graphics error: {}", words.trim());
+            *held = Some(fault);
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    fn take(&self) -> Option<Fault> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Run `work`, and fail if the card reported anything while it ran. wgpu
+    /// still panics where it has no way to report, such as waiting for a
+    /// device that is gone; that too becomes an error.
+    fn watch<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        match (self.take(), done) {
+            (Some(fault), _) => Err(fault.error()),
+            (None, Ok(done)) => done,
+            (None, Err(panic)) => {
+                let words = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                Err(Fault::of(&words).error())
+            }
+        }
+    }
+}
+
+/// A fault for a test to put into the next frame.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GpuFault {
+    /// Report a failed allocation in the words wgpu uses for one.
+    Memory,
+    /// Destroy the device, as a driver reset does.
+    Lost,
+    /// Ask for a texture larger than the card allows.
+    Refused,
+}
+
+/// The textures and buffers of the last frame, for the next to draw into.
+/// Made anew for every frame they would empty and refill the allocator's
+/// blocks each time: over 100 MB asked of the driver and given back per
+/// frame, which one that frees late runs out of part-way through an export.
+/// Every one is cleared or written whole before it is read, so what an
+/// earlier frame left in it never shows.
+#[derive(Default)]
+struct Pool {
+    textures: Vec<(TextureKey, wgpu::Texture)>,
+    buffers: Vec<(BufferKey, wgpu::Buffer)>,
+}
+
+type TextureKey = (u32, u32, wgpu::TextureFormat, wgpu::TextureUsages);
+type BufferKey = (u64, wgpu::BufferUsages);
+
+/// The first spare that is just what is asked for, or a new one. Spares of
+/// `sort`, the same use in another size, go before a new one is made: the
+/// sizes have changed, and the card need not hold the old and the new.
+fn reuse<K: PartialEq, T>(spare: &mut Vec<(K, T)>, key: &K, sort: impl Fn(&K) -> bool, make: impl FnOnce() -> T) -> T {
+    match spare.iter().position(|(k, _)| k == key) {
+        Some(i) => spare.swap_remove(i).1,
+        None => {
+            spare.retain(|(k, _)| !sort(k));
+            make()
+        }
+    }
+}
+
+/// What the renderer has asked of the card, for the log line of a failure.
+#[derive(Default)]
+struct Asked {
+    /// Frames finished since the renderer started.
+    frames: Cell<u64>,
+    /// Textures and buffers made since then.
+    made: Cell<u64>,
+    /// What the frame being drawn holds, and the most any frame held.
+    textures: Cell<u32>,
+    buffers: Cell<u32>,
+    bytes: Cell<u64>,
+    peak: Cell<u64>,
+    /// The last thing asked for.
+    last: RefCell<String>,
+}
+
+impl Asked {
+    fn start(&self) {
+        (self.textures.set(0), self.buffers.set(0), self.bytes.set(0));
+    }
+
+    fn take(&self, count: &Cell<u32>, what: impl FnOnce() -> String, bytes: u64) {
+        count.set(count.get() + 1);
+        self.bytes.set(self.bytes.get() + bytes);
+        self.peak.set(self.peak.get().max(self.bytes.get()));
+        *self.last.borrow_mut() = what();
+    }
+
+    fn line(&self, adapter: &Adapter, width: u32, height: u32) -> String {
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        format!(
+            "[tomada] graphics failure on {} ({}): frame {} of this renderer at {width}x{height} held {} textures and {} buffers, {:.1} MB, and asked last for {}; the most a frame held was {:.1} MB; {} textures and buffers made in all",
+            adapter.name,
+            adapter.backend,
+            self.frames.get() + 1,
+            self.textures.get(),
+            self.buffers.get(),
+            mb(self.bytes.get()),
+            self.last.borrow(),
+            mb(self.peak.get()),
+            self.made.get()
+        )
+    }
+}
+
+/// Put a test's fault into the frame being drawn, once its textures are made.
+fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
+    match fault {
+        None => {}
+        Some(GpuFault::Memory) => {
+            let words = "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n";
+            faults.note(Fault::of(words), words);
+        }
+        Some(GpuFault::Lost) => device.destroy(),
+        Some(GpuFault::Refused) => {
+            let side = device.limits().max_texture_dimension_2d + 1;
+            let _ = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("too large"),
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+        }
+    }
+}
+
 pub struct Renderer {
+    asked: Asked,
+    pool: Pool,
+    faults: Faults,
+    injected: Option<GpuFault>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: Adapter,
@@ -169,6 +358,11 @@ impl Renderer {
     /// Picks the best adapter: discrete, integrated, virtual, other, then CPU.
     /// `TOMADA_ADAPTER=<name substring>` forces one.
     pub fn new() -> Result<Renderer> {
+        let faults = Faults::default();
+        faults.watch(|| Renderer::start(faults.clone()))
+    }
+
+    fn start(faults: Faults) -> Result<Renderer> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
         let want = std::env::var("TOMADA_ADAPTER").ok().map(|s| s.to_lowercase());
         let mut adapters: Vec<wgpu::Adapter> = instance.enumerate_adapters(wgpu::Backends::PRIMARY);
@@ -193,7 +387,19 @@ impl Renderer {
             },
             None,
         ))
-        .map_err(|e| err(format!("request_device: {e}")))?;
+        .map_err(|e| match Fault::of(&e.to_string()) {
+            Fault::Refused(words) => err(format!("request_device: {words}")),
+            fault => fault.error(),
+        })?;
+        let reported = faults.clone();
+        device.on_uncaptured_error(Box::new(move |e| {
+            let words = e.to_string();
+            reported.note(if matches!(e, wgpu::Error::OutOfMemory { .. }) { Fault::Memory } else { Fault::of(&words) }, &words);
+        }));
+        let reported = faults.clone();
+        device.set_device_lost_callback(move |reason, words| {
+            reported.note(Fault::Lost, &format!("device lost: {reason:?} {words}"));
+        });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shaders"),
@@ -278,7 +484,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -289,26 +495,86 @@ impl Renderer {
     /// Without a background the canvas starts black. Plates go over it in
     /// order, then groups are painted in order; a group with a blur is composited alone, blurred and then laid
     /// over what is already there.
+    ///
+    /// Whatever the card reports while the frame is drawn is the call's
+    /// error, and no pixels are returned. The renderer is then best dropped:
+    /// that gives back all its memory, and a lost device never recovers.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let faults = self.faults.clone();
+        let out = faults.watch(|| self.draw(width, height, background, plates, groups));
+        if out.is_err() {
+            eprintln!("{}", self.asked.line(&self.adapter, width, height));
+        }
+        out
+    }
+
+    /// Give back the textures and buffers kept for the next frame.
+    pub fn release(&mut self) {
+        self.pool = Pool::default();
+    }
+
+    /// Put a fault into the next frame.
+    pub fn fail_next(&mut self, fault: GpuFault) {
+        self.injected = Some(fault);
+    }
+
+    /// Stop here if the card has already reported a fault; [`Faults::watch`]
+    /// puts the fault itself in place of this error.
+    fn sound(&self) -> Result<()> {
+        if self.faults.any() {
+            return Err(err("the graphics card reported a fault"));
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        self.asked.start();
         let (w, h) = (width, height);
         let clock = crate::timing::start();
+        let injected = self.injected.take();
         let (device, queue) = (&self.device, &self.queue);
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
-        let tex = |label: &str, w: u32, h: u32, format, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
+        // What this frame takes leaves `spare` for `used`, so nothing serves
+        // twice in one frame; what it does not take is let go at the end.
+        let spare = RefCell::new(std::mem::take(&mut self.pool));
+        let used = RefCell::new(Pool::default());
+        let asked = &self.asked;
+        let tex = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            let key = (w, h, format, usage);
+            let bytes = w as u64 * h as u64 * format.block_copy_size(None).unwrap_or(4) as u64;
+            asked.take(&asked.textures, || format!("texture '{label}' {w}x{h} {format:?}, {:.1} MB", bytes as f64 / 1e6), bytes);
+            let texture = reuse(&mut spare.borrow_mut().textures, &key, |k| (k.2, k.3) == (format, usage), || {
+                asked.made.set(asked.made.get() + 1);
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+            });
+            used.borrow_mut().textures.push((key, texture.clone()));
+            texture
         };
-        let buffer = |label: &str, bytes: &[u8], usage| {
-            let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len().max(64).next_multiple_of(4) as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let kept_buffer = |label: &str, size: u64, usage| {
+            let key = (size, usage);
+            asked.take(&asked.buffers, || format!("buffer '{label}', {:.1} MB", size as f64 / 1e6), size);
+            let buffer = reuse(&mut spare.borrow_mut().buffers, &key, |k| k.1 == usage, || {
+                asked.made.set(asked.made.get() + 1);
+                device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            });
+            used.borrow_mut().buffers.push((key, buffer.clone()));
+            buffer
+        };
+        let buffer = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
+            let size = bytes.len().max(64).next_multiple_of(4) as u64;
+            // Outlines change in number from frame to frame; round up so their buffers still fit.
+            let size = if usage.contains(wgpu::BufferUsages::VERTEX) { size.next_power_of_two().min(device.limits().max_buffer_size).max(size) } else { size };
+            let b = kept_buffer(label, size, usage | wgpu::BufferUsages::COPY_DST);
             queue.write_buffer(&b, 0, bytes);
             b
         };
@@ -525,6 +791,8 @@ impl Renderer {
             })
             .collect();
 
+        inject(injected, device, &self.faults);
+        self.sound()?;
         let clock = crate::timing::add("gpu: make textures and upload", clock);
         let mut enc = device.create_command_encoder(&Default::default());
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
@@ -607,25 +875,24 @@ impl Renderer {
         }
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
         let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: padded as u64 * h as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let readback = kept_buffer("readback", padded as u64 * h as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         enc.copy_texture_to_buffer(
             whole(&out_tex),
             wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        queue.submit([enc.finish()]);
+        let commands = enc.finish();
+        self.sound()?;
+        queue.submit([commands]);
         let clock = crate::timing::add("gpu: encode and submit", clock);
+        self.sound()?;
         let slice = readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
         let _ = device.poll(wgpu::Maintain::Wait);
+        self.sound()?;
         rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
         let clock = crate::timing::add("gpu: draw and wait for readback", clock);
         let mut rgb = vec![0u8; (w * h * 3) as usize];
@@ -638,7 +905,87 @@ impl Renderer {
             }
         }
         readback.unmap();
+        self.pool = used.take();
+        self.asked.frames.set(self.asked.frames.get() + 1);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_is_told_by_its_words() {
+        assert_eq!(Fault::of("Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n"), Fault::Memory);
+        assert_eq!(Fault::of("Out of Memory"), Fault::Memory);
+        assert_eq!(Fault::of("wgpu error: Parent device is lost"), Fault::Lost);
+        assert_eq!(Fault::of("In Device::poll\n Device with 'tomada' label is invalid"), Fault::Lost);
+        // Words that only look like them, such as a room or a zoom, stay what they are.
+        assert!(matches!(Fault::of("Dimension X is over the limit; there is no room to zoom"), Fault::Refused(_)));
+    }
+
+    fn picture(width: u32, height: u32, seed: u32) -> Rgba {
+        Rgba { width, height, data: (0..width * height * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 + seed * 31) as u8 }).collect() }
+    }
+
+    fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
+        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur }
+    }
+
+    fn square(at: f64, side: f64) -> Shape {
+        let (a, b) = (at, at + side);
+        Shape { segs: vec![[b, a, b, b], [a, b, a, a]], bounds: crate::contract::Rect { x0: a, y0: a, x1: b, y1: b } }
+    }
+
+    /// Frames of different sizes, with more and fewer plates, with and
+    /// without blur, one after another in one renderer: each is the frame a
+    /// new renderer draws, so nothing an earlier one left shows.
+    #[test]
+    fn a_used_renderer_draws_what_a_new_one_does() {
+        let (one, two, small) = (picture(64, 48, 1), picture(64, 48, 2), picture(20, 30, 3));
+        let (near, far) = (square(4.0, 20.0), square(30.0, 9.0));
+        let (red, veil) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.4, 1.0, 0.5]);
+        let ink = |blur: f64| {
+            let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false }];
+            vec![Group { paints: paints(&near, red), blur }, Group { paints: paints(&far, veil), blur: 0.0 }]
+        };
+        type Drawing<'a> = Box<dyn Fn(&mut Renderer) -> Vec<u8> + 'a>;
+        let drawings: Vec<Drawing> = vec![
+            Box::new(|r| r.render(64, 48, Some(&one), &[], &[]).unwrap()),
+            Box::new(|r| r.render(64, 48, Some(&two), &[plate(&one, 0.0), plate(&two, 3.0)], &ink(0.0)).unwrap()),
+            Box::new(|r| r.render(64, 48, None, &[], &[]).unwrap()),
+            Box::new(|r| r.render(64, 48, None, &[plate(&small, 2.0)], &ink(4.0)).unwrap()),
+            Box::new(|r| r.render(100, 40, Some(&small), &[plate(&two, 0.0)], &ink(4.0)).unwrap()),
+            Box::new(|r| r.render(64, 48, None, &[], &ink(0.0)).unwrap()),
+            Box::new(|r| r.render(16, 16, None, &[plate(&one, 0.0), plate(&small, 0.0), plate(&two, 0.0)], &[]).unwrap()),
+        ];
+        let fresh: Vec<Vec<u8>> = drawings.iter().map(|d| d(&mut Renderer::new().unwrap())).collect();
+        let mut used = Renderer::new().unwrap();
+        // Every drawing after every other.
+        for first in 0..drawings.len() {
+            for second in 0..drawings.len() {
+                assert!(drawings[first](&mut used) == fresh[first], "{first} before {second}");
+                assert!(drawings[second](&mut used) == fresh[second], "{second} after {first}");
+            }
+        }
+        used.release();
+        assert!(drawings[1](&mut used) == fresh[1], "and after a release");
+    }
+
+    /// A long export asks the card for one frame's textures and buffers, once.
+    #[test]
+    fn three_hundred_frames_make_no_more_than_the_first() {
+        let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
+        let mut renderer = Renderer::new().unwrap();
+        let mut held = Vec::new();
+        for frame in 0..300 {
+            let (under, over) = if frame % 2 == 0 { (&one, &two) } else { (&two, &one) };
+            renderer.render(64, 48, Some(under), &[plate(over, 3.0)], &[]).unwrap();
+            held.push((renderer.asked.made.get(), renderer.pool.textures.len(), renderer.pool.buffers.len()));
+        }
+        assert_eq!(held[0].0 as usize, held[0].1 + held[0].2, "all the first frame made is kept");
+        assert!(held.iter().all(|h| *h == held[0]), "{:?} at first, {:?} at the end", held[0], held[299]);
     }
 }
