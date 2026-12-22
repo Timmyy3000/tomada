@@ -1,6 +1,7 @@
 import { clipName } from "../../domain/clips";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -100,6 +101,7 @@ import { ClipFxBadge } from "../effects/ClipFxBadge";
 import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
 import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
+import { inView, useViewport } from "./viewport";
 import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
 
 const ROW_GAP = 6;
@@ -348,6 +350,8 @@ function TimelineBody({ project }: { project: Project }) {
   const noSlider = panelWidth < TOOLBAR_FULL;
   const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
+  const fit = zoom <= 1;
+  const closest = zoom >= MAX_ZOOM;
   const maxFrame = Math.max(duration, scale.fitFrames) * 4;
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -372,22 +376,29 @@ function TimelineBody({ project }: { project: Project }) {
   // Zoom anchor (decision 11): under the pointer for Ctrl+wheel, else the visible playhead, else the left time.
   const prevPpf = useRef(ppf);
   const zoomPointer = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => {
+  const zoomedScroll = () => {
     const el = scrollerRef.current;
-    if (el && prevPpf.current !== ppf) {
-      el.scrollLeft = scrollForZoom({
-        frame: api.getState().frame,
-        prevPxPerFrame: prevPpf.current,
-        nextPxPerFrame: ppf,
-        prevScroll: el.scrollLeft,
-        viewport: scale.usable,
-        contentWidth: scale.contentWidth,
-        pointer: zoomPointer.current,
-      });
-    }
+    if (!el || prevPpf.current === ppf) return undefined;
+    return scrollForZoom({
+      frame: api.getState().frame,
+      prevPxPerFrame: prevPpf.current,
+      nextPxPerFrame: ppf,
+      prevScroll: el.scrollLeft,
+      viewport: scale.usable,
+      contentWidth: scale.contentWidth,
+      pointer: zoomPointer.current,
+    });
+  };
+  // Only the rows, clips and ticks in view are drawn: a film can have hundreds of each.
+  const nextScroll = zoomedScroll();
+  const view = useViewport(scrollerRef, nextScroll);
+  useLayoutEffect(() => {
+    // Worked out before the page changed: reading the scroll here would lay the timeline out once more.
+    const to = nextScroll;
+    if (to !== undefined) scrollerRef.current!.scrollLeft = to;
     zoomPointer.current = undefined;
     prevPpf.current = ppf;
-  }, [api, ppf, scale.usable, scale.contentWidth]);
+  }, [api, ppf, scale.usable, scale.contentWidth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Follow the playhead while playing when zoomed in (subscribed, so a tick renders nothing here).
   useEffect(() => {
@@ -1018,7 +1029,8 @@ function TimelineBody({ project }: { project: Project }) {
   // While a drag or drop previews new rows, they are drawn as ghost rows; nothing exists until the drop.
   const preview = drag?.kind === "move" && drag.plan?.ok ? drag.plan.placement : slot?.placement;
   const tracks = preview?.tracks ?? seq.tracks;
-  const isGhost = (t: Track) => !seq.tracks.some((x) => x.id === t.id);
+  const real = useMemo(() => new Set(seq.tracks.map((t) => t.id)), [seq.tracks]);
+  const isGhost = (t: Track) => !real.has(t.id);
   const slotRows = slot ? Object.values(slot.placement.rows) : [];
   const dragged = drag?.kind === "move" ? seq.clips.find((c) => c.id === drag.draggedId) : undefined;
   const moveText = drag?.kind === "move" && drag.plan && dragged ? moveReadout(project, drag.plan, drag.draggedId) : "";
@@ -1080,20 +1092,27 @@ function TimelineBody({ project }: { project: Project }) {
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
   const empty = duration === 0 && !preview;
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
-  const linkUp = new Map<Id, Id>();
-  tracks.forEach((t, i) => {
-    const up = tracks[i - 1];
-    if (!up || !isAudioTrack(t) || isAudioTrack(up)) return;
-    const pairs = seq.clips.some((c) => c.trackId === up.id && c.linkId && seq.clips.some((d) => d.trackId === t.id && d.linkId === c.linkId));
-    if (pairs) linkUp.set(t.id, up.id);
-  });
+  const linkUp = useMemo(() => {
+    const links = new Map<Id, Id>();
+    tracks.forEach((t, i) => {
+      const up = tracks[i - 1];
+      if (!up || !isAudioTrack(t) || isAudioTrack(up)) return;
+      const pairs = seq.clips.some((c) => c.trackId === up.id && c.linkId && seq.clips.some((d) => d.trackId === t.id && d.linkId === c.linkId));
+      if (pairs) links.set(t.id, up.id);
+    });
+    return links;
+  }, [tracks, seq.clips]);
   const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
   const contentHeight = lastRowBottom + CONTENT_BOTTOM;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
   const minorTicks: number[] = [];
   const endSec = scale.contentWidth / (ppf * fps);
-  for (let sec = 0; sec <= endSec + 1e-6; sec += steps.minor) {
+  const perSec = ppf * fps;
+  const firstTick = Math.max(0, Math.floor(view.x0 / perSec / steps.minor));
+  const lastSec = Math.min(endSec + 1e-6, view.x1 / perSec);
+  for (let n = firstTick; n * steps.minor <= lastSec; n++) {
+    const sec = n * steps.minor;
     const isMajor = Math.abs(sec / steps.major - Math.round(sec / steps.major)) < 1e-6;
     (isMajor ? majorTicks : minorTicks).push(sec);
   }
@@ -1124,6 +1143,27 @@ function TimelineBody({ project }: { project: Project }) {
   const snapLine = drag && drag.kind !== "range" ? drag.snap?.frame : undefined;
   const X = (f: Frames) => TRACK_AREA_LEFT + timeToX(f, ppf);
 
+  // Drawn wherever they are: rows and clips being dragged, focused or with their menu open.
+  const focused = document.activeElement instanceof HTMLElement && rootRef.current?.contains(document.activeElement) ? document.activeElement : null;
+  const held = drag?.kind === "move" ? drag.draggedId : drag?.kind === "trim" ? drag.clipId : undefined;
+  const clipsOn = new Map<Id, Clip[]>();
+  for (const c of seq.clips) {
+    const id = geom(c).trackId;
+    const row = clipsOn.get(id);
+    if (row) row.push(c);
+    else clipsOn.set(id, [c]);
+  }
+  const heldClip = held && seq.clips.find((c) => c.id === held);
+  const pinned = new Set([focused?.closest<HTMLElement>("[data-track-id]")?.dataset.trackId, reorder?.id, trackMenu, heldClip && heldClip.trackId, heldClip && geom(heldClip).trackId]);
+  const handlers = useRef<ClipHandlers>(NO_HANDLERS);
+  handlers.current = {
+    down: onClipPointerDown,
+    trim: onTrimPointerDown,
+    select: (c) => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id]))),
+    gain: onGain,
+  };
+  const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
+
   return (
     <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool}>
       {picking && (
@@ -1134,147 +1174,141 @@ function TimelineBody({ project }: { project: Project }) {
           </button>
         </div>
       )}
-      <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
-        <div className={styles.group}>
-          <IconButton label="Selection tool" title="Selection tool  V" aria-keyshortcuts="V" aria-pressed={tool === "select"} onClick={() => api.getState().setTool("select")}>
-            <MousePointer2 size={16} />
-          </IconButton>
-          <IconButton
-            label="Razor tool"
-            title={api.getState().unsupported("split") ?? "Razor tool: click a clip to split it  C"}
-            aria-keyshortcuts="C"
-            aria-pressed={tool === "razor"}
-            disabled={api.getState().unsupported("split") !== null}
-            onClick={() => api.getState().setTool("razor")}
-          >
-            <Scissors size={16} />
-          </IconButton>
-          <span className={styles.divider} aria-hidden />
-          {!compactTools && (
-            <>
-              <IconButton label="Trim start to playhead" title={trimStart.ok ? "Trim start to playhead  Q" : trimStart.reason} aria-keyshortcuts="Q" disabled={!trimStart.ok} onClick={() => void ripple("start")}>
-                <ArrowRightFromLine size={16} />
-              </IconButton>
-              <IconButton label="Trim end to playhead" title={trimEnd.ok ? "Trim end to playhead  W" : trimEnd.reason} aria-keyshortcuts="W" disabled={!trimEnd.ok} onClick={() => void ripple("end")}>
-                <ArrowLeftFromLine size={16} />
+      {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
+      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, snapping, fps, duration, compactTools, noSlider, mixerOpen, menuOpen, fit, closest, playing, playTarget, picking, range]}>
+        {() => (
+          <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
+            <div className={styles.group}>
+              <IconButton label="Selection tool" title="Selection tool  V" aria-keyshortcuts="V" aria-pressed={tool === "select"} onClick={() => api.getState().setTool("select")}>
+                <MousePointer2 size={16} />
               </IconButton>
               <IconButton
-                label="Delete selection"
-                title={api.getState().unsupported("delete") ?? "Delete selection  Delete"}
-                aria-keyshortcuts="Delete"
-                disabled={!canDelete}
-                onClick={() => void remove()}
+                label="Razor tool"
+                title={api.getState().unsupported("split") ?? "Razor tool: click a clip to split it  C"}
+                aria-keyshortcuts="C"
+                aria-pressed={tool === "razor"}
+                disabled={api.getState().unsupported("split") !== null}
+                onClick={() => api.getState().setTool("razor")}
               >
-                <Trash2 size={16} />
+                <Scissors size={16} />
               </IconButton>
-            </>
-          )}
-          <IconButton label="Snapping" title="Snap to edges and playhead  S" aria-keyshortcuts="S" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
-            <Magnet size={16} />
-          </IconButton>
-          <span className={styles.timecode} aria-live="off">
-            <PlayheadTimecode fps={fps} duration={duration} />
-          </span>
-          {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
-        </div>
-        <div className={styles.group}>
-          {!compactTools && (
-            <>
-              <Button variant="quiet" compact className={styles.mixerButton} aria-pressed={mixerOpen} title={mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer"} onClick={toggleMixer}>
-                <SlidersVertical size={16} aria-hidden /> Mixer
-              </Button>
-              <IconButton label="Fit to width" title="Fit whole cut  \" aria-keyshortcuts="\ Shift+Z" aria-pressed={zoom === 1} onClick={() => api.getState().setZoom(1)}>
-                <FoldHorizontal size={16} />
-              </IconButton>
-              <IconButton label="Zoom out" title="Zoom out  -" aria-keyshortcuts="-" disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
-                <ZoomOut size={16} />
-              </IconButton>
-            </>
-          )}
-          {!noSlider && (
-          <input
-            className={styles.zoom}
-            type="range"
-            min={0}
-            max={Math.log2(MAX_ZOOM)}
-            step={0.05}
-            value={zoomToSlider(zoom)}
-            aria-label="Zoom"
-            title="Zoom · Ctrl+scroll"
-            aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
-            onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
-          />
-          )}
-          {!compactTools && (
-            <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
-              <ZoomIn size={16} />
-            </IconButton>
-          )}
-          <Popover
-            open={menuOpen}
-            onClose={() => setMenuOpen(false)}
-            label="Timeline options"
-            placement="above"
-            align="end"
-            trigger={
-              <IconButton label="More timeline options" data-popover-trigger aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
-                <Ellipsis size={16} />
-              </IconButton>
-            }
-          >
-            <div className={styles.menu}>
-              {compactTools && (
+              <span className={styles.divider} aria-hidden />
+              {!compactTools && (
                 <>
-                  <button type="button" className={styles.menuRow} disabled={!trimStart.ok} onClick={() => menu(() => ripple("start"))}>
-                    Trim start to playhead <kbd className={styles.kbd}>Q</kbd>
-                  </button>
-                  <button type="button" className={styles.menuRow} disabled={!trimEnd.ok} onClick={() => menu(() => ripple("end"))}>
-                    Trim end to playhead <kbd className={styles.kbd}>W</kbd>
-                  </button>
-                  <button type="button" className={styles.menuRow} disabled={!canDelete} onClick={() => menu(remove)}>
-                    Delete selection <kbd className={styles.kbd}>Delete</kbd>
-                  </button>
-                  <button type="button" className={styles.menuRow} disabled={zoom >= MAX_ZOOM} onClick={() => api.getState().setZoom(zoom * 2)}>
-                    Zoom in
-                  </button>
-                  <button type="button" className={styles.menuRow} disabled={zoom <= 1} onClick={() => api.getState().setZoom(zoom / 2)}>
-                    Zoom out
+                  <IconButton label="Trim start to playhead" title={trimStart.ok ? "Trim start to playhead  Q" : trimStart.reason} aria-keyshortcuts="Q" disabled={!trimStart.ok} onClick={() => void ripple("start")}>
+                    <ArrowRightFromLine size={16} />
+                  </IconButton>
+                  <IconButton label="Trim end to playhead" title={trimEnd.ok ? "Trim end to playhead  W" : trimEnd.reason} aria-keyshortcuts="W" disabled={!trimEnd.ok} onClick={() => void ripple("end")}>
+                    <ArrowLeftFromLine size={16} />
+                  </IconButton>
+                  <IconButton
+                    label="Delete selection"
+                    title={api.getState().unsupported("delete") ?? "Delete selection  Delete"}
+                    aria-keyshortcuts="Delete"
+                    disabled={!canDelete}
+                    onClick={() => void remove()}
+                  >
+                    <Trash2 size={16} />
+                  </IconButton>
+                </>
+              )}
+              <IconButton label="Snapping" title="Snap to edges and playhead  S" aria-keyshortcuts="S" aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
+                <Magnet size={16} />
+              </IconButton>
+              <span className={styles.timecode} aria-live="off">
+                <PlayheadTimecode fps={fps} duration={duration} />
+              </span>
+              {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
+            </div>
+            <div className={styles.group}>
+              {!compactTools && (
+                <>
+                  <Button variant="quiet" compact className={styles.mixerButton} aria-pressed={mixerOpen} title={mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer"} onClick={toggleMixer}>
+                    <SlidersVertical size={16} aria-hidden /> Mixer
+                  </Button>
+                  <IconButton label="Fit to width" title="Fit whole cut  \" aria-keyshortcuts="\ Shift+Z" aria-pressed={fit} onClick={() => api.getState().setZoom(1)}>
+                    <FoldHorizontal size={16} />
+                  </IconButton>
+                  <IconButton label="Zoom out" title="Zoom out  -" aria-keyshortcuts="-" disabled={fit} onClick={() => api.getState().setZoom(api.getState().zoom / 2)}>
+                    <ZoomOut size={16} />
+                  </IconButton>
+                </>
+              )}
+              {!noSlider && (
+                <ZoomSlider />
+              )}
+              {!compactTools && (
+                <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={closest} onClick={() => api.getState().setZoom(api.getState().zoom * 2)}>
+                  <ZoomIn size={16} />
+                </IconButton>
+              )}
+              <Popover
+                open={menuOpen}
+                onClose={() => setMenuOpen(false)}
+                label="Timeline options"
+                placement="above"
+                align="end"
+                trigger={
+                  <IconButton label="More timeline options" data-popover-trigger aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+                    <Ellipsis size={16} />
+                  </IconButton>
+                }
+              >
+                <div className={styles.menu}>
+                  {compactTools && (
+                    <>
+                      <button type="button" className={styles.menuRow} disabled={!trimStart.ok} onClick={() => menu(() => ripple("start"))}>
+                        Trim start to playhead <kbd className={styles.kbd}>Q</kbd>
+                      </button>
+                      <button type="button" className={styles.menuRow} disabled={!trimEnd.ok} onClick={() => menu(() => ripple("end"))}>
+                        Trim end to playhead <kbd className={styles.kbd}>W</kbd>
+                      </button>
+                      <button type="button" className={styles.menuRow} disabled={!canDelete} onClick={() => menu(remove)}>
+                        Delete selection <kbd className={styles.kbd}>Delete</kbd>
+                      </button>
+                      <button type="button" className={styles.menuRow} disabled={closest} onClick={() => api.getState().setZoom(api.getState().zoom * 2)}>
+                        Zoom in
+                      </button>
+                      <button type="button" className={styles.menuRow} disabled={fit} onClick={() => api.getState().setZoom(api.getState().zoom / 2)}>
+                        Zoom out
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.menuRow}
+                        aria-pressed={mixerOpen}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          toggleMixer();
+                        }}
+                      >
+                        {mixerOpen ? "Close Audio mixer" : "Audio mixer"}
+                      </button>
+                    </>
+                  )}
+                  <button type="button" className={styles.menuRow} disabled={!rippleDelete.ok} title={rippleDelete.ok ? undefined : rippleDelete.reason} onClick={() => menu(() => ripple("delete"))}>
+                    Ripple delete <kbd className={styles.kbd}>Shift+Delete</kbd>
                   </button>
                   <button
                     type="button"
                     className={styles.menuRow}
-                    aria-pressed={mixerOpen}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      toggleMixer();
-                    }}
+                    disabled={splitNow.n === 0 || api.getState().unsupported("split") !== null}
+                    title={api.getState().unsupported("split") ?? splitNow.reason ?? undefined}
+                    onClick={() => menu(split)}
                   >
-                    {mixerOpen ? "Close Audio mixer" : "Audio mixer"}
+                    Split at playhead <kbd className={styles.kbd}>Ctrl+K</kbd>
                   </button>
-                </>
-              )}
-              <button type="button" className={styles.menuRow} disabled={!rippleDelete.ok} title={rippleDelete.ok ? undefined : rippleDelete.reason} onClick={() => menu(() => ripple("delete"))}>
-                Ripple delete <kbd className={styles.kbd}>Shift+Delete</kbd>
-              </button>
-              <button
-                type="button"
-                className={styles.menuRow}
-                disabled={splitNow.n === 0 || api.getState().unsupported("split") !== null}
-                title={api.getState().unsupported("split") ?? splitNow.reason ?? undefined}
-                onClick={() => menu(split)}
-              >
-                Split at playhead <kbd className={styles.kbd}>Ctrl+K</kbd>
-              </button>
-              <button type="button" className={styles.menuRow} onClick={() => menu(() => api.getState().setZoom(1))}>
-                Fit whole cut <kbd className={styles.kbd}>\</kbd>
-              </button>
-              <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
-                {snapping ? "Turn snapping off" : "Turn snapping on"} <kbd className={styles.kbd}>S</kbd>
-              </button>
+                  <button type="button" className={styles.menuRow} onClick={() => menu(() => api.getState().setZoom(1))}>
+                    Fit whole cut <kbd className={styles.kbd}>\</kbd>
+                  </button>
+                  <button type="button" className={styles.menuRow} aria-pressed={snapping} onClick={() => api.getState().toggleSnapping()}>
+                    {snapping ? "Turn snapping off" : "Turn snapping on"} <kbd className={styles.kbd}>S</kbd>
+                  </button>
+                </div>
+              </Popover>
             </div>
-          </Popover>
-        </div>
-      </div>
+          </div>
+        )}
+      </Keep>
 
       <OverlayScroll
         axis="both"
@@ -1284,7 +1318,7 @@ function TimelineBody({ project }: { project: Project }) {
         insets={{ top: RULER_HEIGHT - CORNER_INSET, left: TRACK_AREA_LEFT - CORNER_INSET }}
         data-testid="timeline-scroller"
         data-drop-zone="timeline"
-        data-wave-viewport
+        data-timeline-scroller
       >
         <div className={styles.content} style={{ width: TRACK_AREA_LEFT + scale.contentWidth + TRACK_AREA_RIGHT_INSET, height: contentHeight }} data-timeline-content>
           {/* Ruler band: sticky to the top of the scroller, so only the rows scroll vertically.
@@ -1419,16 +1453,17 @@ function TimelineBody({ project }: { project: Project }) {
             />
           )}
           {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
-          {!empty && <LayerRows rows={layerRows.over} top={layersTop} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} />}
-          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} />)}
+          {!empty && <LayerRows rows={layerRows.over} top={layersTop} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
+          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
+            if ((top > view.y1 || top + extent(t) < view.y0) && !pinned.has(t.id)) return null;
             const audio = isAudioTrack(t);
             // Inaudible covers muted and soloed-out tracks (mute wins over solo).
             const silent = audio && !isAudible(seq, t.id);
             const dimmed = t.hidden || silent;
-            const rowClips = seq.clips.filter((c) => geom(c).trackId === t.id);
+            const rowClips = inView(clipsOn.get(t.id) ?? [], view, (c) => [timeToX(geom(c).start, ppf), timeToX(geom(c).start + geom(c).dur, ppf)], (c) => c.id === held || c.id === focused?.dataset.clipId);
             const slotHere = slot && slotRows.includes(t.id);
             if (isGhost(t)) {
               return (
@@ -1453,22 +1488,21 @@ function TimelineBody({ project }: { project: Project }) {
                         key={c.id}
                         clip={c}
                         track={t}
-                        asset={project.media.find((m) => m.id === c.assetId)}
+                        asset={assets.get(c.assetId)}
                         start={geom(c).start}
                         dur={geom(c).dur}
                         ppf={ppf}
+                        from={0}
+                        to={Infinity}
                         fps={fps}
                         height={h}
                         selected={selected.includes(c.id)}
                         dimmed={false}
                         silent={false}
                         picking={false}
-                tool={tool}
+                        tool={tool}
                         referable={false}
-                        onPointerDown={() => {}}
-                        onTrimPointerDown={() => {}}
-                        onSelect={() => {}}
-                        onGain={() => {}}
+                        on={NO_HANDLERS_REF}
                       />
                     ))}
                   </div>
@@ -1485,163 +1519,170 @@ function TimelineBody({ project }: { project: Project }) {
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
               >
-                <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }} data-moving={reorder?.id === t.id || undefined}>
-                  <KeyLanesToggle seq={seq} track={t} />
-                  {!picking && kindRows(t).length > 1 && (
-                    <button
-                      type="button"
-                      className={styles.grip}
-                      aria-label={`Move ${trackName(t)}, ${t.ref}`}
-                      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                      title="Drag to reorder. Alt+Up or Alt+Down moves one place."
-                      data-grip={isAudioTrack(t) ? "audio" : "video"}
-                      data-invalid={(reorder?.id === t.id && !reorder.valid) || undefined}
-                      onKeyDown={(e) => {
-                        if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const rows = kindRows(t);
-                        const at = rows.findIndex((x) => x.id === t.id) + (e.key === "ArrowUp" ? -1 : 1);
-                        const kind = isAudioTrack(t) ? "audio" : "video";
-                        // Ids follow the place (V1, A2), so focus goes to the grip now at the new place.
-                        void moveTrackTo(t, at).then((ok) => ok && requestAnimationFrame(() => document.querySelectorAll<HTMLElement>(`[data-grip="${kind}"]`)[at]?.focus()));
-                      }}
-                      onPointerDown={(e) => {
-                        if (e.button !== 0) return;
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.currentTarget.setPointerCapture?.(e.pointerId);
-                        const origin = e.currentTarget.closest<HTMLElement>("[data-track-id]")!.getBoundingClientRect().top - top;
-                        setReorder({ id: t.id, y: e.clientY - origin, gap: null, valid: true, origin });
-                      }}
-                      onPointerMove={(e) => {
-                        if (reorder?.id !== t.id) return;
-                        const at = e.clientY - reorder.origin;
-                        setReorder({ ...reorder, y: at, ...reorderGap(t, at) });
-                      }}
-                      onPointerUp={(e) => {
-                        if (reorder?.id !== t.id) return;
-                        setReorder(null);
-                        // Where the pointer is let go, not where it last moved: never a stale gap.
-                        const { gap } = reorderGap(t, e.clientY - reorder.origin);
-                        if (gap === null) return;
-                        const from = kindRows(t).findIndex((x) => x.id === t.id);
-                        void moveTrackTo(t, gap > from ? gap - 1 : gap);
-                      }}
-                      onPointerCancel={() => setReorder(null)}
-                      onLostPointerCapture={() => setReorder((r) => (r?.id === t.id ? null : r))}
-                    >
-                      <GripVertical size={16} aria-hidden />
-                    </button>
-                  )}
-                  {reorder?.id === t.id && (
-                    <div
-                      className={styles.reorderGhost}
-                      // At a valid gap the ghost sits just above the rule, as 22H2 draws it; elsewhere it follows the pointer.
-                      style={{ top: (reorder.gap === null ? reorder.y - 16 : reorderRuleY(t, reorder.gap) - GHOST_ABOVE_RULE) - top }}
-                      data-invalid={!reorder.valid || undefined}
-                      aria-hidden
-                    >
-                      <RoleIcon role={t.role} />
-                      <span>{ROLE_LABEL[t.role]}</span>
-                      {reorder.valid ? <GripVertical size={16} /> : <Ban size={16} className={styles.reorderBan} />}
+                {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
+                <Keep deps={[seq, tracks, linkUp, keyLanes, layerRows, t, i, top, h, silent, picking, trackMenu === t.id, linkHover, reorder]}>
+                  {() => (
+                    <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }} data-moving={reorder?.id === t.id || undefined}>
+                      <KeyLanesToggle seq={seq} track={t} />
+                      {!picking && kindRows(t).length > 1 && (
+                        <button
+                          type="button"
+                          className={styles.grip}
+                          aria-label={`Move ${trackName(t)}, ${t.ref}`}
+                          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                          title="Drag to reorder. Alt+Up or Alt+Down moves one place."
+                          data-grip={isAudioTrack(t) ? "audio" : "video"}
+                          data-invalid={(reorder?.id === t.id && !reorder.valid) || undefined}
+                          onKeyDown={(e) => {
+                            if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const rows = kindRows(t);
+                            const at = rows.findIndex((x) => x.id === t.id) + (e.key === "ArrowUp" ? -1 : 1);
+                            // Ids follow the place (V1, A2), so focus goes to the grip now at the new place.
+                            void moveTrackTo(t, at).then((ok) => ok && requestAnimationFrame(() => {
+                              const now = api.getState().project!.sequence.tracks.filter((x) => isAudioTrack(x) === isAudioTrack(t))[at];
+                              if (now) document.querySelector<HTMLElement>(`[data-track-id="${CSS.escape(now.id)}"] [data-grip]`)?.focus();
+                            }));
+                          }}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                            const origin = e.currentTarget.closest<HTMLElement>("[data-track-id]")!.getBoundingClientRect().top - top;
+                            setReorder({ id: t.id, y: e.clientY - origin, gap: null, valid: true, origin });
+                          }}
+                          onPointerMove={(e) => {
+                            if (reorder?.id !== t.id) return;
+                            const at = e.clientY - reorder.origin;
+                            setReorder({ ...reorder, y: at, ...reorderGap(t, at) });
+                          }}
+                          onPointerUp={(e) => {
+                            if (reorder?.id !== t.id) return;
+                            setReorder(null);
+                            // Where the pointer is let go, not where it last moved: never a stale gap.
+                            const { gap } = reorderGap(t, e.clientY - reorder.origin);
+                            if (gap === null) return;
+                            const from = kindRows(t).findIndex((x) => x.id === t.id);
+                            void moveTrackTo(t, gap > from ? gap - 1 : gap);
+                          }}
+                          onPointerCancel={() => setReorder(null)}
+                          onLostPointerCapture={() => setReorder((r) => (r?.id === t.id ? null : r))}
+                        >
+                          <GripVertical size={16} aria-hidden />
+                        </button>
+                      )}
+                      {reorder?.id === t.id && (
+                        <div
+                          className={styles.reorderGhost}
+                          // At a valid gap the ghost sits just above the rule, as 22H2 draws it; elsewhere it follows the pointer.
+                          style={{ top: (reorder.gap === null ? reorder.y - 16 : reorderRuleY(t, reorder.gap) - GHOST_ABOVE_RULE) - top }}
+                          data-invalid={!reorder.valid || undefined}
+                          aria-hidden
+                        >
+                          <RoleIcon role={t.role} />
+                          <span>{ROLE_LABEL[t.role]}</span>
+                          {reorder.valid ? <GripVertical size={16} /> : <Ban size={16} className={styles.reorderBan} />}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        ref={(el) => {
+                          if (el) roleButtons.current.set(t.id, el);
+                          else roleButtons.current.delete(t.id);
+                        }}
+                        className={styles.roleBox}
+                        aria-label={picking ? `Pick track ${t.ref}` : `Track ${t.ref} role and colour`}
+                        data-name={`${t.ref} · ${ROLE_LABEL[t.role]}`}
+                        aria-haspopup={picking ? undefined : "menu"}
+                        aria-expanded={picking ? undefined : trackMenu === t.id}
+                        data-open={trackMenu === t.id || undefined}
+                        title={
+                          picking
+                            ? `Pick ${t.ref}`
+                            : `${t.ref}, ${ROLE_LABEL[t.role]}. Click to change the role or clip color. Drag to the Agent to reference the whole track.`
+                        }
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || picking) return;
+                          beginItemDrag({ kind: "reference", target: { kind: "track", trackId: t.id, label: t.ref } }, e);
+                        }}
+                        onPointerEnter={() => setLinkHover(linkKey(t.id))}
+                        onPointerLeave={() => setLinkHover(null)}
+                        onFocus={() => setLinkHover(linkKey(t.id))}
+                        onBlur={() => setLinkHover(null)}
+                        onClick={() => onRoleClick(t)}
+                      >
+                        <RoleIcon role={t.role} />
+                      </button>
+                      {linkUp.has(t.id) && (
+                        <span
+                          className={styles.link}
+                          data-active={linkHover === t.id || undefined}
+                          // Centred between the two role icons, by the real distance between the rows (lanes may be open above).
+                          style={{ top: (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 14 }}
+                          aria-hidden
+                        >
+                          {linkHover === t.id && (
+                            <svg width="12" height="16" viewBox="0 0 12 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M3.5 6.5V4a2.5 2.5 0 0 1 5 0v2.5M3.5 9.5V12a2.5 2.5 0 0 0 5 0V9.5M6 5.5v5" />
+                            </svg>
+                          )}
+                        </span>
+                      )}
+                      {/* Icon-only (decision 09): visibility or volume at x 91, lock at x 116 on every row. */}
+                      {audio ? (
+                        <IconButton
+                          label={t.muted ? `Unmute ${t.ref}` : `Mute ${t.ref}`}
+                          aria-pressed={t.muted}
+                          muted
+                          className={styles.trackBtn}
+                          data-slot="state"
+                          onClick={() => toggleTrack(t, "muted")}
+                        >
+                          {t.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                          {t.soloed && <span className={styles.soloDot} title={`${t.ref} is soloed`} aria-hidden />}
+                        </IconButton>
+                      ) : (
+                        <IconButton
+                          label={t.hidden ? `Show ${t.ref}` : `Hide ${t.ref}`}
+                          aria-pressed={t.hidden}
+                          muted
+                          className={styles.trackBtn}
+                          data-slot="state"
+                          onClick={() => toggleTrack(t, "hidden")}
+                        >
+                          {t.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </IconButton>
+                      )}
+                      <IconButton
+                        label={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref}`}
+                        title={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref} so edits skip it`}
+                        aria-pressed={t.locked}
+                        muted
+                        className={styles.trackBtn}
+                        data-slot="lock"
+                        onClick={() => toggleTrack(t, "locked")}
+                      >
+                        <Lock size={15} strokeWidth={t.locked ? 2.75 : 2} />
+                      </IconButton>
+                      {trackMenu === t.id && !picking && (
+                        <TrackMenu
+                          track={t}
+                          anchorRef={trackMenuAnchor}
+                          onClose={closeTrackMenu}
+                          onRole={(role) => setRole(t, role)}
+                          onColor={(c) => setColor(t, c)}
+                          onReset={() => resetTrack(t)}
+                          deleteLabel={deleteTrackInfo(t).label}
+                          deleteReason={deleteTrackInfo(t).reason}
+                          onDelete={() => void deleteTrack(t)}
+                          {...(audio ? { onSolo: () => toggleTrack(t, "soloed") } : {})}
+                        />
+                      )}
                     </div>
                   )}
-                  <button
-                    type="button"
-                    ref={(el) => {
-                      if (el) roleButtons.current.set(t.id, el);
-                      else roleButtons.current.delete(t.id);
-                    }}
-                    className={styles.roleBox}
-                    aria-label={picking ? `Pick track ${t.ref}` : `Track ${t.ref} role and colour`}
-                    data-name={`${t.ref} · ${ROLE_LABEL[t.role]}`}
-                    aria-haspopup={picking ? undefined : "menu"}
-                    aria-expanded={picking ? undefined : trackMenu === t.id}
-                    data-open={trackMenu === t.id || undefined}
-                    title={
-                      picking
-                        ? `Pick ${t.ref}`
-                        : `${t.ref}, ${ROLE_LABEL[t.role]}. Click to change the role or clip color. Drag to the Agent to reference the whole track.`
-                    }
-                    onPointerDown={(e) => {
-                      if (e.button !== 0 || picking) return;
-                      beginItemDrag({ kind: "reference", target: { kind: "track", trackId: t.id, label: t.ref } }, e);
-                    }}
-                    onPointerEnter={() => setLinkHover(linkKey(t.id))}
-                    onPointerLeave={() => setLinkHover(null)}
-                    onFocus={() => setLinkHover(linkKey(t.id))}
-                    onBlur={() => setLinkHover(null)}
-                    onClick={() => onRoleClick(t)}
-                  >
-                    <RoleIcon role={t.role} />
-                  </button>
-                  {linkUp.has(t.id) && (
-                    <span
-                      className={styles.link}
-                      data-active={linkHover === t.id || undefined}
-                      // Centred between the two role icons, by the real distance between the rows (lanes may be open above).
-                      style={{ top: (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 14 }}
-                      aria-hidden
-                    >
-                      {linkHover === t.id && (
-                        <svg width="12" height="16" viewBox="0 0 12 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M3.5 6.5V4a2.5 2.5 0 0 1 5 0v2.5M3.5 9.5V12a2.5 2.5 0 0 0 5 0V9.5M6 5.5v5" />
-                        </svg>
-                      )}
-                    </span>
-                  )}
-                  {/* Icon-only (decision 09): visibility or volume at x 91, lock at x 116 on every row. */}
-                  {audio ? (
-                    <IconButton
-                      label={t.muted ? `Unmute ${t.ref}` : `Mute ${t.ref}`}
-                      aria-pressed={t.muted}
-                      muted
-                      className={styles.trackBtn}
-                      data-slot="state"
-                      onClick={() => toggleTrack(t, "muted")}
-                    >
-                      {t.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-                      {t.soloed && <span className={styles.soloDot} title={`${t.ref} is soloed`} aria-hidden />}
-                    </IconButton>
-                  ) : (
-                    <IconButton
-                      label={t.hidden ? `Show ${t.ref}` : `Hide ${t.ref}`}
-                      aria-pressed={t.hidden}
-                      muted
-                      className={styles.trackBtn}
-                      data-slot="state"
-                      onClick={() => toggleTrack(t, "hidden")}
-                    >
-                      {t.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </IconButton>
-                  )}
-                  <IconButton
-                    label={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref}`}
-                    title={t.locked ? `Unlock ${t.ref}` : `Lock ${t.ref} so edits skip it`}
-                    aria-pressed={t.locked}
-                    muted
-                    className={styles.trackBtn}
-                    data-slot="lock"
-                    onClick={() => toggleTrack(t, "locked")}
-                  >
-                    <Lock size={15} strokeWidth={t.locked ? 2.75 : 2} />
-                  </IconButton>
-                  {trackMenu === t.id && !picking && (
-                    <TrackMenu
-                      track={t}
-                      anchorRef={trackMenuAnchor}
-                      onClose={closeTrackMenu}
-                      onRole={(role) => setRole(t, role)}
-                      onColor={(c) => setColor(t, c)}
-                      onReset={() => resetTrack(t)}
-                      deleteLabel={deleteTrackInfo(t).label}
-                      deleteReason={deleteTrackInfo(t).reason}
-                      onDelete={() => void deleteTrack(t)}
-                      {...(audio ? { onSolo: () => toggleTrack(t, "soloed") } : {})}
-                    />
-                  )}
-                </div>
+                </Keep>
                 <div
                   className={styles.lane}
                   style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
@@ -1660,10 +1701,12 @@ function TimelineBody({ project }: { project: Project }) {
                       key={c.id}
                       clip={c}
                       track={t}
-                      asset={project.media.find((m) => m.id === c.assetId)}
+                      asset={assets.get(c.assetId)}
                       start={geom(c).start}
                       dur={geom(c).dur}
                       ppf={ppf}
+                      from={Math.max(0, view.x0 - timeToX(geom(c).start, ppf))}
+                      to={Math.min(Math.max(timeToX(geom(c).dur, ppf), MIN_SOUND_BOX), view.x1 - timeToX(geom(c).start, ppf))}
                       fps={fps}
                       height={h}
                       selected={selected.includes(c.id)}
@@ -1672,10 +1715,7 @@ function TimelineBody({ project }: { project: Project }) {
                       picking={!!picking}
                       tool={tool}
                       referable={!picking}
-                      onPointerDown={(e) => onClipPointerDown(e, c)}
-                      onTrimPointerDown={(e, edge) => onTrimPointerDown(e, c, edge)}
-                      onSelect={() => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id])))}
-                      onGain={onGain}
+                      on={handlers}
                     />
                   ))}
                   <CutTransitionOverlay seq={seq} trackId={t.id} ppf={ppf} />
@@ -1783,13 +1823,60 @@ function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: Media
   return <span className={styles.ghost} style={{ left: timeToX(from, ppf), width: timeToX(to - from, ppf) }} aria-hidden />;
 }
 
-function ClipView({
+/** Part of a big component, drawn again only when one of `deps` changes: they must name everything it shows and closes over. */
+const Keep = memo(
+  function Keep({ children }: { deps: readonly unknown[]; children: () => ReactNode }) {
+    return children();
+  },
+  (a, b) => a.deps.length === b.deps.length && a.deps.every((d, i) => Object.is(d, b.deps[i])),
+);
+
+function ZoomSlider() {
+  const api = useEditorApi();
+  const zoom = useEditor((s) => s.zoom);
+  return (
+    <input
+      className={styles.zoom}
+      type="range"
+      min={0}
+      max={Math.log2(MAX_ZOOM)}
+      step={0.05}
+      value={zoomToSlider(zoom)}
+      aria-label="Zoom"
+      title="Zoom · Ctrl+scroll"
+      aria-valuetext={zoom === 1 ? "Fit" : `${zoom.toFixed(1)} times`}
+      onChange={(e) => api.getState().setZoom(sliderToZoom(Number(e.target.value)))}
+    />
+  );
+}
+
+/** What a clip does with the pointer. Held in a ref: a clip is drawn again when it changes, not when the timeline is. */
+interface ClipHandlers {
+  down: (e: ReactPointerEvent<HTMLElement>, clip: Clip) => void;
+  trim: (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => void;
+  select: (clip: Clip) => void;
+  /** A finished clip volume drag (10D): one edit. */
+  gain: (op: EditOp, label: string) => void;
+}
+const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, gain: () => {} };
+const NO_HANDLERS_REF = { current: NO_HANDLERS };
+
+/** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
+const MIN_SOUND_BOX = 16;
+/** From this width (px) a clip has room to say by name what is on it. */
+const NAMED_MARKS = 210;
+/** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
+const shortestNames = new Map<string, number>();
+
+const ClipView = memo(function ClipView({
   clip,
   track: t,
   asset,
   start,
   dur,
   ppf,
+  from,
+  to,
   fps,
   height,
   selected,
@@ -1798,10 +1885,7 @@ function ClipView({
   picking,
   tool,
   referable,
-  onPointerDown,
-  onTrimPointerDown,
-  onSelect,
-  onGain,
+  on,
 }: {
   clip: Clip;
   track: Track;
@@ -1809,6 +1893,9 @@ function ClipView({
   start: Frames;
   dur: Frames;
   ppf: number;
+  /** The part of it in view, px from its left edge. */
+  from: number;
+  to: number;
   fps: number;
   height: number;
   selected: boolean;
@@ -1819,11 +1906,7 @@ function ClipView({
   tool: "select" | "razor";
   /** Alt-drag references the clip in the Agent. */
   referable: boolean;
-  onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
-  onTrimPointerDown: (e: ReactPointerEvent<HTMLElement>, edge: "start" | "end") => void;
-  onSelect: () => void;
-  /** A finished clip volume drag (10D): one edit. */
-  onGain: (op: EditOp, label: string) => void;
+  on: RefObject<ClipHandlers>;
 }) {
   const audio = isAudioTrack(t);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
@@ -1835,7 +1918,7 @@ function ClipView({
   // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
   // The least a shown name takes: its first three characters and "…" (decision 04), measured where the browser can.
-  const [shortest, setShortest] = useState(() => Math.min(3, name.length) * 6.5 + 8);
+  const [shortest, setShortest] = useState(() => shortestNames.get(name) ?? Math.min(3, name.length) * 6.5 + 8);
   useLayoutEffect(() => {
     const el = nameRef.current;
     if (!el) return;
@@ -1855,22 +1938,20 @@ function ClipView({
         const prefix = width(text, 0, Math.min(3, name.length));
         const ellipsis = width(dots, 0, 1);
         dots.remove();
-        if (prefix > 0 && ellipsis > 0) w = prefix + ellipsis;
+        if (prefix > 0 && ellipsis > 0) shortestNames.set(name, (w = prefix + ellipsis));
       }
       setShortest(w);
     };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    const known = shortestNames.get(name);
+    if (known === undefined) measure();
+    else setShortest(known);
+    // Another font changes it: `document.fonts` says when one is in.
+    document.fonts?.addEventListener?.("loadingdone", measure);
+    return () => document.fonts?.removeEventListener?.("loadingdone", measure);
   }, [name]);
   // The box as drawn: a sound clip's side padding keeps it at least 16 px wide, however short (sfx-pop at Fit: 2.78 px
   // of time in a 16 px box). Its name and waveform go across the box, the waveform's time spread to match.
-  const boxRef = useRef<HTMLDivElement>(null);
-  const [boxW, setBoxW] = useState(width);
-  useLayoutEffect(() => setBoxW(boxRef.current?.offsetWidth || width), [width]);
-  const drawW = audio ? Math.max(width, boxW) : width;
+  const drawW = audio ? Math.max(width, MIN_SOUND_BOX) : width;
   // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
   // waveform shows, across the clip, and the name stays in the clip's label and title.
   const lay = soundLayout(drawW, height, shortest);
@@ -1881,7 +1962,6 @@ function ClipView({
   const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
   return (
     <div
-      ref={boxRef}
       className={styles.clip}
       style={style}
       role="button"
@@ -1901,18 +1981,18 @@ function ClipView({
         if (referable && e.altKey && e.button === 0) {
           beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
         }
-        onPointerDown(e);
+        on.current.down(e, clip);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          onSelect();
+          on.current.select(clip);
         }
       }}
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} x={start * ppf} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />
+          <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
@@ -1927,9 +2007,9 @@ function ClipView({
             top={lay.waveTop}
             bottom={height - 2}
             editable={!t.locked && !picking && tool === "select"}
-            onCommit={onGain}
+            onCommit={(op, label) => on.current.gain(op, label)}
             // As a body click: a clip already in the selection keeps the selection as it is.
-            onSelect={() => !selected && onSelect()}
+            onSelect={() => !selected && on.current.select(clip)}
           />
         </>
       ) : (
@@ -1937,7 +2017,7 @@ function ClipView({
           {!clip.text && width > 64 && <ClipThumb asset={asset} />}
           <span className={styles.name}>{name}</span>
           <UnplayableMark asset={asset} className={styles.unplayable} />
-          <ClipFxBadge clip={clip} />
+          <ClipFxBadge clip={clip} room={width > NAMED_MARKS} />
           {keyTimes.map((at) => (
             <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf), top: "50%" }} aria-hidden />
           ))}
@@ -1946,13 +2026,13 @@ function ClipView({
       {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
       {!t.locked && !picking && edgeZone > 0 && (
         <>
-          <span className={styles.handle} style={{ width: edgeZone }} data-edge="start" onPointerDown={(e) => onTrimPointerDown(e, "start")} aria-hidden />
-          <span className={styles.handle} style={{ width: edgeZone }} data-edge="end" onPointerDown={(e) => onTrimPointerDown(e, "end")} aria-hidden />
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="start" onPointerDown={(e) => on.current.trim(e, clip, "start")} aria-hidden />
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="end" onPointerDown={(e) => on.current.trim(e, clip, "end")} aria-hidden />
         </>
       )}
     </div>
   );
-}
+});
 
 /** Times (frames from the clip start) that hold a keyframe on any property. */
 function keyframeTimes(clip: Clip): Frames[] {

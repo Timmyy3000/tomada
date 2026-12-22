@@ -4,13 +4,13 @@ import { barsWith, groupsOf, rowsOf, type Layer } from "../layers";
 const text = (id: string, words: string, start: number, end: number, more: Partial<Layer> = {}): Layer => ({ id, kind: "text", words, start, end, x: 0, y: 0, opacity: 100, ...more });
 const shape = (id: string, start: number, end: number, more: Partial<Layer> = {}): Layer => ({ id, kind: "vector", start, end, x: 0, y: 0, opacity: 100, ...more });
 
-/** 0:02–0:04 of the film film, in its drawing order. */
+/** 0:02–0:04 of the film, in its drawing order. */
 const film: Layer[] = [
   shape("intro-scrim-015", 70, 127),
   shape("sam-fill-008", 55, 127),
   shape("sam-frame-009", 52, 127),
-  text("sam-name-013", "SAM", 56, 127),
-  text("sam-role-014", "editor, Studio", 64, 127),
+  text("sam-name-013", "SAM", 56, 127, { y: 10 }),
+  text("sam-role-014", "editor, Studio", 64, 127, { y: 40 }),
   text("line-we-hot-016", "We", 73, 78, { color: "#ff6a4d" }),
   text("line-we-017", "We", 78, 127, { color: "#ffffff" }),
   text("line-are-hot-018", "are", 80, 85, { color: "#ff6a4d" }),
@@ -28,7 +28,7 @@ describe("text and graphics on the timeline", () => {
   it("names a group by what it says, a drawing by its name, and one layer alone opens into nothing", () => {
     const [scrim, sam] = groupsOf(film, 30);
     expect([scrim!.label, scrim!.items]).toEqual(["Intro", undefined]);
-    expect(sam!.label).toBe("SAM editor, Studio");
+    expect(sam!.label).toBe("SAM · editor, Studio");
     expect(sam!.items!.map((i) => i.label)).toEqual(["Frame", "Fill", "SAM", "editor, Studio"]);
   });
 
@@ -44,13 +44,13 @@ describe("text and graphics on the timeline", () => {
   it("puts what is drawn over something else on a higher row, and lets the rest share one", () => {
     const later = text("car-a", "a pretty cool car", 200, 240);
     const rows = rowsOf(groupsOf([...film, later], 30), []);
-    expect(rows.map((r) => r.bars.map((b) => b.label))).toEqual([["We are"], ["SAM editor, Studio"], ["Intro", "a pretty cool car"]]);
+    expect(rows.map((r) => r.bars.map((b) => b.label))).toEqual([["We are"], ["SAM · editor, Studio"], ["Intro", "a pretty cool car"]]);
   });
 
   it("opens a group into a row for each of its bars", () => {
     const groups = groupsOf(film, 30);
     const key = groups.at(-1)!.key;
-    expect(rowsOf(groups, [key]).map((r) => [r.bars[0]!.label, r.inside === key, r.last ?? false]).slice(0, 4)).toEqual([["We are", false, false], ["We", true, false], ["are", true, true], ["SAM editor, Studio", false, false]]);
+    expect(rowsOf(groups, [key]).map((r) => [r.bars[0]!.label, r.inside?.key === key, r.last ?? false]).slice(0, 4)).toEqual([["We are", false, false], ["We", true, false], ["are", true, true], ["SAM · editor, Studio", false, false]]);
     expect(barsWith(groups, "line-are-019")).toMatchObject({ group: { key }, item: { label: "are" } });
     expect(barsWith(groups, "gone")).toBeNull();
   });

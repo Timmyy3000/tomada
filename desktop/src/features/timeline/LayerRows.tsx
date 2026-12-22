@@ -1,11 +1,12 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
-import { barsWith, groupsOf, rowsOf, stateOf, type LayerBar, type LayerRow } from "../../domain/layers";
+import { groupsOf, rowsOf, stateOf, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { LayerMenu, LayerSwitches } from "./LayerState";
 import { timeToX } from "./timelineMath";
+import { inView, type Viewport } from "./viewport";
 import styles from "./Timeline.module.css";
 import css from "./LayerRows.module.css";
 
@@ -31,21 +32,20 @@ export function useLayerRows(seq: Sequence): { over: LayerRow[]; below: Map<numb
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, headerWidth, fps }: { rows: LayerRow[]; top: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number }) {
-  const api = useEditorApi();
+export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, headerWidth, fps, view }: { rows: LayerRow[]; top: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
   const selected = useEditor((s) => s.selectedLayerIds);
   const open = useEditor((s) => s.openLayerGroups);
   const [menu, setMenu] = useState<{ bar: LayerBar; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const groups = rows.filter((r) => !r.inside).flatMap((r) => r.bars);
   return (
     <>
       {rows.map((row, i) => {
+        const y = top + i * (LAYER_ROW + gap);
+        if (y > view.y1 || y + LAYER_ROW < view.y0) return null;
         const kind = row.inside ? (row.bars[0]!.layers[0]!.kind === "text" ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
-        const layers = row.bars.length === 1 ? row.bars[0]!.layers : row.bars.flatMap((b) => b.layers);
         const Icon = kind === "group" ? Layers : kind === "shape" ? Shapes : Type;
         return (
-          <div key={row.key} className={styles.row} style={{ top: top + i * (LAYER_ROW + gap), height: LAYER_ROW }} data-layer-row={row.inside ? "inside" : "own"}>
+          <div key={row.key} className={styles.row} style={{ top: y, height: LAYER_ROW }} data-layer-row={row.inside ? "inside" : "own"}>
             <div className={styles.header} style={{ height: LAYER_ROW, width: headerWidth }}>
               {row.inside && <span className={css.stem} data-last={row.last || undefined} aria-hidden />}
               <span className={css.icon} data-inside={row.inside ? "" : undefined} aria-hidden>
@@ -53,13 +53,13 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
               </span>
               <LayerSwitches
                 name={row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`}
-                layers={layers}
-                group={row.inside ? barsWith(groups, layers[0]!.id)?.group : undefined}
+                layers={row.layers}
+                group={row.inside}
                 className={styles.trackBtn}
               />
             </div>
             <div className={styles.lane} style={{ left: headerWidth, width }}>
-              {row.bars.map((bar) => (
+              {inView(row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)]).map((bar) => (
                 <Bar
                   key={bar.key}
                   bar={bar}
@@ -68,9 +68,9 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
                   headerWidth={headerWidth}
                   selected={sameIds(bar, selected)}
                   open={!row.inside && !!bar.items && open.includes(bar.key)}
-                  onSelect={() => api.getState().selectLayers(bar.layers.map((l) => l.id))}
-                  onMenu={(x, y) => setMenu({ bar, x, y })}
-                  onToggle={bar.items && !row.inside ? () => api.getState().toggleLayerGroup(bar.key) : undefined}
+                  sticks={timeToX(bar.start, ppf) < view.left}
+                  opens={!!bar.items && !row.inside}
+                  onMenu={setMenu}
                 />
               ))}
             </div>
@@ -82,7 +82,10 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
   );
 });
 
-function Bar({ bar, ppf, fps, headerWidth, selected, open, onSelect, onMenu, onToggle }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; onSelect: () => void; onMenu: (x: number, y: number) => void; onToggle: (() => void) | undefined }) {
+const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, opens, sticks, onMenu }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; opens: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void }) {
+  const api = useEditorApi();
+  const onSelect = () => api.getState().selectLayers(bar.layers.map((l) => l.id));
+  const onToggle = opens ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   const many = bar.layers.length > 1 && !bar.colors;
   const Arrow = open ? ChevronDown : ChevronRight;
@@ -106,8 +109,8 @@ function Bar({ bar, ppf, fps, headerWidth, selected, open, onSelect, onMenu, onT
         onSelect();
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
-        if (e.button === 2) onMenu(e.clientX, e.clientY);
-        else onMenu(Math.max(r.left, 0), r.bottom + 4);
+        if (e.button === 2) onMenu({ bar, x: e.clientX, y: e.clientY });
+        else onMenu({ bar, x: Math.max(r.left, 0), y: r.bottom + 4 });
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -129,8 +132,9 @@ function Bar({ bar, ppf, fps, headerWidth, selected, open, onSelect, onMenu, onT
       {bar.colors?.slice(0, -1).map((c, i) => (
         <span key={c.at} className={css.color} style={{ left: timeToX(c.at - bar.start, ppf), width: timeToX(bar.colors![i + 1]!.at - c.at, ppf), background: c.color }} aria-hidden />
       ))}
-      {/* Stays in view while its bar does, however far the bar began to the left. */}
-      <span className={css.name} style={{ left: headerWidth }}>
+      {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
+          needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
+      <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>
         {onToggle && width > ARROW_MIN && (
           <button
             type="button"
@@ -154,4 +158,4 @@ function Bar({ bar, ppf, fps, headerWidth, selected, open, onSelect, onMenu, onT
       )}
     </div>
   );
-}
+});

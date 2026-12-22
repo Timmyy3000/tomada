@@ -51,8 +51,10 @@ export interface LayerBar {
 export interface LayerRow {
   key: string;
   bars: LayerBar[];
-  /** A row of an open group's contents: that group's key. */
-  inside?: string;
+  /** Everything on it. */
+  layers: Layer[];
+  /** A row of an open group's contents: that group. */
+  inside?: LayerBar;
   last?: boolean;
 }
 
@@ -67,10 +69,11 @@ const say = (words: string[]) => {
 };
 const spanOf = (layers: Layer[]) => ({ start: Math.min(...layers.map((l) => l.start)), end: Math.max(...layers.map((l) => l.end)) });
 
-/** What the layers say in the order they come on, each line once. */
+/** What the layers say in the order they come on, each line once: "We are here", or "SAM · editor" for lines under each other. */
 function wordsOf(layers: Layer[]): string {
   const said = [...layers].filter((l) => l.words?.trim()).sort((a, b) => a.start - b.start);
-  return [...new Set(said.map((l) => l.words!.trim()))].join(" ");
+  const lines = new Map(said.map((l) => [l.words!.trim(), Math.round(l.y)]));
+  return [...lines.keys()].join(new Set(lines.values()).size === lines.size ? " · " : " ");
 }
 
 /** Runs of layers with no longer pause between them than `gap` frames. */
@@ -140,10 +143,10 @@ export function rowsOf(groups: readonly LayerBar[], open: readonly string[]): La
     (rows[at] ??= []).push(g);
   }
   return rows.reverse().flatMap((bars): LayerRow[] => {
-    const own: LayerRow = { key: `row:${bars[0]!.key}`, bars: [...bars].sort((a, b) => a.start - b.start) };
+    const own: LayerRow = { key: `row:${bars[0]!.key}`, bars: [...bars].sort((a, b) => a.start - b.start), layers: bars.length === 1 ? bars[0]!.layers : bars.flatMap((b) => b.layers) };
     const inside = own.bars
       .filter((b) => b.items && open.includes(b.key))
-      .flatMap((b) => b.items!.map((item, i): LayerRow => ({ key: `${b.key}/${item.key}`, bars: [item], inside: b.key, last: i === b.items!.length - 1 })));
+      .flatMap((b) => b.items!.map((item, i): LayerRow => ({ key: `${b.key}/${item.key}`, bars: [item], layers: item.layers, inside: b, last: i === b.items!.length - 1 })));
     return [own, ...inside];
   });
 }

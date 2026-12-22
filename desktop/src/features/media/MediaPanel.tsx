@@ -18,6 +18,8 @@ import { barHeight, levelAt, usePeaks } from "./peaks";
 import { envelopePath } from "../timeline/Waveform";
 import { UnplayableMark, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { flushSync } from "react-dom";
+import { useListWindow } from "./listWindow";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -162,6 +164,13 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     return [...list].sort(cmp[sort]);
   }, [media, folderId, type, query, sort]);
 
+  // A long film has a thousand files: only those in view are drawn.
+  const drawn = useListWindow(listRef, visible.length, columns, [view, columns, width, sort, type, folderId, query].join("|"));
+  const bring = (id: Id) => {
+    const i = visible.findIndex((m) => m.id === id);
+    if (i >= 0) drawn.bring(i);
+  };
+
   // Linked selection: a clip picked on the timeline highlights its source here. A pick made
   // while the panel was hidden is scrolled to on reopen (after the restored offset); an
   // unchanged selection leaves the restored offset alone.
@@ -169,6 +178,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   useEffect(() => {
     if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
     scrolledTo.current = selectedAssetId;
+    bring(selectedAssetId);
     const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
     row?.scrollIntoView?.({ block: "nearest" });
   }, [selectedAssetId, open]);
@@ -261,7 +271,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     s.previewSource(id);
   };
 
-  const focusRow = (id: Id) => listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus();
+  const focusRow = (id: Id) => (flushSync(() => bring(id)), listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus());
 
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!visible.length) return;
@@ -321,7 +331,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
   if (!project) return null;
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
-  const tabStop = activeIdx >= 0 ? activeIdx : 0;
+  const tabStop = activeIdx >= drawn.from && activeIdx < drawn.to ? activeIdx : drawn.from;
   const heading = folderId === null ? "All media" : (folders.find((f) => f.id === folderId)?.name ?? "All media");
   const folderLabels: Record<string, string> = { all: `All media (${media.length})` };
   for (const f of folders) folderLabels[f.id] = `${f.name} (${media.filter((m) => m.folderId === f.id).length})`;
@@ -515,7 +525,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             if (open) listScroll.current = e.currentTarget.scrollTop;
           }}
         >
-          {visible.map((m, i) => (
+          {drawn.before > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.before }} />}
+          {visible.slice(drawn.from, drawn.to).map((m, i) => (
             <MediaRow
               key={m.id}
               grid={view === "grid"}
@@ -527,12 +538,15 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               selected={m.id === selectedAssetId}
               inSource={playTarget === "source" && sourceAssetId === m.id}
               used={used.has(m.id)}
-              tabIndex={i === tabStop ? 0 : -1}
+              index={drawn.from + i}
+              count={visible.length}
+              tabIndex={drawn.from + i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
               onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
               onPointerDown={(e) => onItemPointerDown(e, m)}
             />
           ))}
+          {drawn.after > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.after }} />}
         </OverlayScroll>
       )}
 
@@ -551,6 +565,8 @@ function MediaRow({
   selected,
   inSource,
   used,
+  index,
+  count,
   tabIndex,
   onClick,
   onDoubleClick,
@@ -567,6 +583,9 @@ function MediaRow({
   selected: boolean;
   inSource: boolean;
   used: boolean;
+  /** Its place in the whole list, which is only partly on the page. */
+  index: number;
+  count: number;
   tabIndex: number;
   onClick: () => void;
   onDoubleClick: () => void;
@@ -592,6 +611,8 @@ function MediaRow({
     <div
       role="option"
       aria-selected={selected}
+      aria-posinset={index + 1}
+      aria-setsize={count}
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[grid ? styles.tile : styles.row, problem && styles.problem].filter(Boolean).join(" ")}

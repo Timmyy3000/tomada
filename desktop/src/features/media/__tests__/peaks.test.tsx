@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaAsset } from "../../../domain/types";
 import { TILE, Waveform, waveTile } from "../../timeline/Waveform";
@@ -63,9 +63,9 @@ describe("peaks", () => {
     decoded = { sampleRate: 8000, numberOfChannels: 1, duration: 1, getChannelData: () => new Float32Array(8000) };
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new ArrayBuffer(8)));
     offlineContext.mockClear();
-    render(<Waveform asset={asset({ url: "blob:short", duration: 30 })} sourceIn={0} x={0} width={100} ppf={1} fps={30} height={36} top={2} />);
+    render(<Waveform asset={asset({ url: "blob:short", duration: 30 })} sourceIn={0} width={100} ppf={1} fps={30} height={36} top={2} />);
     await waitFor(() => expect(offlineContext.mock.calls).toEqual([[16000]]));
-    render(<Waveform asset={asset({ url: "blob:long", duration: 20000 })} sourceIn={0} x={0} width={100} ppf={1} fps={30} height={36} top={2} />);
+    render(<Waveform asset={asset({ url: "blob:long", duration: 20000 })} sourceIn={0} width={100} ppf={1} fps={30} height={36} top={2} />);
     await waitFor(() => expect(offlineContext.mock.calls).toEqual([[16000], [8000]]));
     await waitFor(() => expect(peaksCache.peek("blob:long")?.state).toBe("ready"));
     vi.restoreAllMocks();
@@ -92,7 +92,7 @@ describe("peaks", () => {
 
   it("draws nothing until real peaks exist, nor when they can't be read: never a made-up shape", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={300} ppf={10} fps={30} height={44} top={16} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={300} ppf={10} fps={30} height={44} top={16} />);
     expect(container.querySelector("svg")).toBeNull();
     // Settled before the mock goes, so the cache's one worker is free for the next test.
     await waitFor(() => expect(peaksCache.peek("blob:a")?.state).toBe("failed"));
@@ -107,7 +107,7 @@ describe("peaks", () => {
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
     // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 44, its middle at 30.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={600} ppf={10} fps={30} height={44} top={16} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} top={16} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
@@ -126,7 +126,7 @@ describe("peaks", () => {
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 0.65, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
     // 40 px a second at 25 fps: 1.6 px a frame.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} x={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const all = points(container);
     const top = all.slice(0, all.length / 2);
@@ -140,7 +140,7 @@ describe("peaks", () => {
     vi.restoreAllMocks();
   });
 
-  it("works each tile out once per zoom, and draws only the tiles on screen as the timeline scrolls", async () => {
+  it("works each tile out once per zoom, and draws only the part in view", async () => {
     const p: Peaks = { rate: 1000, peak: new Int16Array(60_000).fill(16384) };
     expect(waveTile(p, 40, 3)).toBe(waveTile(p, 40, 3));
     expect(waveTile(p, 80, 3)).not.toBe(waveTile(p, 40, 3));
@@ -150,34 +150,15 @@ describe("peaks", () => {
     const samples = new Float32Array(60 * rate).fill(0.5);
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 60, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
-    // A 60 s clip at 100 px/s (6000 px) in an 800 px scroller.
-    let scrolled = 0;
-    const real = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth")!;
-    Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 800 });
-    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return { left: this.hasAttribute("data-wave-viewport") ? 0 : -scrolled } as DOMRect;
-    });
-    try {
-      const { container } = render(
-        <div data-wave-viewport>
-          <Waveform asset={asset()} sourceIn={0} x={0} width={6000} ppf={4} fps={25} height={36} top={2} />
-        </div>,
-      );
-      await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
-      const xs = () => points(container).map(([x]) => x);
-      // On screen 0 to 800 px: tiles 0 and 1, and one spare after.
-      expect(Math.min(...xs())).toBe(0);
-      expect(Math.max(...xs())).toBe(3 * TILE);
-      scrolled = 3000;
-      act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));
-      // On screen 3000 to 3800 px: tiles 5 to 7, and one spare each side.
-      expect(Math.min(...xs())).toBe(4 * TILE);
-      expect(Math.max(...xs())).toBe(9 * TILE);
-    } finally {
-      Object.defineProperty(Element.prototype, "clientWidth", real);
-      rect.mockRestore();
-      vi.restoreAllMocks();
-    }
+    // A 60 s clip at 100 px/s (6000 px) of which part is in view.
+    const wave = (from: number, to: number) => <Waveform asset={asset()} sourceIn={0} from={from} to={to} width={6000} ppf={4} fps={25} height={36} top={2} />;
+    const { container, rerender } = render(wave(0, 1200));
+    await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
+    const xs = () => points(container).map(([x]) => x);
+    expect([Math.min(...xs()), Math.max(...xs())]).toEqual([0, 1200]);
+    rerender(wave(2600, 4200));
+    expect([Math.min(...xs()), Math.max(...xs())]).toEqual([2600, 4200]);
+    vi.restoreAllMocks();
   });
 });
 

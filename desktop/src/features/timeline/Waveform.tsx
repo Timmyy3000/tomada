@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import type { Frames, MediaAsset } from "../../domain/types";
 import { barHeight, levelAt, usePeaks, type Peaks } from "../media/peaks";
 import styles from "./Timeline.module.css";
@@ -51,38 +51,6 @@ export function waveTile(peaks: Peaks, pps: number, index: number): Float32Array
 }
 
 /**
- * The part of the svg (its own x) that is on screen in the timeline scroller, or null to draw it all. Subscribes once
- * per element; `geometry` (anything that moves the svg in the scroller: its place, width and zoom) measures again.
- * A playhead tick changes none of it, so playback never re-subscribes or reads layout here (20ebb13 review).
- */
-function useVisible(el: SVGSVGElement | null, geometry: readonly unknown[]): [number, number] | null {
-  const [vis, setVis] = useState<[number, number] | null>(null);
-  const scroller = el?.closest<HTMLElement>("[data-wave-viewport]") ?? null;
-  const measure = useCallback(() => {
-    if (!el || !scroller) return;
-    const w = scroller.clientWidth;
-    if (!w) return setVis(null);
-    const left = scroller.getBoundingClientRect().left - el.getBoundingClientRect().left;
-    // Whole tiles, a tile spare each side: re-renders only when a tile edge scrolls past.
-    const a = (Math.floor(left / TILE) - 1) * TILE;
-    const b = (Math.ceil((left + w) / TILE) + 1) * TILE;
-    setVis((v) => (v && v[0] === a && v[1] === b ? v : [a, b]));
-  }, [el, scroller]);
-  useLayoutEffect(() => {
-    if (!scroller) return;
-    scroller.addEventListener("scroll", measure, { passive: true });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    ro?.observe(scroller);
-    return () => {
-      scroller.removeEventListener("scroll", measure);
-      ro?.disconnect();
-    };
-  }, [scroller, measure]);
-  useLayoutEffect(measure, [measure, ...geometry]);
-  return vis;
-}
-
-/**
  * The clip's real sound level (barHeight: square root of the source's peak amplitude, before any gain) as a
  * filled envelope (10D, decision 02), mirrored about the middle of its band (`top` to the clip's bottom).
  * One point per CSS pixel, each the loudest sample in that pixel's time, joined by straight lines so the
@@ -93,7 +61,8 @@ function useVisible(el: SVGSVGElement | null, geometry: readonly unknown[]): [nu
 export const Waveform = memo(function Waveform({
   asset,
   sourceIn,
-  x,
+  from: shownFrom = 0,
+  to: shownTo = Infinity,
   width,
   ppf,
   fps,
@@ -102,8 +71,9 @@ export const Waveform = memo(function Waveform({
 }: {
   asset: MediaAsset | undefined;
   sourceIn: Frames;
-  /** The clip's left edge in the timeline, px: when it moves, what's on screen is measured again. */
-  x: number;
+  /** The columns in view, px from the clip's left edge; all of them without. */
+  from?: number;
+  to?: number;
   width: number;
   ppf: number;
   fps: number;
@@ -111,12 +81,10 @@ export const Waveform = memo(function Waveform({
   top: number;
 }) {
   const peaks = usePeaks(asset, fps);
-  const [el, setEl] = useState<SVGSVGElement | null>(null);
-  const vis = useVisible(el, [x, width, ppf, sourceIn]);
   const pps = ppf * fps;
   const offset = sourceIn * ppf;
-  const from = Math.max(0, vis?.[0] ?? 0);
-  const to = Math.min(width, vis?.[1] ?? width);
+  const from = Math.max(0, shownFrom);
+  const to = Math.min(width, shownTo);
   const path = useMemo(() => {
     if (!peaks || to <= from) return null;
     const mid = (top + height) / 2;
@@ -155,7 +123,7 @@ export const Waveform = memo(function Waveform({
   }, [peaks, pps, offset, from, to, top, height]);
   if (!peaks || width < 2) return null;
   return (
-    <svg ref={setEl} className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
+    <svg className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
       {path && <path d={path} />}
     </svg>
   );

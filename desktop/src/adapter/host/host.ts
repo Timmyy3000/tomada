@@ -223,13 +223,18 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
 }
 
 /** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
-export async function fileExists(absPath: string): Promise<boolean> {
-  try {
-    return await exists(stripVerbatimPrefix(absPath));
-  } catch {
-    return true;
-  }
+export function fileExists(absPath: string): Promise<boolean> {
+  // A project asks about each of its files at once, a thousand for a long film: they go to the host as one question.
+  asking ??= Promise.resolve().then(async () => {
+    const paths = askedPaths.splice(0);
+    asking = null;
+    return invoke<boolean[]>("files_exist", { paths }).catch(() => paths.map(() => true));
+  });
+  const at = askedPaths.push(stripVerbatimPrefix(absPath)) - 1;
+  return asking.then((there) => there[at] ?? true);
 }
+let asking: Promise<boolean[]> | null = null;
+const askedPaths: string[] = [];
 
 /**
  * Open one media file outside the workspace to the viewer (src-tauri allow_media: that file only, media

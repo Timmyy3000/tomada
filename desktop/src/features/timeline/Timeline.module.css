@@ -456,18 +456,11 @@
   padding-right: var(--space-8);
   overflow: hidden;
   border-radius: var(--radius-small);
-  background: var(--color-raised);
+  /* One colour, not a tint laid over with opacity: that is a layer of its own for the browser, on every clip. */
+  background: color-mix(in srgb, var(--clip-tint) calc(var(--tint-opacity) * 100%), var(--color-raised));
   cursor: grab;
   touch-action: none;
   --focus-ring-offset: 1px;
-}
-.clip::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--clip-tint);
-  opacity: var(--tint-opacity);
-  pointer-events: none;
 }
 .clip > * { position: relative; }
 .clip[data-audio] { align-items: flex-start; padding: 0 6px; min-width: 16px; }

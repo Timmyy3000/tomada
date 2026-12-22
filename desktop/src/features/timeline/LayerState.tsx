@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { IconButton } from "../../components/Button";
@@ -34,7 +34,7 @@ export function useLayerState(name: string, layers: readonly Layer[], group?: { 
 }
 
 /** The two buttons, as a track's header has them. */
-export function LayerSwitches({ name, layers, group, className }: { name: string; layers: readonly Layer[]; group?: { label: string; layers: readonly Layer[] } | undefined; className?: string | undefined }) {
+export const LayerSwitches = memo(function LayerSwitches({ name, layers, group, className }: { name: string; layers: readonly Layer[]; group?: { label: string; layers: readonly Layer[] } | undefined; className?: string | undefined }) {
   const { blocked, hidden, locked } = useLayerState(name, layers, group);
   return (
     <>
@@ -46,7 +46,7 @@ export function LayerSwitches({ name, layers, group, className }: { name: string
       </IconButton>
     </>
   );
-}
+});
 
 /** A bar's right-click menu: hide or lock just that group, word or drawing, where its row holds others too. */
 export function LayerMenu({ name, layers, at, onClose }: { name: string; layers: readonly Layer[]; at: { x: number; y: number }; onClose: () => void }) {

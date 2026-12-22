@@ -13,6 +13,8 @@ export interface Box {
 
 /** At most this many of a selection are measured for its box: each takes the engine a third of a second. */
 const MEASURED = 12;
+/** A layer covering this much of the frame is taken for a backdrop. */
+const WHOLE = 0.8;
 
 /**
  * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it. The
@@ -85,15 +87,22 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     // At once: finding what is under the pointer can take a moment.
     api.getState().selectLayers([]);
     const at = known.current;
+    const select = (id: Id) => {
+      const found = barsWith(groups, id)!;
+      const s = api.getState();
+      if (found.group.items && !s.openLayerGroups.includes(found.group.key)) s.toggleLayerGroup(found.group.key);
+      s.selectLayers(found.item.layers.map((i) => i.id));
+    };
+    // A shade or vignette over the whole picture is on top of everything: it is meant only where nothing else is.
+    let whole: Id | null = null;
     for (const l of here) {
       const b = await measure(l.id);
       if (mine !== clicks.current || at !== known.current) return; // another click, or another frame, meanwhile
       if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
-      const found = barsWith(groups, l.id)!;
-      const s = api.getState();
-      if (found.group.items && !s.openLayerGroups.includes(found.group.key)) s.toggleLayerGroup(found.group.key);
-      return s.selectLayers(found.item.layers.map((i) => i.id));
+      if ((b.x1 - b.x0) * (b.y1 - b.y0) < WHOLE * seq.frame.width * seq.frame.height) return select(l.id);
+      whole ??= l.id;
     }
+    if (whole) select(whole);
   };
 
   if (!here.length || !client.layerBox) return null;

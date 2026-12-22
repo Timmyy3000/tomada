@@ -19,7 +19,7 @@
 .bar[data-open] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--track-violet) 65%, transparent); }
 .bar[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .bar[data-hidden] { opacity: 0.45; }
-.name { position: sticky; display: flex; align-items: center; gap: 6px; min-width: 0; padding-left: 6px; }
+.name { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding-left: 6px; }
 .name > .text:first-child { padding-left: 4px; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .bar[data-open] .text { font-weight: 600; }
