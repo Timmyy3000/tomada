@@ -27,7 +27,7 @@
   /* Inside the row: a menu that scrolls would cut an outer ring off. */
   --focus-ring-offset: calc(-1 * var(--stroke-focus));
 }
-.item:hover:not(:disabled, [aria-disabled]), .item:focus-visible { background: var(--color-hover); }
+.item:hover:not(:disabled, [aria-disabled]), .item:focus-visible, .item[aria-expanded="true"] { background: var(--color-hover); }
 .item:active:not(:disabled, [aria-disabled]) { background: var(--color-pressed); }
 .icon { display: inline-flex; flex: none; width: 16px; color: var(--color-text-muted); }
 .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

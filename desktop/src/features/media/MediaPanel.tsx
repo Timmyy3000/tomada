@@ -85,8 +85,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const hasProject = project !== null;
   // The wand (17A) shows Effects in Media's place; Media keeps its state underneath, not its elements.
   const effects = useEditor((s) => s.railTool === "effects");
-  const text = useEditor((s) => s.railTool === "text");
-  const elsewhere = docked && (effects || text);
+  const captions = useEditor((s) => s.railTool === "captions");
+  const elsewhere = docked && (effects || captions);
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -371,7 +371,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   );
 
   if (docked && effects) return <EffectsPanel />;
-  if (docked && text) return <TextPanel />;
+  if (docked && captions) return <TextPanel />;
 
   return (
     <div

@@ -8,15 +8,14 @@
   grid-template-columns:
     var(--rail-width) var(--space-8) var(--media-width) var(--media-gutter, var(--space-8))
     minmax(320px, 1fr) var(--space-8) var(--dock-width);
-  grid-template-rows: var(--toolbar-height) var(--space-8) minmax(0, 1fr) var(--space-8) auto;
+  grid-template-rows: var(--toolbar-height) minmax(0, 1fr) var(--space-8) auto;
   grid-template-areas:
-    "top      top      top      top      top      top    top"
-    ".        .        .        .        .        .      ."
-    "rail     .        media    lsplit   viewer   rsplit dock"
-    "tsplit   tsplit   tsplit   tsplit   tsplit   rsplit dock"
-    "timeline timeline timeline timeline timeline rsplit dock";
+    "top  top top      top      top      top    top"
+    "rail .   media    lsplit   viewer   rsplit dock"
+    "rail .   tsplit   tsplit   tsplit   rsplit dock"
+    "rail .   timeline timeline timeline rsplit dock";
   height: 100%;
-  padding: 0 var(--space-8) var(--space-8);
+  padding: 0 var(--space-8) var(--space-8) 0;
   background: var(--color-canvas);
 }
 
@@ -24,26 +23,16 @@
 .splitRight { grid-area: rsplit; }
 .splitTimeline { grid-area: tsplit; }
 
-.top {
-  grid-area: top;
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  margin: 0 calc(var(--space-8) * -1) calc(var(--space-8) * -1);
-  padding: 0 var(--space-12);
-  min-width: 0;
-}
-/* The status beside it gives way first: a name like "First walkthrough" stays whole (UX, e3afae3). */
-.title { flex: none; max-width: 30vw; font-size: var(--type-title-size); line-height: var(--type-title-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top { grid-area: top; display: flex; align-items: center; gap: var(--space-4); margin-right: calc(var(--space-8) * -1); min-width: 0; }
 .save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; }
 .save[data-kind="failed"] { color: var(--color-error); }
+.save { margin-left: var(--space-8); }
 .spacer { flex: 1; }
-.windowControls { margin-left: var(--space-4); margin-right: calc(var(--space-12) * -1); }
+.panelButton[aria-expanded="true"]:not(:hover) { background: transparent; }
+.top > button:last-of-type { margin: 0 var(--space-8); }
+.windowControls { margin-left: var(--space-4); }
 
-/* The shared rail (Design system Editor/Rail): a raised panel as tall as the panels beside it. */
-.rail { grid-area: rail; min-height: 0; display: flex; flex-direction: column; align-items: center; padding: var(--space-4) 0; border-radius: var(--radius-panel); background: var(--color-panel); }
-/* Reopens a collapsed left column that does not hold Media (the rail's Media button covers that case). */
-.reopenLeft { margin-top: var(--space-8); }
+.rail { grid-area: rail; min-height: 0; }
 .media { grid-area: media; min-height: 0; min-width: 0; }
 .media[hidden] { display: none; }
 .viewer { grid-area: viewer; min-height: 0; min-width: 0; }
@@ -63,6 +52,3 @@
 .dock[hidden] { display: none; }
 .dockPanels { height: 100%; min-height: 0; }
 .dockPanels[hidden] { display: none; }
-
-.reopen { position: fixed; right: var(--space-8); top: calc(var(--toolbar-height) + var(--space-8)); z-index: 5; background: var(--color-raised); border-radius: var(--radius-control); }
-
