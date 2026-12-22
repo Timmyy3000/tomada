@@ -115,6 +115,7 @@ Animatable properties, with the same units as their static form:
 | `rotation` | degrees clockwise | `transform.rotation` |
 | `opacity` | 0 to 1 | `transform.opacity` |
 | `effect` + `effect` id + `param` | that parameter's value (`radius`) | the effect's field |
+| `mask` + `param` | see [masks.md](masks.md#keyframes) | the mask's field |
 
 **Timing**
 - `at` is seconds on the clip, from its first frame, like a gain's `offset`.
@@ -146,7 +147,7 @@ Each easing curve gives the progress p from 0 to 1 over the segment:
 The last three are worked out in [moving-graphics.md](moving-graphics.md#easing).
 A value that runs past the range of its property stops at the end of the range.
 
-A new key's default is `linear`.
+A new key's default is `linear`, in `set_keyframes` too.
 
 Ops. `property` takes the same tagged form everywhere. An effect parameter
 is written `"property": "effect", "effect": "fx1", "param": "radius"`.

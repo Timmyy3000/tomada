@@ -202,7 +202,11 @@ fn a_trim_moves_one_edge_and_nothing_else() {
     ] {
         let e = ws.edit_apply(P, head, std::slice::from_ref(&op), None, None).expect_err(why);
         assert!(e.code == Code::InvalidOp && e.message.contains(says), "{why}: {}", e.message);
-        // In a batch after a trim that would have been fine: neither happens.
+        // In a batch after a trim that would have been fine: neither happens, unless this one
+        // asks for what is so already, which stops no batch (tests/masks.rs).
+        if says == "changes nothing" {
+            continue;
+        }
         let e = ws.edit_apply(P, head, &[trim("c", Edge::End, Time::int(3)), op], None, None).expect_err(why);
         assert!(e.message.starts_with("ops[1]") && e.message.contains("Nothing was committed"), "{why}, in a batch: {}", e.message);
     }

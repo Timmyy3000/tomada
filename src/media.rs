@@ -102,6 +102,23 @@ impl Index {
         let ticks = s.over(tb)?.floor();
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
     }
+
+    /// The source time of a frame, by its own timestamp.
+    pub fn time_of(&self, frame: i64) -> Result<Time> {
+        let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
+        let pts = usize::try_from(frame).ok().and_then(|i| self.pts.get(i)).ok_or_else(|| Error::new(Code::Corrupt, format!("media index has no frame {frame}")))?;
+        Time::int(*pts).times(tb)
+    }
+
+    /// The frame whose timestamp is nearest to source time `s`, the earlier of two as near.
+    pub fn frame_near(&self, s: Time) -> Result<i64> {
+        let i = self.frame_at(s)?;
+        if i + 1 >= self.pts.len() as i64 {
+            return Ok(i);
+        }
+        let (before, after) = (s.minus(self.time_of(i)?)?, self.time_of(i + 1)?.minus(s)?);
+        Ok(if after < before { i + 1 } else { i })
+    }
 }
 
 fn rational(v: &Value) -> Option<Time> {

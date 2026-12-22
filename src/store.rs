@@ -721,6 +721,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
 
+    let ops_given = ops.len();
     // A retried batch returns the result of its first commit, even if the head moved since.
     if let Some(batch_id) = batch_id {
         let prior: Option<(i64, i64, Option<String>, String, String)> = tx
@@ -733,8 +734,12 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
             if hash.as_deref() != Some(request_hash.as_str()) {
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
+            let asked = ops_given;
             let ops: Vec<Op> = serde_json::from_str(&ops).map_err(|e| newer(&tx, format!("the operations of revision {revision} are unreadable: {e}")))?;
-            let notes = retried_notes(&tx, parent, revision, &ops)?;
+            let mut notes = retried_notes(&tx, parent, revision, &ops)?;
+            if asked > ops.len() {
+                notes.push(format!("{} of the {asked} ops asked for what was so already and were left out", asked - ops.len()));
+            }
             return Ok(Commit { revision, parent, state_hash, ops, retried: true, notes });
         }
     }
@@ -748,13 +753,29 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
+    let mut nothing = None;
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
         let transitions = transitions_of(&state);
-        let (s, inv) = state::apply(&mut state, op, revision, i, Some(&Check(&tx))).map_err(|mut e| {
+        let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
-        })?;
+        };
+        let (s, inv) = match state::apply(&mut state, op, revision, i, Some(&Check(&tx))) {
+            Ok(done) => done,
+            // Asks for what is so already: left out. A refused op may have begun
+            // its change, so the state is made again from what came before it.
+            Err(e) if state::unchanged(&e) => {
+                state = base.state.clone();
+                for (k, op) in stored.iter().enumerate() {
+                    state::apply(&mut state, op, revision, k, None)?;
+                }
+                notes.push(format!("ops[{i}] was left out: {}", e.message));
+                nothing.get_or_insert(refused(e));
+                continue;
+            }
+            Err(e) => return Err(refused(e)),
+        };
         if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
             notes.extend(state::trim_notes(before, &state, id));
         }
@@ -763,6 +784,10 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
         }
         stored.push(s);
         inverse.push(inv);
+    }
+    // A batch that changes nothing at all makes no revision, and nothing to undo.
+    if let Some(e) = nothing.filter(|_| stored.is_empty()) {
+        return Err(e);
     }
     inverse.reverse();
     let hash = state_hash(&state);

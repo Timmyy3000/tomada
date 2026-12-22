@@ -31,7 +31,7 @@ timeline_export writes a cuts-only timeline for another editor and reports what 
 Captions: add_cue puts a cue of text on timeline time, burned over everything in renders and previews; set_caption_style sets the font, weight, size, position and background of every cue or one; set_caption_track hides or locks the track; captions_export writes the cues as .srt or .vtt. \
 Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
 After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
-Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. \
+Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. set_mask shows only part of a clip, by a shape or a matte. \
 Sound: every audio clip is a whole-sample copy of its source and all heard tracks are summed: a track that is muted is left out of every mix, render and export; render_audio, audio_measure and render_range list it in silent_tracks when it has a clip in the range, and render_compare does not report it. set_clip_gain sets the level of a whole clip and stays with it through trims, moves and cuts; set_gain changes the level of part of one clip, such as a single word, by exact timeline seconds; it touches only that clip's samples inside the interval, which timeline_inspect lists under gains. set_fade fades a clip in and out; set_track gives a track a role, mutes it or sets its level (to hear some tracks alone, pass tracks to the render; solo is not stored); set_master_gain sets the level of the whole mix, stored in the project, and timeline_inspect lists every track with whether it is heard; set_duck makes a track such as music go down under every clip placed on tracks with the roles it names, such as voiceover, and timeline_inspect lists each duck with its samples. \
 render_audio writes a range of the mix as a .wav at a fixed master_gain_db (a level for that render, on top of the project's own master level), for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
 Loudness is a separate step for the finished programme: audio_measure reports integrated loudness and true peak, and render_audio with loudness_target sets one level for the whole programme and reports what it measured before and after.";
@@ -184,9 +184,9 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         };
         put("clip", json!({ "type": "string" }), "A video clip. Give clip or layer, not both");
         put("layer", json!({ "type": "string" }), "A text or vector layer");
-        put("property", json!({ "enum": ["position", "scale", "rotation", "opacity", "effect"] }), "Clip: position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size. Layer: position is { x, y } as the layer's own x and y, so keys end where the layer would be placed; scale 1 is the size it is placed at, a number or { x, y }; both scale and rotation are about its anchor (set_layer). Rotation is degrees clockwise, opacity 0 to 1. effect, clips only, is a parameter of one of the clip's effects, named by effect and param");
+        put("property", json!({ "enum": ["position", "scale", "rotation", "opacity", "effect", "mask"] }), "Clip: position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size. Layer: position is { x, y } as the layer's own x and y, so keys end where the layer would be placed; scale 1 is the size it is placed at, a number or { x, y }; both scale and rotation are about its anchor (set_layer). Rotation is degrees clockwise, opacity 0 to 1. effect, clips only, is a parameter of one of the clip's effects, named by effect and param. mask, clips only, is a parameter of the clip's mask, named by param");
         put("effect", json!({ "type": "string" }), "property effect only: the effect's id");
-        put("param", json!({ "enum": ["radius"] }), "property effect only");
+        put("param", json!({ "enum": ["radius", "position", "scale", "rotation", "feather", "grow"] }), "effect: radius. mask: feather and grow, and for svg and path masks position ({ x, y } as the mask's x and y), scale (1 is the size it is given at; a number or { x, y }) and rotation, both about its middle");
         p.extend(extra.as_object().unwrap().clone());
         let required: Vec<&str> = ["op", "property"].iter().chain(required).copied().collect();
         json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
@@ -331,6 +331,20 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Remove an effect from a clip.",
               "properties": { "op": { "const": "remove_effect" }, "clip": { "type": "string" }, "id": { "type": "string" } },
               "required": ["op", "clip", "id"], "additionalProperties": false },
+            { "type": "object", "description": "Show only part of a video clip's picture: a shape, or a matte. What it hides lets the tracks and layers below show. Give exactly one of svg, path and matte. It applies to the picture as framed and after the clip's effects, before its transform, so it moves with the clip. A shape is in canvas pixels as the clip lies without a transform. To keep one part sharp over a soft background, put the same clip on two tracks at one start and source_in: blur the lower, mask the upper; a layer with below_track goes between. Animate it with set_keyframes, property mask. null removes the mask and its keys.",
+              "properties": { "op": { "const": "set_mask" }, "clip": { "type": "string", "description": "A video clip" },
+                "mask": { "type": ["object", "null"], "properties": {
+                    "svg": { "type": "string", "description": "hash of an imported SVG asset. Whatever it paints shows, whatever its colour" },
+                    "path": { "type": "string", "description": "SVG path data, filled, for example an ellipse of two arcs" },
+                    "matte": { "type": "string", "description": "hash of an imported video as large as the source picture: white shows, black hides. It stays locked to the source through trims, cuts and moves" },
+                    "matte_start": time("Source time of the matte's first instant, for a matte of part of the source. Default 0"),
+                    "x": { "type": "number", "description": "svg and path: canvas x of the viewBox's left edge, or of the path's 0. Default 0" }, "y": { "type": "number" },
+                    "scale": { "type": "number", "exclusiveMinimum": 0, "description": "svg and path: canvas pixels per unit. Default 1" },
+                    "invert": { "type": "boolean" },
+                    "feather": { "type": "number", "minimum": 0, "maximum": 100, "description": "Softens the edge, in pixels" },
+                    "grow": { "type": "number", "minimum": -100, "maximum": 100, "description": "Moves the edge outward, or inward when negative, before it is softened" } },
+                  "additionalProperties": false } },
+              "required": ["op", "clip", "mask"], "additionalProperties": false },
             { "type": "object", "description": "Put a dissolve on a cut: video clip from ends exactly where video clip to starts, on the same track. Over cut - before to cut + after, to is drawn over from with opacity rising linearly from 0 to 1; the cut and both clips' timing stay as they are, and sound is unchanged. Past the cut from plays on into its source after its out point and to from before its in point; where the source has no frames there, it holds its last or first frame. Each clip keeps its own effects, keyframes and transform. Refused when either side is negative, both are 0, before is longer than from or after than to, the cut already has one, or a clip between two transitions would not hold the after of the one into it and the before of the one out of it. An edit that separates the clips removes the transition, and a side that no longer fits its clip is shortened; the result's notes list each, and undo restores them. Each op of a batch counts on its own: a batch that separates the clips and closes the gap again removes it, so add it again at the end of that batch.",
               "properties": { "op": { "const": "add_transition" }, "transition": { "enum": ["dissolve"] },
                 "from": { "type": "string", "description": "The video clip before the cut" },
@@ -393,8 +407,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             keyed(json!({ "from": exact, "to": exact }), "move_keyframe", &["from", "to"], "Move a key to another time, keeping its value and ease."),
             keyed(json!({ "at": exact }), "remove_keyframe", &["at"], "Remove one key."),
             keyed(json!({}), "clear_keyframes", &[], "Remove every key of one property; its static value is used again."),
-            keyed(json!({ "keys": { "type": "array", "items": { "type": "object", "properties": { "at": exact, "value": key_shape, "ease": key_ease_shape }, "required": ["at", "value", "ease"], "additionalProperties": false } } }), "set_keyframes", &["keys"],
-                 "Replace every key of one property at once, each as set_keyframe takes it; an empty list clears it. The way to write a whole move, such as a zoom of a clip or a card that slides in: one set_keyframes per property, all in one edit_apply."),
+            keyed(json!({ "keys": { "type": "array", "items": { "type": "object", "properties": { "at": exact, "value": key_shape, "ease": key_ease_shape }, "required": ["at", "value"], "additionalProperties": false } } }), "set_keyframes", &["keys"],
+                 "Replace every key of one property at once, each as set_keyframe takes it (ease defaults to linear); an empty list clears it. The way to write a whole move, such as a zoom of a clip or a card that slides in: one set_keyframes per property, all in one edit_apply."),
             { "type": "object", "description": "Move one edge of a clip and leave the rest where it is: the clip gets shorter or longer at that end, and what it still plays stays at the same timeline time from the same place in its source. Give exactly one of to and delta_frames. The clip keeps its id, track, level changes and fades; a fade stays at its edge. A level change the new edge cuts into is shortened to the clip (removed if nothing is left), and fades that no longer fit are shortened, the trimmed edge's first; the result's notes list each, and undo restores them exactly. Refused with nothing changed only if the trim would leave no clip, reach before the timeline or outside the source, or overlap another clip on the track. To trim a picture and its sound together, put one trim_clip for each in the same ops batch: both happen or neither, and one undo reverses both.",
               "properties": { "op": { "const": "trim_clip" }, "id": { "type": "string" },
                 "edge": { "enum": ["start", "end"], "description": "start: start and source_in move together, duration changes the other way. end: only duration changes." },
@@ -467,7 +481,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", &format!("Commit ops as one revision: all apply or none. Returns the revision, the ops as stored (with assigned ids) and notes when an op changed more than asked (a trim that shortened a fade). A repeated batch_id returns the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
+        tool("edit_apply", &format!("Commit ops as one revision: all apply or none. Returns the revision, the ops as stored (with assigned ids) and notes when an op changed more than asked (a trim that shortened a fade) or was left out because it asked for what was so already. A repeated batch_id returns the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -639,12 +653,29 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let outcome = match serde_json::from_value::<Request>(json!({ "tool": name, "args": args })) {
                 Ok(request) => ws.execute(request),
-                Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {e}"))),
+                Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(&params["arguments"]).unwrap_or_else(|| e.to_string())))),
             };
             call_reply(&id, outcome)
         }
         other => failure(&id, -32601, format!("method {other:?} is not supported")),
     })
+}
+
+/// Which op of an `edit_apply` does not fit, and which key of it: the words
+/// serde has for the whole request say neither.
+fn misfit(args: &Value) -> Option<String> {
+    use crate::contract::{Keyframe, Op};
+    for (i, op) in args.get("ops")?.as_array()?.iter().enumerate() {
+        let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
+        let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
+        let keys = op.get("keys").and_then(Value::as_array).into_iter().flatten().enumerate();
+        let key = keys.filter_map(|(j, k)| Some((j, serde_json::from_value::<Keyframe>(k.clone()).err()?))).next();
+        return Some(match key {
+            Some((j, e)) => format!("ops[{i}]{name}, keys[{j}]: {e}"),
+            None => format!("ops[{i}]{name}: {e}"),
+        });
+    }
+    None
 }
 
 /// The reply to a tool call: the result, or the error as a tool error.

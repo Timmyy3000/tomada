@@ -122,9 +122,13 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in tl.clips.iter().filter(|c| !c.keyframes.is_empty()) {
         let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
             Some(id) => format!("{id:?} radius"),
+            None if l.property == Animated::Mask => "mask".to_string(),
             None => serde_json::to_value(l.property).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
         }).collect();
         note(&mut report.dropped, &c.id, format!("the keyframes of this clip ({}) are not part of a cuts-only export; the receiving editor shows the clip without the animation", lanes.join(", ")));
+    }
+    for c in tl.clips.iter().filter(|c| c.mask.is_some()) {
+        note(&mut report.dropped, &c.id, "the mask of this clip is not part of a cuts-only export; the receiving editor shows its whole picture".to_string());
     }
     for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());

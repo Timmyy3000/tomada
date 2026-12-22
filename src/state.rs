@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
 use crate::motion::rig;
+use crate::mask;
 use crate::staging::{self, Staging};
 use crate::easing::valid_ease;
 use crate::{shape, svg};
@@ -134,6 +135,13 @@ fn put_layer(layer: &mut Layer, place: &LayerPlace) {
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
+}
+
+/// Whether an op was refused only because what it asks for is so already. In
+/// a batch that changes something else it is left out, with a note. Every such
+/// refusal ends in these words.
+pub fn unchanged(e: &Error) -> bool {
+    e.code == Code::InvalidOp && [" changes nothing", " changes nothing in the captions"].iter().any(|end| e.message.ends_with(end))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -567,12 +575,13 @@ fn lane_of(c: &Clip, property: Animated, effect: &Option<String>, param: &Option
         return Err(invalid(format!("clip {:?} is an audio clip; keyframes need a video clip", c.id)));
     }
     match (property, effect, param) {
-        (Animated::Effect, Some(id), Some(param)) => {
+        (Animated::Effect, Some(id), Some(param)) if !mask::is_param(*param) => {
             if !c.effects.iter().any(|e| &e.id == id) {
                 return Err(invalid(format!("clip {:?} has no effect {id:?}", c.id)));
             }
             Ok((property, Some(id.clone()), Some(*param)))
         }
+        (Animated::Mask, effect, param) => Ok((property, None, Some(mask::check_lane(c, effect, *param)?))),
         (Animated::Effect, ..) => Err(invalid("an effect lane needs effect (the effect's id) and param")),
         (_, None, None) => Ok((property, None, None)),
         _ => Err(invalid(format!("effect and param name an effect's lane; leave them out for {property:?}").to_lowercase())),
@@ -585,7 +594,10 @@ fn find_lane(c: &Clip, lane: &(Animated, Option<String>, Option<EffectParam>)) -
 
 /// A key's value as it may be stored: of the lane's form, in the range its
 /// property's static value takes, negative zero made zero.
-fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
+fn valid_key_value(property: Animated, param: Option<EffectParam>, value: KeyValue) -> Result<KeyValue> {
+    if let (Animated::Mask, Some(param)) = (property, param) {
+        return mask::valid_value(param, value);
+    }
     let within = |name: &str, v: f64, lo: f64, hi: f64| if v.is_finite() && (lo..=hi).contains(&v) { Ok(v + 0.0) } else { Err(invalid(format!("a {name} key must be from {lo} to {hi}, not {v}"))) };
     Ok(match (property, value) {
         (Animated::Position, KeyValue::Point { x, y }) => KeyValue::Point { x: within("position x", x, -MAX_OFFSET, MAX_OFFSET)?, y: within("position y", y, -MAX_OFFSET, MAX_OFFSET)? },
@@ -595,13 +607,21 @@ fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("radius", v, BLUR_RADIUS.0, BLUR_RADIUS.1)?),
+        (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
     })
 }
 
 /// Lanes in one order: by property, and effect lanes as their effects are stacked.
 fn sort_lanes(c: &mut Clip) {
     let effects: Vec<String> = c.effects.iter().map(|e| e.id.clone()).collect();
-    c.keyframes.sort_by_key(|l| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| e == id))));
+    c.keyframes.sort_by_key(|l| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| e == id)), l.param));
+}
+
+/// Lanes put in order and checked, after something else about the clip changed.
+pub(crate) fn settle_lanes(c: &mut Clip) -> Result<()> {
+    sort_lanes(c);
+    valid_keyframes(c)?;
+    valid_effects(c)
 }
 
 /// A clip's keys as they may be stored.
@@ -620,7 +640,7 @@ fn valid_keyframes(c: &Clip) -> Result<()> {
         }
         for (j, k) in lane.keys.iter().enumerate() {
             valid_ease(k.ease)?;
-            if valid_key_value(lane.property, k.value)? != k.value {
+            if valid_key_value(lane.property, lane.param, k.value)? != k.value {
                 return Err(invalid("a key's value has a negative zero; write it as zero"));
             }
             if j > 0 && lane.keys[j - 1].at >= k.at {
@@ -1085,6 +1105,9 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
 }
 
 fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    if let Some(done) = mask::apply(state, op, check)? {
+        return Ok(done);
+    }
     if let Some(done) = staging::apply(state, op, check)? {
         return Ok(done);
     }
@@ -1481,7 +1504,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new() };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1724,6 +1747,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if a.effects != b.effects {
                 return Err(apart("their effects differ; give both the same effects first".into()));
+            }
+            if a.mask != b.mask {
+                return Err(apart("their masks differ; give both the same mask with set_mask first".into()));
             }
             if !a.fade_out.is_zero() || !b.fade_in.is_zero() {
                 return Err(apart("there is a fade at the cut; remove it with set_fade first".into()));
@@ -2021,6 +2047,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             valid_clip_gain(&mut clip)?;
             valid_transform(&clip)?;
             valid_effects(&clip)?;
+            mask::check_clip(&clip, check)?;
             valid_keyframes(&clip)?;
             if let Some(check) = check {
                 clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
@@ -2156,7 +2183,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let i = find_clip(tl, clip)?;
             let c = &mut tl.clips[i];
             let lane = lane_of(c, *property, effect, param)?;
-            let value = value.map(|v| valid_key_value(*property, v)).transpose()?;
+            let value = value.map(|v| valid_key_value(*property, lane.2, v)).transpose()?;
             let existing = find_lane(c, &lane).and_then(|l| c.keyframes[l].keys.iter().find(|k| k.at == *at).copied());
             let new = match existing {
                 Some(k) => {
@@ -2258,7 +2285,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if check.is_some() {
                 keys.iter().try_for_each(|k| valid_key_time(k.at))?;
             }
-            let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
+            let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, lane.2, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
             if new.windows(2).any(|w| w[0].at == w[1].at) {
                 return Err(invalid("two keys at one time"));
@@ -2283,7 +2310,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None }
             } else {
                 Op::RestoreClip { clip: c }
@@ -2338,7 +2365,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let g = c.gains.remove(i);
             Ok((op.clone(), set_gain_op(clip, g)))
         }
-        Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("staging::apply answers these first"),
+        Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
     }
 }
 
