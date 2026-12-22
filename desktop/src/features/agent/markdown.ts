@@ -24,11 +24,11 @@ const SIGNS = /[*_~[\]<>&`\\]/g;
 /** Characters that turn the direction of the text around them, and can make a name or an address read as another. */
 export const readable = (text: string) => text.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
 
-// Not ".": it stops at U+2028, and the signs before it would be tried in every length.
 /** Characters that take no room, and can part a name so that it no longer looks like one. Not for running text: some join letters and emoji. */
 const INVISIBLE = /[\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200D\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E0FFF}]/gu;
 export const visible = (text: string) => readable(text).replace(INVISIBLE, "");
 
+// Not ".": it stops at U+2028, and the signs before it would be tried in every length.
 const FENCE = /^ {0,3}(`{3,}|~{3,})([^]*)$/;
 const ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:\s|$)/;
 
