@@ -54,14 +54,18 @@ export function hitTest(root: ParentNode, x: number, y: number, panel?: PanelId)
     const header = el.querySelector("[data-dock-header]");
     const headerBottom = header ? rectOf(header).top + rectOf(header).height : r.top;
     const bodyHeight = r.top + r.height - headerBottom;
-    if (y < headerBottom || bodyHeight <= 0) return { dest: { kind: "tab", side, stackIndex }, preview: r };
+    // Joining, it gets a tab after the last one there.
+    const last = [...el.querySelectorAll("[role=tab]")].at(-1);
+    const tabs = last && rectOf(last);
+    const join = tabs && tabs.width > 0 ? { left: tabs.left + tabs.width + 11, top: r.top + 10, width: 112, height: 34 } : r;
+    if (y < headerBottom || bodyHeight <= 0) return { dest: { kind: "tab", side, stackIndex }, preview: join };
     const rel = (y - headerBottom) / bodyHeight;
     // The preview shows the space the new stack would get (Media takes more; see splitShare).
     const stack = useLayout.getState().layout[side].stacks[stackIndex];
     const part = r.height * (panel && stack ? splitShare(panel, stack) : 0.5);
     if (rel < EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "top" }, preview: { ...r, height: part } };
     if (rel > 1 - EDGE_FRACTION) return { dest: { kind: "split", side, stackIndex, edge: "bottom" }, preview: { ...r, top: r.top + r.height - part, height: part } };
-    return { dest: { kind: "tab", side, stackIndex }, preview: r };
+    return { dest: { kind: "tab", side, stackIndex }, preview: join };
   }
   return null;
 }

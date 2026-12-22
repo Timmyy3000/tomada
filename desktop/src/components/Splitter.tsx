@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { PointerReadout } from "./PointerReadout";
 import styles from "./Splitter.module.css";
 
 export const SPLITTER_STEP = 16;
@@ -35,6 +36,8 @@ const clamp = (v: number, min: number, max: number) => Math.round(Math.min(max, 
  */
 export function Splitter({ orientation, label, value, min, max, direction, onPreview, onCommit, onToggle, className }: SplitterProps) {
   const [dragging, setDragging] = useState(false);
+  /** Where the pointer is and the size it gives, once it has moved. */
+  const [at, setAt] = useState<{ x: number; y: number; px: number } | null>(null);
   const drag = useRef<{ id: number; start: number; from: number; px: number; moved: boolean } | null>(null);
   const vertical = orientation === "vertical";
   const props = useRef({ onPreview, onCommit });
@@ -45,6 +48,7 @@ export function Splitter({ orientation, label, value, min, max, direction, onPre
     if (!d) return;
     drag.current = null;
     setDragging(false);
+    setAt(null);
     props.current.onPreview(null);
     if (commit && d.moved) props.current.onCommit(d.px);
   };
@@ -83,6 +87,7 @@ export function Splitter({ orientation, label, value, min, max, direction, onPre
     const delta = (vertical ? e.clientX : e.clientY) - d.start;
     const px = clamp(d.from + direction * delta, min, max);
     d.moved = d.moved || delta !== 0;
+    if (d.moved) setAt({ x: e.clientX, y: e.clientY, px });
     if (px === d.px) return;
     d.px = px;
     props.current.onPreview(px);
@@ -133,6 +138,11 @@ export function Splitter({ orientation, label, value, min, max, direction, onPre
       onDoubleClick={onToggle}
     >
       <span className={styles.grip} aria-hidden />
+      {at && (
+        <PointerReadout x={at.x} y={at.y}>
+          {at.px}
+        </PointerReadout>
+      )}
     </div>
   );
 }

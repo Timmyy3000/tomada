@@ -31,7 +31,10 @@
 .tab[aria-selected="true"] { background: var(--color-tab); color: var(--color-text); font-weight: var(--weight-semibold); }
 /* Alone it is the panel's name. */
 .tabs[data-single] .tab { padding: 0 var(--space-4); background: transparent; font-size: var(--type-reading-size); }
-.tab[data-dragging] { opacity: 0.5; }
+.tab[data-dragging] { opacity: 0.35; }
+/* Its only panel is in the hand. */
+.stack[data-lifted] { opacity: 0.4; }
+.stack[data-lifted] .tab { opacity: 1; }
 
 .actions { margin-left: auto; display: flex; align-items: center; gap: 2px; flex: none; }
 .header[data-side="left"] .actions { gap: 0; }
