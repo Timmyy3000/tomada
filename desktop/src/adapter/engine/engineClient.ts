@@ -377,6 +377,12 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
+  /** The film's length in frames, and its rate. */
+  lengthOf(projectId: Id): { fps: number; total: number } | null {
+    const seq = this.open.get(projectId)?.seq;
+    return seq ? { fps: seq.fps, total: sequenceDuration(seq) } : null;
+  }
+
   private previewStore: Promise<PreviewStore> | null = null;
 
   /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
