@@ -2,7 +2,7 @@
 
 ## 0.1.2 (22 December 2026)
 
-Undo can no longer take work away for good.
+Undo no longer takes away work from before you opened the project, and what you undo can be brought back after a new edit.
 
 - Undo and Redo cover what happened since you opened the project, your edits and the agent's. Undo stops where the project was when you opened it, and says so. Before, one press too many could take back an agent's whole edit from before that.
 - When Undo takes back something the agent made, or a lot at once, the status says what left and how much, with Redo beside it.
