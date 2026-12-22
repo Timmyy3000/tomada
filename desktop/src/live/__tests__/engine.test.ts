@@ -137,6 +137,51 @@ describe("the live preview's engine", () => {
     expect(e.live.covers).toBe(true);
   });
 
+  it("never leaves the picture from before an edit standing as if it were right", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    e.live.show({ ...place, revision: 5 });
+    e.wait(3000);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    e.wait(2000);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(false);
+    // It comes after all.
+    e.draw(10, e.last().id, 5);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    expect(e.live.shown!.revision).toBe(5);
+    // Standing still is not being late.
+    e.wait(60_000);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+  });
+
+  it("shows an edit made while playing from the next picture on, and steps aside when pictures stop coming", async () => {
+    const e = await open({ ...place, playing: true });
+    for (const f of [10, 11, 12]) e.draw(f);
+    e.live.tick(10);
+    const before = e.last().id;
+    e.live.show({ ...place, playing: true, frame: 11, revision: 5 });
+    expect(e.last()).toMatchObject({ do: "play", frame: 11, revision: 5 });
+    // Frames of the old state that are there already are not shown any more.
+    e.live.tick(12);
+    expect(e.live.shown).toMatchObject({ frame: 10, request: before });
+    e.draw(12, e.last().id, 5);
+    e.live.tick(12);
+    expect(e.live.shown).toMatchObject({ frame: 12, revision: 5 });
+    // The sound waits: nothing is due. It goes on and no picture comes: that is.
+    e.wait(10_000);
+    e.live.tick(12);
+    e.live.tick(13);
+    expect(e.live.covers).toBe(true);
+    e.wait(5000);
+    e.live.tick(20);
+    expect(e.live.covers).toBe(false);
+  });
+
   it("starts an engine that stopped again, but not for ever", async () => {
     const e = await open();
     for (let i = 0; i < 5; i++) {

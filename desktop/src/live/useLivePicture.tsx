@@ -102,6 +102,6 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     covers,
     retry,
     here: covers && shown?.frame === at && shown.revision === film.revision,
-    canvas: start ? <canvas ref={canvas} className={styles.live} data-live={covers ? "covers" : under ? "under" : "off"} aria-hidden /> : null,
+    canvas: start ? <canvas ref={canvas} className={styles.live} data-live={covers ? "covers" : under ? "under" : "off"} data-way={live.current?.way ?? undefined} aria-hidden /> : null,
   };
 }

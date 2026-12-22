@@ -34,6 +34,11 @@ export interface LivePlace {
 const MOST_PIXELS = 1920 * 1080;
 /** While a paused playhead moves, the next place waits for the picture of the last, else a scrub faster than the engine shows nothing. No longer than this (ms). */
 const PATIENCE_MS = 1500;
+/**
+ * A picture asked for that doesn't come (ms): the one before may be from before an edit, so it stands no longer than
+ * this, and the viewer shows its own. One that comes after all is shown.
+ */
+const LATE_MS = 4000;
 /** Starting again: this often, and not for places that failed in a row. */
 const MOST_STARTS = 3;
 const MOST_FAILURES = 3;
@@ -49,12 +54,14 @@ export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
 }
 
 type Said = { id: number; opened?: { stream?: string }; ended?: object; failed?: { code: string; message: string } };
-type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean };
+type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean };
 
 export class LiveEngine {
   /** The frame on screen, of the open project. Null before the first. */
   shown: LiveFrame | null = null;
   readonly counts = { shown: 0, skipped: 0, failed: 0 };
+  /** How the frames come, once a project is open. */
+  way: "shared memory" | "local connection" | null = null;
 
   private engine: LiveTransport | null = null;
   private starting = false;
@@ -130,11 +137,22 @@ export class LiveEngine {
       this.shown = f;
       this.of = w.project;
       this.failures = 0;
-      if (this.asked?.id === f.request) this.asked.answered = true;
+      if (this.asked?.id === f.request) Object.assign(this.asked, { answered: true, since: this.now() });
       this.changed();
     }
+    this.watch(frame);
     // What a scrub left waiting.
     if (!w.playing) this.go();
+  }
+
+  /** Step aside for a picture that is overdue: a first one, or while playing the next the clock has reached. */
+  private watch(frame: number) {
+    const a = this.asked;
+    const due = a && (!a.answered || (a.play && !!this.shown && frame > this.shown.frame));
+    if (!due) return void (a?.play && a.answered && (a.since = this.now()));
+    if (a.late || this.now() - a.since < LATE_MS) return;
+    a.late = true;
+    this.fail();
   }
 
   close() {
@@ -210,11 +228,13 @@ export class LiveEngine {
     this.asked = null;
     const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
     if (this.opened !== mine || this.closed) return;
-    if (memory) this.use(new SharedFrames(memory));
+    if (memory) this.use(new SharedFrames(memory), "shared memory");
     this.go();
   }
 
-  private use(source: LiveSource) {
+  private use(source: LiveSource, way: NonNullable<LiveEngine["way"]>) {
+    if (this.way !== way) console.info(`Tomada: live preview through ${way}`);
+    this.way = way;
     this.view?.close();
     this.source = source;
     this.view = new LiveView(this.canvas, source);
@@ -231,7 +251,7 @@ export class LiveEngine {
       const mine = this.opened;
       if (said.opened.stream) {
         const frames = new StreamFrames((frame) => this.send({ do: "at", frame }));
-        this.use(frames);
+        this.use(frames, "local connection");
         const stop = (this.stream = new AbortController());
         const read = async (from: string) => {
           const { body } = await fetch(from, { signal: stop.signal });
@@ -241,12 +261,17 @@ export class LiveEngine {
           .catch(() => {})
           .finally(() => {
             // A connection that ended without another having been asked for: open again.
-            if (this.opened === mine && !this.closed) this.fail();
+            if (this.opened !== mine || this.closed) return;
+            this.opened = null;
+            this.fail();
           });
       }
       mine.ready = true;
       this.go();
-    } else if (said.failed && (said.id === this.opened?.id || said.id === this.asked?.id)) this.fail();
+    } else if (said.failed && said.id === this.opened?.id) {
+      this.opened = null;
+      this.fail();
+    } else if (said.failed && said.id === this.asked?.id) this.fail();
   }
 
   /** This place, or the opening, can't be had: the viewer shows its own picture, and the next place is tried. */
@@ -254,9 +279,6 @@ export class LiveEngine {
     this.counts.failed++;
     this.failures++;
     if (this.asked) this.asked.answered = true;
-    if (!this.opened?.ready || this.stream) this.opened = null;
-    this.stream?.abort();
-    this.stream = null;
     this.changed();
   }
 }

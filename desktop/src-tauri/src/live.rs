@@ -29,6 +29,7 @@ pub fn live_open(window: WebviewWindow, sidecars: State<'_, Sidecars>, id: u32, 
     let request = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["id"].as_i64()).ok_or("an open line needs an id")?;
     let pid = sidecars.pid(id).ok_or("that process has stopped")?;
     let shared = if bytes == 0 || bytes > MOST_BYTES { None } else { share(&window, pid, bytes, request) };
+    eprintln!("[tomada] live preview: frames through {}", if shared.is_some() { "shared memory" } else { "a local connection" });
     sidecars.write(id, &opening(&line, shared.map(|handle| (handle, bytes)))?)?;
     Ok(shared.is_some())
 }

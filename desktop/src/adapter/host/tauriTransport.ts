@@ -63,7 +63,10 @@ export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
         const shared = await invoke<boolean>("live_open", { id: engine.id, line, bytes: listens ? bytes : 0 });
         if (!shared) return null;
         const timer = setTimeout(() => got(null), BUFFER_WAIT_MS);
-        return await memory.finally(() => clearTimeout(timer));
+        const mine = await memory.finally(() => clearTimeout(timer));
+        // The engine has it and the page never got it: once more, over a local connection.
+        if (!mine) await invoke("live_open", { id: engine.id, line, bytes: 0 });
+        return mine;
       } finally {
         if (listens) page.removeEventListener?.("sharedbufferreceived", hear);
       }
