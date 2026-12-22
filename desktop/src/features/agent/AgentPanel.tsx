@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, History, Info, MessageSquare, Plus, Scissors, Search } from "lucide-react";
+import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { PROVIDER_LABEL } from "../../adapter/agent";
@@ -9,19 +9,20 @@ import { AgentTurn } from "./AgentTurn";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
-import { focusMenu, onMenuKeyDown } from "../../components/Menu";
+import { Menu, MenuItem } from "../../components/Menu";
+import { TextField } from "../../components/TextField";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
-/** New chat and Previous chats, rendered by the shell in the dock header. */
+/** Previous chats and New chat, rendered by the shell in the dock header. */
 export function AgentHeaderActions() {
   const api = useEditorApi();
   return (
     <>
-      <IconButton label="New chat" onClick={() => api.getState().newChat()}>
-        <Plus size={16} />
-      </IconButton>
       <ChatHistory />
+      <IconButton label="New chat" onClick={() => api.getState().newChat()}>
+        <Plus size={18} />
+      </IconButton>
     </>
   );
 }
@@ -41,6 +42,10 @@ function ChatHistory() {
     return q ? chats.filter((c) => c.title.toLowerCase().includes(q)) : chats;
   }, [chats, query]);
   const active = Math.min(highlight, Math.max(0, filtered.length - 1));
+
+  useEffect(() => {
+    if (open) document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, listId, active]);
 
   const pick = (id: string) => {
     api.getState().switchChat(id);
@@ -76,35 +81,34 @@ function ChatHistory() {
             setOpen((o) => !o);
           }}
         >
-          <History size={16} />
+          <MessagesSquare size={17} />
         </IconButton>
       }
     >
       <div className={styles.history}>
-        <label className={styles.historySearch}>
-          <Search size={16} aria-hidden />
-          <input
-            autoFocus
-            type="search"
-            placeholder="Search chats"
-            aria-label="Search chats"
-            value={query}
-            role="combobox"
-            aria-expanded
-            aria-controls={listId}
-            aria-activedescendant={filtered[active] ? `${listId}-${active}` : undefined}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setHighlight(0);
-            }}
-            onKeyDown={onKeyDown}
-          />
-        </label>
+        <TextField
+          label="Search chats"
+          placeholder="Search chats"
+          icon={<Search size={15} />}
+          className={styles.historySearch}
+          autoFocus
+          value={query}
+          role="combobox"
+          aria-expanded
+          aria-controls={listId}
+          aria-activedescendant={filtered[active] ? `${listId}-${active}` : undefined}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setHighlight(0);
+          }}
+          onKeyDown={onKeyDown}
+        />
         <OverlayScroll as="ul" id={listId} role="listbox" aria-label="Chats in this project" className={styles.historyList}>
           {filtered.length === 0 && <li className={styles.historyEmpty}>No chats match “{query}”</li>}
           {filtered.map((c, i) => {
             const hasDraft = c.draft.trim() !== "" || c.draftReferences.length > 0;
             const count = c.messages.filter((m) => m.role === "user").length;
+            const messages = count === 0 ? "No messages" : count === 1 ? "1 message" : `${count} messages`;
             return (
               <li
                 key={c.id}
@@ -117,12 +121,9 @@ function ChatHistory() {
                 onMouseEnter={() => setHighlight(i)}
                 onClick={() => pick(c.id)}
               >
-                <span className={styles.checkSlot}>{c.id === activeChatId && <Check size={14} aria-label="Current chat" />}</span>
+                <span className={styles.checkSlot}>{c.id === activeChatId && <Check size={16} aria-label="Current chat" />}</span>
                 <span className={[styles.historyTitle, styles.ellipsis].join(" ")}>{c.title}</span>
-                <span className={styles.historyMeta}>
-                  {hasDraft && <span className={styles.draftTag}>Draft</span>}
-                  {count === 0 ? "No messages" : count === 1 ? "1 message" : `${count} messages`}
-                </span>
+                <span className={styles.historyMeta}>{!hasDraft ? messages : count === 0 ? "Draft" : `Draft, ${messages}`}</span>
               </li>
             );
           })}
@@ -274,20 +275,18 @@ function ChatTitle({ chatId, title }: { chatId: string; title: string }) {
           </IconButton>
         }
       >
-        <div role="menu" aria-label="Chat options" className={styles.optionsMenu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.menuRow}
+        <Menu label="Chat options">
+          <MenuItem
+            icon={<Pencil size={16} />}
             onClick={() => {
               setMenuOpen(false);
               setValue(title);
               setEditing(true);
             }}
           >
-            <span className={styles.menuName}>Rename</span>
-          </button>
-        </div>
+            Rename
+          </MenuItem>
+        </Menu>
       </Popover>
     </div>
   );
@@ -350,7 +349,8 @@ function useReadingPlace(messages: ChatMessage[]) {
     const el = viewport.current;
     if (!el) return;
     following.current = true;
-    el.scrollTop = place.current = el.scrollHeight;
+    el.scrollTop = el.scrollHeight;
+    place.current = el.scrollTop; // the browser's own end, not the height
     look();
   };
   // Opening the steps, a narrower panel: what is below changes without a message.

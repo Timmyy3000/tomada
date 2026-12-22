@@ -503,7 +503,7 @@ function ModelAndEffort() {
       }
     >
       <div className={styles.choices}>
-        <OverlayScroll className={styles.models}>
+        <OverlayScroll>
           <Menu label="Model">
             {providers.map((provider, i) => {
               const rows = models.filter((m) => m.provider === provider);
