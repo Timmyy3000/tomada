@@ -228,7 +228,8 @@ mod tests {
     #[test]
     fn a_link_leading_out_is_judged_by_where_it_leads() {
         let p = Place::new("link");
-        link_folder(&p.0.join("Private"), &p.root().join("exports/out"));
+        // Not "exports/out": mklink reads "/out" as an option.
+        link_folder(&p.0.join("Private"), &p.root().join("exports").join("out"));
         link_folder(&p.root().join("exports"), &p.root().join("in"));
         assert!(Path::new(&p.at("Tomada/exports/out/film.mp4")).is_file(), "the link works");
         assert!(inside(&p.root(), &p.at("Tomada/exports/out/film.mp4")).is_err());
