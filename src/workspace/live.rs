@@ -175,13 +175,10 @@ impl Workspace {
     }
 
     /// Compile the effect files of the whole film, so that none is compiled while it plays.
-    pub fn live_effects(&mut self, film: &Film) -> Result<()> {
+    /// Those that are compiled already take no time. False when `stop` ended it.
+    pub fn live_effects(&mut self, film: &Film, stop: impl Fn() -> bool) -> Result<bool> {
         let stacks = timeline::stacks(timeline::of(&film.state)?, &film.library, film.state.canvas, 0, film.frames)?;
-        let files: Vec<_> = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)))?.into_values().collect();
-        if files.is_empty() {
-            return Ok(());
-        }
-        self.compiled(&files)
+        self.compile_each(&film.conn, &film.state, &stacks, Some((0, film.frames)), stop)
     }
 
     /// Lay the film's words and graphics out and read its effect files, before a

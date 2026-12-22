@@ -1,7 +1,7 @@
 //! The effect tools: files into the project and out of it, which of them
 //! this computer draws, and trying one out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,6 +108,33 @@ fn blur() -> EffectInfo {
     }
 }
 
+/// The clips of `stacks` and the layers on screen in `range`, and the effects of each.
+fn effect_users<'a>(state: &'a State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<Vec<(String, &'a [Effect])>> {
+    let mut users: Vec<(String, &'a [Effect])> = Vec::new();
+    if let Some(tl) = &state.timeline {
+        let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
+        users.extend(
+            clips
+                .into_iter()
+                .map(|i| (format!("clip {:?}", tl.clips[i].id), tl.clips[i].effects.as_slice())),
+        );
+    }
+    for layer in &state.layers {
+        let Some(staging) = layer.staging() else { continue };
+        let span = match (&state.timeline, range) {
+            (Some(tl), Some(_)) => crate::pose::span(layer, tl.frame_rate)?,
+            _ => None,
+        };
+        if range
+            .zip(span)
+            .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
+        {
+            users.push((format!("layer {:?}", layer.id()), &staging.effects));
+        }
+    }
+    Ok(users)
+}
+
 impl Workspace {
     /// Keep the list of effect files this computer draws in `dir` and not
     /// in the per-user Tomada folder.
@@ -205,29 +232,7 @@ impl Workspace {
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<look::Files> {
         let mut out = look::Files::new();
-        let mut users: Vec<(String, &[Effect])> = Vec::new();
-        if let Some(tl) = &state.timeline {
-            let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
-            users.extend(
-                clips
-                    .into_iter()
-                    .map(|i| (format!("clip {:?}", tl.clips[i].id), tl.clips[i].effects.as_slice())),
-            );
-        }
-        for layer in &state.layers {
-            let Some(staging) = layer.staging() else { continue };
-            let span = match (&state.timeline, range) {
-                (Some(tl), Some(_)) => crate::pose::span(layer, tl.frame_rate)?,
-                _ => None,
-            };
-            if range
-                .zip(span)
-                .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
-            {
-                users.push((format!("layer {:?}", layer.id()), &staging.effects));
-            }
-        }
-        for (what, effects) in users {
+        for (what, effects) in effect_users(state, stacks, range)? {
             for e in effects.iter().filter(|e| !e.bypass) {
                 let Some(hash) = e.hash.as_ref().filter(|h| !out.contains_key(*h)) else {
                     continue;
@@ -247,6 +252,37 @@ impl Workspace {
             }
         }
         Ok(out)
+    }
+
+    /// Compile the effect files of these, those that may be drawn here, one after the
+    /// other: one that cannot be compiled, or stops the card, is then the only one that
+    /// is not drawn. False when `stop` said so before the end.
+    pub(super) fn compile_each(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>, stop: impl Fn() -> bool) -> Result<bool> {
+        let hashes: BTreeSet<String> = effect_users(state, stacks, range)?.into_iter().flat_map(|(_, effects)| effects).filter(|e| !e.bypass).filter_map(|e| e.hash.clone()).collect();
+        let mut files = Vec::new();
+        for hash in hashes {
+            if self.effect_allowed(&hash) && !self.effects.stopped.contains_key(&hash) {
+                // What is wrong with one is told by the frame that needs it.
+                files.extend(self.effect_file(conn, &hash));
+            }
+        }
+        // A failure takes the renderer with it, and what was compiled before: once more, without that file.
+        loop {
+            let mut failed = None;
+            for (i, file) in files.iter().enumerate() {
+                if stop() {
+                    return Ok(false);
+                }
+                if self.compiled(std::slice::from_ref(file)).is_err() {
+                    failed = Some(i);
+                    break;
+                }
+            }
+            match failed {
+                Some(i) => drop(files.remove(i)),
+                None => return Ok(true),
+            }
+        }
     }
 
     /// After a failure on the graphics card: let the renderer go, and stop

@@ -110,6 +110,12 @@ impl Desk {
         self.rung.notify_all();
     }
 
+    /// Whether something was asked that is not begun.
+    fn waits(&self) -> bool {
+        let asked = self.look();
+        asked.closed || asked.open.is_some() || asked.next.is_some()
+    }
+
     fn close(&self) {
         let mut asked = self.look();
         asked.closed = true;
@@ -266,6 +272,16 @@ struct Opened {
     compiled: Option<i64>,
 }
 
+impl Opened {
+    /// Compile the effect files of this revision, if that is still to be done.
+    fn compile(&mut self, ws: &mut Workspace, film: &Film, stop: impl Fn() -> bool) {
+        // One that may not be drawn is told by the frame that has it.
+        if self.compiled != Some(film.revision()) && !matches!(ws.live_effects(film, stop), Ok(false)) {
+            self.compiled = Some(film.revision());
+        }
+    }
+}
+
 /// Serve a live preview until `input` ends. See `docs/live-preview.md`.
 pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut output: impl Write + Send + 'static) -> std::io::Result<()> {
     ws.watch_live();
@@ -321,11 +337,12 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                     ws.live_closed();
                 }
                 match open(ws, &desk, project, (width, height), shared) {
-                    Ok((now, said, film)) => {
-                        opened = Some(now);
+                    Ok((mut now, said, film)) => {
                         say(id, said)?;
                         // While the page hears it and asks for its first frame.
                         ws.live_prepare(&film);
+                        now.compile(ws, &film, || desk.waits());
+                        opened = Some(now);
                     }
                     Err(e) => say(id, failed(e))?,
                 }
@@ -441,7 +458,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     if soft_at > 0.0 && !desk.rests(id, SETTLED) {
         return Ok(());
     }
-    let pixels = one(ws, &to, frame)?;
+    let pixels = one(ws, desk, &to, frame)?;
     if !opened.way.put(desk, &to.head(frame, 1), &pixels)? {
         return Ok(());
     }
@@ -450,10 +467,8 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     if desk.rests(id, RESTED) {
         ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
     }
-    // An effect that may not be drawn is told by the frame that has it.
-    if opened.compiled != Some(revision) && !desk.past(id) {
-        let _ = ws.live_effects(&to.film);
-        opened.compiled = Some(revision);
+    if !desk.past(id) {
+        opened.compile(ws, &to.film, || desk.past(id));
     }
     if !desk.past(id) {
         let _ = ws.live_copies(&to.film, i64::from(frame));
@@ -514,8 +529,10 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
                 Some(at) => soft_at = at,
                 None => return Ok(false),
             }
+            // Now rather than in the middle. Most often it is done.
+            opened.compile(ws, &to.film, || desk.past(id));
         }
-        let pixels = one(ws, &to, k)?;
+        let pixels = one(ws, desk, &to, k)?;
         if !opened.way.put(desk, &to.head(k, 1), &pixels)? {
             return Ok(false);
         }
@@ -546,12 +563,14 @@ fn now() -> f64 {
 
 /// One frame. A card that was lost or was full is tried once more: the
 /// engine starts anew on it by itself. So is a decoder that failed.
-fn one(ws: &mut Workspace, to: &Answered, frame: i32) -> Result<Arc<Vec<u8>>> {
+fn one(ws: &mut Workspace, desk: &Desk, to: &Answered, frame: i32) -> Result<Arc<Vec<u8>>> {
     let mut draw = || ws.live_frame(&to.film, i64::from(frame), to.view);
     match draw() {
         Err(e) if matches!(e.code, Code::GpuLost | Code::GpuMemory) => {
             eprintln!("[tomada] live: frame {frame} is drawn once more: the graphics card failed ({:?})", e.code);
-            draw()
+            // What was compiled went with the card. All of it now, rather than each at its own frame.
+            let _ = ws.live_effects(&to.film, || desk.past(to.id));
+            ws.live_frame(&to.film, i64::from(frame), to.view)
         }
         Err(e) if e.code == Code::Media => {
             eprintln!("[tomada] live: frame {frame} is drawn once more: a decoder failed");
