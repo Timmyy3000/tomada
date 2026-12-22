@@ -75,9 +75,13 @@ records and models stay either way.
 
 ## How the installer is built
 
-GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`). The same build can be run
-by hand or by changing what goes into it; its installer is the `tomada-windows-installer` artifact of that run.
+GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
+`release/**`, on other branches when what goes into it changes, and by hand. The installer is the
+`tomada-windows-installer` artifact of that run. A feature branch's is larger, because it is compressed faster.
 
 To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
-`desktop/package.json`, write `docs/releases/v<version>.md`, and push the tag `v<version>`. The workflow then puts the
-installer and `SHA256SUMS.txt` on a **draft** release. It never publishes one, and never changes one that is published.
+`desktop/package.json`, write `docs/releases/v<version>.md`, push a `release/**` branch, and when its Installer run is
+green push the tag `v<version>` on the same commit. The workflow then puts that run's installer and `SHA256SUMS.txt` on a
+**draft** release: the same file that was built and can be tried before the tag. If that commit has no green run on a
+release branch, the tag builds the installer itself. It never publishes a release, and never changes one that is
+published.
