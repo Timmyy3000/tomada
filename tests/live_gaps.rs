@@ -296,6 +296,8 @@ fn a_stop_is_written_down() {
     std::fs::write(root.0.join("broken"), "").unwrap();
     // Resting lets go of the frames that are in memory, which would need no decoder.
     live.say(json!({ "do": "rest", "id": 4 }));
+    // Only the newest request counts, so it needs a moment before the next.
+    std::thread::sleep(Duration::from_millis(500));
     live.play("a decoder that fails once", 5, 60, 100, head, steady(60));
     let log = live.end();
     let line = log.lines().find(|line| line.contains("no frame for")).unwrap_or_else(|| panic!("{log}"));
