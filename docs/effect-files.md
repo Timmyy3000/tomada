@@ -191,7 +191,7 @@ All but `blur` are effect files like any other: `effect_read` returns one, to le
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.45.0 for a file with `reach`, `soft` or `past_edge`, and for a transition other than `dissolve`.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.46.0 for a file with `reach`, `soft` or `past_edge`, and for a transition other than `dissolve`.
 
 ## Safety
 

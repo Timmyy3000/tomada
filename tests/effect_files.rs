@@ -1006,7 +1006,7 @@ fn an_effect_of_a_newer_engine_is_said_to_be_that() {
     let db = rusqlite::Connection::open(root.0.join(P)).unwrap();
     let hash = tomada::state::sha256_hex(later.as_bytes());
     db.execute("UPDATE effects SET source = ?1, hash = ?2", [&later, &hash]).unwrap();
-    for (by, code) in [("0.45.0", Code::InvalidEffect), ("9.0.0", Code::NewerFormat)] {
+    for (by, code) in [("0.46.0", Code::InvalidEffect), ("9.0.0", Code::NewerFormat)] {
         db.execute("UPDATE meta SET value = ?1 WHERE key = 'written_by'", [by]).unwrap();
         let mut ws = root.workspace();
         let e = ws.effect_read("wash", Some(P)).unwrap_err();

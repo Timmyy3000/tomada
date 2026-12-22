@@ -1717,9 +1717,15 @@ impl Workspace {
             AssetKind::Svg => &["svg"],
         };
         if !allowed.contains(&extension.as_str()) {
-            return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}")));
+            let bundled = if kind == AssetKind::Font { format!(". {}", crate::captions::BUNDLED) } else { String::new() };
+            return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}, and {path:?} is not{bundled}")));
         }
-        let file = self.root.readable(path, &extension)?;
+        let file = self.root.readable(path, &extension).map_err(|mut e| {
+            if kind == AssetKind::Font && e.code == Code::NotFound {
+                e.message = format!("{}. {}", e.message, crate::captions::BUNDLED);
+            }
+            e
+        })?;
         let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if size > store::MAX_ASSET_BYTES {
             return Err(Error::new(Code::InvalidRequest, format!("{path:?} is {size} bytes; the limit for an embedded asset is {}", store::MAX_ASSET_BYTES)));
@@ -2467,6 +2473,16 @@ impl Workspace {
         self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
     }
 
+    /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
+    pub fn edit_restore(&mut self, project: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
+        self.edit_restore_on(project, store::MAIN, expected_revision, to, batch_id)
+    }
+
+    pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
+        let author = self.author.clone();
+        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, author.as_deref()), |r| r.revision)
+    }
+
     /// Make again the edit the newest undo took back. See [`store::redo`].
     pub fn edit_redo(&mut self, project: &str, expected_revision: i64) -> Result<Redo> {
         self.edit_redo_on(project, store::MAIN, expected_revision)
@@ -2488,6 +2504,11 @@ impl Workspace {
 
     pub fn history_list(&mut self, project: &str) -> Result<Vec<Revision>> {
         store::revisions(&self.open(project)?)
+    }
+
+    /// A page of a branch's history, newest first, without the operations. See [`store::history_page`].
+    pub fn history_page(&mut self, project: &str, branch: &str, before: Option<i64>, limit: u32) -> Result<HistoryPage> {
+        store::history_page(&self.open(project)?, branch, before, limit)
     }
 
     /// Rebuild every revision on every branch from its stored operations and verify each hash.
@@ -5156,9 +5177,12 @@ impl Workspace {
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
-            Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
+            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),
+            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
-            Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
+            Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
+            Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
