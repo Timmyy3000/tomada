@@ -170,6 +170,72 @@ describe("Export: a video (20)", () => {
   });
 });
 
+describe("Export: the card", () => {
+  class Failing extends FixtureClient {
+    override async exportVideo(): Promise<never> {
+      throw new Error("The disk is full.");
+    }
+  }
+  /** Someone at work elsewhere in the editor. */
+  const elsewhere = () => document.body.appendChild(document.createElement("button"));
+
+  it("Export pressed on a failed card opens the form, and the card can be closed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, user } = await setup(new Failing());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("alert");
+    act(() => store.getState().openExport());
+    expect(screen.getByLabelText("Name")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().exportOpen).toBe(false);
+  });
+
+  it("Export pressed on a finished card puts the result away and opens the form", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("heading", { name: "Exported" });
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+    expect(store.getState().lastExport).toBeNull();
+  });
+
+  it("a card that ends by itself takes the focus only if it had it", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await screen.findByRole("heading", { name: "Exported" });
+    expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    // At work on the timeline, whose keys come from the page itself: Space must not press anything in the card.
+    act(() => (document.activeElement as HTMLElement).blur());
+    await screen.findByRole("heading", { name: "Exported" });
+    expect(document.body).toHaveFocus();
+  });
+
+  it("a copy refused while the focus is elsewhere stays a card until asked for", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    class Slow extends FixtureClient {
+      override exportProject = () => new Promise<never>((_, reject) => setTimeout(() => reject(new EngineError("unsafe_path", '"exports/x" already exists')), 60));
+    }
+    const { user } = await setup(new Slow());
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    await user.click(screen.getByRole("button", { name: "Create copy" }));
+    const other = elsewhere();
+    act(() => other.focus());
+    await screen.findByRole("heading", { name: "Couldn’t make the copy" });
+    expect(screen.getByRole("dialog", { name: "Export" })).not.toHaveAttribute("aria-modal");
+    expect(other).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByLabelText("Folder name")).toBeInTheDocument();
+    other.remove();
+  });
+});
+
 describe("Export: an editable project (20)", () => {
   it("copies every version and the originals into a named folder, without chats or credentials", async () => {
     const { user } = await setup();
