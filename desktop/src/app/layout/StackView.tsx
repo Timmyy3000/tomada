@@ -3,7 +3,7 @@ import { Ellipsis, PanelLeftClose, PanelRightClose } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
-import { focusMenu, onMenuKeyDown } from "../../features/agent/shared";
+import { Menu, MenuItem } from "../../components/Menu";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
 import { stripTabs } from "./model";
@@ -39,19 +39,16 @@ function PanelMenu({ panel }: { panel: PanelId }) {
       }
     >
       {open && (
-        <div role="menu" aria-label={label} className={styles.menu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.menuRow}
+        <Menu label={label}>
+          <MenuItem
             onClick={() => {
               setOpen(false);
               useLayout.getState().hidePanel(panel);
             }}
           >
             Hide {PANEL_LABEL[panel]}
-          </button>
-        </div>
+          </MenuItem>
+        </Menu>
       )}
     </Popover>
   );

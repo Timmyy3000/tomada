@@ -5,7 +5,7 @@ import { IconButton } from "../../components/Button";
 import { stateOf, type Layer } from "../../domain/layers";
 import type { Id } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { focusMenu, onMenuKeyDown } from "../agent/shared";
+import { focusMenu, onMenuKeyDown } from "../../components/Menu";
 import styles from "./Timeline.module.css";
 
 type Key = "hidden" | "locked";

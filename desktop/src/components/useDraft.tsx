@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEditorApi } from "../../state/store";
-import styles from "./PropertiesPanel.module.css";
+import { useEditorApi } from "../state/store";
+import styles from "./Field.module.css";
 
 /** What was typed, read: a value to save, why it can't be, or null when there is nothing to save. */
 export type Read<T> = { value: T } | { why: string } | null;
@@ -82,10 +82,10 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
 /** Whether a key is the person's own, not one the input method takes while it puts a character together. */
 export const isTheirs = (e: { nativeEvent: { isComposing: boolean } }) => !e.nativeEvent.isComposing;
 
-/** Why what is in the field isn't saved, under it. */
+/** Why what is in the field isn't saved, under it: in a row of controls it takes the next line. */
 export const FieldWhy = ({ why }: { why: string | undefined }) =>
   why ? (
-    <span role="alert" className={styles.fieldWhy}>
+    <span role="alert" className={styles.why}>
       {why}
     </span>
   ) : null;

@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { NumberField } from "../../components/NumberField";
+import { Slider } from "../../components/Slider";
+import type { Began } from "../../components/useDraft";
 import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectName, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
-import { Diamond, KeyCard, NumberField } from "./TransformSection";
-import type { Began } from "./useDraft";
+import { Diamond, KeyCard } from "./TransformSection";
 import styles from "./PropertiesPanel.module.css";
 
 /**
@@ -169,19 +171,9 @@ function BlurRows({
   onRemove: (label: string, undoLabel: string) => void;
   onDrag: (radius: number | null) => void;
 }) {
-  // While a drag or a typed value is in progress; saved on release, Enter or leaving the field.
+  // While the slider is dragged, which the number follows.
   const [draft, setDraft] = useState<number | null>(null);
   const radius = draft ?? effect.radius;
-  const setRadius = (v: number) => {
-    const r = clampRadius(v, max);
-    if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
-  };
-  const endDrag = () => {
-    if (draft === null) return;
-    setDraft(null);
-    onDrag(null);
-    setRadius(draft);
-  };
   const off = !!effect.bypass;
 
   return (
@@ -212,36 +204,24 @@ function BlurRows({
       </div>
       <div className={styles.effectRow}>
         <span>Radius</span>
-        <input
-          type="range"
-          aria-label="Blur radius"
-          className={styles.slider}
+        <Slider
+          label="Blur radius"
           min={BLUR_RANGE.min}
           max={BLUR_RANGE.max}
-          step={1}
-          value={radius}
+          limit={max}
+          value={effect.radius}
           disabled={!!disabled}
-          aria-valuetext={`${radius} px`}
-          onChange={(e) => {
-            const v = Math.min(max, Number(e.currentTarget.value));
+          valueText={`${radius} px`}
+          onDrag={(v) => {
             setDraft(v);
             onDrag(v);
           }}
-          onPointerUp={endDrag}
-          onKeyUp={endDrag}
-          onBlur={endDrag}
+          onCommit={(v) => {
+            const r = clampRadius(v, max);
+            if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
+          }}
         />
-        <span className={styles.unitField}>
-          <NumberField
-            label="Blur radius in pixels"
-            value={radius}
-            unit="px"
-            disabled={!!disabled}
-            least={BLUR_RANGE.min}
-            most={max}
-            onCommit={(v, began) => onType(clampRadius(v, max), began)}
-          />
-        </span>
+        <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={!!disabled} least={BLUR_RANGE.min} most={max} onCommit={(v, began) => onType(clampRadius(v, max), began)} />
         {diamond}
       </div>
       {card}

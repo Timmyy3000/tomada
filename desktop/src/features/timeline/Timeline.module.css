@@ -7,7 +7,7 @@
   min-width: 0;
   min-height: 0;
   border-radius: var(--radius-panel);
-  background: var(--color-hover);
+  background: var(--color-panel);
   user-select: none;
 }
 .root[data-dragging="move"] { cursor: grabbing; }
@@ -95,9 +95,9 @@
 .content { position: relative; min-height: 100%; }
 
 /* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
-.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-panel); }
 /* Width comes from TRACK_AREA_LEFT inline. */
-.rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+.rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-panel); }
 /* "Tracks +" (10D): the label at x 11 on the tick-label line, add at x 122. */
 .tracksLabel { position: absolute; left: 11px; top: 5px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-muted); }
 /* The Popover anchor wraps the button. */
@@ -145,7 +145,7 @@
   position: sticky;
   left: 0;
   z-index: 3;
-  background: var(--color-hover);
+  background: var(--color-panel);
 }
 /* 144 px header (decision 09): grip column reserved (hidden until reordering is approved), role icon at
    x 48, visibility or volume at x 91, lock at x 116. Each control is a 24 px hit area centred on its icon. */
@@ -238,7 +238,7 @@
   border: 1px solid var(--color-control-border);
   border-radius: var(--radius-control);
   background: var(--color-raised);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
+  box-shadow: var(--shadow-lift);
   color: var(--color-text);
   font-size: 14px;
   font-weight: 600;
@@ -280,7 +280,7 @@
   height: 5px;
   border-radius: 50%;
   background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-hover);
+  box-shadow: 0 0 0 1px var(--color-panel);
 }
 
 /* Track role and colour menu (fixed so the scroll area can't clip it). */
@@ -295,7 +295,7 @@
   border-radius: var(--radius-panel);
   background: var(--color-raised);
   color: var(--color-text);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(0 0 0 / 0.12);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--color-control-border);
   cursor: default;
 }
 .menuHeading { display: flex; align-items: center; height: 22px; padding: 0 var(--space-8); color: var(--color-text-muted); font-size: 13px; line-height: 18px; }
@@ -328,7 +328,7 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  color: #ffffff;
+  color: var(--color-viewer-white);
   cursor: pointer;
   flex: none;
 }
@@ -430,8 +430,8 @@
   pointer-events: none;
 }
 
-/* 10D bed: panel fill, radius 8, no border. Clips sit flush with its height. */
-.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); background: var(--color-panel); }
+/* 10D bed: radius 8, no border. Clips sit flush with its height. */
+.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); background: var(--clip-bed); }
 .row[data-locked] .lane { cursor: not-allowed; }
 
 /* Empty timeline (3150): one bed from under the ruler to 17 px above the panel bottom, its content centred. */
@@ -443,7 +443,7 @@
   justify-content: center;
   gap: var(--space-12);
   border-radius: var(--radius-small);
-  background: var(--color-panel);
+  background: var(--clip-bed);
 }
 .emptyBed[data-over] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .emptyHint { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
@@ -597,7 +597,7 @@
   padding: 0 var(--space-8);
   border-radius: var(--radius-tag);
   background: var(--color-raised);
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
+  box-shadow: var(--shadow-lift);
   color: var(--color-text);
   font-size: 11px;
   line-height: 18px;

@@ -743,11 +743,11 @@ describe("Timeline split", () => {
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // Headers have no card of their own: the panel colour, no radius.
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
-    expect(header).toMatch(/background:\s*var\(--color-hover\)/);
+    expect(header).toMatch(/background:\s*var\(--color-panel\)/);
     expect(header).not.toMatch(/border-radius/);
-    // 10D beds: panel fill, radius 8, no border.
+    // 10D beds: the clip bed, radius 8, no border.
     const lane = /^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]!;
-    expect(lane).toMatch(/background:\s*var\(--color-panel\)/);
+    expect(lane).toMatch(/background:\s*var\(--clip-bed\)/);
     expect(lane).toMatch(/border-radius:\s*var\(--radius-small\)/);
     expect(lane).not.toMatch(/border:/);
     expect(/^\.row\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);

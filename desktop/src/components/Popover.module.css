@@ -1,13 +1,15 @@
 .anchor { position: relative; display: inline-flex; }
 /* Placed by Popover.tsx: fixed to the window, left/top set from the trigger. */
 .popover {
+  --control-fill: var(--color-control);
   position: fixed;
   top: 0;
   left: 0;
   z-index: 50;
-  padding: var(--space-4);
-  border-radius: var(--radius-control);
-  background: var(--color-raised);
+  padding: 6px;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-popover);
+  background: var(--color-popover);
   color: var(--color-text);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
+  box-shadow: var(--shadow-popover);
 }

@@ -112,7 +112,7 @@ export function agentView(all: AgentConnection, providers: AgentProviders, catal
 
 function savedTheme(): Theme {
   const t = saved(THEME_KEY);
-  return t === "light" || t === "dark" ? t : "system";
+  return t === "light" || t === "system" ? t : "dark";
 }
 function savedPalette(): Palette {
   const p = saved(PALETTE_KEY);

@@ -86,8 +86,8 @@
   position: absolute;
   inset: 0;
   margin: auto;
-  color: #fff;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
+  color: var(--color-viewer-white);
+  filter: var(--shadow-on-picture);
 }
 /* A chip, so it reads over any picture. */
 .soon {
@@ -115,13 +115,13 @@
 .note { margin: 0; font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
 
 /* 60444: "Replace N Scale keyframes?" over everything. */
-.scrim { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--space-16); background: rgb(0 0 0 / 0.45); }
+.scrim { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: var(--space-16); background: var(--color-scrim); }
 .confirm {
   width: min(320px, 100%);
   padding: 20px 22px;
   border-radius: var(--radius-dialog);
   background: var(--color-raised);
-  box-shadow: 0 20px 48px rgb(0 0 0 / 0.25), 0 0 0 1px rgb(0 0 0 / 0.08);
+  box-shadow: var(--shadow-dialog), 0 0 0 1px var(--color-control-border);
 }
 .confirmTitle { margin: 0 0 var(--space-8); font-size: 16px; font-weight: var(--weight-semibold); }
 .confirmText { margin: 0 0 var(--space-16); color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: 1.45; }

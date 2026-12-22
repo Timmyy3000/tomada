@@ -62,15 +62,15 @@
   height: 122px;
   padding: 7px;
   border-radius: var(--radius-tag);
-  background: #fff;
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
+  background: var(--color-viewer-white);
+  box-shadow: var(--shadow-lift);
 }
 .print[data-index="0"] { left: 0; top: 10px; transform: rotate(-7deg); }
 .print[data-index="1"] { left: 100px; top: 0; transform: rotate(5deg); }
-.print[data-index="2"] { left: 52px; top: 58px; transform: rotate(-2deg); box-shadow: 0 10px 24px rgb(0 0 0 / 0.16); }
+.print[data-index="2"] { left: 52px; top: 58px; transform: rotate(-2deg); box-shadow: var(--shadow-lift); }
 .printInset { width: 100%; height: 100%; border-radius: 3px; background: var(--color-pressed); overflow: hidden; }
 .printInset img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.printsBacking .print { box-shadow: 0 6px 16px rgb(0 0 0 / 0.16); }
+.printsBacking .print { box-shadow: var(--shadow-lift); }
 
 .statusRow { display: flex; flex-direction: column; gap: var(--space-8); margin-top: -32px; padding: 0 var(--space-8); }
 .busy { margin: 0; font-size: var(--type-meta-size); color: var(--color-text-muted); }

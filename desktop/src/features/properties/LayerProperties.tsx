@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Layers, Shapes, Trash2, Type } from "lucide-react";
 import { Button } from "../../components/Button";
+import { KeyDiamond } from "../../components/KeyDiamond";
+import { NumberField, said } from "../../components/NumberField";
+import { Slider } from "../../components/Slider";
+import { FieldWhy, isTheirs, useDraft, type Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import { formatTenths } from "../../domain/captions";
@@ -10,8 +14,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { LayerSwitches } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import styles from "./PropertiesPanel.module.css";
-import { NumberField, OpacitySlider, said, Stepper } from "./TransformSection";
-import { FieldWhy, isTheirs, useDraft, type Began } from "./useDraft";
+import { Stepper } from "./TransformSection";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -46,11 +49,7 @@ function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position
   const at = bar.layers.flatMap((l) => l.keys?.[property] ?? []);
   const here = useEditor((s) => at.includes(s.frame));
   const what = here ? `${label} has a keyframe here` : at.length ? `${label} has keyframes` : `${label} has no keyframes`;
-  return (
-    <span className={`${styles.diamond} ${css.mark}`} role="img" aria-label={what} title={`${what}. Ask the agent to ${at.length ? "change them" : "animate it"}.`} data-state={here ? "on" : at.length ? "animated" : undefined}>
-      <span aria-hidden className={styles.diamondShape} />
-    </span>
-  );
+  return <KeyDiamond label={what} title={`${what}. Ask the agent to ${at.length ? "change them" : "animate it"}.`} state={here ? "on" : at.length ? "animated" : undefined} />;
 }
 
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
@@ -104,24 +103,26 @@ function ColorField({ color, disabled, onCommit }: { color: string; disabled: bo
   }, []);
   useEffect(() => void (swatch.current!.value = color), [color]);
   return (
-    <span className={`${styles.unitField} ${css.color}`}>
-      <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
-      <input
-        type="text"
-        aria-label="Colour"
-        aria-invalid={draft.why ? true : undefined}
-        spellCheck={false}
-        value={draft.text ?? color.toUpperCase()}
-        disabled={disabled}
-        onChange={(e) => draft.type(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
-          if (e.key === "Escape" && isTheirs(e)) draft.drop();
-        }}
-        onBlur={draft.commit}
-      />
+    <>
+      <span className={`${styles.unitField} ${css.color}`}>
+        <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
+        <input
+          type="text"
+          aria-label="Colour"
+          aria-invalid={draft.why ? true : undefined}
+          spellCheck={false}
+          value={draft.text ?? color.toUpperCase()}
+          disabled={disabled}
+          onChange={(e) => draft.type(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
+            if (e.key === "Escape" && isTheirs(e)) draft.drop();
+          }}
+          onBlur={draft.commit}
+        />
+      </span>
       <FieldWhy why={draft.why} />
-    </span>
+    </>
   );
 }
 
@@ -165,8 +166,8 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   };
   const back = blocked ? null : api.getState().layersBack(bar.layers);
   const fades = (v: number): [LayerAct, string, string] => [{ do: "opacity", to: v }, `Set Opacity on ${name} to ${v}%`, `Set Opacity on ${name}`];
-  const field = (label: string, value: number, unit: "px" | "%", off: string | null, range: [least: number, most?: number] | null, set: (v: number, began: Began<number>) => Promise<string | null>) => (
-    <NumberField label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={unit} disabled={!!(blocked ?? off)} {...(range ? { least: range[0], most: range[1] ?? Infinity } : {})} onCommit={set} />
+  const field = (label: string, value: number, unit: "px" | "%", off: string | null, range: [least: number, most?: number] | null, set: (v: number, began: Began<number>) => Promise<string | null>, axis?: string) => (
+    <NumberField {...(axis ? { axis } : {})} label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={unit} disabled={!!(blocked ?? off)} {...(range ? { least: range[0], most: range[1] ?? Infinity } : {})} onCommit={set} />
   );
   const animation = one ? animationOf(bar) : [];
   const time = (f: number) => formatTenths(f, seq.fps);
@@ -203,7 +204,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           <dl className={styles.list}>
             {last.size !== undefined && (
               <Row label="Size">
-                <span className={styles.unitField}>
+                <span className={styles.fields}>
                   {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
                 </span>
               </Row>
@@ -227,12 +228,17 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           <span>Position</span>
           <span className={styles.fields}>
             {(["x", "y"] as const).map((axis) => (
-              <span key={axis} className={styles.unitField}>
-                {axis.toUpperCase()}
-                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", noMove, null, (v, began) =>
-                  act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`, began),
+              <Fragment key={axis}>
+                {field(
+                  `Position ${axis.toUpperCase()}`,
+                  Math.round(place[axis]),
+                  "px",
+                  noMove,
+                  null,
+                  (v, began) => act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`, began),
+                  axis.toUpperCase(),
                 )}
-              </span>
+              </Fragment>
             ))}
           </span>
           <KeysMark bar={bar} property="position" label="Position" />
@@ -240,17 +246,15 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         <div className={styles.effectRow} title={noScale ?? undefined}>
           <span>Scale</span>
           <span className={styles.fields}>
-            <span className={styles.unitField}>
-              {field("Scale", scale, "%", noScale, [0.1], (to, began) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`, began))}
-            </span>
+            {field("Scale", scale, "%", noScale, [0.1], (to, began) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`, began))}
           </span>
           <KeysMark bar={bar} property="scale" label="Scale" />
         </div>
         <div className={styles.effectRow} title={noOpacity ?? undefined}>
           <span>Opacity</span>
           <span className={styles.fields}>
-            <OpacitySlider value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={(v) => now(...fades(v))} />
-            <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}</span>
+            <Slider label="Opacity" valueText={`${opacity}%`} value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={(v) => now(...fades(v))} />
+            {field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}
           </span>
           <KeysMark bar={bar} property="opacity" label="Opacity" />
         </div>
@@ -258,9 +262,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           <div className={styles.effectRow} title={noTurn ?? undefined}>
             <span>Rotation</span>
             <span className={styles.fields}>
-              <span className={styles.unitField}>
-                <NumberField label="Rotation in degrees" value={said(last.turn ?? 0)} unit="°" disabled={!!(blocked ?? noTurn)} least={-180} most={180} onCommit={(v, began) => act({ do: "turn", to: v }, `Turned ${name} to ${v}°`, `Turn ${name}`, began)} />
-              </span>
+              <NumberField label="Rotation in degrees" value={said(last.turn ?? 0)} unit="°" disabled={!!(blocked ?? noTurn)} least={-180} most={180} onCommit={(v, began) => act({ do: "turn", to: v }, `Turned ${name} to ${v}°`, `Turn ${name}`, began)} />
             </span>
             <KeysMark bar={bar} property="rotation" label="Rotation" />
           </div>

@@ -34,12 +34,11 @@ describe("placeholder contrast", () => {
   for (const { id: palette } of PALETTES) {
     for (const look of ["light", "dark"] as const) {
       it(`${palette} ${look} is at least 4.5:1`, () => {
-        const own =
-          palette === "default"
-            ? {}
-            : vars(palettes, look === "light" ? `:root[data-palette="${palette}"]` : `:root[data-palette="${palette}"][data-theme="dark"]`);
-        const field = own["--color-hover"] ?? base[look]["--color-hover"]!;
-        const text = own["--color-text-muted"] ?? base[look]["--color-text-muted"]!;
+        const block = (of: string) => vars(palettes, look === "light" ? `:root${of}` : `:root${of}[data-theme="dark"]`);
+        // Every palette but Neutral stands on Slate's values.
+        const own = { ...base[look], ...(palette === "default" ? {} : block("[data-palette]")), ...(palette === "default" || palette === "slate" ? {} : block(`[data-palette="${palette}"]`)) };
+        const field = own["--color-hover"]!;
+        const text = own["--color-text-muted"]!;
         expect(contrast(text, field)).toBeGreaterThanOrEqual(4.5);
       });
     }

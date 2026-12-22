@@ -21,7 +21,7 @@ body,
 }
 
 body {
-  background: var(--color-panel);
+  background: var(--color-canvas);
   color: var(--color-text);
   font-family: var(--font-sans);
   font-size: var(--type-ui-size);
