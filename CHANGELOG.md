@@ -11,6 +11,7 @@
 - A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
 - Colours: an exported `.mp4` now says how its colours were made, and HD uses BT.709. Before, players showed HD exports with skin too red and yellow too orange. HD video that does not name its matrix is read as BT.709, as players read it, so a paused frame, playback and the export agree. Frames kept by an older engine are drawn again.
+- Drawing one frame of many clips is much quicker: clips that are not in memory are decoded together, and what a preview decoded is kept, up to 128 MB, so that the frame is drawn again after an edit without decoding.
 - Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
 - Contract 0.40.0. A project that uses these answers `newer_format` in an older engine.
 

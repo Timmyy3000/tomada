@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
+use crate::frames::Frames;
 use crate::media::{Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
@@ -555,6 +556,8 @@ pub struct Workspace {
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
+    /// Source frames of previews, kept to draw them again after an edit.
+    sources: Frames,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
 }
@@ -612,7 +615,7 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 }
 
 /// A decoded picture, how it lies on the canvas, what effect files do to it, and its mask.
-type Picture = (image::Rgba, Placed, Vec<Step>, Option<mask::Image>);
+type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>);
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
@@ -1177,7 +1180,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1593,6 +1596,12 @@ impl Workspace {
             store::set_media_stamp(conn, &info.hash, &store::Stamp { size, modified_ns: nanos(modified), sample })?;
         }
         Ok(info)
+    }
+
+    /// Bytes and source frames kept in memory for previews. For tests.
+    #[doc(hidden)]
+    pub fn source_frames_held(&self) -> (usize, usize) {
+        self.sources.held()
     }
 
     /// How many decoders are waiting for a request that follows on. For tests.
@@ -2568,6 +2577,19 @@ impl Workspace {
                 }
                 continue;
             }
+            // A preview is likely asked for again, after an edit: its source frames are kept in
+            // memory, and those found there are not decoded.
+            let mut held: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
+            if preview && !direct[offset] {
+                let mut wanted: Vec<(&String, i64, &(PathBuf, u32, u32))> = Vec::new();
+                for (clip, source) in stack {
+                    wanted.push((&tl.clips[*clip].media, *source, &files[clip]));
+                    if let (Some(frame), Some(matte)) = (matte_of(*clip, *source)?, tl.clips[*clip].mask.as_ref().and_then(|m| m.matte.as_ref())) {
+                        wanted.push((matte, frame, &mattes[clip]));
+                    }
+                }
+                held = self.held(&wanted, library)?;
+            }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -2575,14 +2597,14 @@ impl Workspace {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
-                if !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
-                    if !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
+                    let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
+                    if !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
-                        let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
                         matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview)?);
                     }
                 }
@@ -2600,20 +2622,30 @@ impl Workspace {
                 }
                 continue;
             }
-            let mut picture = |clip: usize, source: i64| -> Result<image::Rgba> {
+            let sources = &mut self.sources;
+            // One frame of a clip's media or of its matte: from memory, or read now and then kept there.
+            let mut take = |media: &String, frame: i64, reader: Option<&mut FrameReader>, (_, width, height): &(PathBuf, u32, u32)| -> Result<Arc<image::Rgba>> {
+                if let Some(picture) = held.get(&(media.clone(), frame)) {
+                    return Ok(picture.clone());
+                }
                 let clock = timing::start();
-                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                let rgb = reader.expect("opened above").frame(frame)?;
                 let clock = timing::add("decode: read a source frame", clock);
-                let data = image::rgba_of(rgb);
+                let made = Arc::new(image::Rgba { width: *width, height: *height, data: image::rgba_of(rgb) });
                 timing::add("cpu: RGB to RGBA", clock);
-                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data })
+                if preview {
+                    sources.put(media, frame, &made);
+                }
+                Ok(made)
             };
+            let mut picture = |clip: usize, source: i64| take(&tl.clips[clip].media, source, readers.get_mut(&clip), &files[&clip]);
             let (under, over) = split(offset, stack);
             let under = match under {
                 Some((clip, source)) => Some(picture(clip, source)?),
                 None => None,
             };
             let mut pictures: Vec<Picture> = Vec::new();
+            let mut kept_mattes: Vec<(String, i64, Arc<image::Rgba>)> = Vec::new();
             for (clip, source, placed) in over {
                 let image = picture(clip, source)?;
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
@@ -2628,8 +2660,18 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
-                                let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
-                                mask::Image { alpha: Arc::new(mask::brightness(rgb)), width: mattes[&clip].1, height: mattes[&clip].2, fit, invert: m.invert }
+                                let alpha = match held.get(&(m.matte.clone().unwrap_or_default(), frame)) {
+                                    Some(matte) => mask::brightness(&matte.data, 4),
+                                    None => {
+                                        let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
+                                        if preview {
+                                            let made = image::Rgba { width: mattes[&clip].1, height: mattes[&clip].2, data: image::rgba_of(rgb) };
+                                            kept_mattes.push((m.matte.clone().unwrap_or_default(), frame, Arc::new(made)));
+                                        }
+                                        mask::brightness(rgb, 3)
+                                    }
+                                };
+                                mask::Image { alpha: Arc::new(alpha), width: mattes[&clip].1, height: mattes[&clip].2, fit, invert: m.invert }
                             }
                         })
                     }
@@ -2637,7 +2679,8 @@ impl Workspace {
                 };
                 pictures.push((image, placed, steps(clip, offset)?, mask));
             }
-            let rgb = self.composite(&scene, under.as_ref(), &pictures, &seats[offset], at(k))?;
+            kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
+            let rgb = self.composite(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
             let clock = timing::start();
             sink(k, &rgb)?;
             timing::add("encode: hand the frame on", clock);
@@ -2680,6 +2723,41 @@ impl Workspace {
         }
         self.matrices.insert(media.info.hash.clone(), said.clone());
         Ok(Some(said))
+    }
+
+    /// The source frames of `wanted` (media, frame, file and picture size)
+    /// that are in memory. When more are missing than decoders are kept for
+    /// (stepping through a frame of a few clips is quicker with those), the
+    /// missing ones are decoded here, many at once, and are among them.
+    fn held(&mut self, wanted: &[(&String, i64, &(PathBuf, u32, u32))], library: &Library) -> Result<HashMap<(String, i64), Arc<image::Rgba>>> {
+        let mut held = HashMap::new();
+        let mut missing: Vec<&(&String, i64, &(PathBuf, u32, u32))> = Vec::new();
+        for w in wanted {
+            match self.sources.get(w.0, w.1) {
+                Some(picture) => {
+                    held.insert((w.0.clone(), w.1), picture);
+                }
+                None if missing.iter().any(|m| (m.0, m.1) == (w.0, w.1)) => {}
+                None => missing.push(w),
+            }
+        }
+        if missing.len() <= WARM_DECODERS {
+            return Ok(held);
+        }
+        let clock = timing::start();
+        let mut asked = Vec::new();
+        for (media, frame, (file, width, height)) in &missing {
+            let of = &library[*media];
+            asked.push(media::Wanted { file: file.clone(), width: *width, height: *height, frame: *frame, seek: of.index.seek(*frame, *frame), matrix: self.matrix(file, *height, of)? });
+        }
+        let made = media::frames_at_once(&asked)?;
+        timing::add("decode: many clips at once", clock);
+        for ((media, frame, (_, width, height)), rgb) in missing.into_iter().zip(made) {
+            let picture = Arc::new(image::Rgba { width: *width, height: *height, data: image::rgba_of(&rgb) });
+            self.sources.put(media, *frame, &picture);
+            held.insert(((*media).clone(), *frame), picture);
+        }
+        Ok(held)
     }
 
     /// A decoder of `file` (with its picture size) from frame `first` to

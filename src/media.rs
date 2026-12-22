@@ -654,6 +654,105 @@ impl Index {
     }
 }
 
+/// Name `file` as an input of `c`, and give the filter that passes its
+/// frames `first ..= last` and no others.
+fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>) -> String {
+    c.arg("-noautorotate");
+    let pick = match seek {
+        // Timestamps as the file has them, and a seek to one of them, not to an offset from the file's start.
+        Some(s) => {
+            c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
+            format!("select='st(0\\,max(ld(0)\\,eq(pts\\,{})))*lte(pts\\,{})'", s.first_pts, s.last_pts)
+        }
+        None => format!("select='between(n\\,{first}\\,{last})'"),
+    };
+    c.arg("-i").arg(file);
+    pick
+}
+
+fn unsaid_hd(height: u32, matrix: Option<&str>) -> bool {
+    height >= HD && matrix == Some("unknown")
+}
+
+fn to_rgb(hd: bool) -> &'static str {
+    if hd { TO_RGB_HD } else { TO_RGB }
+}
+
+/// One frame wanted of one file, for [`frames_at_once`].
+pub struct Wanted {
+    pub file: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub frame: i64,
+    pub seek: Option<Seek>,
+    /// What the file says of its colours ([`Index::matrix`]).
+    pub matrix: Option<String>,
+}
+
+/// Files one FFmpeg reads for [`frames_at_once`], and how many of them run
+/// side by side. Starting the program costs far more than decoding a small
+/// frame, so files share one.
+const SHARED: usize = 8;
+const SIDE_BY_SIDE: usize = 8;
+
+/// One frame of each of many files as packed RGB8, in the order asked for:
+/// the pixels a [`FrameReader`] gives, without a process for each.
+pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
+    // Frames of one width are stacked into one picture, exactly as they are.
+    let mut widths: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
+    wanted.iter().enumerate().for_each(|(i, w)| widths.entry(w.width).or_default().push(i));
+    let batches: Vec<&[usize]> = widths.values().flat_map(|of| of.chunks(SHARED)).collect();
+    let (next, made) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(vec![None; wanted.len()]));
+    std::thread::scope(|scope| {
+        for _ in 0..batches.len().min(SIDE_BY_SIDE) {
+            scope.spawn(|| {
+                while let Some(batch) = batches.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let of: Vec<&Wanted> = batch.iter().map(|i| &wanted[*i]).collect();
+                    // Whatever a batch cannot do is read file by file below, which also says what is wrong.
+                    let Some(stacked) = stacked(&of) else { continue };
+                    let mut rest = &stacked[..];
+                    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
+                    for i in *batch {
+                        let (frame, after) = rest.split_at(wanted[*i].width as usize * wanted[*i].height as usize * 3);
+                        (made[*i], rest) = (Some(frame.to_vec()), after);
+                    }
+                }
+            });
+        }
+    });
+    let made = made.into_inner().unwrap_or_else(|e| e.into_inner());
+    made.into_iter()
+        .zip(wanted)
+        .map(|(made, w)| match made {
+            Some(frame) => Ok(frame),
+            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(<[u8]>::to_vec),
+        })
+        .collect()
+}
+
+/// The frames wanted of files of one width, one above the other. `None`
+/// when they do not come out whole.
+fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
+    let mut c = ffmpeg();
+    let (mut graph, mut names) = (String::new(), String::new());
+    for (i, w) in wanted.iter().enumerate() {
+        c.args(["-threads", "1"]);
+        let pick = pick(&mut c, &w.file, w.frame, w.frame, w.seek.as_ref());
+        // At one time, so that the stack has them all in its first picture.
+        graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb(unsaid_hd(w.height, w.matrix.as_deref())));
+        names += &format!("[v{i}]");
+    }
+    let stack = if wanted.len() > 1 { format!("vstack=inputs={}", wanted.len()) } else { "null".into() };
+    c.args(["-filter_complex_threads", "1", "-filter_complex", &format!("{graph}{names}{stack}[out]")]);
+    c.args(["-map", "[out]", "-fps_mode", "passthrough", "-frames:v", "1", "-f", "rawvideo", "-"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = spawn(c).ok()?;
+    let mut out = Vec::new();
+    let read = child.stdout.take()?.read_to_end(&mut out);
+    let whole: usize = wanted.iter().map(|w| w.width as usize * w.height as usize * 3).sum();
+    (child.wait().ok()?.success() && read.is_ok() && out.len() == whole).then_some(out)
+}
+
 /// How far ahead of its position a kept decoder is read forward rather than
 /// replaced by a new one that seeks, in frames.
 pub const WARM_REACH: i64 = 90;
@@ -690,25 +789,16 @@ impl FrameReader {
     ///
     /// `matrix` is what the file says of its colours ([`Index::matrix`]).
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        FrameReader::start(file, width, height, first, last, seek, height >= HD && matrix == Some("unknown"))
+        FrameReader::start(file, width, height, first, last, seek, unsaid_hd(height, matrix))
     }
 
     fn start(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, hd: bool) -> Result<FrameReader> {
         let mut c = ffmpeg();
-        c.arg("-noautorotate");
-        let pick = match seek {
-            // Timestamps as the file has them, and a seek to one of them, not to an offset from the file's start.
-            Some(s) => {
-                c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
-                format!("select='st(0\\,max(ld(0)\\,eq(pts\\,{})))*lte(pts\\,{})'", s.first_pts, s.last_pts)
-            }
-            None => format!("select='between(n\\,{first}\\,{last})'"),
-        };
-        c.arg("-i").arg(file);
+        let pick = pick(&mut c, file, first, last, seek);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", if hd { TO_RGB_HD } else { TO_RGB }), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(hd)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
