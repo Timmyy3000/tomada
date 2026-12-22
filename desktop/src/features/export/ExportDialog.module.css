@@ -36,7 +36,7 @@
 .said { margin: var(--space-8) 0 0; font-size: var(--type-reading-size); line-height: 21px; color: var(--color-text-muted); }
 
 .settingsTitle { display: flex; align-items: center; gap: var(--space-4); margin: 0 0 var(--space-8) -8px; }
-.settingsTitle h3 { margin: 0; font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); }
+.settingsTitle h3 { margin: 0; font-size: var(--type-reading-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .plain { display: flex; flex-direction: column; gap: var(--space-8); min-width: 0; margin: 0; padding: 0; border: 0; }
 .settingRow { display: flex; align-items: center; gap: var(--space-8); min-height: 34px; }
 .settingLabel { flex: none; width: 84px; color: var(--color-text-muted); }
@@ -53,7 +53,7 @@
 .lostText strong { font-weight: var(--weight-medium); }
 .lostText span { color: var(--color-text-dim); }
 
-.goes { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; }
+.goes { display: flex; flex-direction: column; gap: 10px; margin: 19px 0 0; padding: 0; list-style: none; }
 .goes li { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 10px; }
 .goes svg { grid-row: span 2; margin-top: 2px; color: var(--color-text-muted); }
 .goes strong { font-weight: var(--weight-medium); }
@@ -66,7 +66,7 @@
 .card {
   position: fixed;
   z-index: var(--layer-notice);
-  top: anchor(--export bottom, 52px);
+  top: calc(anchor(--export bottom, 40px) + 12px);
   right: anchor(--export right, 12px);
   width: min(344px, calc(100vw - 24px));
   padding: 14px;
@@ -87,6 +87,9 @@
 .cardRow { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; margin-top: 10px; }
 .status { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
 .end { margin-inline-start: auto; }
+/* Under a result the buttons stand 14 px down, under why it failed 12. */
+.cardRow.results { margin-top: 14px; }
+.said + .cardRow { margin-top: var(--space-12); }
 .warnIcon { flex: none; color: var(--color-warning); }
 .bar { height: 4px; margin-top: 14px; overflow: hidden; border-radius: 2px; background: var(--color-hover); }
 .bar > span { display: block; height: 100%; border-radius: inherit; background: var(--color-primary); transition: width 200ms linear; }

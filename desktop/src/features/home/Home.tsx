@@ -367,7 +367,7 @@ export function Home() {
               <p>Several files become one project, ready to cut.</p>
               <div className={styles.emptyButtons}>
                 <Button variant="primary" onClick={chooseMedia}>
-                  Choose files…
+                  Choose files
                 </Button>
                 <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
                   New empty project
@@ -419,7 +419,7 @@ export function Home() {
                   <div className={styles.drop}>
                     <div className={styles.dropBox}>
                       <Clapperboard size={22} strokeWidth={1.6} aria-hidden />
-                      <Button onClick={chooseMedia}>Choose files…</Button>
+                      <Button onClick={chooseMedia}>Choose files</Button>
                     </div>
                     <p className={styles.cardName}>Start from videos</p>
                     <p className={styles.cardMeta}>Or drop them anywhere here</p>
@@ -618,7 +618,7 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
           </MenuItem>
         ) : (
           <>
-            <MenuItem icon={<Clapperboard size={16} />} onClick={item(() => actions.open(recent))}>
+            <MenuItem icon={<Clapperboard size={16} />} keys="Enter" onClick={item(() => actions.open(recent))}>
               Open
             </MenuItem>
             <MenuItem icon={<FolderOpen size={16} />} reason={actions.reveal ? null : NO_REVEAL} onClick={item(() => actions.reveal?.(recent))}>

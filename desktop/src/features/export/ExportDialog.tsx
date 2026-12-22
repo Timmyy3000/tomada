@@ -225,7 +225,7 @@ export function ExportDialog({ project }: { project: Project }) {
       { title: <span role="status">Exported</span>, sub: done.fileName },
       <>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
-        <div className={styles.cardRow}>
+        <div className={`${styles.cardRow} ${styles.results}`}>
           <Button variant="primary" aria-label="Play video" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
             <Play size={13} aria-hidden />
             Play
@@ -303,7 +303,7 @@ export function ExportDialog({ project }: { project: Project }) {
         {copy.result.leftOut?.length ? (
           <p className={styles.note}>Left out, because the original is missing or changed and the project doesn’t use it now: {copy.result.leftOut.join(", ")}.</p>
         ) : null}
-        <div className={styles.cardRow}>
+        <div className={`${styles.cardRow} ${styles.results}`}>
           <Button
             variant="primary"
             disabled={!client.revealPath}

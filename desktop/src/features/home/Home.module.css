@@ -9,6 +9,8 @@
 .windowControls { margin-right: calc(var(--space-8) * -1); }
 /* The field stands on the canvas, not on a panel. */
 .search { display: flex; flex: 0 1 248px; min-width: 120px; --control-fill: var(--color-panel); }
+/* The button that empties it ends 6 px before the edge. */
+.search label { padding-right: 7px; }
 
 .surfaceWrap { flex: 1; min-height: 0; }
 .surface { display: flex; flex-direction: column; gap: 30px; padding: var(--space-24) max(var(--space-24), (100% - 1312px) / 2) var(--space-24); }
@@ -31,8 +33,8 @@
 
 .recent { display: flex; flex-direction: column; gap: var(--space-16); }
 .recentHeader { display: flex; align-items: baseline; gap: var(--space-12); color: var(--color-text-dim); }
-.found { margin-top: var(--space-4); }
 .heading { margin: 0; color: var(--color-text); font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.heading.found { margin-top: var(--space-4); }
 .start { align-self: flex-start; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(216px, 1fr)); gap: var(--space-24) 20px; }
 /* The list's cards sit in the same grid as the tile beside them. */
@@ -55,10 +57,11 @@
 .cardMenu { position: absolute; top: var(--space-8); right: var(--space-8); opacity: 0; }
 .cardMenu button, .cardMenu button:hover:not(:disabled) { background: var(--color-picture-tag); color: var(--color-viewer-white); }
 .card:hover .cardMenu, .card:focus-within .cardMenu, .cardMenu:has([aria-expanded="true"]) { opacity: 1; }
-.menu { width: 208px; }
+/* 208 px with the popover around it, as drawn. */
+.menu { width: 194px; min-width: 0; }
 
 /* The whole window under the top bar, its middle 462 px down; the line about agents stands at the foot. */
-.empty { position: relative; display: flex; flex: 1 0 auto !important; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--color-text-muted); }
+.empty { position: relative; display: flex; flex: 1 0 auto !important; margin-bottom: var(--space-24); flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--color-text-muted); }
 .empty h1 { margin-top: 20px; color: var(--color-text); }
 .empty > p { margin: var(--space-8) 0 0; font-size: var(--type-reading-size); line-height: 20px; }
 .emptyButtons { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); margin-top: 28px; }
@@ -85,7 +88,7 @@
 .dropState > svg { margin-bottom: 10px; }
 .dropState > p:not(.title) { font-size: var(--type-reading-size); line-height: 20px; }
 .dropState .title { color: var(--color-text); }
-.chipsBox { max-height: 160px; max-width: 100%; margin-top: var(--space-8); }
+.chipsBox { max-height: 160px; max-width: 100%; margin-top: 18px; }
 .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
 
 /* Messages, at the foot of the window. */
