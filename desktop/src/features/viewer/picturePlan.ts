@@ -52,6 +52,9 @@ const drawsTransition = (t: Json) => only(t, ["id", "transition", "from", "to", 
 /** The parts of a timeline that are sound or bookkeeping: they never change the picture. */
 const NOT_PICTURE = ["clips", "transitions", "captions", "audio_rate", "audio_tracks", "master_gain_db", "target_duration"];
 
+/** Shows nowhere; only what names it takes it in. */
+const NEVER: Span = { from: Infinity, to: -Infinity };
+
 interface Item extends Span {
   json: string;
   /** Other items it names (a transition's clips, a mask's layer): their picture is part of its own. */
@@ -85,7 +88,9 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     }
     return null;
   };
-  const put = (o: Json, draws: boolean, over?: Span) => {
+  /** A lock changes no picture, and "not hidden" is as if nothing were said. */
+  const put = ({ locked: _locked, hidden, ...shown }: Json, draws: boolean, over?: Span) => {
+    const o = hidden ? { ...shown, hidden } : shown;
     const span = over ?? timed(o);
     const item: Item = { ...(span ?? ALWAYS), json: JSON.stringify(o), refs: [] };
     items.push(item);
@@ -95,13 +100,20 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     else if (!draws) spans.push(span);
   };
 
-  const clips = list(timeline.clips).filter((c) => c.stream !== "audio");
+  // A track's hide leaves its clips out of the picture, and its lock changes none. Anything else said of one is new.
+  const tracks = list(timeline.video_tracks);
+  const tracksKnown = tracks.every((t) => only(t, ["track", "hidden", "locked"]));
+  const hiddenTracks = new Set(tracks.filter((t) => t.hidden).map((t) => t.track));
+  const video = list(timeline.clips).filter((c) => c.stream !== "audio");
+  const clips = video.filter((c) => !hiddenTracks.has(c.track));
+  const hiddenClips = new Set(video.filter((c) => hiddenTracks.has(c.track)).map((c) => c.id));
   for (const c of clips) put(c, drawsClip(c) && plays(String(c.media)));
-  for (const l of list(state.layers)) put(l, false);
+  for (const l of list(state.layers)) put(l, !!l.hidden, l.hidden ? NEVER : undefined);
   const captions = isObj(timeline.captions) ? timeline.captions : null;
   for (const c of list(captions?.cues)) put(c, true);
-  const dissolves = list(timeline.transitions).filter(drawsTransition);
-  for (const t of list(timeline.transitions)) if (!dissolves.includes(t)) put(t, false);
+  const transitions = list(timeline.transitions).filter((t) => !hiddenClips.has(t.from) && !hiddenClips.has(t.to));
+  const dissolves = transitions.filter(drawsTransition);
+  for (const t of transitions) if (!dissolves.includes(t)) put(t, false);
   // A dissolve runs both its clips past the cut, where they have no span of their own: the viewer draws it only when it
   // draws both.
   for (const t of dissolves) {
@@ -134,11 +146,11 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   }
 
   // More pictures at once than the viewer decodes. They only pile up where one starts.
-  const video = clips.map(timed).filter((s) => s !== null);
-  for (const s of video) if (video.filter((o) => o.from <= s.from && o.to > s.from).length > MAX_LAYERS) spans.push(s);
+  const times = clips.map(timed).filter((s) => s !== null);
+  for (const s of times) if (times.filter((o) => o.from <= s.from && o.to > s.from).length > MAX_LAYERS) spans.push(s);
 
   const rest = (o: Json, drop: string[]) => Object.fromEntries(Object.entries(o).filter(([k, v]) => !drop.includes(k) && !none(v)));
-  const base = { state: rest(state, ["timeline", "layers", "name"]), timeline: rest(timeline, NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
+  const base = { state: rest(state, ["timeline", "layers", "name"]), timeline: rest(timeline, tracksKnown ? [...NOT_PICTURE, "video_tracks"] : NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
   if (!only(base.state, ["canvas"]) || !only(base.timeline, ["frame_rate"])) spans.push(ALWAYS);
   const common = JSON.stringify(base);
 

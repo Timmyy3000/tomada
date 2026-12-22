@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Minus, Plus, Trash2 } from "lucide-react";
-import { Button, IconButton } from "../../components/Button";
+import { Trash2 } from "lucide-react";
+import { Button } from "../../components/Button";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatDuration, formatTimecode } from "../../domain/time";
@@ -11,7 +11,7 @@ import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
 import { isPictureClip } from "../effects/EffectsPanel";
-import { TransformSection } from "./TransformSection";
+import { Stepper, TransformSection } from "./TransformSection";
 import { CaptionStyleSection } from "../captions/CaptionStyleSection";
 import { CutProperties, PairThumb, TransitionProperties } from "./TransitionProperties";
 
@@ -35,7 +35,7 @@ export function PropertiesPanel() {
   else if (cue) body = <CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} />;
   else if (transition) body = <TransitionProperties project={project} transition={transition} />;
   else if (selectedCut) body = <CutProperties project={project} cut={selectedCut} />;
-  else if (clips.length > 0 && links.size === 1) body = <ClipProperties project={project} clip={primaryOf(project, clips)} />;
+  else if (clips.length > 0 && links.size === 1) body = <ClipProperties key={primaryOf(project, clips).id} project={project} clip={primaryOf(project, clips)} />;
   else if (clips.length > 1) body = <MultiProperties project={project} clips={clips} count={links.size} />;
   else {
     const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
@@ -162,20 +162,6 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
         </Button>
       </div>
     </>
-  );
-}
-
-function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
-  return (
-    <span className={styles.stepper}>
-      <IconButton className={styles.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
-        <Minus size={14} />
-      </IconButton>
-      <span className={styles.tc}>{value}</span>
-      <IconButton className={styles.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
-        <Plus size={14} />
-      </IconButton>
-    </span>
   );
 }
 

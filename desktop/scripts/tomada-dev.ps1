@@ -320,10 +320,11 @@ switch ($Command) {
     $mutex = New-Object System.Threading.Mutex($false, 'Local\TomadaDev')
     $first = try { $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $true }
     if (-not $first) {
-      $app = Get-Program 'tomada-desktop'
+      # Not $app: that is -App here, a text.
+      $open = Get-Program 'tomada-desktop'
       # A second start hands its project to the first, brings it to the front and ends.
-      if ($app -and $Project) { & $app.Path $Project | Out-Null; exit 0 }
-      if ($app) { $null = (New-Object -ComObject WScript.Shell).AppActivate($app.Id) }
+      if ($open -and $Project) { & $open.Path $Project | Out-Null; exit 0 }
+      if ($open) { $null = (New-Object -ComObject WScript.Shell).AppActivate($open.Id) }
       exit 0
     }
     $run = @{ pid = $PID; started = "$((Get-Process -Id $PID).StartTime.Ticks)"; failed = $false }

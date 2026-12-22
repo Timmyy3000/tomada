@@ -3,7 +3,7 @@ import { frameAt, add, parseTime, toNumber, type Rational } from "./time";
 import type { Time } from "./wire";
 
 /** One channel of a layer's motion (docs/motion.md): a value at rest, and what adds to it from when. */
-interface Channel {
+export interface Channel {
   base?: number;
   tracks?: { amount: number; start?: Time; duration?: Time; stagger?: Time }[];
 }
@@ -20,7 +20,7 @@ export interface RawMotion {
 }
 export interface RawLane {
   property: string;
-  keys?: { at: Time }[];
+  keys?: { at: Time; value?: unknown }[];
 }
 
 const instant = (t: Time | undefined) => t === undefined || toNumber(parseTime(t)) === 0;
@@ -61,7 +61,58 @@ export function animationOf(motion: RawMotion | undefined, lanes: RawLane[] | un
   each(motion?.tracking, (t) => (t.amount > 0 ? "Letters spread" : "Letters close up"));
   for (const l of lanes ?? []) {
     const n = l.keys?.length ?? 0;
-    if (n) say(`${l.property[0]!.toUpperCase()}${l.property.slice(1)}, ${n} ${n === 1 ? "keyframe" : "keyframes"}`, l.keys![0]!.at);
+    // One key is a fixed value.
+    if (n > 1) say(`${l.property[0]!.toUpperCase()}${l.property.slice(1)}, ${n} keyframes`, l.keys![0]!.at);
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** The channels a motion can have (docs/motion.md), and the camera's. */
+const CHANNELS = ["depth", "opacity", "squash", "tracking", "trim", "blur"] as const;
+
+/** How long a track takes over all the letters it comes to one after the other. */
+const lasts = (t: { duration?: Time; stagger?: Time }, letters: number) => toNumber(parseTime(t.duration ?? 0)) + toNumber(parseTime(t.stagger ?? 0)) * Math.max(0, letters - 1);
+const lettersOf = (text: string | undefined) => [...(text ?? "").replace(/\s/g, "")].length;
+
+/** The part of a lane a key belongs to: its keys as runs of change with rests between. */
+function runsOf(keys: { at: Time; value?: unknown }[], duration: Rational | null, fps: number): number[][] {
+  const at = keys.map((k) => toNumber(parseTime(k.at)) * fps);
+  const runs: number[][] = [[0]];
+  for (let i = 1; i < keys.length; i++) {
+    if (JSON.stringify(keys[i]!.value) === JSON.stringify(keys[i - 1]!.value)) runs.push([i]);
+    else runs.at(-1)!.push(i);
+  }
+  const end = duration ? toNumber(duration) * fps : Infinity;
+  // In and at once out again: one run from end to end is both.
+  return runs.flatMap((r) => {
+    if (r.length < 3 || at[r[0]!]! > 2 || end - at[r.at(-1)!]! > 2) return [r];
+    const half = r.filter((i) => at[i]! <= end / 2);
+    return [half, r.slice(half.length)].filter((x) => x.length);
+  });
+}
+
+/**
+ * From when to when, in frames after a layer appears, something about it changes. `lane` and `keys`, or `channel` and
+ * `track`, say what: a run of keys goes as one.
+ */
+export function movesOf(raw: { text?: string; motion?: RawMotion; keyframes?: RawLane[] }, duration: Rational | null, fps: Rational): { from: number; to: number; lane?: string; keys?: number[]; channel?: string; track?: number }[] {
+  const rate = toNumber(fps);
+  const letters = lettersOf(raw.text);
+  return [
+    ...channelsOf(raw.motion).flatMap(({ name, channel }) =>
+      (channel.tracks ?? []).map((t, track) => {
+        const from = toNumber(parseTime(t.start ?? 0)) * rate;
+        return { from, to: from + lasts(t, letters) * rate, channel: name, track };
+      }),
+    ),
+    ...(raw.keyframes ?? []).flatMap((l) =>
+      (l.keys?.length ?? 0) < 2 ? [] : runsOf(l.keys!, duration, rate).map((keys) => ({ from: toNumber(parseTime(l.keys![keys[0]!]!.at)) * rate, to: toNumber(parseTime(l.keys![keys.at(-1)!]!.at)) * rate, lane: l.property, keys })),
+    ),
+  ];
+}
+
+/** Each channel of a motion by its name; the camera's scale is "camera". */
+export function channelsOf(motion: RawMotion | undefined): { name: string; channel: Channel }[] {
+  const camera = (motion as { camera?: { scale?: Channel } } | undefined)?.camera?.scale;
+  return [...CHANNELS.flatMap((name) => (motion?.[name] ? [{ name, channel: motion[name]! }] : [])), ...(camera ? [{ name: "camera", channel: camera }] : [])];
 }

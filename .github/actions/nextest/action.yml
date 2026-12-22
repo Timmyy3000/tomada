@@ -1,0 +1,15 @@
+name: cargo-nextest
+description: Installs cargo-nextest, pinned and checked.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: 0.9.152
+        SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+      run: |
+        file="$RUNNER_TEMP/nextest.tar.gz"
+        curl -fsSL --retry 4 --retry-all-errors --connect-timeout 10 --max-time 60 -o "$file" \
+          "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+        echo "$SHA256  $file" | sha256sum --check --quiet
+        mkdir -p ~/.cargo/bin && tar -xzf "$file" -C ~/.cargo/bin cargo-nextest

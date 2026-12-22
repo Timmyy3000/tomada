@@ -75,7 +75,7 @@ export function MenuBar() {
       label: "File",
       items: [
         { label: "New project…", keys: "Ctrl+N", run: askNewProject },
-        { label: "Open project…", keys: "Ctrl+O", run: () => s.goHome("open") },
+        { label: "Open project…", keys: "Ctrl+O", run: () => void s.chooseProject() },
         "separator",
         { label: "Project settings…", run: askSettings },
         { label: "Export…", disabled: exportBlocked !== null, run: () => s.openExport() },
@@ -88,6 +88,7 @@ export function MenuBar() {
       items: [
         { label: "Undo", keys: "Ctrl+Z", disabled: !canUndo, run: () => s.undo() },
         { label: "Redo", keys: "Ctrl+Shift+Z", disabled: !canRedo, run: () => s.redo() },
+        ...(s.client.bringBack ? [{ label: "Bring back what you undid", run: () => s.bringBack() }] : []),
         "separator",
         { label: "Split at playhead", keys: "Ctrl+K", ...timeline("split") },
         { label: "Split all eligible tracks", keys: "Ctrl+Shift+K", ...timeline("splitAll") },
@@ -174,10 +175,13 @@ export function MenuBar() {
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
     window.addEventListener("pointerdown", disarm, true);
+    // Alt+scroll changes the timeline's rows: let go after it, it isn't on its own.
+    window.addEventListener("wheel", disarm, { capture: true, passive: true });
     return () => {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
       window.removeEventListener("pointerdown", disarm, true);
+      window.removeEventListener("wheel", disarm, true);
     };
   }, []);
 
@@ -189,7 +193,7 @@ export function MenuBar() {
       if (k !== "n" && k !== "o") return;
       e.preventDefault();
       if (k === "n") askNewProject();
-      else api.getState().goHome("open");
+      else void api.getState().chooseProject();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

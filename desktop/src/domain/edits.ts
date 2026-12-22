@@ -1,3 +1,4 @@
+import { layersAfter, type LayerAct } from "./layerEdits";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
@@ -67,6 +68,9 @@ export type EditOp =
   | { type: "captionTrack"; patch: { hidden?: boolean; locked?: boolean } }
   /** The eye and lock of text and graphics layers: a word's, or everything in a group. */
   | { type: "layerState"; ids: Id[]; patch: { hidden?: boolean; locked?: boolean } }
+  /** Text and graphics changed by hand (domain/layerEdits.ts). Worked out from the layers as they are when it is applied. */
+  | { type: "layers"; ids: Id[]; act: LayerAct }
+  | { type: "removeLayers"; ids: Id[] }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
   /**
@@ -173,6 +177,13 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "captionStyle":
     case "captionTrack":
       return applyCaptionOp(seq, op);
+    case "layers":
+      return { ...seq, layers: layersAfter(seq, op.ids, op.act) };
+    case "removeLayers": {
+      const { layers, ...rest } = seq;
+      const left = layers?.filter((l) => !op.ids.includes(l.id));
+      return left?.length ? { ...rest, layers: left } : rest;
+    }
     case "layerState": {
       const ids = new Set(op.ids);
       return seq.layers ? { ...seq, layers: seq.layers.map((l) => (ids.has(l.id) ? { ...l, ...op.patch } : l)) } : seq;

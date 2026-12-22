@@ -46,6 +46,7 @@
 .effectRow > span:first-child { width: 56px; flex: none; }
 .slider { flex: 1; min-width: 0; accent-color: var(--color-accent); }
 .unitField {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -109,3 +110,7 @@
 .rowLabel { color: var(--color-text-muted); font-size: var(--type-meta-size); }
 .styleSelect { width: 182px; }
 .captionTitle { margin: 0; font-size: 15px; line-height: 20px; font-weight: var(--weight-semibold); color: var(--color-text); }
+
+/* Why what is typed isn't saved: under its field, over what follows. */
+.fieldWhy { position: absolute; top: calc(100% + 4px); right: 0; z-index: 3; width: max-content; max-width: 220px; padding: var(--space-4) var(--space-8); border-radius: var(--radius-control); background: var(--color-error); color: #fff; font-size: var(--type-meta-size); line-height: var(--type-meta-leading); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.unitField:has([aria-invalid="true"]) { outline: 1.5px solid var(--color-error); }

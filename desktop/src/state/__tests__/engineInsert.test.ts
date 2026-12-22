@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../../adapter/engine/engineClient";
 import { describe, expect, it } from "vitest";
 import { EngineClient } from "../../adapter/engine/engineClient";
 import { FakeTransport, initResult, toolResult } from "../../adapter/engine/__tests__/fakeTransport";
@@ -25,7 +26,7 @@ function fakeEngine(harborChannels = 2, notes?: string[]) {
   ];
   const applied: EngineOp[][] = [];
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: String(head),

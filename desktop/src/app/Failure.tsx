@@ -1,4 +1,4 @@
-import { Component, useContext, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, useContext, useState, useSyncExternalStore, type ErrorInfo, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import { Button } from "../components/Button";
 import { StoreContext } from "../state/store";
@@ -8,6 +8,8 @@ interface CatchProps {
   /** What to show instead. `again` draws the children afresh. */
   fallback: (error: unknown, again: () => void) => ReactNode;
   onError?: () => void;
+  /** With another, the children are drawn afresh. */
+  of?: unknown;
   children: ReactNode;
 }
 
@@ -16,6 +18,9 @@ class Catch extends Component<CatchProps, { failed: { error: unknown } | null }>
   override state = { failed: null as { error: unknown } | null };
   static getDerivedStateFromError(error: unknown) {
     return { failed: { error } };
+  }
+  override componentDidUpdate(before: CatchProps) {
+    if (this.state.failed && before.of !== this.props.of) this.setState({ failed: null });
   }
   override componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("Tomada: drawing failed", error, info.componentStack);
@@ -35,15 +40,23 @@ function Reason({ error }: { error: unknown }) {
   );
 }
 
-/** What is true of the person's work: the engine writes each edit as it is made; the demo keeps none. */
+/** What is true of the person's work, by the save state: no more than that. */
 function useWorkIsSafe(): string {
-  const store = useContext(StoreContext);
-  return store?.getState().client.mode === "demo" ? "Demo projects aren't saved." : "Your edits are saved.";
+  const s = useContext(StoreContext)?.getState();
+  if (!s) return "";
+  if (s.client.mode === "demo") return "Demo projects aren't saved.";
+  if (s.saveState.kind === "saved" && !s.editsWaiting()) return "Your edits are saved.";
+  return s.saveState.kind === "failed" ? `Your last edit isn't saved: ${s.saveState.message}` : "Your last edit may not be saved yet.";
 }
+
+const NOTHING = () => () => {};
 
 /** One panel, on its own: when it fails the others go on, and it says so in its place. */
 export function PanelBoundary({ name, dark = false, children }: { name: string; dark?: boolean; children: ReactNode }) {
-  return <Catch fallback={(error, again) => <PanelFailed name={name} dark={dark} error={error} again={again} />}>{children}</Catch>;
+  // Another project may well draw: a panel that failed on the last one isn't left out of it.
+  const store = useContext(StoreContext);
+  const project = useSyncExternalStore(store?.subscribe ?? NOTHING, () => store?.getState().project?.id);
+  return <Catch of={project} fallback={(error, again) => <PanelFailed name={name} dark={dark} error={error} again={again} />}>{children}</Catch>;
 }
 
 function PanelFailed({ name, dark, error, again }: { name: string; dark: boolean; error: unknown; again: () => void }) {
@@ -123,7 +136,7 @@ export function AppBoundary({ children, restart = () => location.reload() }: { c
         <main className={styles.screen}>
           <div className={styles.card} role="alert">
             <h1 className={styles.title}>Tomada ran into a problem</h1>
-            <p className={styles.text}>Your edits are saved. Start again to go on where you were.</p>
+            <p className={styles.text}>Start again, then open your project from the list. Everything saved in it is still there.</p>
             <div className={styles.actions}>
               <Button variant="primary" autoFocus onClick={restart}>
                 Start again
