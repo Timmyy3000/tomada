@@ -40,5 +40,6 @@ export function headOf(f: LiveFrame, mark: number): Uint8Array {
   const view = new DataView(new ArrayBuffer(HEAD));
   [mark, f.request, f.frame, f.revision, f.width, f.height, f.part].forEach((v, i) => view.setInt32(i * 4, v, true));
   view.setFloat64(32, f.ready, true);
+  view.setFloat64(40, f.heard, true);
   return new Uint8Array(view.buffer);
 }

@@ -23,6 +23,7 @@ Frames come through memory shared with the page on Windows, and through a local 
 | 16, 20 | i32 | `width`, `height` in pixels |
 | 24 | i32 | `part`: 1 is the sharp frame. More is a first look at the same frame, softer or smaller, and the sharp one follows. Of the same frame show the lowest |
 | 32 | f64 | When it was ready, in milliseconds since 1970 |
+| 40 | f64 | When the engine heard of the request, likewise |
 
 The other bytes are zero.
 
@@ -99,5 +100,7 @@ send({ do: "play", id, frame, revision, width, height });
 source.at(frameOfTheSound());
 view.tick();
 ```
+
+A frame says when its request was heard and when it was ready. With the page's `Date.now()` at the click and once the frame is drawn, a slow jump splits into the way there, the engine and the way back. With `TOMADA_TIMING=1` the engine writes to stderr what its own part went on.
 
 Menus, handles and boxes are ordinary page elements over the canvas.

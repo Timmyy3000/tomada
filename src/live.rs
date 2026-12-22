@@ -61,6 +61,8 @@ pub struct Head {
     pub part: i32,
     /// When it was ready, in milliseconds since 1970.
     pub ready: f64,
+    /// When the engine heard of the request, likewise.
+    pub heard: f64,
 }
 
 impl Head {
@@ -76,6 +78,7 @@ impl Head {
             out[i * 4..][..4].copy_from_slice(&v.to_le_bytes());
         }
         out[32..40].copy_from_slice(&self.ready.to_le_bytes());
+        out[40..48].copy_from_slice(&self.heard.to_le_bytes());
         out
     }
 }
@@ -206,14 +209,14 @@ pub struct Answer {
 mod tests {
     use super::*;
 
-    const HEAD_540: Head = Head { request: 7, frame: 120, revision: 41, width: 960, height: 540, part: 2, ready: 1.5 };
+    const HEAD_540: Head = Head { request: 7, frame: 120, revision: 41, width: 960, height: 540, part: 2, ready: 1.5, heard: 2.5 };
 
     /// The page's test reads these same bytes.
     #[test]
     fn a_frames_head_is_laid_out_as_the_page_reads_it() {
         let hex: String = HEAD_540.bytes(2).iter().map(|b| format!("{b:02x}")).collect();
         let said = "02000000070000007800000029000000c00300001c0200000200000000000000000000000000f83f";
-        assert_eq!(hex, format!("{said}{}", "0".repeat(48)));
+        assert_eq!(hex, format!("{said}{}{}", "0000000000000440", "0".repeat(32)));
         assert_eq!(&HEAD_540.bytes(MAGIC)[..4], b"TMLV");
     }
 
@@ -238,7 +241,7 @@ mod tests {
     }
 
     fn head(request: i32, frame: i32) -> Head {
-        Head { request, frame, revision: 1, width: 4, height: 4, part: 1, ready: 0.0 }
+        Head { request, frame, revision: 1, width: 4, height: 4, part: 1, ready: 0.0, heard: 0.0 }
     }
 
     /// The frames of a request in the ring, each checked to be whole.

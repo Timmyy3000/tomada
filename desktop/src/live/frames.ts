@@ -27,6 +27,8 @@ export interface LiveFrame {
   part: number;
   /** When the engine had it ready, in milliseconds since 1970. */
   ready: number;
+  /** When the engine heard of the request, likewise. With `ready` and the page's own clock this says where the time of a jump goes. */
+  heard: number;
 }
 
 /** Where the viewer takes its frames from, whichever way they come. */
@@ -62,7 +64,7 @@ export function layout(width: number, height: number): Layout | null {
 
 export function readHead(view: DataView, at = 0): LiveFrame {
   const int = (i: number) => view.getInt32(at + i * 4, true);
-  return { request: int(1), frame: int(2), revision: int(3), width: int(4), height: int(5), part: int(6), ready: view.getFloat64(at + 32, true) };
+  return { request: int(1), frame: int(2), revision: int(3), width: int(4), height: int(5), part: int(6), ready: view.getFloat64(at + 32, true), heard: view.getFloat64(at + 40, true) };
 }
 
 /** Whether `a` should be shown rather than `b`: later in the film, or the same frame sharper. */

@@ -1,7 +1,7 @@
 import { HEAD, MAGIC, SharedFrames, StreamFrames, layout, readHead, type LiveFrame, type LiveSource } from "../frames";
 import { MadeUpEngine, headOf } from "../madeUp";
 
-const frame = (request: number, n: number, more: Partial<LiveFrame> = {}): LiveFrame => ({ request, frame: n, revision: 1, width: 4, height: 4, part: 1, ready: 0, ...more });
+const frame = (request: number, n: number, more: Partial<LiveFrame> = {}): LiveFrame => ({ request, frame: n, revision: 1, width: 4, height: 4, part: 1, ready: 0, heard: 0, ...more });
 const pixels = (f: LiveFrame) => new Uint8Array(f.width * f.height * 4).fill(f.frame);
 
 /** What take shows, checked to have come with its own pixels. */
@@ -14,9 +14,9 @@ function shown(source: LiveSource): number | null {
 
 test("a frame's head is laid out as the engine writes it", () => {
   // src/live.rs asserts these same bytes.
-  const said = "02000000070000007800000029000000c00300001c0200000200000000000000000000000000f83f" + "0".repeat(48);
+  const said = "02000000070000007800000029000000c00300001c0200000200000000000000000000000000f83f" + "0000000000000440" + "0".repeat(32);
   const bytes = Uint8Array.from(said.match(/../g)!, (h) => parseInt(h, 16));
-  const head: LiveFrame = { request: 7, frame: 120, revision: 41, width: 960, height: 540, part: 2, ready: 1.5 };
+  const head: LiveFrame = { request: 7, frame: 120, revision: 41, width: 960, height: 540, part: 2, ready: 1.5, heard: 2.5 };
   expect(readHead(new DataView(bytes.buffer))).toEqual(head);
   expect([...headOf(head, 2)]).toEqual([...bytes]);
   expect(String.fromCharCode(...headOf(head, MAGIC).subarray(0, 4))).toBe("TMLV");

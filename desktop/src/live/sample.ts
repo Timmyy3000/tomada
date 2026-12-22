@@ -33,7 +33,7 @@ function drawOne() {
   // Playing under load it draws at half the size; a still comes small first, then sharp.
   const parts = job.still ? [4, 1] : [busy.checked ? 2 : 1];
   for (const part of parts) {
-    const head = { request: job.request, frame: job.next, revision: 1, width: W / part, height: H / part, part, ready: Date.now() };
+    const head = { request: job.request, frame: job.next, revision: 1, width: W / part, height: H / part, part, ready: Date.now(), heard: 0 };
     if (!engine.put(head, pixels(job.next, part))) return;
   }
   job = job.still ? { ...job, next: LENGTH } : { ...job, next: job.next + 1 };

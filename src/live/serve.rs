@@ -30,6 +30,8 @@ struct Asked {
     next: Option<Ask>,
     /// Its id, also once it is begun.
     newest: i32,
+    /// When the newest line came.
+    heard: f64,
     /// The page's clock, when it comes in lines.
     at: i32,
     closed: bool,
@@ -84,6 +86,9 @@ impl Desk {
 
     fn take(&self, ask: Ask) {
         let mut asked = self.look();
+        if !matches!(ask, Ask::At { .. }) {
+            asked.heard = now();
+        }
         match ask {
             Ask::At { frame } => asked.at = frame,
             Ask::Open { .. } => {
@@ -283,13 +288,14 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
         while let Ok(answer) = refused.try_recv() {
             say(answer.id, answer.say)?;
         }
-        let ask = {
+        let (ask, heard) = {
             let mut asked = desk.look();
+            let heard = asked.heard;
             if asked.closed {
                 return Ok(());
             }
             match asked.open.take().or_else(|| asked.next.take()) {
-                Some(ask) => ask,
+                Some(ask) => (ask, heard),
                 None => {
                     drop(desk.rung.wait_timeout(asked, Duration::from_millis(200)));
                     continue;
@@ -310,11 +316,11 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
                     Err(e) => say(id, failed(e))?,
                 }
             }
-            Ask::Show { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), false) {
+            Ask::Show { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), false, heard) {
                 Ok(_) => {}
                 Err(e) => say(id, failed(e))?,
             },
-            Ask::Play { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), true) {
+            Ask::Play { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), true, heard) {
                 Ok(true) => say(id, Say::Ended {})?,
                 Ok(false) => {}
                 Err(e) => say(id, failed(e))?,
@@ -350,14 +356,16 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
 /// Draw one frame, or with `play` those from it on, until something else is
 /// asked. True when the film has ended.
 #[allow(clippy::too_many_arguments)]
-fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, frame: i32, revision: i64, view: (u32, u32), play: bool) -> Result<bool> {
+fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, frame: i32, revision: i64, view: (u32, u32), play: bool, heard: f64) -> Result<bool> {
     let Opened { project, way, most, compiled } = opened.ok_or_else(|| Error::new(Code::InvalidRequest, "no project is open; open one first"))?;
     if view.0 == 0 || view.1 == 0 || view.0 > most.0 || view.1 > most.1 {
         return Err(Error::new(Code::InvalidRequest, format!("frames of {}x{} do not fit the {}x{} this was opened for", view.0, view.1, most.0, most.1)));
     }
-    let began = Instant::now();
+    let begun = now();
     let film = ws.live_film(project, Some(revision))?;
+    let read = now();
     ws.live_arrive(&film, i64::from(frame))?;
+    let mut soft_at = 0.0;
     let mut k = frame;
     loop {
         if desk.past(id) {
@@ -370,10 +378,11 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
                 return Ok(true);
             }
         }
-        let head = |part: i32| Head { request: id, frame: k, revision: revision as i32, width: view.0, height: view.1, part, ready: now() };
+        let head = |part: i32| Head { request: id, frame: k, revision: revision as i32, width: view.0, height: view.1, part, ready: now(), heard };
         if k == frame {
             // At once from small copies, if they are there. What fails here is told by the sharp one.
             if let Ok(Some(soft)) = ws.live_soft(&film, i64::from(k), view) {
+                soft_at = now();
                 if !way.put(desk, &head(2), &soft)? || !play && !desk.rests(id, SETTLED) {
                     return Ok(false);
                 }
@@ -384,7 +393,8 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
             return Ok(false);
         }
         if k == frame && crate::timing::on() {
-            eprintln!("[tomada] live: frame {k} for request {id} after {:.0} ms", began.elapsed().as_secs_f64() * 1e3);
+            let soft = if soft_at > 0.0 { format!(", soft after {:.0}", soft_at - heard) } else { String::new() };
+            eprintln!("[tomada] live: request {id}, frame {k}: begun {:.0} ms after it was heard, project read after {:.0}{soft}, sharp after {:.0}", begun - heard, read - heard, now() - heard);
         }
         // With the first frame on the screen: what playing on from here will need.
         if play && (k - frame) % LOOK_EVERY == 0 || !play && desk.rests(id, RESTED) {
