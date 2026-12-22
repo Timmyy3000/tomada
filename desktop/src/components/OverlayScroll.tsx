@@ -79,17 +79,25 @@ export function OverlayScroll({ as = "div", axis = "y", wrapperClassName, viewpo
     const vp = vpRef.current;
     const wrap = wrapRef.current;
     if (!vp || !wrap) return;
-    for (const a of ["x", "y"] as const) {
+    // All reads before any write: a read after one makes the browser lay the whole panel out again.
+    const read = (["x", "y"] as const).map((a) => {
       const track = trackRefs[a].current;
       const thumb = thumbRefs[a].current;
-      if (!track || !thumb) continue;
+      if (!track || !thumb) return null;
       const g =
         a === "y"
           ? thumbGeometry(vp.clientHeight, vp.scrollHeight, vp.scrollTop, track.clientHeight)
           : thumbGeometry(vp.clientWidth, vp.scrollWidth, vp.scrollLeft, track.clientWidth);
+      return { a, thumb, g };
+    });
+    for (const r of read) {
+      if (!r) continue;
+      const { a, thumb, g } = r;
       const key = a === "y" ? "overflowY" : "overflowX";
-      if (g.overflow) wrap.dataset[key] = "";
-      else delete wrap.dataset[key];
+      if (g.overflow !== key in wrap.dataset) {
+        if (g.overflow) wrap.dataset[key] = "";
+        else delete wrap.dataset[key];
+      }
       if (a === "y") {
         thumb.style.height = `${g.size}px`;
         thumb.style.transform = `translateY(${g.offset}px)`;
@@ -122,7 +130,7 @@ export function OverlayScroll({ as = "div", axis = "y", wrapperClassName, viewpo
     mo?.observe(vp, { childList: true });
     const onScroll = () => {
       const wrap = wrapRef.current;
-      if (wrap) wrap.dataset.scrolling = "";
+      if (wrap && !("scrolling" in wrap.dataset)) wrap.dataset.scrolling = "";
       clearTimeout(idle.current);
       idle.current = setTimeout(() => {
         if (wrapRef.current) delete wrapRef.current.dataset.scrolling;

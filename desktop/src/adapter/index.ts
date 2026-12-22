@@ -18,8 +18,8 @@ export function createClient(): TomadaClient {
  */
 export async function startClient(isDesktop: () => boolean = desktopRuntime): Promise<TomadaClient> {
   if (!isDesktop()) return createClient();
-  const { startDesktopEngine } = await import("./desktop");
-  return startDesktopEngine();
+  const { startDesktop } = await import("./desktop");
+  return startDesktop();
 }
 
 function desktopRuntime(): boolean {

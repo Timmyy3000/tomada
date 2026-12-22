@@ -1045,6 +1045,12 @@ pub fn set_media_stamp(conn: &Connection, hash: &str, stamp: &Stamp) -> Result<(
     Ok(())
 }
 
+/// Add what a media file says of its colours to an index made before that was kept.
+pub fn set_media_matrix(conn: &Connection, hash: &str, matrix: &str) -> Result<()> {
+    conn.execute("UPDATE media SET video_index = json_set(video_index, '$.matrix', ?2) WHERE hash = ?1", params![hash, matrix]).map_err(db)?;
+    Ok(())
+}
+
 /// Record a linked media file under its content hash. Importing the same
 /// bytes again only updates where the file was last seen. Like assets, media
 /// records are not part of the edit history.

@@ -23,7 +23,6 @@
     "fs:allow-copy-file",
     "fs:allow-open",
     "fs:allow-read",
-    "fs:allow-remove",
     {
       "identifier": "fs:scope",
       "allow": [

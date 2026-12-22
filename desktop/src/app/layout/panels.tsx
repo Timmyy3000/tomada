@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { MediaPanel } from "../../features/media/MediaPanel";
 import { AgentPanel } from "../../features/agent/AgentPanel";
 import { PropertiesPanel } from "../../features/properties/PropertiesPanel";
+import { PanelBoundary } from "../Failure";
 import { PANELS } from "./model";
 import { useLayout } from "./store";
 import type { PanelId } from "./types";
@@ -85,7 +86,7 @@ export function PanelHosts({ children }: { children: ReactNode }) {
     <HostsContext.Provider value={{ hosts, park }}>
       {children}
       <div ref={setParking} hidden data-panel-parking />
-      {PANELS.map((p) => createPortal(<PanelContent panel={p} />, hosts[p].el, p))}
+      {PANELS.map((p) => createPortal(<PanelBoundary name={PANEL_LABEL[p]}><PanelContent panel={p} /></PanelBoundary>, hosts[p].el, p))}
     </HostsContext.Provider>
   );
 }

@@ -7,6 +7,7 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
+import { follow } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
@@ -187,6 +188,10 @@ export interface EditorState {
   captionJob: { trackId: Id; language: string; status: "running" | "noSpeech" | "failed"; progress: TranscribeProgress | null; error?: string } | null;
   /** The caption selected in the transcript, viewer and CC lane (18C). */
   selectedCueId: Id | null;
+  /** The text and graphics layers selected: a word's, a drawing's or a whole group's (domain/layers.ts). */
+  selectedLayerIds: Id[];
+  /** Keys of the layer groups that are open on the timeline. */
+  openLayerGroups: string[];
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -284,6 +289,8 @@ export interface EditorActions {
   loadHome(): Promise<void>;
   goHome(intent?: "open"): void;
   openProject(id: Id): Promise<void>;
+  /** The open project again from the start, as when it is opened. On Home, with the reason, if it can't be. */
+  reopen(): Promise<void>;
   createProject(name: string, folder: string, settings?: NewProject["settings"]): Promise<void>;
   /** Project settings (group 23) as one undoable step. Throws the plain-language reason, for the dialog to show. */
   saveSettings(patch: SettingsPatch): Promise<void>;
@@ -305,9 +312,13 @@ export interface EditorActions {
   /** Desktop app: import files dropped from the OS, by path. Null when no project is open. */
   importDroppedPaths(paths: string[]): Promise<ImportResult | null>;
   /** What can be done about a media file Tomada can't use: copy it into the workspace, or locate it. Null: nothing here. */
-  mediaFix(asset: MediaAsset): "copy" | "locate" | null;
+  mediaFix(asset: MediaAsset): "allow" | "copy" | "locate" | null;
   /** Do mediaFix's step and relink the media. Says what happened in the action status; true when relinked. */
   fixMedia(assetId: Id): Promise<boolean>;
+  /** Answer "Allow these files?" for media outside the project's folder. False, with the reason said, when it failed. */
+  answerOutsideMedia(assetIds: Id[], allow: boolean): Promise<boolean>;
+  /** See whether media whose disk was slow to answer has been found. */
+  lookAgain(): Promise<void>;
 
   /*
    * Edits, undo, redo and placements run one at a time in the order asked,
@@ -368,6 +379,8 @@ export interface EditorActions {
   /** Put a no-speech or failed attempt away, back to setup. */
   dismissCaptionJob(): void;
   selectCue(id: Id | null): void;
+  selectLayers(ids: Id[]): void;
+  toggleLayerGroup(key: string): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
   /** Make an Editable project copy (20) in a folder of this name. One at a time. */
@@ -548,10 +561,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
+        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups);
         const cut = s.selectedCut && cutOf(r.sequence, s.selectedCut.from, s.selectedCut.to);
         return {
           project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
+          selectedLayerIds: layers.selected,
+          openLayerGroups: layers.open,
           // A cut or transition an edit (or undo) took away is no longer selected.
           ...(s.selectedCut && !cut ? { selectedCut: null } : {}),
           ...(s.selectedTransitionId && !transitionsOf(r.sequence).some((t) => t.id === s.selectedTransitionId) ? { selectedTransitionId: null } : {}),
@@ -819,9 +835,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
-      const [all, history] = await Promise.all([client.agentConnection(project.id), client.historyState(project.id)]);
+      // Not waited for: its program takes a second to start, and the project shows without it.
+      const agents = client.agentConnection(project.id);
+      const history = await client.historyState(project.id);
       if (mine !== session) return;
-      allAgents = all;
       const left = get();
       if (left.project) rooms.set(left.project.id, { chats: left.chats, activeChatId: left.activeChatId, modelId: left.modelId, effort: left.effort });
       if (created) {
@@ -839,6 +856,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         toast: carried(project.id),
         captionJob: null,
         selectedCueId: null,
+        selectedLayerIds: [],
+        openLayerGroups: [],
         exportOpen: false,
         lastExport: null,
         // A running copy goes on, as a running export does.
@@ -870,8 +889,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Rejections are listed in the Media panel, so make sure it's the one showing.
         ...(lastImport && lastImport.rejected.length > 0 ? { railTool: "media" as const } : {}),
       });
+      // As the last project had it until this one's says; nothing for the first.
       showAgents(get().agentProviders, "any");
-      loadModels();
+      void agents.then((all) => {
+        if (mine !== session) return;
+        allAgents = all;
+        showAgents(get().agentProviders, "any");
+        loadModels();
+      });
       if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
     };
 
@@ -892,6 +917,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       exporting: false,
       captionJob: null,
       selectedCueId: null,
+      selectedLayerIds: [],
+      openLayerGroups: [],
       exportProgress: null,
       exportOpen: false,
       lastExport: null,
@@ -984,13 +1011,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (get().busy) return;
         set({ busy: "Opening project…", homeError: null });
         try {
-          await enterProject(await client.openProject(id));
+          await enterProject(await client.openProject(id, { quick: true }));
+          // The timeline is up; now what of its media is there.
+          void get().lookAgain();
         } catch (e) {
           // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
           const unreadable = (e as { code?: unknown }).code === "corrupt";
           set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
+        }
+      },
+      reopen: async () => {
+        const p = get().project;
+        if (!p) return;
+        try {
+          await enterProject(await client.openProject(p.id, { quick: true }));
+          void get().lookAgain();
+        } catch (e) {
+          get().goHome();
+          set({ homeError: `${p.name} didn't open again. ${plainError(e).text}` });
         }
       },
       createProject: async (name, folder, settings) => {
@@ -1085,12 +1125,34 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       mediaFix: (asset) =>
-        (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+        asset.asks ? (client.answerOutsideMedia ? "allow" : null) : (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+      answerOutsideMedia: async (assetIds, allow) => {
+        const p = get().project;
+        if (!p || !client.answerOutsideMedia) return false;
+        try {
+          const { media, note } = await client.answerOutsideMedia(p.id, assetIds, allow);
+          set((s) => (s.project?.id === p.id ? { project: { ...s.project, media } } : {}));
+          if (note) get().notify(note);
+          return true;
+        } catch (e) {
+          // Not allowed, then: the question must not stay in the way. Media still offers it.
+          set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.asks && assetIds.includes(m.id) ? { ...m, asks: { ...m.asks, refused: true } } : m)) } } : {}));
+          get().notify(plainError(e).text);
+          return false;
+        }
+      },
+      lookAgain: async () => {
+        const p = get().project;
+        const media = p && (await client.lookAgain?.(p.id).catch(() => null));
+        // Not over media that changed meanwhile.
+        if (media) set((s) => (s.project?.id === p.id && s.project.media === p.media ? { project: { ...s.project, media } } : {}));
+      },
       fixMedia: async (assetId) => {
         const p = get().project;
         const asset = p?.media.find((m) => m.id === assetId);
         const how = asset && get().mediaFix(asset);
         if (!p || !asset || !how) return false;
+        if (how === "allow") return get().answerOutsideMedia([assetId], true);
         // The relink is a commit the live refresh sees too; its "Updated" must not cover what happened here (L16).
         const say = (text: string, detail?: string) => set({ toast: { id: ++toastId, text, undoable: false, keep: true, ...(detail ? { detail } : {}) } });
         try {
@@ -1349,8 +1411,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectCue: (selectedCueId) =>
         set({
           selectedCueId,
-          ...(selectedCueId ? { selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
+          ...(selectedCueId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
+      selectLayers: (selectedLayerIds) =>
+        set({
+          selectedLayerIds,
+          ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
+        }),
+      toggleLayerGroup: (key) => set((s) => ({ openLayerGroups: s.openLayerGroups.includes(key) ? s.openLayerGroups.filter((k) => k !== key) : [...s.openLayerGroups, key] })),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
@@ -1360,6 +1428,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       selectClips: (clipIds, additive = false) =>
         set((s) => ({
+          selectedLayerIds: [],
           selectedClipIds: additive ? Array.from(new Set([...s.selectedClipIds, ...clipIds])) : clipIds,
           // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
@@ -1410,9 +1479,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),

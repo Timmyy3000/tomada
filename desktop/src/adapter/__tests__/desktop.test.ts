@@ -16,6 +16,15 @@ function fakeHost(over: Partial<Host> = {}): Host {
     pickWorkspace: async () => null,
     pickMedia: async () => [],
     pickProject: async () => null,
+    openChosenProject: async (path) => path,
+    recentProjects: async () => [],
+    forgetProject: async () => {},
+    restoreProject: async () => {},
+    projectRooted: async () => null,
+    rootProject: async () => {},
+    newProjectsFolder: async () => null,
+    pickNewProjectsFolder: async () => null,
+    resetNewProjectsFolder: async () => {},
     showWorkspace: async () => {},
     revealPath: async () => {},
     playVideo: async () => {},
@@ -24,8 +33,9 @@ function fakeHost(over: Partial<Host> = {}): Host {
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     removeExportScraps: vi.fn(async () => {}),
     previewFolder: async () => ({ folder: ".tomada-preview/e", files: [], remove: async () => {}, bytes: async () => 0, free: async () => null }),
-    fileExists: vi.fn(async () => true),
-    allowMedia: vi.fn(async () => true),
+    fileOnDisk: vi.fn(async () => true),
+    outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state: "ready" as const, network: false }))),
+    answerOutsideMedia: vi.fn(async () => null),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
     lastWorkspace: () => null,
@@ -348,21 +358,115 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(exportEngine).not.toHaveBeenCalled();
   });
 
-  it("opens media outside the workspace to the viewer, that file only, so it previews", async () => {
-    const os = fakeHost();
-    const client = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os);
+  it("asks before anything looks at media outside the workspace, once for all of it", async () => {
+    let answer: "ask" | "ready" | "refused" = "ask";
+    const os = fakeHost({
+      outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state: answer, network: true }))),
+      answerOutsideMedia: vi.fn(async (_project: string, _paths: string[], allow: boolean) => ((answer = allow ? "ready" : "refused"), null)),
+      fileUrl: vi.fn((abs: string) => `asset://${abs}`),
+    });
+    const share = "//server/share/a.mp4";
+    const client = new DesktopEngineClient(withProject(share), ROOT, os, async () => engine());
     const p = await client.openProject("Cut.toma");
-    expect(os.allowMedia).toHaveBeenCalledWith("D:/Footage/a.mp4");
-    expect(p.media[0]).toMatchObject({ status: "ready", url: "asset://D:/Footage/a.mp4" });
+    expect(os.outsideMedia).toHaveBeenCalledWith(`${ROOT}/Cut.toma`, [share]);
+    expect(p.media[0]).toMatchObject({ status: "noPreview", asks: { path: share, network: true, refused: false } });
+    // No URL: the web view asking for one is a look, as is the check that the file is there.
+    expect(p.media[0]!.url).toBeUndefined();
+    expect(os.fileOnDisk).not.toHaveBeenCalled();
+    expect(os.fileUrl).not.toHaveBeenCalled();
+    // Nor may the engine draw or play a timeline that uses it.
+    expect(client.previewAudio("Cut.toma")).toBeNull();
+    await expect(client.enginePicture("Cut.toma")!.frame(0, "still", new AbortController().signal)).rejects.toThrow("until you allow");
+    await expect(client.exportProject("Cut.toma", "copy")).rejects.toThrow("Allow the ones outside");
+
+    const refused = await client.answerOutsideMedia("Cut.toma", [p.media[0]!.id], false);
+    expect(refused.media[0]).toMatchObject({ status: "noPreview", asks: { refused: true } });
+    const allowed = await client.answerOutsideMedia("Cut.toma", [p.media[0]!.id], true);
+    expect(os.answerOutsideMedia).toHaveBeenLastCalledWith(`${ROOT}/Cut.toma`, [share], true);
+    expect(allowed.media[0]).toMatchObject({ status: "ready", url: `asset://${share}` });
+    expect(allowed.media[0]!.asks).toBeUndefined();
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
   });
 
-  it("keeps media outside the workspace unpreviewable when the host refuses it, and never asks for files inside", async () => {
-    const os = fakeHost({ allowMedia: vi.fn(async () => false) });
-    const outside = await new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os).openProject("Cut.toma");
-    expect(outside.media[0]!.status).toBe("noPreview");
+  it("holds a timeline whose file is relinked to one outside, though the bytes are ones it knew", async () => {
+    const os = fakeHost();
+    const t = withProject("D:/Footage/a.mp4");
+    const client = new DesktopEngineClient(t, ROOT, os, async () => engine());
+    await client.openProject("Cut.toma");
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
+    t.responder = withProject("//server/share/a.mp4").responder!;
+    vi.mocked(os.outsideMedia).mockImplementation(async (_project, paths) => paths.map(() => ({ state: "ask" as const, network: true })));
+    await client.openProject("Cut.toma");
+    expect(client.previewAudio("Cut.toma")).toBeNull();
+  });
+
+  it("shows an allowed file on a slow disk as looked for, not missing, and has it once it is found", async () => {
+    let state: "looking" | "ready" = "looking";
+    const os = fakeHost({ outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state, network: false }))) });
+    const client = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os, async () => engine());
+    const p = await client.openProject("Cut.toma");
+    expect(p.media[0]).toMatchObject({ status: "analyzing", looking: true });
+    expect(p.media[0]!.url).toBeUndefined();
+    state = "ready";
+    expect((await client.lookAgain("Cut.toma"))[0]).toMatchObject({ status: "ready", url: "asset://D:/Footage/a.mp4" });
+  });
+
+  it("shows a project before its files have been looked for, holding what is outside, and then says what is there", async () => {
+    const os = fakeHost({ fileOnDisk: vi.fn(async () => false) });
+    const inside = new DesktopEngineClient(withProject("media/a.mp4"), ROOT, os);
+    expect((await inside.openProject("Cut.toma", { quick: true })).media[0]!.status).toBe("ready");
+    expect(os.fileOnDisk).not.toHaveBeenCalled();
+    expect((await inside.lookAgain("Cut.toma"))[0]!.status).toBe("missing");
+
+    const outside = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os, async () => engine());
+    expect((await outside.openProject("Cut.toma", { quick: true })).media[0]).toMatchObject({ status: "analyzing", looking: true });
+    expect(os.outsideMedia).not.toHaveBeenCalled();
+    expect(outside.previewAudio("Cut.toma")).toBeNull();
+    expect((await outside.lookAgain("Cut.toma"))[0]!.status).toBe("ready");
+  });
+
+  it("offers no Allow for a path that can't be allowed", async () => {
+    const os = fakeHost({ outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state: "blocked" as const, network: false }))) });
+    const p = await new DesktopEngineClient(withProject("\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\a.mp4"), ROOT, os).openProject("Cut.toma");
+    expect(os.outsideMedia).toHaveBeenCalledTimes(1);
+    expect(p.media[0]!.status).toBe("noPreview");
+    expect(p.media[0]!.asks).toBeUndefined();
+  });
+
+  it("holds a timeline with new outside media before the host has answered about it", async () => {
+    const t = withProject(`${ROOT}/media/a.mp4`);
+    let answer = (_: { state: "ready"; network: boolean }[]) => {};
+    const os = fakeHost({ outsideMedia: vi.fn(() => new Promise<{ state: "ready"; network: boolean }[]>((r) => (answer = r))) });
+    const client = new DesktopEngineClient(t, ROOT, os, async () => engine());
+    await client.openProject("Cut.toma");
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
+    // The next read of the project finds the clip's file outside.
+    t.responder = withProject("D:/Footage/a.mp4").responder!;
+    const again = client.openProject("Cut.toma");
+    await vi.waitFor(() => expect(os.outsideMedia).toHaveBeenCalled());
+    expect(client.previewAudio("Cut.toma")).toBeNull();
+    answer([{ state: "ready", network: false }]);
+    await again;
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
+  });
+
+  it("takes a path that climbs out of the workspace for one outside, and allows nothing when the host doesn't answer", async () => {
+    const os = fakeHost({ outsideMedia: vi.fn(async () => Promise.reject(new Error("no"))) });
+    const p = await new DesktopEngineClient(withProject("media/../../../secret.mp4"), ROOT, os).openProject("Cut.toma");
+    expect(os.outsideMedia).toHaveBeenCalledTimes(1);
+    expect(p.media[0]).toMatchObject({ status: "noPreview", asks: { refused: true } });
     const inside = fakeHost();
     await new DesktopEngineClient(withProject(`${ROOT}/media/a.mp4`), ROOT, inside).openProject("Cut.toma");
-    expect(inside.allowMedia).not.toHaveBeenCalled();
+    expect(inside.outsideMedia).not.toHaveBeenCalled();
+  });
+
+  it("says when an effect permission couldn't be saved", async () => {
+    const t = withProject("media/a.mp4");
+    const answer = t.responder!;
+    t.responder = (m) => ((m.params as { name?: string } | undefined)?.name === "effect_allow" ? toolResult(m.id!, { allowed: [], notes: ["it could not be noted for later (access denied)"] }) : answer(m));
+    const client = new DesktopEngineClient(t, ROOT, fakeHost());
+    await client.openProject("Cut.toma");
+    await expect(client.allowEffects("Cut.toma")).rejects.toThrow(/couldn't save.*access denied/);
   });
 
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
@@ -438,14 +542,23 @@ describe("DesktopEngineClient.exportVideo", () => {
       return responder(m);
     };
     // The original was moved after the project was opened.
-    const os = fakeHost({ fileExists: vi.fn(async () => true) });
+    const os = fakeHost({ fileOnDisk: vi.fn(async () => true) });
     const exportEngine = vi.fn(async () => engine());
     const client = new DesktopEngineClient(t, ROOT, os, exportEngine);
     await client.openProject("Cut.toma");
-    vi.mocked(os.fileExists).mockResolvedValue(false);
+    vi.mocked(os.fileOnDisk).mockResolvedValue(false);
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
-    expect(os.fileExists).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
+    expect(os.fileOnDisk).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
     expect(exportEngine).not.toHaveBeenCalled();
+    // Another file under its name isn't missing: that is what is said.
+    vi.mocked(os.fileOnDisk).mockResolvedValue(2);
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ own: true, message: expect.stringMatching(/^a\.mp4 can't be exported: another file has taken its place at .*a\.mp4\. Put the original back/) });
+    // What the host can't tell about counts for neither side when a project's folder is worked out.
+    const finds = async (said: number | boolean) => (vi.mocked(os.fileOnDisk).mockResolvedValue(said), client.mediaFound("Cut.toma"));
+    const it_ = "m".repeat(64);
+    expect(await finds(1)).toEqual({ found: new Set([it_]), maybe: new Set(), all: true });
+    expect(await finds(true)).toEqual({ found: new Set(), maybe: new Set([it_]), all: true });
+    expect(await finds(2)).toEqual({ found: new Set(), maybe: new Set(), all: false });
   });
 
   it("makes exports/ and picks a free name before rendering, so an earlier export is never replaced", async () => {

@@ -1,3 +1,4 @@
+import type { Layer } from "./layers";
 import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
@@ -39,6 +40,10 @@ export interface MediaAsset {
   statusDetail?: string;
   /** Outside the workspace folder: it may preview (the host allowed the file), but export can't read it yet. */
   outside?: true;
+  /** Outside the project's folder and not allowed by the user, so nothing has looked at it. `refused`: they said no. */
+  asks?: { path: string; network: boolean; refused: boolean };
+  /** Allowed, and its disk or server hasn't said yet whether it is there. */
+  looking?: true;
   addedAt: number;
 }
 
@@ -109,6 +114,8 @@ export interface Clip {
   sound?: Partial<ClipSound>;
   /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
   levels?: ClipLevels;
+  /** Engine only: what is under it can show through its picture (a mask, an effect file). */
+  seeThrough?: true;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */
@@ -124,8 +131,9 @@ export interface Clip {
  */
 export interface Effect {
   id: Id;
-  effect: "blur";
-  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. */
+  /** "blur", or the name of an effect file (docs/effect-files.md), which only the engine draws. */
+  effect: string;
+  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. 0 for any other effect. */
   radius: number;
   /** Off in preview and export, kept in the stack (the eye in Properties). */
   bypass?: true;
@@ -219,6 +227,8 @@ export interface Sequence {
   clips: Clip[];
   /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
   graphicsEnd?: Frames;
+  /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
+  layers?: Layer[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

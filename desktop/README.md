@@ -78,6 +78,14 @@ The viewer plays footage itself and can't draw everything the engine can: text a
 
 A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, kept for a week for the engine build that drew them, so a film opened again plays at once; you can delete the folder while the app is closed.
 
+### Projects anywhere
+
+A project opens where it is: chosen in Open project, dropped on Home, or opened from Windows. `src-tauri/src/projects.rs` remembers what was chosen and checks it again at every open; choosing happens on the native side, so the webview can't give itself access. Opening one gives the app the folder the project is in and **everything below it**, to read, add to and write to, until the app closes: for a project lying in Downloads, that is all of Downloads. Keep a project and its media in a folder of their own. The web view can't delete there: `src-tauri/src/scraps.rs` deletes only the app's own preview pictures and what a stopped render left. A drive's root, the home folder and system folders are refused.
+
+A project can also list media outside its folder, and it can come from anyone, so nothing looks at such a file before the person allows it: a look at `\\server\share\x.mp4` contacts that server. **Allow these files?** asks once, names network paths, and the answer is kept for exactly those paths in `projects.json`. `src-tauri/src/outside.rs` takes the list from the engine's own replies, so the web view can't name a file the project doesn't list. The web view takes for inside only a plain relative path that stays in the folder or a plain path under it; every other spelling is asked about, and one that is no file on a disk or a share can't be allowed. Until they are allowed, the engine isn't asked to draw or play a timeline that uses them, because it looks for a file's folder before it refuses one outside its root. Files a person imports or locates are copied into the project's folder and need no question.
+
+`src/adapter/projects.ts` routes the calls: projects in the workspace keep the workspace's engine, and each other folder gets an engine of its own, rooted there. A project in a folder *inside* the workspace can be either, and its media is found from the folder its engine was started in, so it always gets the kind it was made with: noted in `projects.json`, or for an older project told by where its media is. Imported media, exports and caches go in the project's folder. Media linked from outside that folder previews once it is allowed, but can't be exported yet.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).
@@ -144,7 +152,11 @@ powershell -ExecutionPolicy Bypass -File desktop\scripts\tomada-dev.ps1 update -
 | `back` | Return to the engine and app from before the last update. Run it again to go forward. |
 | `start`, `stop`, `status` | Open it, close it, or say what it runs. |
 
-It runs `tauri dev` in `<Root>\app`, a worktree of this clone, so an interface change saved there shows at once. Commit there before updating to another app commit. Tomada Dev expects the contract its engine reported when it was built, so an engine newer than `engine-pin.json` works without a change here; an older one is refused. The released app takes only the pinned contract. An agent's own `tomada-mcp` finds the released app unless `TOMADA_HOME` is set to `%APPDATA%\Tomada Dev`.
+`update` also adds it to the "Open with" list of `.toma` files, for this user only and never as what a double-click opens; `unregister` takes it off.
+
+`update`, `back` and `stop` refuse while a project is open in it, unless given `-Force`.
+
+It runs `tauri dev` in `<Root>\app`, a worktree of this clone, built as fast as a release: a change saved there shows after a restart. For one that shows at once, use `bun run tauri dev` in a checkout. Commit there before updating to another app commit. Tomada Dev expects the contract its engine reported when it was built, so an engine newer than `engine-pin.json` works without a change here; an older one is refused. The released app takes only the pinned contract. An agent's own `tomada-mcp` finds the released app unless `TOMADA_HOME` is set to `%APPDATA%\Tomada Dev`.
 
 None of this is in a release: the native side is behind the `dev-app` Cargo feature, which refuses to compile without debug assertions, and the web side is dropped from every `vite build`.
 

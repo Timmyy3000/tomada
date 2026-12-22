@@ -10,18 +10,25 @@ compile_error!("the dev-app feature is for `tauri dev` only: a release must not 
 /// The name in tauri.devapp.conf.json. The web profile (settings, caches) is kept under it.
 const IDENTIFIER: &str = "dev.tomada.desktop.dev";
 
-/// Stops unless this build has its own identifier, and gives this process and the engines and agents it starts a
+/// Stops unless this build has its own identifier (or one under it, `<IDENTIFIER>.<name>`, for a further copy that tests
+/// run beside the one in use), and gives this process and the engines and agents it starts a
 /// per-user folder of its own (`TOMADA_HOME`, else they'd use the released app's).
 pub fn separate(identifier: &str) {
-    assert_eq!(identifier, IDENTIFIER, "Tomada Dev needs its own identity: start it with scripts/tomada-dev.ps1");
+    let copy = identifier.strip_prefix(IDENTIFIER).filter(|rest| rest.is_empty() || rest.starts_with('.'));
+    let copy = copy.expect("Tomada Dev needs its own identity: start it with scripts/tomada-dev.ps1");
     let base = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "HOME" }).filter(|v| !v.is_empty()).expect("no per-user folder");
-    std::env::set_var("TOMADA_HOME", PathBuf::from(base).join("Tomada Dev"));
+    std::env::set_var("TOMADA_HOME", PathBuf::from(base).join(format!("Tomada Dev{copy}")));
 }
 
 /// The folder scripts/tomada-dev.ps1 was given. The web side reads the same variable (src/devApp.ts).
 pub fn workspace() -> Result<PathBuf, String> {
     let dir = std::env::var_os("VITE_TOMADA_DEV_WORKSPACE").map(PathBuf::from).filter(|d| d.is_absolute());
     dir.ok_or_else(|| "Tomada Dev has no workspace: start it with scripts/tomada-dev.ps1".into())
+}
+
+/// A project Windows asked for while Dev was closed, in the shape of a program's arguments: `tauri dev` passes none on.
+pub fn project_to_open() -> Vec<String> {
+    std::iter::once(String::new()).chain(std::env::var("TOMADA_DEV_OPEN").ok()).collect()
 }
 
 /// Every project in the workspace, at any depth, as sorted paths from it with forward slashes.

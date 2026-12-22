@@ -139,6 +139,12 @@ export interface TomadaClient {
    */
   showing?(projectId: Id | null): void;
 
+  /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
+  pickNewProjectsFolder?(): Promise<void>;
+  resetNewProjectsFolder?(): Promise<void>;
+  /** Whether that folder is one the user chose. */
+  readonly newProjectsElsewhere?: boolean;
+
   /**
    * Engine mode, desktop app: scheduled preview audio (decisions 0046, 0047). The preview engine and the pin of the
    * project as this client shows it, hearing `tracks` (app track ids; undefined for all, [] for none). Null when this
@@ -152,13 +158,20 @@ export interface TomadaClient {
    */
   enginePicture?(projectId: Id): EnginePicture | null;
 
+  /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
+  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null>;
+
+  /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
+  allowEffects?(projectId: Id): Promise<void>;
+
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;
 
   /** A new project; `settings` are its canvas, rates and target (group 23), each left at the default when absent. */
   createProject(input: NewProject): Promise<Project>;
-  openProject(id: Id): Promise<Project>;
+  /** `quick`: show it before its files have been looked for; `lookAgain` then has its media as it is. */
+  openProject(id: Id, options?: { quick?: boolean }): Promise<Project>;
   /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
   pickMediaPaths?(): Promise<string[]>;
   pickProjectPath?(): Promise<string | null>;
@@ -183,6 +196,13 @@ export interface TomadaClient {
    * Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. Like
    * locateMedia, resolves to the asset now linked: a file with other contents comes back as new media (another id).
    */
+  /**
+   * The person's answer to "Allow these files?", for media outside the project's folder (MediaAsset.asks). Resolves to
+   * the project's media after it, and why the answer holds only until the app closes, if so. Only on their word.
+   */
+  answerOutsideMedia?(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }>;
+  /** The project's media again, for files that were still being looked for (MediaAsset.looking). */
+  lookAgain?(projectId: Id): Promise<MediaAsset[]>;
   copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
   /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
   locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;

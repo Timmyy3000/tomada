@@ -102,13 +102,13 @@ The export has been read back with the OpenTimelineIO 0.18 reference library. Se
 - Titles (`add_title`) use the character map and advance widths only: one line, no shaping. They render exactly as in M0, and refuse text that needs shaping.
 - Text layers (`add_text`) are ordered by the Unicode bidirectional algorithm and shaped by HarfRust 0.16.2 with each font's default OpenType features. Positions stay in f64 until rasterising; there is no hinting and no pixel snapping.
 - Vector paths are flattened to the same 0.02 px and filled by the same area coverage. Non-zero fills clamp the winding sum to one; even-odd fills fold it to parity. Each path is one tile, so a path's pixels do not depend on the other paths.
-- Video is converted to RGB8 by FFmpeg with `scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24`, using the file's own colour tags. Rotation tags and non-square pixels are ignored and reported at import.
+- Video is converted to RGB8 by FFmpeg with `scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24`, using the file's own colour tags. A file that does not name its matrix is read as browsers read it: BT.709 from 720 lines up, BT.601 below; what it says of its range counts either way. Primaries and transfer are not converted, so HDR video is not tone-mapped. Rotation tags and non-square pixels are ignored and reported at import.
 - Strokes are outlined (butt caps, mitre joins) and filled like any other path.
 - A layer with a motion is posed for each frame from that frame's time alone and composited on every frame it is on screen.
 - A video frame the size of the canvas with no title over it is passed through unchanged, without the compositor.
 - A blurred layer is drawn alone into a 16-bit float layer, blurred in two passes with a Gaussian reaching three standard deviations, and laid over the picture.
 - A composited frame may come from the frame cache. The cache is keyed by everything that decides the pixels, including the engine build and the adapter, and a cached frame is the frame a clean render draws.
-- Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
+- Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC, in limited range, and say so: the BT.709 matrix from 720 lines up and BT.601 (`smpte170m`) below, which is what a player that goes by size alone assumes, with BT.709 primaries and transfer. Played by its label, an export shows the colours of the frames `render_png` gives.
 - State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. A preview frame that is a source frame as it is draws nothing and names no adapter; the GPU is not needed for it. `TOMADA_ADAPTER=<name substring>` picks one.
 
 ## Limits

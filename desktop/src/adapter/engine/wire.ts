@@ -27,6 +27,8 @@ export interface EngineClip {
   framing?: EngineFraming;
   /** Video only (group 17 contract preview): the filter stack, first applies first. Absent when empty. */
   effects?: EngineEffect[];
+  /** Video only (0.40.0): which part of the picture shows. */
+  mask?: unknown;
   /** Video only (0.31.0): one lane per animated property. Absent when empty. */
   keyframes?: EngineKeyLane[];
 }
@@ -37,18 +39,21 @@ export type EngineKeyValue = number | { x: number; y: number };
 export interface EngineLaneRef {
   property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask";
   effect?: string;
-  param?: "radius" | "position" | "scale" | "rotation" | "feather" | "grow";
+  /** "radius" for a blur, else an effect file's own or a mask's. */
+  param?: string;
 }
 export interface EngineKeyLane extends EngineLaneRef {
   /** `at` is seconds on the clip from its first frame. */
   keys: { at: Time; value: EngineKeyValue; ease: EngineEase }[];
 }
 
-/** docs/effects-keyframes-transitions.md: radius in framed-canvas pixels, 0–100; bypass left out when false. */
+/** A blur (docs/effects-keyframes-transitions.md: radius in framed-canvas pixels, 0–100), or an effect file by name (0.39.0, docs/effect-files.md). bypass is left out when false. */
 export interface EngineEffect {
   id: string;
-  effect: "blur";
-  radius: number;
+  effect: string;
+  radius?: number;
+  hash?: string;
+  params?: Record<string, unknown>;
   bypass?: boolean;
 }
 
@@ -219,7 +224,7 @@ export type EngineOp =
   | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
   | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
   | { op: "remove_clip"; id: string }
-  | { op: "add_effect"; clip: string; effect: "blur"; radius: number; id?: string; index?: number }
+  | { op: "add_effect"; clip: string; effect: string; radius: number; id?: string; index?: number }
   | { op: "update_effect"; clip: string; id: string; radius?: number; bypass?: boolean; index?: number }
   | { op: "remove_effect"; clip: string; id: string }
   | { op: "add_transition"; transition: "dissolve"; from: string; to: string; before: Time; after: Time; id?: string }

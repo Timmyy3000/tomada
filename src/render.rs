@@ -434,6 +434,60 @@ fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
 }
 
+/// With `TOMADA_TIMING`, the card's own clock read between the passes of one
+/// frame: how long each kind of pass took there, apart from any waiting.
+struct Marks {
+    times: wgpu::QuerySet,
+    names: RefCell<Vec<&'static str>>,
+    read: wgpu::Buffer,
+}
+
+impl Marks {
+    const MOST: u32 = 1024;
+    const NEEDS: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+
+    fn new(device: &wgpu::Device) -> Option<Marks> {
+        (crate::timing::on() && device.features().contains(Marks::NEEDS)).then(|| Marks {
+            times: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("marks"), ty: wgpu::QueryType::Timestamp, count: Marks::MOST }),
+            names: RefCell::default(),
+            read: device.create_buffer(&wgpu::BufferDescriptor { label: Some("marks"), size: Marks::MOST as u64 * 8, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false }),
+        })
+    }
+
+    /// What was drawn since the last mark was `name`.
+    fn at(&self, enc: &mut wgpu::CommandEncoder, name: &'static str) {
+        let mut names = self.names.borrow_mut();
+        if names.len() < Marks::MOST as usize {
+            enc.write_timestamp(&self.times, names.len() as u32);
+            names.push(name);
+        }
+    }
+
+    fn collect(&self, enc: &mut wgpu::CommandEncoder, device: &wgpu::Device) {
+        let count = self.names.borrow().len() as u32;
+        let held = device.create_buffer(&wgpu::BufferDescriptor { label: Some("marks"), size: self.read.size(), usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+        enc.resolve_query_set(&self.times, 0..count, &held, 0);
+        enc.copy_buffer_to_buffer(&held, 0, &self.read, 0, count as u64 * 8);
+    }
+
+    fn report(&self, device: &wgpu::Device, period: f32) {
+        self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::Maintain::Wait);
+        let bytes = self.read.slice(..).get_mapped_range();
+        let ticks: Vec<u64> = bytes.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes"))).collect();
+        let names = self.names.borrow();
+        let mut frame: Vec<(&'static str, f64)> = Vec::new();
+        for (i, name) in names.iter().enumerate().skip(1) {
+            let seconds = ticks[i].saturating_sub(ticks[i - 1]) as f64 * period as f64 * 1e-9;
+            match frame.iter_mut().find(|f| f.0 == *name) {
+                Some(f) => f.1 += seconds,
+                None => frame.push((name, seconds)),
+            }
+        }
+        frame.into_iter().for_each(|(name, seconds)| crate::timing::put(name, seconds));
+    }
+}
+
 struct Batch {
     segs: std::ops::Range<u32>,
     tiles: std::ops::Range<u32>,
@@ -466,7 +520,7 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("tomada"),
-                required_features: wgpu::Features::empty(),
+                required_features: if crate::timing::on() { adapter.features() & Marks::NEEDS } else { wgpu::Features::empty() },
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
@@ -978,6 +1032,9 @@ impl Renderer {
         self.sound()?;
         let clock = crate::timing::add("gpu: make textures and upload", clock);
         let mut enc = device.create_command_encoder(&Default::default());
+        let marks = Marks::new(device);
+        let mark = |enc: &mut wgpu::CommandEncoder, name| marks.iter().for_each(|m| m.at(enc, name));
+        mark(&mut enc, "");
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
         for p in &prepared {
             for (label, view, pipe, bind) in [("framing", &p.framed, &self.plate_pipe, &p.framing), ("plate blur across", &p.across, &self.blur_pipe, &p.blur_across), ("plate blur down", &p.blurred, &self.blur_pipe, &p.blur_down)] {
@@ -987,13 +1044,16 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        mark(&mut enc, "card: frame and blur clips");
         effects::draw(&mut enc, &runs);
+        mark(&mut enc, "card: effect files");
         for p in &mask_passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(p.label), color_attachments: &[attach(&p.target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
             pass.set_pipeline(self.masks.of(&p.pipe, &self.blur_pipe));
             pass.set_bind_group(0, &p.bind, &[]);
             pass.draw(0..3, 0..1);
         }
+        mark(&mut enc, "card: masks");
         // What effect files leave has an alpha of its own, premultiplied; a mask applies to either.
         let plate_pipe = |plate: &Plate| match (plate.mask.is_some(), plate.steps.is_empty()) {
             (false, true) => &self.plate_pipe,
@@ -1020,6 +1080,7 @@ impl Renderer {
                 p.draw(0..3, 0..1);
             }
         }
+        mark(&mut enc, "card: lay background and clips");
         // The plates from `from` up to `to`, over what is there.
         let lay = |enc: &mut wgpu::CommandEncoder, from: usize, to: usize| {
             if to <= from {
@@ -1036,6 +1097,7 @@ impl Renderer {
         for ((stage, plan), alone) in stages.iter().zip(&plans).zip(&alone) {
             lay(&mut enc, drawn, stage.over.min(plate_binds.len()));
             drawn = drawn.max(stage.over.min(plate_binds.len()));
+            mark(&mut enc, "card: lay background and clips");
             let making = alone.as_ref().and_then(|a| a.making.as_ref());
             // Where the stage's tiles are composited: the picture, or a layer of its own.
             let (target, pipe, target_bind) = match making {
@@ -1056,11 +1118,14 @@ impl Renderer {
                         p.draw(0..4, b.segs.clone());
                     }
                 }
+                mark(&mut enc, "card: rasterise outlines");
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[attach(target, wgpu::LoadOp::Load)], ..Default::default() });
                 p.set_pipeline(pipe);
                 p.set_bind_group(0, target_bind, &[]);
                 p.set_vertex_buffer(0, tile_buf.slice(..));
                 p.draw(0..4, b.tiles.clone());
+                drop(p);
+                mark(&mut enc, "card: lay text and shapes");
             }
             if let Some(m) = making {
                 effects::draw(&mut enc, &m.blur);
@@ -1074,8 +1139,11 @@ impl Renderer {
             let [x, y, across, down] = plan.laid.within(&canvas);
             p.set_scissor_rect(x, y, across, down);
             p.draw(0..3, 0..1);
+            drop(p);
+            mark(&mut enc, "card: blur layers");
         }
         lay(&mut enc, drawn, plate_binds.len());
+        mark(&mut enc, "card: lay background and clips");
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
         let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = kept_buffer("readback", padded as u64 * h as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
@@ -1084,6 +1152,10 @@ impl Renderer {
             wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        mark(&mut enc, "card: copy for reading back");
+        if let Some(marks) = &marks {
+            marks.collect(&mut enc, device);
+        }
         let commands = enc.finish();
         self.sound()?;
         queue.submit([commands]);
@@ -1108,6 +1180,9 @@ impl Renderer {
             }
         }
         readback.unmap();
+        if let Some(marks) = &marks {
+            marks.report(device, queue.get_timestamp_period());
+        }
         self.pool = used.take();
         self.finished = finished;
         self.asked.frames.set(self.asked.frames.get() + 1);

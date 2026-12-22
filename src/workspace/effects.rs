@@ -609,7 +609,7 @@ impl Workspace {
         let sheet = strip::sheet(&file, on(&shots[0]).0, &seen);
         let rgb = self.printed(&sheet)?;
         let png = image::encode_png(sheet.paper.width, sheet.paper.height, &rgb, true)?;
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
         let warnings = strip::warnings(&file, &seen, order_independent, ms, adapter.software);
         Ok(EffectTest {
             path: path.to_string_lossy().into_owned(),
