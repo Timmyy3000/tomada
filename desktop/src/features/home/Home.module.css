@@ -4,10 +4,13 @@
 .wordmark { display: inline-flex; flex: none; color: var(--color-text); }
 .wordmarkSvg { display: block; }
 .topRight { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-8); flex: 1; min-width: 0; }
-.topActions { display: flex; flex: none; gap: var(--space-8); }
+.topActions { display: flex; flex: none; gap: var(--space-8); margin-left: var(--space-8); }
+.gear { display: flex; flex: none; margin-left: var(--space-4); }
 .windowControls { margin-right: calc(var(--space-8) * -1); }
 /* The field stands on the canvas, not on a panel. */
 .search { display: flex; flex: 0 1 248px; min-width: 120px; --control-fill: var(--color-panel); }
+/* The button that empties it ends 6 px before the edge. */
+.search label { padding-right: 7px; }
 
 .surfaceWrap { flex: 1; min-height: 0; }
 .surface { display: flex; flex-direction: column; gap: 30px; padding: var(--space-24) max(var(--space-24), (100% - 1312px) / 2) var(--space-24); }
@@ -17,46 +20,52 @@
 .title { margin: 0; font-size: 28px; line-height: 34px; font-weight: var(--weight-semibold); letter-spacing: -0.4px; overflow-wrap: anywhere; }
 
 .hero { display: flex; gap: 40px; }
-.hero p { margin: 0; font-size: var(--type-reading-size); line-height: var(--type-reading-leading); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.heroTitle { cursor: pointer; }
+.hero p { margin: 0; font-size: var(--type-reading-size); line-height: 20px; color: var(--color-text-muted); overflow-wrap: anywhere; }
 /* As large as the design draws it, and no taller than leaves a row of projects in the window. */
 .heroStill { flex: 0 1 min(928px, (100vh - 378px) * 16 / 9); min-width: 320px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-panel); background: var(--color-raised); cursor: pointer; }
 .heroStill img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .heroSide { display: flex; flex: 1 1 260px; flex-direction: column; justify-content: flex-end; gap: var(--space-8); min-width: 0; }
 .heroButtons { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
-.missing { display: flex; flex-direction: column; gap: var(--space-8); margin-top: var(--space-24); }
+.missing { display: flex; flex-direction: column; gap: var(--space-8); margin-top: 28px; }
+.hero .missing p { line-height: 21px; }
 .hero p.warn { display: flex; align-items: center; gap: var(--space-8); color: var(--color-warning); font-weight: var(--weight-semibold); }
 
 .recent { display: flex; flex-direction: column; gap: var(--space-16); }
 .recentHeader { display: flex; align-items: baseline; gap: var(--space-12); color: var(--color-text-dim); }
-.heading { margin: 0; color: var(--color-text); font-size: var(--type-reading-size); line-height: var(--type-reading-leading); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.heading { margin: 0; color: var(--color-text); font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.heading.found { margin-top: var(--space-4); }
 .start { align-self: flex-start; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(216px, 1fr)); gap: var(--space-24) 20px; }
 /* The list's cards sit in the same grid as the tile beside them. */
 .cards { display: contents; list-style: none; }
 .drop, .card { min-width: 0; }
+.drop { display: flex; flex-direction: column; gap: var(--space-4); }
 .drop p { margin: 0; }
-.dropBox { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-12); aspect-ratio: 16 / 9; margin-bottom: var(--space-12); border-radius: var(--radius-panel); background: var(--color-panel); color: var(--color-text-muted); }
+.dropBox { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-12); aspect-ratio: 16 / 9; margin-bottom: var(--space-8); border-radius: var(--radius-panel); background: var(--color-panel); color: var(--color-text-muted); }
 .card { position: relative; }
-.cardMain { display: flex; flex-direction: column; width: 100%; padding: 0; border: 0; border-radius: var(--radius-panel); background: transparent; color: var(--color-text); text-align: left; }
-.still { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: var(--space-12); overflow: hidden; border-radius: var(--radius-panel); background: var(--color-raised); }
+.cardMain { display: flex; flex-direction: column; gap: var(--space-4); width: 100%; padding: 0; border: 0; border-radius: var(--radius-panel); background: transparent; color: var(--color-text); text-align: left; }
+.still { display: block; width: 100%; aspect-ratio: 16 / 9; margin-bottom: var(--space-8); overflow: hidden; border-radius: var(--radius-panel); background: var(--color-raised); }
 .still img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.card:hover .still { box-shadow: 0 0 0 1px var(--color-control-border); }
+.card:hover .still { border: 2px solid var(--color-ring); }
 .card[data-missing] img, .hero[data-missing] img { opacity: 0.22; }
-.cardLine { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-8); color: var(--color-text-dim); }
-.cardName { min-width: 0; overflow: hidden; color: var(--color-text); font-size: var(--type-reading-size); line-height: var(--type-reading-leading); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.cardLine { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); color: var(--color-text-dim); }
+.cardName { min-width: 0; overflow: hidden; color: var(--color-text); font-size: var(--type-reading-size); line-height: 20px; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .cardMeta { display: block; overflow: hidden; color: var(--color-text-dim); text-overflow: ellipsis; white-space: nowrap; }
 .card[data-missing] .cardMeta { color: var(--color-warning); }
 /* On the picture, when the card is pointed at, has the keyboard or has its menu open. */
 .cardMenu { position: absolute; top: var(--space-8); right: var(--space-8); opacity: 0; }
-.cardMenu button { background: var(--color-popover); }
+.cardMenu button, .cardMenu button:hover:not(:disabled) { background: var(--color-picture-tag); color: var(--color-viewer-white); }
 .card:hover .cardMenu, .card:focus-within .cardMenu, .cardMenu:has([aria-expanded="true"]) { opacity: 1; }
-.menu { width: 208px; }
+/* 208 px with the popover around it, as drawn. */
+.menu { width: 194px; min-width: 0; }
 
-.empty { display: flex; flex: 1 0 auto !important; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--color-text-muted); }
+/* The whole window under the top bar, its middle 462 px down; the line about agents stands at the foot. */
+.empty { position: relative; display: flex; flex: 1 0 auto !important; margin-bottom: var(--space-24); flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--color-text-muted); }
 .empty h1 { margin-top: 20px; color: var(--color-text); }
-.empty > p { margin: var(--space-8) 0 0; font-size: var(--type-reading-size); line-height: var(--type-reading-leading); }
+.empty > p { margin: var(--space-8) 0 0; font-size: var(--type-reading-size); line-height: 20px; }
 .emptyButtons { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); margin-top: 28px; }
-.agent { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-4); margin-top: 48px; color: var(--color-text-dim); }
+.agent { position: absolute; right: 0; bottom: -16px; left: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-4); height: 40px; color: var(--color-text-dim); }
 
 .dropState {
   display: flex;
@@ -76,13 +85,14 @@
 }
 .dropState[data-invalid] { box-shadow: inset 0 0 0 1.5px var(--color-error); }
 .dropState p { margin: 0; }
+.dropState > svg { margin-bottom: 10px; }
+.dropState > p:not(.title) { font-size: var(--type-reading-size); line-height: 20px; }
 .dropState .title { color: var(--color-text); }
-.chipsBox { max-height: 160px; max-width: 100%; margin-top: var(--space-8); }
+.chipsBox { max-height: 160px; max-width: 100%; margin-top: 18px; }
 .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-8); margin: 0; padding: 0; list-style: none; }
 
 /* Messages, at the foot of the window. */
-.notices { position: fixed; z-index: var(--layer-notice); bottom: var(--space-24); left: 50%; display: flex; flex-direction: column; gap: var(--space-8); width: min(440px, 100vw - 32px); transform: translateX(-50%); }
-.notices > * { box-shadow: var(--shadow-popover); }
+.notices { position: fixed; z-index: var(--layer-notice); bottom: 26px; left: 50%; display: flex; flex-direction: column; gap: var(--space-12); width: min(440px, 100vw - 32px); transform: translateX(-50%); }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

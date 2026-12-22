@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Film, Folder, Minus, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, Film, Folder, Minus, Play, TriangleAlert } from "lucide-react";
 import type { ExportSettings } from "../../adapter/client";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
@@ -54,7 +54,6 @@ export function ExportDialog({ project }: { project: Project }) {
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
-  const cancelled = useRef(false);
   /** The written file or folder Windows couldn't open or show, when it was last asked to. */
   const [unreached, setUnreached] = useState<string | null>(null);
   const reach = (open: ((path: string) => Promise<void>) | undefined, path: string) => {
@@ -88,24 +87,27 @@ export function ExportDialog({ project }: { project: Project }) {
     api.getState().closeExport();
     if (returnTo?.isConnected) returnTo.focus();
   };
-  // Whether the card or the dialog had the focus, read before this render changes what is on screen.
-  const inside = !!document.activeElement?.closest('[data-export], [aria-modal="true"]');
+  // Whether Export's card or its dialog had the focus, read before this render changes what is on screen. No other
+  // dialog counts: a job that ends must not take the focus from someone typing in Settings.
+  const inside = !!(document.activeElement?.closest("[data-export]") || ownDialog()?.contains(document.activeElement));
   // A job can end by itself, also in a card opened after it began: what it ended with is taken up here.
   const [wasExporting, setWasExporting] = useState(exporting);
+  /** A job cancelled while its card is up: the card goes, and the status line says it. */
   const [cancelledElsewhere, setCancelledElsewhere] = useState(false);
   const [copyWas, setCopyWas] = useState(copy?.status);
   /** A copy refused while the focus was elsewhere stays a card: no dialog comes up over someone at work. */
   const [held, setHeld] = useState(false);
   if (wasExporting !== exporting) {
     setWasExporting(exporting);
-    if (!exporting && !done && !cancelled.current) {
-      // A cancel from the status bar says so there; anything else is why it failed.
+    if (!exporting && !done) {
+      // A cancel says so in the status bar; anything else is why it failed.
       if (toast?.text.startsWith("Export cancelled")) setCancelledElsewhere(true);
       else setFailed(toast?.text ?? "Couldn't export.");
     }
   }
   if (copyWas !== copy?.status) {
     setCopyWas(copy?.status);
+    if (copyWas === "running" && !copy) setCancelledElsewhere(true);
     setHeld(copyWas === "running" && copy?.status === "failed" && !inside);
   }
   useEffect(() => {
@@ -137,11 +139,24 @@ export function ExportDialog({ project }: { project: Project }) {
   useEffect(() => {
     if (lacking.length) setView("missing");
   }, [lacking.length]);
+  // Escape leaves the settings first, then the dialog, wherever in the dialog the focus is (its head and foot too).
+  useEffect(() => {
+    if (view !== "settings") return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const at = e.target as Element;
+      // An open list closes first, by itself.
+      if (e.key !== "Escape" || at.closest?.('[role="listbox"]') || !ownDialog()?.contains(at)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setView("form");
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [view]);
   const exportVideo = async () => {
     if (missing.length) return setView("missing");
     setFailed(null);
     setCancelledElsewhere(false);
-    cancelled.current = false;
     await api.getState().exportVideo({ name: fileName, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
@@ -183,14 +198,15 @@ export function ExportDialog({ project }: { project: Project }) {
       <>
         {progressBar("Exporting video", percent)}
         {runningRow(
-          progress ? `${percent}%${SEP}${left ?? "Working out the time left…"}` : "Starting…",
+          progress ? (left ?? "Working out the time left…") : "Starting…",
           client.backgroundExport && (
             <Button
               variant="quiet"
               aria-label="Cancel export"
               onClick={() => {
-                cancelled.current = true;
+                // The cancel takes a moment; no dialog comes up when it lands.
                 api.getState().cancelExport();
+                close();
               }}
             >
               Cancel
@@ -208,12 +224,11 @@ export function ExportDialog({ project }: { project: Project }) {
     return card(
       { title: <span role="status">Exported</span>, sub: done.fileName },
       <>
-        <p className={styles.note}>{[formatCompact(Math.round(done.seconds * seq.fps), seq.fps), "MP4", `${done.width} × ${done.height}`].join(SEP)}</p>
-        <p className={styles.note}>{folders.video.join(" / ")}</p>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
-        <div className={styles.cardRow}>
-          <Button variant="primary" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
-            Play video
+        <div className={`${styles.cardRow} ${styles.results}`}>
+          <Button variant="primary" aria-label="Play video" disabled={demo || !client.openPath} title={demo || !client.openPath ? noOpen : undefined} onClick={() => reach(client.openPath, done.path)}>
+            <Play size={13} aria-hidden />
+            Play
           </Button>
           <Button disabled={demo || !client.revealPath} title={demo || !client.revealPath ? noOpen : undefined} onClick={() => reach(client.revealPath, done.path)}>
             Show in folder
@@ -265,16 +280,15 @@ export function ExportDialog({ project }: { project: Project }) {
       <>
         {progressBar("Creating the editable copy", percent)}
         {runningRow(
-          <>
-            {copy.progress ? `${percent}%` : "Starting…"}
-            {stage && stage !== "done" && (
-              <>
-                {SEP}
-                <span>{`${stage[0]!.toUpperCase()}${stage.slice(1)}…`}</span>
-              </>
-            )}
-          </>,
-          <Button variant="quiet" aria-label="Cancel copy" onClick={() => api.getState().cancelProjectCopy()}>
+          <span>{!copy.progress ? "Starting…" : stage && stage !== "done" ? `${stage[0]!.toUpperCase()}${stage.slice(1)}…` : ""}</span>,
+          <Button
+            variant="quiet"
+            aria-label="Cancel copy"
+            onClick={() => {
+              api.getState().cancelProjectCopy();
+              close();
+            }}
+          >
             Cancel
           </Button>,
         )}
@@ -284,13 +298,12 @@ export function ExportDialog({ project }: { project: Project }) {
   }
   if (tab === "project" && copy?.status === "done" && view !== "missing") {
     return card(
-      { title: <span role="status">Editable copy made</span>, sub: `${copy.folder}, ${formatBytes(copy.result.bytes)}` },
+      { title: <span role="status">Editable copy made</span>, sub: <span title={copy.result.path}>{`${copy.folder}, ${formatBytes(copy.result.bytes)}`}</span> },
       <>
-        <p className={styles.note}>{copy.result.path}</p>
         {copy.result.leftOut?.length ? (
           <p className={styles.note}>Left out, because the original is missing or changed and the project doesn’t use it now: {copy.result.leftOut.join(", ")}.</p>
         ) : null}
-        <div className={styles.cardRow}>
+        <div className={`${styles.cardRow} ${styles.results}`}>
           <Button
             variant="primary"
             disabled={!client.revealPath}
@@ -362,7 +375,7 @@ export function ExportDialog({ project }: { project: Project }) {
     body = (
       <>
         <div role="alert">
-          <h3 className={styles.head}>{missing.length > 1 ? `${missing.length} original files are needed` : changed ? "Original media changed" : "Original media missing"}</h3>
+          <h3 className={`${styles.head} ${styles.first}`}>{missing.length > 1 ? `${missing.length} original files are needed` : changed ? "Original media changed" : "Original media missing"}</h3>
         </div>
         <p className={styles.said}>
           {missing.every((m) => m.changed)
@@ -386,13 +399,13 @@ export function ExportDialog({ project }: { project: Project }) {
                 </span>
                 {!m.changed && (
                   <Button
-                    aria-label={missing.length > 1 ? `Locate original: ${m.name}` : undefined}
+                    aria-label={missing.length > 1 ? `Locate original: ${m.name}` : "Locate original"}
                     data-export-focus={i === 0 || undefined}
                     disabled={!locate}
                     title={locate ? undefined : "Locating media needs the Tomada desktop app."}
                     onClick={() => void api.getState().fixMedia(m.assetId)}
                   >
-                    Locate original
+                    Locate
                   </Button>
                 )}
               </li>
@@ -440,7 +453,7 @@ export function ExportDialog({ project }: { project: Project }) {
           <IconButton label="Back to export" data-export-focus onClick={() => setView("form")}>
             <ArrowLeft size={17} />
           </IconButton>
-          <h3>Video settings</h3>
+          <h3>Settings</h3>
         </div>
         <fieldset className={styles.plain} disabled={!!settingsBlocked} title={settingsBlocked ?? undefined}>
           {field("Resolution", `${settings.width}x${settings.height}`, sizes, (v) => {
@@ -448,9 +461,9 @@ export function ExportDialog({ project }: { project: Project }) {
             set({ width: w!, height: h! });
           })}
           {field("Frame rate", String(settings.fps), rates, (v) => set({ fps: Number(v) }))}
-          {field("Format", settings.format, [{ value: "mp4-h264", label: `MP4${SEP}H.264` }], (v) => set({ format: v }))}
+          {field("Format", settings.format, [{ value: "mp4-h264", label: "MP4, H.264" }], (v) => set({ format: v }))}
           {field("Bitrate", String(settings.bitrateMbps), ["4", "8", "10", "20", "40"].map((v) => ({ value: v, label: `${v} Mbps` })), (v) => set({ bitrateMbps: Number(v) }))}
-          {field("Audio", settings.audio, [{ value: "aac-stereo", label: `AAC${SEP}Stereo` }, { value: "none", label: "No audio" }], (v) => set({ audio: v }))}
+          {field("Audio", settings.audio, [{ value: "aac-stereo", label: "AAC, stereo" }, { value: "none", label: "No audio" }], (v) => set({ audio: v }))}
           <div className={styles.settingRow}>
             <span className={styles.settingLabel}>Captions</span>
             <span className={styles.captions}>
@@ -509,7 +522,6 @@ export function ExportDialog({ project }: { project: Project }) {
               </label>
             ))}
           </div>
-          <p className={styles.note}>{["MP4", "H.264", settings.audio === "none" ? "No audio" : "AAC"].join(SEP)}</p>
           {settingsBlocked && <p className={styles.note}>{settingsBlocked}</p>}
         </>
       );
@@ -574,19 +586,10 @@ export function ExportDialog({ project }: { project: Project }) {
   }
 
   return (
-    <DialogFrame title="Export" width={920} onClose={close} actions={footer}>
-      <div
-        className={styles.columns}
-        onKeyDown={(e) => {
-          // Escape leaves the settings first, then the dialog.
-          if (e.key !== "Escape" || view !== "settings") return;
-          e.preventDefault();
-          e.stopPropagation();
-          setView("form");
-        }}
-      >
+    <DialogFrame title="Export" width={920} foot={22} onClose={close} actions={footer}>
+      <div className={styles.columns} data-export-view>
         <aside className={styles.summary} aria-label="What is exported">
-          <div className={styles.poster}>{poster ? <img src={poster} alt="" /> : <Film size={28} aria-hidden />}</div>
+          <div className={styles.poster}>{poster ? <img src={poster} alt="" /> : <Film size={28} strokeWidth={1.4} aria-hidden />}</div>
           <div className={styles.caption}>
             <h3>{project.name}</h3>
             <p>Whole timeline, {length}</p>
@@ -611,6 +614,9 @@ export function ExportDialog({ project }: { project: Project }) {
     </DialogFrame>
   );
 }
+
+/** Export's dialog, the whole of it: the frame draws its head and foot around what is marked. */
+const ownDialog = () => document.querySelector("[data-export-view]")?.closest('[role="dialog"]') ?? null;
 
 /** The job under the Export button. It is beside the editor, not over it: keys and clicks elsewhere go on as ever. */
 function Card({ poster, title, sub, onClose, children }: { poster: string | undefined; title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {

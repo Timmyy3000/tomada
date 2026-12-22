@@ -347,7 +347,9 @@ export function Home() {
               </div>
             </>
           )}
-          <SettingsButton />
+          <span className={styles.gear}>
+            <SettingsButton />
+          </span>
         </div>
         <WindowControls className={styles.windowControls} />
       </header>
@@ -365,7 +367,7 @@ export function Home() {
               <p>Several files become one project, ready to cut.</p>
               <div className={styles.emptyButtons}>
                 <Button variant="primary" onClick={chooseMedia}>
-                  Choose files…
+                  Choose files
                 </Button>
                 <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
                   New empty project
@@ -396,7 +398,7 @@ export function Home() {
                 </>
               ) : (
                 <>
-                  <h2 id="recent-heading" className={styles.heading} role="status">
+                  <h2 id="recent-heading" className={`${styles.heading} ${styles.found}`} role="status">
                     {visible.length === 1 ? "1 project matches" : `${visible.length} projects match`}
                   </h2>
                   <div className={styles.grid}>{cards(visible)}</div>
@@ -417,7 +419,7 @@ export function Home() {
                   <div className={styles.drop}>
                     <div className={styles.dropBox}>
                       <Clapperboard size={22} strokeWidth={1.6} aria-hidden />
-                      <Button onClick={chooseMedia}>Choose files…</Button>
+                      <Button onClick={chooseMedia}>Choose files</Button>
                     </div>
                     <p className={styles.cardName}>Start from videos</p>
                     <p className={styles.cardMeta}>Or drop them anywhere here</p>
@@ -504,7 +506,6 @@ export function Home() {
 
       {dialogOpen && (
         <ProjectSettingsDialog
-          mode="new"
           initial={draftOf("Untitled project")}
           onSubmit={(d) => api.getState().createProject(d.name, defaultFolder, newSettings(d))}
           onClose={() => {
@@ -606,7 +607,7 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
       label={`${recent.name} options`}
       trigger={
         <IconButton label={`More for ${recent.name}`} aria-haspopup="dialog" aria-expanded={open} data-popover-trigger onClick={() => setOpen((o) => !o)} onKeyDown={onKeyDown}>
-          <Ellipsis size={16} aria-hidden />
+          <Ellipsis size={17} aria-hidden />
         </IconButton>
       }
     >
@@ -617,7 +618,7 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
           </MenuItem>
         ) : (
           <>
-            <MenuItem icon={<Clapperboard size={16} />} onClick={item(() => actions.open(recent))}>
+            <MenuItem icon={<Clapperboard size={16} />} keys="Enter" onClick={item(() => actions.open(recent))}>
               Open
             </MenuItem>
             <MenuItem icon={<FolderOpen size={16} />} reason={actions.reveal ? null : NO_REVEAL} onClick={item(() => actions.reveal?.(recent))}>
@@ -638,14 +639,17 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
 /** The project opened last, large. */
 function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting: { inert: boolean; "data-busy": string | undefined } }) {
   const { menu, onKeyDown } = useProjectMenu({ recent, actions });
+  const openIt = () => (recent.missing ? actions.locate(recent) : actions.open(recent));
   return (
     <section className={styles.hero} aria-label="Last project" data-missing={recent.missing || undefined} {...waiting}>
-      {/* The picture opens it too, for the pointer; the button beside it is the one in the tab order. */}
-      <div className={styles.heroStill} onClick={() => (recent.missing ? actions.locate(recent) : actions.open(recent))}>
+      {/* The picture and the name open it too, for the pointer; the button beside them is the one in the tab order. */}
+      <div className={styles.heroStill} onClick={openIt}>
         {recent.thumbnailUrl && <StillImage src={recent.thumbnailUrl} />}
       </div>
       <div className={styles.heroSide}>
-        <h1 className={styles.title}>{recent.name}</h1>
+        <h1 className={`${styles.title} ${styles.heroTitle}`} onClick={openIt}>
+          {recent.name}
+        </h1>
         <p>{[opened(recent), lengthOf(recent), showFolder && !recent.missing ? recent.folder : ""].filter(Boolean).join(" · ")}</p>
         {recent.missing && (
           <div className={styles.missing}>
@@ -672,7 +676,8 @@ function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting
               Continue
             </Button>
           )}
-          {menu}
+          {/* A missing one shows both of its menu's lines already. */}
+          {!recent.missing && menu}
         </div>
       </div>
     </section>

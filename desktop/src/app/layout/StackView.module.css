@@ -8,6 +8,8 @@
 }
 
 .header { display: flex; align-items: center; flex: none; min-width: 0; height: 50px; padding: 0 var(--space-8) 0 var(--space-12); container-type: inline-size; }
+.header[data-side="right"] { padding-right: 10px; }
+.header[data-several] { height: 54px; }
 .tabs { display: flex; gap: 2px; min-width: 0; overflow: hidden; }
 .tab {
   flex: none;
@@ -29,9 +31,14 @@
 .tab[aria-selected="true"] { background: var(--color-tab); color: var(--color-text); font-weight: var(--weight-semibold); }
 /* Alone it is the panel's name. */
 .tabs[data-single] .tab { padding: 0 var(--space-4); background: transparent; font-size: var(--type-reading-size); }
-.tab[data-dragging] { opacity: 0.5; }
+.tab[data-dragging] { opacity: 0.35; }
+/* Its only panel is in the hand. */
+.stack[data-lifted] { opacity: 0.4; }
+.stack[data-lifted] .tab { opacity: 1; }
 
-.actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }
+.actions { margin-left: auto; display: flex; align-items: center; gap: 2px; flex: none; }
+.header[data-side="left"] .actions { gap: 0; }
+.header[data-side="right"] .tabs[data-single] .tab { padding-left: var(--space-8); }
 .slot { display: contents; }
 /* Narrow, with five buttons beside them, two tabs' names still show whole. */
 @container (max-width: 400px) {

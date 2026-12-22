@@ -7,7 +7,7 @@
   box-sizing: border-box;
 }
 
-/* Semibold, the UI's strongest text weight; DM Sans 700 is loaded only for Bold captions. */
+/* Semibold, the UI's strongest text weight. */
 b,
 strong {
   font-weight: 600;
@@ -26,6 +26,7 @@ body {
   font-family: var(--font-sans);
   font-size: var(--type-ui-size);
   line-height: var(--type-ui-leading);
+  font-weight: var(--weight-regular);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   /* Native feel: labels, headers, buttons, tabs, rows, the timeline and menus aren't selectable. */

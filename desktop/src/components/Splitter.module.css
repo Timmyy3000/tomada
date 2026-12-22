@@ -15,17 +15,20 @@
 
 .grip {
   border-radius: 2px;
-  background: var(--color-control-border);
+  background: var(--color-text-muted);
   opacity: 0;
   transition: opacity var(--motion-quick) ease-out, background-color var(--motion-quick) ease-out;
   pointer-events: none;
 }
-.vertical .grip { width: 4px; height: 40px; max-height: 50%; }
-.horizontal .grip { width: 40px; height: 4px; max-width: 50%; }
+.vertical .grip { width: 3px; height: 44px; max-height: 50%; }
+.horizontal .grip { width: 44px; height: 3px; max-width: 50%; }
 
 .splitter:hover .grip,
 .splitter[data-dragging] .grip { opacity: 1; }
-.splitter[data-dragging] .grip { background: var(--color-accent); }
+/* Held, it runs the whole length of the edge. */
+.splitter[data-dragging] .grip { width: 100%; height: 100%; max-width: none; max-height: none; background: var(--color-primary); }
+.vertical[data-dragging] .grip { width: 3px; }
+.horizontal[data-dragging] .grip { height: 3px; }
 
 /* The ring sits inside: the divider is thin and its neighbours would cover an outer one. */
 .splitter { --focus-ring-offset: calc(var(--stroke-focus) * -1); }

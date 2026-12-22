@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -31,7 +31,7 @@ const dissolveTile = () => screen.getByRole("button", { name: /^Dissolve/ });
 describe("Effects: a dissolve on a cut (17C/D)", () => {
   it("asks for a cut first and lists them all, those on a locked track left out; back returns to the list", async () => {
     const { store, user } = await setup();
-    await user.click(screen.getByRole("tab", { name: "Transitions" }));
+    act(() => store.getState().setRailTool("transitions"));
     expect(screen.getByText("Which cut? Choose one here, or press + on it in the timeline.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Dissolve/ })).toBeNull();
     const cuts = () => within(screen.getByRole("list", { name: "Cuts" })).getAllByRole("button").map((b) => b.textContent);
@@ -55,7 +55,7 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
   it("opens Transitions for a picked cut and previews 12 frames, 6 a side; Cancel saves nothing", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectCut(CUT));
-    expect(screen.getByRole("tab", { name: "Transitions" })).toHaveAttribute("aria-selected", "true");
+    expect(store.getState().railTool).toBe("transitions");
     expect(screen.getByRole("heading", { name: "Cut" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Its clips" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["street.movends here", "interview-b.mp4starts here"]);
     await user.click(dissolveTile());
@@ -75,7 +75,7 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     act(() => store.getState().selectCut(CUT));
     await user.click(dissolveTile());
     expect(store.getState().transitionPreview).not.toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Filters" }));
+    act(() => store.getState().setRailTool("effects"));
     expect(store.getState().transitionPreview).toBeNull();
     expect(transitions(store)).toBeUndefined();
   });
@@ -103,13 +103,22 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(store.getState().selectedTransitionId).toBe("tr1");
     expect(store.getState().toast?.text).toBe("Added a dissolve at 0:06");
     expect(screen.getByRole("heading", { name: "Dissolve" })).toBeInTheDocument();
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.40 s");
-    expect(screen.getByTestId("transition-frames")).toHaveTextContent("12 frames");
+    expect(screen.getByTestId("transition-length")).toHaveTextContent("0.40 s");
+    expect(screen.getByTestId("transition-length")).toHaveAttribute("title", "12 frames");
     for (const side of ["Before cut", "After cut"]) expect(screen.getByText(side).nextElementSibling).toHaveTextContent("0.20 s");
     // Effects stays on the new dissolve, not back at "Point at a cut".
-    expect(screen.getByRole("tab", { name: "Transitions" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
-    expect(screen.getByText("On the cut at 0:06. Drag its edges on the timeline, or change it in Properties.")).toBeInTheDocument();
+    expect(store.getState().railTool).toBe("transitions");
+    expect(screen.getByText("Dissolve is on")).toBeInTheDocument();
+    // Its length: the viewer follows the slider, and letting go is one edit, the same on both sides.
+    const length = screen.getAllByRole("slider", { name: "Length" })[0]!;
+    fireEvent.change(length, { target: { value: "20" } });
+    expect(store.getState().transitionPreview).toMatchObject({ id: "tr1", before: 10, after: 10 });
+    expect(transitions(store)![0]).toMatchObject({ before: 6, after: 6 });
+    fireEvent.pointerUp(length);
+    await waitFor(() => expect(transitions(store)![0]).toMatchObject({ before: 10, after: 10 }));
+    expect(store.getState().transitionPreview).toBeNull();
+    await act(() => store.getState().undo());
+    expect(transitions(store)![0]).toMatchObject({ before: 6, after: 6 });
     await act(() => store.getState().undo());
     expect(transitions(store)).toBeUndefined();
     expect(store.getState().selectedTransitionId).toBeNull();
@@ -119,8 +128,8 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 9, after: 8 } }, "x"));
     act(() => store.getState().selectTransition("tr1"));
-    expect(screen.getByTestId("transition-frames")).toHaveTextContent("17 frames");
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.57 s");
+    expect(screen.getByTestId("transition-length")).toHaveAttribute("title", "17 frames");
+    expect(screen.getByTestId("transition-length")).toHaveTextContent("0.57 s");
     expect(screen.getByText("Before cut").nextElementSibling).toHaveTextContent("0.30 s");
     expect(screen.getByText("After cut").nextElementSibling).toHaveTextContent("0.27 s");
     await user.click(screen.getByRole("radio", { name: "Cut" }));
@@ -160,6 +169,16 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(screen.getByRole("button", { name: "Apply to cut" })).toBeDisabled();
     expect(screen.getByRole("radio", { name: "Dissolve" })).toBeDisabled();
     expect(screen.getAllByText("The engine has no transitions yet.")).toHaveLength(2); // in Effects and in Properties
+  });
+
+  it("a cut picked while Effects or Motion is open brings Transitions forward; while Media is, it doesn't", async () => {
+    const { store } = await setup();
+    act(() => store.getState().setRailTool("motion"));
+    act(() => store.getState().selectCut(CUT));
+    expect(store.getState().railTool).toBe("transitions");
+    act(() => store.getState().setRailTool("media"));
+    act(() => store.getState().selectCut(CUT));
+    expect(store.getState().railTool).toBe("media");
   });
 
   it("drops an unsaved dissolve and its cut when the rail leaves Effects (review P2)", async () => {

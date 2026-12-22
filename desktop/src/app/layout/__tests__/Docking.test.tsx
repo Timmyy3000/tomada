@@ -236,6 +236,7 @@ describe("drag to dock", () => {
     // Properties gets 0.4 of the Media stack (Media keeps 0.6), so the preview covers the bottom 320 px.
     expect((previews[0] as HTMLElement).style.top).toBe("540px");
     expect(screen.getByText("Properties", { selector: "div" })).toBeInTheDocument(); // ghost
+    expect(screen.getByText("Below Media")).toHaveTextContent("Esc puts it back");
     release(150, 800);
     expect(useDockDrag.getState().drag).toBeNull();
     expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });
@@ -298,7 +299,7 @@ describe("drag to dock", () => {
 describe("collapse controls follow the docked panels", () => {
   it("each column's top stack collapses its column, and the rail's Media button follows Media to the right", async () => {
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    await user.click(screen.getByRole("button", { name: "Hide left panel" }));
     expect(layout().left.collapsed).toBe(true);
     act(() => useLayout.getState().reset());
 
@@ -312,7 +313,7 @@ describe("collapse controls follow the docked panels", () => {
     await user.click(rail);
     expect(layout().right.collapsed).toBe(false);
     expect(isVisible(layout(), "media")).toBe(true);
-    expect(screen.getByRole("button", { name: "Collapse right panel" })).toHaveFocus();
+    expect(document.body).toHaveFocus(); // the timeline's keys go on working
   });
 
   it("a collapsed left column without Media gets its own reopen control, and focus goes to it", async () => {
@@ -321,7 +322,7 @@ describe("collapse controls follow the docked panels", () => {
     await menuMove(user, "Properties", "Move to left");
     await menuMove(user, "Media", "Move to right");
     expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
-    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    await user.click(screen.getByRole("button", { name: "Hide left panel" }));
     expect(layout().left.collapsed).toBe(true);
     const reopen = screen.getByRole("button", { name: "Open left panel" });
     expect(reopen).toHaveFocus();
@@ -333,20 +334,20 @@ describe("collapse controls follow the docked panels", () => {
 
   it("a collapsed left column holding Media reopens from the rail's Media button, which gets focus", async () => {
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    screen.getByRole("separator", { name: "Resize Media panel" }).focus();
+    await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "Open left panel" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("button", { name: "Media" })).toHaveFocus();
   });
 });
 
 describe("Media header actions", () => {
-  it("puts Import in the Media tab group's header, left of the collapse button, with no row of its own", async () => {
+  it("puts Import in the Media tab group's header, with no row of its own", async () => {
     await setup();
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     const buttons = within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
-    expect(buttons).toEqual(["Search media", "View options", "Show as list", "Import", "Collapse left panel"]);
+    expect(buttons).toEqual(["Search media", "View options", "Show as list", "Import"]);
     expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: "Collapse left panel" })).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Media" })).not.toBeInTheDocument();
   });
 
@@ -381,8 +382,7 @@ describe("Media header actions", () => {
     await menuMove(user, "Properties", "Move to left");
     await menuMove(user, "Media", "Move to right");
     expect(shape()).toEqual({ left: ["properties"], right: ["agent", "media"] });
-    const header = screen.getByRole("tab", { name: "Properties" }).closest("[data-dock-header]") as HTMLElement;
-    await user.click(within(header).getByRole("button", { name: "Collapse left panel" }));
+    await user.click(screen.getByRole("button", { name: "Hide left panel" }));
     expect(layout().left.collapsed).toBe(true);
     expect(screen.getAllByRole("button", { name: "Collapse right panel" })).toHaveLength(1);
   });

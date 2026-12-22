@@ -34,10 +34,10 @@
   --type-heading-leading: 32px;
   --type-display-size: 34px;
   --type-display-leading: 42px;
-  --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Manrope", "DM Sans", system-ui, sans-serif;
-  --weight-regular: 400;
-  --weight-medium: 500;
+  --weight-regular: 450;
+  --weight-medium: 550;
   --weight-semibold: 600;
   --weight-display: 700;
   --stroke-control: 1px;
@@ -48,6 +48,12 @@
   --color-viewer: #171717;
   --color-viewer-label: #ececec;
   --color-viewer-muted: #a8a8a8;
+  --color-viewer-dim: #8d8d8d;
+  --color-viewer-field: #242424;
+  /* Around the picture when it fills the window. */
+  --color-viewer-canvas: #0d0d0d;
+  /* Where a picture would be, and there is none to show. */
+  --color-viewer-empty: #101010;
   --color-viewer-focus: #a9c1ff;
   --color-viewer-playhead: #ffab87;
   --color-viewer-black: #000000;
@@ -129,6 +135,9 @@
   --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #d4491f;
   --color-popover: #ffffff;
+  /* A menu, and the fields and buttons in one. Notices keep the popover's colour. */
+  --color-menu: #ececeb;
+  --color-menu-control: #e0e0de;
   --color-dialog: #fbfbfa;
   --color-composer: #ffffff;
   --color-control: #ececeb;
@@ -218,6 +227,8 @@
     --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
     --color-playhead: #ffab87;
     --color-popover: #232323;
+    --color-menu: #242424;
+    --color-menu-control: #313131;
     --color-dialog: #1b1b1b;
     --color-composer: #212121;
     --color-control: #313131;
@@ -295,6 +306,8 @@
   --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #ffab87;
   --color-popover: #232323;
+  --color-menu: #242424;
+  --color-menu-control: #313131;
   --color-dialog: #1b1b1b;
   --color-composer: #212121;
   --color-control: #313131;

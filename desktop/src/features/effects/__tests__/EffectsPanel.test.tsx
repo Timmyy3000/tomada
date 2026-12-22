@@ -28,7 +28,7 @@ const tile = (name: string) => screen.getByRole("button", { name: new RegExp(`^$
 describe("Effects: preview and apply a filter (17A/B)", () => {
   it("asks for a clip first, and its tiles do nothing until then", async () => {
     const { store, user } = await setup();
-    expect(screen.getByText("Select a video clip to add one.")).toBeInTheDocument();
+    expect(screen.getByText("Select a video clip to add one. These show the clip under the playhead.")).toBeInTheDocument();
     await user.click(tile("Blur"));
     expect(store.getState().effectPreview).toBeNull();
   });
@@ -87,15 +87,15 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
   });
 
   it("offers only what works, and names what is on the clip, the film's own effect files too", async () => {
-    const { store, user } = await setup();
+    const { store } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
     const tiles = () => screen.getAllByRole("button", { pressed: false }).map((b) => b.textContent);
     expect(tiles()).toEqual(["Blur"]);
     expect(screen.queryByText(/coming soon/i)).toBeNull();
     const p = store.getState().project!;
     act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => (c.id === "c-product" ? { ...c, effects: [{ id: "fx1", effect: "founder_grade", radius: 0 }, { id: "fx2", effect: "blur", radius: 4, bypass: true as const }] } : c)) } } }));
-    expect(screen.getByText("On this clip.").parentElement).toHaveTextContent("Founder gradeOn this clip.");
-    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    expect(screen.getByText("Founder grade is on")).toBeInTheDocument();
+    act(() => store.getState().setRailTool("motion"));
     expect(tiles()).toEqual(["Zoom in"]);
   });
 
@@ -106,6 +106,19 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     expect(tile("Blur")).toBeInTheDocument();
     await user.type(screen.getByRole("searchbox", { name: "Search effects" }), "zz");
     expect(screen.getByText("No effects match “blzz”.")).toBeInTheDocument();
+  });
+
+  it("Settings opens Effects in Properties, which is in front already but folded", async () => {
+    const { store, user } = await setup();
+    await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
+    act(() => store.getState().selectClips(["c-product"]));
+    expect(screen.queryByRole("slider", { name: "Blur radius" })).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      expect(screen.getByRole("slider", { name: "Blur radius" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^Effects/, expanded: true }));
+      expect(screen.queryByRole("slider", { name: "Blur radius" })).toBeNull();
+    }
   });
 
   it("keeps Apply unavailable, with the reason, where effects can't be saved", async () => {
@@ -125,6 +138,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     const s = await setup();
     act(() => s.store.getState().selectClips(["c-product"]));
     await act(() => s.store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "Applied Blur to product.mp4"));
+    await s.user.click(screen.getByRole("button", { name: /^Effects/ }));
     return s;
   }
   const radius = (store: Store) => product(store).effects?.[0]?.radius;
@@ -143,7 +157,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(radius(store)).toBe(12);
   });
 
-  it("types a radius, kept whole and in range", async () => {
+  it("types a radius, kept whole, and refuses one out of range with the reason", async () => {
     const { store, user } = await blurred();
     const field = screen.getByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(field);
@@ -151,7 +165,9 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(radius(store)).toBe(30));
     await user.clear(field);
     await user.type(field, "500{Enter}");
-    await waitFor(() => expect(radius(store)).toBe(100));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 100.");
+    expect(field).toHaveValue("500");
+    expect(radius(store)).toBe(30);
   });
 
   it("leaves the radius as it was when its box is cleared, with no edit", async () => {
@@ -189,7 +205,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(store.getState().effectPreview).toBeNull();
   });
 
-  it("keeps a clip's blurs under the 192 cap: Apply is off, the radius stops short, the demo refuses", async () => {
+  it("keeps a clip's blurs under the 192 cap: Apply is off, a radius past it is refused, the demo refuses", async () => {
     const { store, user } = await blurred();
     for (const [id, radius] of [["fx1", 100], ["fx2", 100], ["fx3", 100], ["fx4", 82]] as const) {
       if (id === "fx1") await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id, patch: { radius } }, "x"));
@@ -205,6 +221,10 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(50));
     await user.clear(fields[3]!);
     await user.type(fields[3]!, "95{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 82.");
+    expect(product(store).effects?.[3]?.radius).toBe(50);
+    await user.clear(fields[3]!);
+    await user.type(fields[3]!, "82{Enter}");
     await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(82));
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx5", effect: "blur", radius: 12 } }, "x"));
     expect(product(store).effects).toHaveLength(4);
@@ -217,9 +237,11 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("switch", { name: "Blur on product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]).not.toHaveProperty("bypass"));
     await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
-    await user.click(screen.getByRole("button", { name: "Reset Blur on product.mp4" }));
+    await user.click(screen.getByRole("button", { name: "More for Blur on product.mp4" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reset to 12 px" }));
     await waitFor(() => expect(radius(store)).toBe(12));
-    await user.click(screen.getByRole("button", { name: "Remove Blur from product.mp4" }));
+    await user.click(screen.getByRole("button", { name: "More for Blur on product.mp4" }));
+    await user.click(screen.getByRole("menuitem", { name: "Remove effect" }));
     await waitFor(() => expect(product(store).effects).toBeUndefined());
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("button", { name: "Effects None" })).toBeInTheDocument();
@@ -228,22 +250,24 @@ describe("Properties: a clip's Blur (17B)", () => {
   it("opens Effects from +, and has no Effects section for sound clips", async () => {
     const { store, user } = await blurred();
     act(() => store.getState().setRailTool("media"));
+    act(() => useLayout.getState().setCollapsed("left", true));
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
+    expect(useLayout.getState().layout.left.collapsed).toBe(false);
     act(() => store.getState().selectClips(["c-music"]));
     expect(screen.queryByRole("button", { name: /^Effects/, expanded: false })).toBeNull();
   });
 
   it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {
-    const { store, user } = await setup();
+    const { store } = await setup();
     // Alt-click picks the sound clip alone; it shares its asset (a video) with the picture clip.
     const sound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.assetId === "m-interview")!;
     act(() => store.getState().selectClips([sound.id]));
-    expect(screen.queryByRole("heading", { name: "Effects" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Effects(?! work)/ })).toBeNull();
     expect(screen.getByRole("heading", { name: "Effects work on video clips" })).toBeInTheDocument();
     expect(screen.getByText("interview-b.mp4 is sound here. Its settings are in Properties.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Blur/ })).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    act(() => store.getState().setRailTool("motion"));
     expect(screen.getByRole("heading", { name: "Motion works on video clips" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
   });

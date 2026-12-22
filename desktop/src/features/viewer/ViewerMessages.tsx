@@ -136,7 +136,7 @@ export function FrameMessages({
       )}
       {cantShow && (
         <div className={styles.placeholder} role="status" data-unplayable={cantShow.problem.part}>
-          <MonitorX size={26} strokeWidth={1.5} aria-hidden />
+          <MonitorX size={24} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
           <strong className={styles.cantTitle}>
             This PC can't play {cantShow.asset.name}

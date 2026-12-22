@@ -1,6 +1,6 @@
 /*
  * Colour themes. Neutral is tokens.css, with no data-palette. Every other palette stands on Slate, the default until
- * 0.3.0: the first three blocks, which are Slate itself, and all the others change are its five chrome surfaces and
+ * 0.3.0: the first three blocks, which are Slate itself, and all the others change are its six chrome surfaces and
  * six interaction tokens. Footage, clip and track colours stay.
  * <html data-palette> is set by ThemeSync; SWATCHES in features/settings/palettes.ts mirrors panel/hover/accent.
  */
@@ -37,6 +37,8 @@
   --color-on-primary: var(--color-canvas);
   --color-error-bg: color-mix(in srgb, var(--color-error) 9%, var(--color-panel));
   --color-popover: var(--color-raised);
+  --color-menu: var(--color-popover);
+  --color-menu-control: var(--color-control);
   --color-dialog: var(--color-panel);
   --color-composer: var(--color-raised);
   --color-control: var(--color-pressed);
@@ -121,6 +123,8 @@
   --color-panel: #f6fbfd;
   --color-raised: #fcfeff;
   --color-hover: #e0edf3;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #c7d9e3;
   --color-accent: #005c82;
   --color-accent-hover: #004d70;
@@ -135,6 +139,8 @@
     --color-panel: #182631;
     --color-raised: #203440;
     --color-hover: #274354;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #385566;
     --color-accent: #69c7f2;
     --color-accent-hover: #8ad7fa;
@@ -149,6 +155,8 @@
   --color-panel: #182631;
   --color-raised: #203440;
   --color-hover: #274354;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #385566;
   --color-accent: #69c7f2;
   --color-accent-hover: #8ad7fa;
@@ -163,6 +171,8 @@
   --color-panel: #f6fbf8;
   --color-raised: #fcfefd;
   --color-hover: #e1eee6;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #c9dcd1;
   --color-accent: #146042;
   --color-accent-hover: #0c5035;
@@ -177,6 +187,8 @@
     --color-panel: #1b2925;
     --color-raised: #243831;
     --color-hover: #30483f;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #415b51;
     --color-accent: #8ddbb2;
     --color-accent-hover: #a5e7c4;
@@ -191,6 +203,8 @@
   --color-panel: #1b2925;
   --color-raised: #243831;
   --color-hover: #30483f;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #415b51;
   --color-accent: #8ddbb2;
   --color-accent-hover: #a5e7c4;
@@ -205,6 +219,8 @@
   --color-panel: #fbf8fd;
   --color-raised: #fefcff;
   --color-hover: #eee5f3;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #dccfe4;
   --color-accent: #733c88;
   --color-accent-hover: #603172;
@@ -219,6 +235,8 @@
     --color-panel: #2b2231;
     --color-raised: #392b40;
     --color-hover: #4a3651;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #60476a;
     --color-accent: #d7a5f0;
     --color-accent-hover: #e4bef8;
@@ -233,6 +251,8 @@
   --color-panel: #2b2231;
   --color-raised: #392b40;
   --color-hover: #4a3651;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #60476a;
   --color-accent: #d7a5f0;
   --color-accent-hover: #e4bef8;
@@ -247,6 +267,8 @@
   --color-panel: #fdf9f6;
   --color-raised: #fffdfc;
   --color-hover: #f4e7de;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #e5d3c7;
   --color-accent: #913f18;
   --color-accent-hover: #7b3312;
@@ -261,6 +283,8 @@
     --color-panel: #302622;
     --color-raised: #40302a;
     --color-hover: #503a32;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #664c41;
     --color-accent: #fbb78d;
     --color-accent-hover: #ffcca8;
@@ -275,6 +299,8 @@
   --color-panel: #302622;
   --color-raised: #40302a;
   --color-hover: #503a32;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #664c41;
   --color-accent: #fbb78d;
   --color-accent-hover: #ffcca8;

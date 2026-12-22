@@ -1,56 +1,19 @@
-/* Project settings (group 23, 23A frames): 444 px wide, 22 px insets, labels then a 264 px value column at 158 px. */
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: var(--space-16);
-  background: var(--color-scrim);
-}
-.box {
-  width: min(444px, 100%);
-  max-height: calc(100vh - 2 * var(--space-16));
-  overflow-y: auto;
-  padding: 14px 22px 22px;
-  border-radius: var(--radius-dialog);
-  background: var(--color-raised);
-  color: var(--color-text);
-  box-shadow: var(--shadow-dialog), 0 0 0 1px var(--color-control-border);
-}
-.form { display: grid; grid-template-columns: 136px minmax(0, 264px); column-gap: 0; row-gap: 16px; align-items: start; }
-.head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; margin: 0 -8px 4px 0; }
-.title { margin: 0; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); }
-.label { padding-top: 8px; font-size: 14px; line-height: 20px; }
-.value { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.input {
-  width: 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--color-panel);
-  color: var(--color-text);
-  font: inherit;
-  font-size: 14px;
-}
-.input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--color-error); }
-.input::placeholder { color: var(--color-text-muted); }
-.helper { margin: 0; font-size: 13px; line-height: 18px; color: var(--color-text-muted); }
-.error, .failure { display: flex; align-items: flex-start; gap: var(--space-4); margin: 0; color: var(--color-error); font-size: 13px; line-height: 18px; }
-.error > svg, .failure > svg { flex: none; margin-top: 1px; }
-.failure { grid-column: 1 / -1; }
-
-/* Canvas: the size and its aspect on the left, the preview well (88 × 96) on the right. */
-.canvas { display: flex; gap: 10px; }
-.canvasControls { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.custom { display: flex; align-items: center; gap: 6px; }
-.times { color: var(--color-text-muted); font-size: 13px; }
-.aspect { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding-left: 12px; }
-.swap { width: 32px; height: 28px; border-radius: 7px; background: var(--color-panel); }
-.well { flex: none; display: grid; place-items: center; width: 88px; height: 96px; border-radius: 9px; background: var(--color-panel); }
-.outline { box-sizing: border-box; border: 1.5px solid var(--color-accent); border-radius: 4px; background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
+/* Project settings: a column of names and a column of values, in the dialog and in Settings. */
+.inDialog { padding-top: var(--space-4); }
+.form { display: flex; flex-direction: column; gap: var(--space-16); max-width: 520px; padding-bottom: 2px; }
+.row { display: flex; align-items: flex-start; gap: var(--space-16); }
+.label { flex: none; width: 132px; line-height: 34px; color: var(--color-text-muted); }
+.value { flex: 1; min-width: 0; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
+/* What is wrong goes under the whole line, after a button that stands beside the field. */
+.line > [role="alert"] { order: 1; }
+.times { color: var(--color-text-dim); }
+.helper,
+.error { margin: 6px 0 0; }
+.helper { color: var(--color-text-dim); }
+.error { color: var(--color-error); overflow-wrap: anywhere; }
+.well { display: grid; flex: none; place-items: center; width: 44px; height: 34px; }
+.outline { display: block; box-sizing: border-box; border: 1.5px solid var(--color-text-muted); border-radius: 3px; }
 /* Swap turns only the outline, a quarter turn in 180 ms; its new size is there at once. */
 .outline[data-turn] { animation: turn 180ms ease-out; }
 @keyframes turn {
@@ -60,21 +23,5 @@
 @media (prefers-reduced-motion: reduce) {
   .outline[data-turn] { animation: none; }
 }
-
-.withClear { position: relative; display: flex; }
-.withClear .input { padding-right: 40px; }
-.clear { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; }
-
-.actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--space-8); margin-top: 8px; }
-
-/* "Discard changes?": over the dialog, Keep editing first. */
-.confirm {
-  position: fixed;
-  z-index: 101;
-  width: min(320px, calc(100% - 32px));
-  padding: 20px 22px;
-  border-radius: var(--radius-dialog);
-  background: var(--color-raised);
-  box-shadow: var(--shadow-dialog), 0 0 0 1px var(--color-control-border);
-}
-.confirmTitle { margin: 0 0 8px; font-size: 16px; font-weight: var(--weight-semibold); }
+/* Stands at the start of the dialog's foot, the buttons at its end. */
+.saved { min-width: 0; margin-inline-end: auto; overflow: hidden; color: var(--color-text-dim); text-overflow: ellipsis; white-space: nowrap; }

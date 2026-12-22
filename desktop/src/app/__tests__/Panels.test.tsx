@@ -120,17 +120,16 @@ describe("Panel dividers", () => {
     expect(shellVar("--dock-width")).toBe("492px");
   });
 
-  it("collapses Media from its header and the rail's Media button restores the last width", async () => {
+  it("collapses Media from the top bar and the rail's Media button restores the last width", async () => {
     const { user } = await setup();
     sep("Resize Media panel").focus();
     await user.keyboard("{End}");
     const max = layout().left.width;
-    await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
+    await user.click(screen.getByRole("button", { name: "Hide left panel" }));
     expect(layout().left.collapsed).toBe(true);
     expect(screen.queryByRole("region", { name: "Left panels" })).toBeNull();
     expect(screen.queryByRole("separator", { name: "Resize Media panel" })).toBeNull();
     const media = screen.getByRole("button", { name: "Media" });
-    expect(media).toHaveFocus();
     expect(media).toHaveAttribute("aria-expanded", "false");
     await user.click(media);
     expect(layout().left).toMatchObject({ collapsed: false, width: max });

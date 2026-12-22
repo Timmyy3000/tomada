@@ -39,12 +39,12 @@ describe("the project menu", () => {
     await open(user);
     expect(labels("Project")).toEqual(["Back to Home", "New project", "Open project", "Project settings", "Export", "Edit", "View", "Keyboard shortcuts", "Settings"]);
     await user.hover(item("Project", "Edit")); // pointing at one opens it
-    expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split every track", "Trim start to playhead", "Trim end to playhead", "Delete, close the gap"]);
+    expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split every track", "Trim start to playhead", "Trim end to playhead", "Delete, close the gap", "Delete"]);
     expect(item("Edit", "Split at playhead")).toHaveAttribute("aria-keyshortcuts", "Control+K");
     expect(within(menu("Edit")).getByText("Ctrl+Shift+K")).toBeInTheDocument();
     await user.hover(item("Project", "View"));
     expect(screen.queryByRole("menu", { name: "Edit" })).toBeNull();
-    expect(labels("View")).toEqual(["Media", "Agent", "Properties", "Fit timeline", "Expand viewer", "Light", "Dark", "Follow system", "Reset layout"]);
+    expect(labels("View")).toEqual(["Media", "Agent", "Properties", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
     await user.hover(item("Project", "Settings"));
     expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
     // The focus was in View: it stays in the menu, so Delete isn't the timeline's.
@@ -123,6 +123,31 @@ describe("the project menu", () => {
     expect(name()).toHaveFocus();
   });
 
+  it("Theme stands beside View, with the same keys: each level opens with right and closes with left or Escape", async () => {
+    const user = await editor();
+    alt();
+    item("Project", "View").focus();
+    await user.keyboard("{ArrowRight}");
+    item("View", /^Theme/).focus();
+    expect(item("View", /^Theme/)).toHaveTextContent("Dark");
+    await user.keyboard("{ArrowRight}");
+    expect(within(menu("Theme")).getByRole("menuitemradio", { name: "Dark" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(within(menu("Theme")).getByRole("menuitemradio", { name: "Light" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "Theme" })).toBeNull();
+    expect(item("View", /^Theme/)).toHaveFocus();
+    await user.keyboard("{Enter}{ArrowLeft}{ArrowLeft}");
+    expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
+    expect(item("Project", "View")).toHaveFocus();
+    // Pointing elsewhere in View closes Theme only, and keeps the focus in the menu.
+    await user.keyboard("{ArrowRight}");
+    await user.hover(item("View", /^Theme/));
+    await user.hover(item("View", "Reset layout"));
+    expect(screen.queryByRole("menu", { name: "Theme" })).toBeNull();
+    expect(item("View", "Reset layout")).toHaveFocus();
+  });
+
   it("Enter runs an item with focus given back first: Keyboard shortcuts, then Escape returns to where you were", async () => {
     const user = await editor();
     const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
@@ -155,8 +180,12 @@ describe("the project menu", () => {
     await user.click(within(menu("View")).getByRole("menuitemcheckbox", { name: "Properties" }));
     expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
     await open(user, "View");
-    expect(within(menu("View")).getByRole("menuitemradio", { name: "Dark" })).toBeChecked();
-    await user.click(within(menu("View")).getByRole("menuitemradio", { name: "Light" }));
+    await user.hover(item("View", /^Theme/));
+    expect(within(menu("Theme")).getByRole("menuitemradio", { name: "Dark" })).toBeChecked();
+    // The tick is drawn, and only there.
+    const ticked = (m: string) => [...menu(m).querySelectorAll("button")].filter((b) => b.querySelector(".lucide-check")).map((b) => b.textContent);
+    expect([ticked("View"), ticked("Theme")]).toEqual([["Media", "Properties"], ["Dark"]]);
+    await user.click(within(menu("Theme")).getByRole("menuitemradio", { name: "Light" }));
     expect(document.documentElement).toHaveAttribute("data-theme", "light");
     fireEvent.keyDown(document.body, { key: "n", ctrlKey: true });
     expect(screen.getByRole("dialog", { name: /New project/ })).toBeInTheDocument();
@@ -180,13 +209,13 @@ describe("the project menu", () => {
     expect(bar()).toBeInTheDocument();
   });
 
-  it("Project settings renames the project and changes its canvas; Save changes waits for a change (23)", async () => {
+  it("Project settings is a page of Settings: it renames the project and changes its canvas", async () => {
     const user = await editor();
     await open(user);
     await user.click(item("Project", "Project settings"));
-    const dialog = screen.getByRole("dialog", { name: "Project settings" });
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(within(dialog).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
     const save = within(dialog).getByRole("button", { name: "Save changes" });
-    expect(save).toBeDisabled();
     const name = within(dialog).getByLabelText("Name");
     await user.type(name, " ");
     expect(save).toBeDisabled(); // a trailing space changes nothing
@@ -195,11 +224,11 @@ describe("the project menu", () => {
     await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));
     await user.click(screen.getByRole("option", { name: "1080 × 1920" }));
     await user.click(save);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Project settings" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Renamed cut");
     await open(user);
     await user.click(item("Project", "Project settings"));
-    const again = screen.getByRole("dialog", { name: "Project settings" });
+    const again = screen.getByRole("dialog", { name: "Settings" });
     expect(within(again).getByLabelText("Name")).toHaveValue("Renamed cut");
     expect(within(again).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1080 × 1920");
   });

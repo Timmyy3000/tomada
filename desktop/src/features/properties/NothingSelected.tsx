@@ -1,16 +1,15 @@
-import { useState } from "react";
-import { Captions, Layers, MousePointer2, Shapes, Type } from "lucide-react";
-import { Button } from "../../components/Button";
+import type { ReactNode } from "react";
+import { Captions, Layers, MousePointer2, Settings, Shapes, Type } from "lucide-react";
+import { MenuItem } from "../../components/Menu";
 import { cuesOf } from "../../domain/captions";
 import { clipName } from "../../domain/clips";
 import { clipEnd, withLinked } from "../../domain/edits";
 import { groupsOf } from "../../domain/layers";
 import type { Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { ProjectSettingsDialog } from "../home/ProjectSettingsDialog";
-import { draftOf, patchOf, rateLabel, type SettingsDraft } from "../home/projectSettings";
+import { rateLabel } from "../home/projectSettings";
 import { clipKind } from "./ClipProperties";
-import { clock, Fact, Facts, Head, Item, Items, Main } from "./parts";
+import { clock, Fact, Facts, Head, Item, Items, Main, More, Value, Why } from "./parts";
 import styles from "./parts.module.css";
 
 /** What is on at `frame`, the topmost first: each to select. */
@@ -27,15 +26,14 @@ function underPlayhead(project: Project, frame: number) {
 }
 
 /** Its own, so that playing draws only the time anew. */
-function PlayheadHead({ fps }: { fps: number }) {
+function PlayheadHead({ fps, children }: { fps: number; children: ReactNode }) {
   const frame = useEditor((s) => s.frame);
-  return <Head picture={<MousePointer2 size={18} />} name="Under the playhead" detail={`${clock(frame, fps)}, nothing selected`} />;
+  return <Head picture={<MousePointer2 size={18} />} name="Under the playhead" detail={`${clock(frame, fps)}, nothing selected`}>{children}</Head>;
 }
 
 /** Nothing selected: what could be, and what the film is. */
 export function NothingSelected({ project }: { project: Project }) {
   const api = useEditorApi();
-  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const { sequence: seq, media } = project;
   // Said in one word, so that a frame on which nothing comes or goes draws nothing.
   useEditor((s) => {
@@ -46,7 +44,13 @@ export function NothingSelected({ project }: { project: Project }) {
   const s = api.getState;
   return (
     <>
-      <PlayheadHead fps={seq.fps} />
+      <PlayheadHead fps={seq.fps}>
+        <More name="the film">
+          <MenuItem icon={<Settings size={16} />} onClick={() => s().openSettings("project")}>
+            Project settings
+          </MenuItem>
+        </More>
+      </PlayheadHead>
       <Main>
         {cue || layers.length || clips.length ? (
           <Items label="Under the playhead">
@@ -62,7 +66,7 @@ export function NothingSelected({ project }: { project: Project }) {
             })}
           </Items>
         ) : (
-          <p className={`${styles.why} ${styles.dim}`}>Nothing here.</p>
+          <Why>Nothing here.</Why>
         )}
       </Main>
       <section className={styles.foot} aria-labelledby="props-film">
@@ -70,24 +74,14 @@ export function NothingSelected({ project }: { project: Project }) {
           Film
         </h3>
         <Facts>
-          <Fact label="Size">{`${seq.frame.width} × ${seq.frame.height}`}</Fact>
-          <Fact label="Frame rate">{rateLabel(seq.rate ?? String(seq.fps))}</Fact>
+          <Fact label="Size">
+            <Value wide>{`${seq.frame.width} × ${seq.frame.height}`}</Value>
+          </Fact>
+          <Fact label="Frame rate">
+            <Value wide>{rateLabel(seq.rate ?? String(seq.fps))}</Value>
+          </Fact>
         </Facts>
-        <Button className={styles.start} onClick={() => setSettings(draftOf(project.name, seq))}>
-          Project settings
-        </Button>
       </section>
-      {settings && (
-        <ProjectSettingsDialog
-          mode="edit"
-          initial={settings}
-          onSubmit={async (d) => {
-            await s().saveSettings(patchOf(settings, d));
-            setSettings(null);
-          }}
-          onClose={() => setSettings(null)}
-        />
-      )}
     </>
   );
 }

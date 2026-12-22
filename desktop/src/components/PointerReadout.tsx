@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import styles from "./PointerReadout.module.css";
 
 /** How far from the pointer, and from the window's edges. */
-const OFF = 14;
+const OFF = 18;
 const EDGE = 8;
 
 /**

@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { PanelLeftClose, PanelRightClose, Rows2 } from "lucide-react";
+import { PanelRightClose, SquareSplitVertical } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
+import { TOOLS } from "../../features/media/ToolRail";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
 import { Menu, MenuItem } from "../../components/Menu";
 import { beginTabPress, useDockDrag } from "./drag";
@@ -44,7 +45,7 @@ function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
   };
   return (
     <IconButton label={together ? "Show Agent and Properties" : "Put Properties back in a tab"} title={together ? `Show ${PANEL_LABEL[other]} too` : undefined} aria-pressed={!together} onClick={press}>
-      <Rows2 size={16} />
+      <SquareSplitVertical size={17} />
     </IconButton>
   );
 }
@@ -77,9 +78,9 @@ export function StackView({
   // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
   const hidden = useLayout((l) => l.layout.hidden);
   const strip = stripTabs(hidden, stack);
-  // Effects and Captions show in Media's place while they are chosen in the rail.
-  const takeover = useEditor((s) => (s.railTool === "effects" ? "Effects" : s.railTool === "captions" ? "Captions" : null));
-  const tabLabel = (panel: PanelId) => (panel === "media" && takeover ? takeover : PANEL_LABEL[panel]);
+  // The rail's other tools show in Media's place while they are chosen.
+  const takeover = useEditor((s) => TOOLS.find((t) => t.id === s.railTool)!.label);
+  const tabLabel = (panel: PanelId) => (panel === "media" ? takeover : PANEL_LABEL[panel]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -115,8 +116,8 @@ export function StackView({
   };
 
   return (
-    <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
-      <div className={styles.header} data-dock-header>
+    <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`} data-lifted={(dragging && strip.length === 1 && strip[0] === dragging) || undefined}>
+      <div className={styles.header} data-dock-header data-side={side} data-several={strip.length > 1 || undefined}>
         <div className={styles.tabs} data-single={strip.length === 1 || undefined} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
           {strip.map((panel) => {
             const tab = (
@@ -158,9 +159,10 @@ export function StackView({
           {/* The active panel can put its own actions here (Media's Import). */}
           <span className={styles.slot} key={stack.active} ref={slotRef} />
           <BothButton panel={stack.active} stack={stack} />
-          {first && (
-            <IconButton id={`collapse-${side}`} label={`Collapse ${side} panel`} onClick={() => onCollapse(side)}>
-              {side === "left" ? <PanelLeftClose size={16} /> : <PanelRightClose size={16} />}
+          {/* The left side closes from the rail, or its button in the top bar. */}
+          {first && side === "right" && (
+            <IconButton id="collapse-right" label="Collapse right panel" onClick={() => onCollapse(side)}>
+              <PanelRightClose size={17} />
             </IconButton>
           )}
         </div>

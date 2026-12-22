@@ -112,7 +112,7 @@ describe("MediaPanel", () => {
     expect(screen.getByRole("listbox")).toHaveAccessibleName("Sound");
     expect(screen.getByRole("button", { name: "View options, showing Sound" })).toBeInTheDocument();
     await choose(user, "Folder", /^All folders$/);
-    await choose(user, "Type", /^Audio ?1$/);
+    await choose(user, "Type", /^Audio$/);
     expect(options().map((o) => o.getAttribute("data-asset-id"))).toEqual(["m-music"]);
     // Nothing of the kind in the folder: one press shows every file again.
     await choose(user, "Folder", /^Sound/);
@@ -248,6 +248,56 @@ describe("MediaPanel", () => {
     }
   });
 
+  it("keeps the search in sight when a narrow panel it was typed in gets wider", async () => {
+    cleanup();
+    const resized: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) {
+        resized.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
+    try {
+      const user = userEvent.setup();
+      mount();
+      await user.type(screen.getByRole("searchbox", { name: "Search media" }), "beach");
+      width.mockReturnValue(300);
+      act(() => resized.forEach((f) => f()));
+      expect(screen.getByRole("searchbox", { name: "Search media" })).toHaveValue("beach");
+      await user.click(screen.getByRole("button", { name: "Close search" }));
+      expect(options()).toHaveLength(7);
+    } finally {
+      width.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("marks a file whose sound can't play here on its picture, not only for a screen reader", () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, codecs: { video: "h264", audio: "dts" } } : m)) } });
+    });
+    const mark = within(row("harbor.mp4")).getByRole("img", { name: /^Sound can't play here/ });
+    expect(mark.closest(".visually-hidden")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("says how many files an empty folder has as it does for the others", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, folders: [...p.folders, { id: "f-none", name: "Unused" }] } });
+    });
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    const said = (name: RegExp) => screen.getByRole("menuitemradio", { name }).lastElementChild!;
+    expect(said(/^Unused/)).toHaveTextContent(/^0$/);
+    expect(said(/^Unused/).className).toBe(said(/^Sound/).className);
+  });
+
   it("sorts by name, and the newest and the longest first", async () => {
     const user = userEvent.setup();
     const ids = store.getState().project!.media.map((m) => m.id);
@@ -281,7 +331,7 @@ describe("MediaPanel", () => {
         }),
     );
     await user.upload(screen.getByTestId("media-import-input"), [new File(["x"], "new.mp4", { type: "video/mp4" })]);
-    expect(screen.getByText("Importing 1 file…")).toBeInTheDocument();
+    expect(screen.getByText("Importing 1 file")).toBeInTheDocument();
     await act(async () => finish());
     expect(row("new.mp4")).toBeInTheDocument();
     expect(screen.getByText("Imported 1 file.")).toBeInTheDocument();
@@ -533,26 +583,26 @@ describe("MediaPanel: add at the playhead", () => {
     // The next that needs help takes its place in the foot, though it isn't picked.
     expect(foot()).toHaveTextContent("beach-01.mov");
     pick("m-beach");
-    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
     expect(locateMedia).toHaveBeenCalledWith("p-walkthrough", "m-beach");
     expect(foot()).toBeNull();
     // A file with other contents comes back as new media: it's added, and the missing one stays missing.
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
-    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
     expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
     expect(row("other-take.mp4")).toBeInTheDocument();
     // Picking it again: it's already there.
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
-    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 is already in Media.");
     expect(store.getState().project!.media.filter((m) => m.id === "m-other")).toHaveLength(1);
     // A refusal says why, in the app's words.
     locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 is outside the workspace."));
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
     expect(store.getState().toast?.text).toBe("b.mp4 is outside the workspace.");
   });
 

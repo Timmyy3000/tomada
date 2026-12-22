@@ -6,12 +6,13 @@
 /* Something is left out of the list. */
 .filtered, .filtered:hover { color: var(--color-accent); }
 
-.search { display: flex; flex: none; padding: var(--space-4) var(--space-16) var(--space-8); }
-.empty { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-12) var(--space-16); }
+.search { display: flex; flex: none; padding: 0 var(--space-16) 10px; }
+.empty { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-8) var(--space-16); }
 
-.options { width: 216px; }
-.option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); min-height: 30px; padding: 0 10px; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
-.optionSize { width: 56px; }
+.options { width: 214px; }
+.option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); padding: var(--space-4) 10px var(--space-8); color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.option[data-last] { padding-bottom: 6px; }
+.optionSize { flex: none; width: 56px; }
 
 .listWrap { flex: 1; min-height: 0; }
 /* The files, as a list: one line each. Its sides leave room for the overlay scrollbar. */
@@ -24,16 +25,17 @@
   height: 40px;
   padding: 0 var(--space-8);
   border-radius: var(--radius-control);
-  color: var(--color-text-soft);
+  color: var(--color-fill);
   cursor: default;
   user-select: none;
   --focus-ring-offset: -2px;
 }
 .row:hover { background: var(--color-raised); color: var(--color-text); }
 .row[aria-selected="true"] { background: var(--color-hover); color: var(--color-text); }
-.meta { display: inline-flex; align-items: center; gap: var(--space-4); flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-small-leading); font-variant-numeric: tabular-nums; }
+.meta { display: inline-flex; align-items: center; gap: var(--space-4); flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-ui-leading); }
 /* One line, the stem ellipsised and the extension kept (UX). */
-.oneLine { display: flex; flex: 1; min-width: 0; white-space: nowrap; font-size: var(--type-ui-size); }
+.oneLine { display: flex; flex: 1; min-width: 0; white-space: nowrap; font-size: 12.5px; }
+.name { flex: 1; min-width: 0; overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ext { flex: none; }
 .unplayable { display: inline-flex; color: var(--color-warning); }
@@ -41,7 +43,7 @@
 /* And as pictures. The ring of the picked one stands outside it, so the sides keep room for it. */
 .grid { display: grid; align-content: start; gap: var(--space-8); height: 100%; padding: var(--space-4) var(--space-16) var(--space-16); overflow-y: auto; }
 .tile { position: relative; min-width: 0; border-radius: var(--radius-small); cursor: default; user-select: none; }
-.tile[aria-selected="true"] { box-shadow: 0 0 0 2px var(--color-panel), 0 0 0 3.5px var(--color-accent); --focus-ring-offset: 4px; }
+.tile[aria-selected="true"] { box-shadow: 0 0 0 3.5px var(--color-accent); --focus-ring-offset: 4px; }
 
 .thumb {
   position: relative;
@@ -56,14 +58,18 @@
 .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .row .thumb { width: 50px; height: 28px; border-radius: 5px; }
 .tile .thumb { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius-small); }
-.row:is(:hover, [aria-selected="true"]) .thumb { background: var(--color-panel); }
 .thumb.sound { background: var(--clip-audio); color: var(--clip-audio-ink); }
 .thumb[data-state="failed"] { flex-direction: column; gap: 2px; }
 .thumbLabel { font-size: 11px; line-height: 14px; }
 .tile[data-problem] .thumb { padding-bottom: 14px; color: var(--color-warning); }
+.row[data-problem] .thumb { color: var(--color-text-dim); }
 /* On the timeline. */
-.used { position: absolute; top: 6px; left: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-viewer-white); box-shadow: 0 0 0 1px var(--color-picture-tag); }
+.used { position: absolute; top: 6px; left: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-viewer-label); }
+.thumb:not(:has(img)) .used { background: var(--color-text); }
 .row .used { top: 3px; left: 3px; }
+
+/* Its sound can't play here: beside the dot, where neither the name nor the length comes. */
+.tileMark { position: absolute; top: 5px; left: 15px; display: inline-flex; padding: 2px; border-radius: 5px; background: var(--color-picture-tag); color: var(--color-viewer-label); }
 
 /* What a picture is called and how long it is, while it is pointed at, focused or picked. Seen or not, both are read out. */
 .tileName {
@@ -72,7 +78,7 @@
   padding: 20px 7px 5px;
   border-radius: 0 0 var(--radius-small) var(--radius-small);
   background: linear-gradient(to top, color-mix(in srgb, var(--color-viewer-black) 94%, transparent), color-mix(in srgb, var(--color-viewer-black) 88%, transparent) 20px, transparent);
-  color: var(--color-viewer-white);
+  color: var(--color-viewer-label);
   font-size: 11.5px;
   line-height: 15px;
   white-space: nowrap;
@@ -80,7 +86,7 @@
   text-overflow: ellipsis;
   pointer-events: none;
 }
-.length { position: absolute; top: 5px; right: 5px; padding: 0 5px; border-radius: 5px; background: var(--color-picture-tag); color: var(--color-viewer-white); font-size: 10.5px; line-height: 15px; font-variant-numeric: tabular-nums; }
+.length { position: absolute; top: 5px; right: 5px; padding: 0 5px; border-radius: 5px; background: var(--color-picture-tag); color: var(--color-viewer-label); font-size: 10.5px; line-height: 15px; }
 .tileName, .length { opacity: 0; }
 .tile:is(:hover, :focus-visible, [aria-selected="true"]) :is(.tileName, .length), .tile[data-problem] .tileName, .grid[data-names] .tileName { opacity: 1; }
 
@@ -111,6 +117,7 @@
   box-shadow: inset 0 0 0 1.5px var(--color-accent);
   color: var(--color-text);
   font-size: 14px;
+  line-height: 18px;
   font-weight: var(--weight-semibold);
   opacity: 0.96;
   pointer-events: none;

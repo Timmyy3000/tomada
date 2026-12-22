@@ -1,5 +1,2 @@
 /* Above everything but dialogs, at the top of the picture: nothing can be saved until the engine is back. */
-.bar { position: fixed; top: calc(var(--toolbar-height) + var(--space-24)); left: 50%; z-index: 90; width: max-content; max-width: min(600px, calc(100vw - 32px)); box-shadow: var(--shadow-popover); transform: translateX(-50%); }
-.details { margin-top: var(--space-4); }
-.details summary { width: max-content; cursor: pointer; }
-.details summary:hover { color: var(--color-text); }
+.bar { position: fixed; top: calc(var(--toolbar-height) + var(--space-24)); left: anchor(--viewer center, 50%); z-index: var(--layer-notice); width: min(600px, calc(100vw - 32px)); transform: translateX(-50%); }

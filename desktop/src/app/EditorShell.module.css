@@ -23,21 +23,23 @@
 .splitRight { grid-area: rsplit; }
 .splitTimeline { grid-area: tsplit; }
 
-.top { grid-area: top; display: flex; align-items: center; gap: var(--space-4); margin-right: calc(var(--space-8) * -1); min-width: 0; }
-.save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; }
+.top { grid-area: top; display: flex; align-items: center; gap: 6px; margin-right: calc(var(--space-8) * -1); min-width: 0; }
+.save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
 .save[data-kind="failed"] { color: var(--color-error); }
 .save { margin-left: var(--space-8); }
 .spacer { flex: 1; }
-.panelButton[aria-expanded="true"]:not(:hover) { background: transparent; }
-.top > button:last-of-type { margin: 0 var(--space-8); }
+.panelButton[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--color-text-muted); }
+/* The two digits and the sign, whichever they are. */
+.percent { display: inline-grid; justify-items: start; margin-left: calc(4px - 7px); font-variant-numeric: tabular-nums; }
+.percent::after { content: "00%"; height: 0; overflow: hidden; visibility: hidden; }
 /* The card of a running export hangs under it. */
-.export { anchor-name: --export; }
-.windowControls { margin-left: var(--space-4); }
+.export { margin: 0 var(--space-8); anchor-name: --export; }
+.windowControls { margin-left: -2px; }
 
 .rail { grid-area: rail; min-height: 0; }
 .media { grid-area: media; min-height: 0; min-width: 0; }
 .media[hidden] { display: none; }
-.viewer { grid-area: viewer; min-height: 0; min-width: 0; }
+.viewer { anchor-name: --viewer; grid-area: viewer; min-height: 0; min-width: 0; }
 :global(html.theme-wave) .viewer { view-transition-name: tomada-viewer; }
 /* Auto height follows the track count; a dragged height is fixed and the tracks scroll inside. */
 .timeline {

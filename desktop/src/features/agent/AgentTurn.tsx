@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import { formatCompact } from "../../domain/time";
 import { Answer } from "./Answer";
+import { readable } from "./markdown";
 import styles from "./AgentPanel.module.css";
 
 /** Each step in the user's words, one sentence-case label per tool: Tomada's MCP tools and the providers' own. */
@@ -46,6 +47,13 @@ const STEP_LABEL: Record<string, string> = {
   "file change": "Change files",
   "web search": "Search the web",
 };
+/** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
+const LOOKS = new Set(
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_range render_compare render_verify render_audio render_pcm_window cache_status app_session Read Glob Grep".split(" "),
+);
+/** Whether asking the same again can't do something twice. */
+export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));
+
 /** A tool missing from the map: its own name, in sentence case. */
 const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
@@ -103,8 +111,8 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
               {q.answer === "allowed" ? "Allowed" : "Declined"}
             </span>
           )}
-          <p className={styles.askTitle}>{q.title}</p>
-          {q.detail && <p className={styles.askDetail}>{q.detail}</p>}
+          <p className={styles.askTitle}>{readable(q.title)}</p>
+          {q.detail && <p className={styles.askDetail}>{readable(q.detail)}</p>}
           {!q.answer && (
             <div className={styles.askActions}>
               <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, true)}>
@@ -121,13 +129,15 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
         <details className={styles.activity} onToggle={(e) => setOpen(e.currentTarget.open)}>
           <summary className={styles.line}>
             {line}
-            <ChevronRight size={14} className={styles.chevron} aria-hidden />
+            {open ? <ChevronDown size={14} className={styles.chevron} aria-hidden /> : <ChevronRight size={14} className={styles.chevron} aria-hidden />}
             {working && <Elapsed since={message.at} />}
           </summary>
           <ul>
             {a.steps.map((s) => (
               <li key={s.id} className={styles.step} data-state={s.state}>
-                {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={14} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+                <span className={styles.stepIcon}>
+                  {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+                </span>
                 <span className={styles.stepName}>{stepLabel(s)}</span>
                 {s.error && (
                   <span className={styles.stepError} title={s.error}>
@@ -140,7 +150,8 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
         </details>
       ) : (
         (working || landed) && (
-          <div className={styles.line}>
+          // The question itself says that it waits; this only says so aloud.
+          <div className={waiting ? "visually-hidden" : styles.line}>
             {line}
             {working && <Elapsed since={message.at} />}
           </div>

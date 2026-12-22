@@ -1,3 +1,4 @@
 /* OverlayScroll box: fills the tab; the panel body inside it scrolls. */
 .panelWrap { height: 100%; container: properties / inline-size; }
-.panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
+/* A choice of two or three in here: halves of one width, and a fill that stands on the field. */
+.panel { --tab-basis: 0px; --tab-fill: var(--color-control-border); display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }

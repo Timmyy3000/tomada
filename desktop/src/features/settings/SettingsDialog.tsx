@@ -1,17 +1,19 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
+import { draftOf, patchOf } from "../home/projectSettings";
+import { useProjectForm } from "../home/ProjectSettingsDialog";
 import appIcon from "../../../src-tauri/icons/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
-import { PALETTES, SWATCHES } from "./palettes";
+import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { ClaudeMark, CodexMark } from "./providerMarks";
 import styles from "./SettingsDialog.module.css";
 
@@ -24,6 +26,7 @@ export function isSettingsKey(e: Pick<globalThis.KeyboardEvent, "key" | "ctrlKey
 export function SettingsHost() {
   const page = useEditor((s) => s.settings);
   const api = useEditorApi();
+  const project = useEditor((s) => (s.screen === "editor" ? s.project?.id : undefined));
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (!isSettingsKey(e) || e.defaultPrevented || api.getState().settings) return;
@@ -35,7 +38,8 @@ export function SettingsHost() {
     return () => window.removeEventListener("keydown", onKey);
   }, [api]);
   if (!page) return null;
-  return <SettingsDialog page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
+  // Another project, another dialog: what was typed for one is never shown with, or saved into, the next.
+  return <SettingsDialog key={project ?? ""} page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
 }
 
 const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
@@ -45,40 +49,61 @@ const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "about", label: "About", icon: Info },
 ];
 
-/** Settings: a dialog with its pages on the left. */
+/** Settings: a dialog with its pages on the left. The open project's page comes first. */
 export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; onPage: (p: SettingsPage) => void; onClose: () => void }) {
+  const api = useEditorApi();
+  const project = useEditor((s) => (s.screen === "editor" ? s.project : null));
+  // Here and not on the page, so what was typed stays while another page is looked at.
+  const [start] = useState(() => draftOf(project?.name ?? "", project?.sequence));
+  const form = useProjectForm({
+    mode: "edit",
+    initial: start,
+    onSubmit: async (d) => {
+      await api.getState().saveSettings(patchOf(start, d));
+      onClose();
+    },
+    onClose,
+  });
+  const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...PAGES] : PAGES;
+  const at = pages.some((p) => p.id === page) ? page : "general";
+  const close = project ? form.dismiss : onClose;
   return (
-    <DialogFrame title="Settings" bare width={920} height={640} onClose={onClose}>
-      <div className={styles.layout}>
-        <nav className={styles.nav} aria-label="Settings pages">
-          <h2 className={styles.title}>Settings</h2>
-          {PAGES.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={styles.navItem}
-              aria-current={p.id === page ? "page" : undefined}
-              data-first={p.id === page || undefined}
-              onClick={() => onPage(p.id)}
-            >
-              <p.icon size={16} aria-hidden />
-              {p.label}
-            </button>
-          ))}
-        </nav>
-        <main className={styles.main}>
-          <div className={styles.head}>
-            <h2 className={styles.pageTitle}>{PAGES.find((p) => p.id === page)?.label}</h2>
-            <IconButton label="Close" data-close onClick={onClose}>
-              <X size={18} />
-            </IconButton>
-          </div>
-          <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
-            {page === "general" ? <General /> : page === "providers" ? <Providers /> : page === "about" ? <About /> : <Shortcuts />}
-          </OverlayScroll>
-        </main>
-      </div>
-    </DialogFrame>
+    <>
+      <DialogFrame title="Settings" bare width={920} height={640} onClose={close}>
+        <div className={styles.layout}>
+          <nav className={styles.nav} aria-label="Settings pages">
+            <h2 className={styles.title}>Settings</h2>
+            {pages.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={styles.navItem}
+              data-apart={p.id === "project" || undefined}
+                aria-current={p.id === at ? "page" : undefined}
+                data-first={p.id === at || undefined}
+                onClick={() => onPage(p.id)}
+              >
+                <p.icon size={16} aria-hidden />
+                {p.label}
+              </button>
+            ))}
+          </nav>
+          <main className={styles.main}>
+            <div className={styles.head}>
+              <h2 className={styles.pageTitle}>{pages.find((p) => p.id === at)?.label}</h2>
+              <IconButton label="Close" data-close onClick={close}>
+                <X size={18} />
+              </IconButton>
+            </div>
+            <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
+              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "about" ? <About /> : <Shortcuts />}
+            </OverlayScroll>
+            {at === "project" && <div className={styles.foot}>{form.footer}</div>}
+          </main>
+        </div>
+      </DialogFrame>
+      {project && form.question}
+    </>
   );
 }
 
@@ -102,25 +127,28 @@ function General() {
         <Tabs choice label="Appearance" className={styles.appearance} value={theme} options={APPEARANCES} onChange={switchTheme} />
       </div>
       <section>
-        <h3 id={paletteId} className={styles.rowLabel}>
+        <h3 id={paletteId} className={styles.themeLabel}>
           Colour theme
         </h3>
         <div role="radiogroup" aria-labelledby={paletteId} className={styles.palettes}>
           {PALETTES.map((p) => {
             const [panel, hover, accent] = SWATCHES[p.id][mode];
+            const tile = TILES[p.id];
+            const block = mode === "dark" ? tile.block : panel;
+            const line = mode === "dark" ? tile.line : hover;
             return (
               <label key={p.id} className={styles.choice}>
                 <input type="radio" className={styles.choiceInput} name="palette" checked={palette === p.id} onChange={() => setPalette(p.id)} />
-                <span className={styles.swatch} style={{ background: panel }} aria-hidden>
-                  <span style={{ background: hover }} />
+                <span className={styles.swatch} style={{ background: tile[mode] }} aria-hidden>
+                  <span style={{ background: block }} />
                   <span>
-                    <span style={{ background: hover }} />
-                    <span style={{ background: hover }}>
+                    <span style={{ background: block }} />
+                    <span style={{ background: block }}>
                       <span style={{ background: accent }} />
-                      <span style={{ background: accent }} />
+                      <span style={{ background: line }} />
                     </span>
                   </span>
-                  <span style={{ background: hover }} />
+                  <span style={{ background: block }} />
                 </span>
                 <span className={styles.choiceLabel}>{p.label}</span>
               </label>
@@ -268,12 +296,24 @@ function Shortcuts() {
       <div ref={searchRef} className={styles.search}>
         <TextField
           label="Search shortcuts"
+          type="search"
           placeholder="Search by action or key"
           icon={<Search size={15} />}
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}
-          onClear={() => setQuery("")}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && query) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
         />
+        {query && (
+          <IconButton label="Clear search" onClick={clear}>
+            <X size={15} />
+          </IconButton>
+        )}
       </div>
       {searching ? (
         results.length === 0 ? (
@@ -310,7 +350,7 @@ function ShortcutTable({ rows, caption }: { rows: Shortcut[]; caption: string })
       <colgroup>
         <col />
         <col className={styles.colKey} />
-        <col className={styles.colKey} />
+        <col className={styles.colAlt} />
       </colgroup>
       <thead className="visually-hidden">
         <tr>

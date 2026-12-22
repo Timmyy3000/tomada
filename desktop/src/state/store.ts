@@ -5,6 +5,7 @@ import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
+import type { ProviderEvent } from "../../agent-host/events";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
@@ -37,7 +38,7 @@ import type {
 
 export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
-export type SettingsPage = "general" | "shortcuts" | "providers" | "about";
+export type SettingsPage = "general" | "shortcuts" | "providers" | "about" | "project";
 
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
@@ -92,6 +93,9 @@ function savedModel(): ModelChoice | null {
   }
 }
 /** Each provider's own list, once it has come. */
+/** How often an answer being written is shown anew. */
+const AGENT_TEXT_MS = 50;
+
 type ModelCatalog = Partial<Record<AgentProviderId, AgentModel[]>>;
 /**
  * The models the composer offers: those of connected providers, by provider. Without its list a provider offers its
@@ -120,7 +124,11 @@ function savedPalette(): Palette {
 }
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
-export type RailTool = "media" | "captions" | "effects";
+export type RailTool = "media" | "captions" | "effects" | "transitions" | "motion";
+/** The tools whose picks show in the viewer before they are applied. */
+const PREVIEWS: readonly RailTool[] = ["effects", "transitions", "motion"];
+/** A cut or a dissolve picked while one of them is open brings its own forward. */
+const toTransitions = (s: { railTool: RailTool }, picked: unknown) => (picked && PREVIEWS.includes(s.railTool) ? { railTool: "transitions" as const } : {});
 
 
 export interface SourcePreview {
@@ -1322,10 +1330,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         await serial(async () => {});
       },
       layersBack: (layers) => hand.back(layers),
-      saveSettings: (patch) =>
-        serial(async () => {
+      saveSettings: (patch) => {
+        // Typed for the project on screen now: by the time its turn comes, another may have been opened.
+        const meant = get().project?.id;
+        return serial(async () => {
           const p = get().project;
           if (!p) throw new Error("No project is open.");
+          if (p.id !== meant) throw new Error("Another project is open now. Nothing was saved.");
           const mine = session;
           let r: EditResult;
           try {
@@ -1345,7 +1356,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
             toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },
           });
-        }),
+        });
+      },
       placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
@@ -1628,14 +1640,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      // Leaving Effects drops an unsaved preview, a filter's, a dissolve's or a motion's: its Apply and Cancel go with it.
-      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
+      // Leaving Effects, Transitions and Motion drops an unsaved preview: its Apply and Cancel go with it. From one to
+      // another, the one that is left drops its own.
+      setRailTool: (railTool) => set({ railTool, ...(!PREVIEWS.includes(railTool) ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedCut), selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedTransitionId), selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),
@@ -1717,8 +1730,31 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }));
         const projectId = s.project.id;
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
+        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+        // Text comes in many small pieces: the first shows at once, those that follow together. Whatever else happens
+        // shows what is held first, so that nothing is lost or out of order.
+        let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const release = () => {
+          clearTimeout(timer);
+          timer = undefined;
+          const e = held;
+          held = null;
+          if (e) apply(e);
+        };
+        const gather = () => {
+          const more = held !== null;
+          release();
+          if (more) timer = setTimeout(gather, AGENT_TEXT_MS);
+        };
         const result = await client.sendAgentMessage(projectId, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
-          inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+          if (e.type === "text.delta") {
+            held = held ? { ...held, text: held.text + e.text } : e;
+            if (timer === undefined) gather();
+            return;
+          }
+          release();
+          apply(e);
           if (e.type !== "turn.done" || !provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
           const providers = get().agentProviders;
@@ -1727,7 +1763,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             // The request comes back as the draft, to send once it's fixed, unless a new one was started.
             inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
-        });
+        }).finally(release);
         if (result.delivered) return;
         // Not sent: the reply goes, and the reason takes its place.
         inChat((ms) => [

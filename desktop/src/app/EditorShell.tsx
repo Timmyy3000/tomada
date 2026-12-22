@@ -2,7 +2,7 @@ import { AllowMedia } from "../features/media/AllowMedia";
 import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Check, CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
+import { CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
@@ -51,6 +51,12 @@ function withPreview(layout: Layout, live: { target: ResizeTarget; px: number } 
 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+
+/** How far the video is. Two digits wide from the start, so the button never changes its width; 100 is when it is done. */
+function Percent() {
+  const percent = useEditor((s) => Math.min(99, Math.floor(s.exportProgress?.percent ?? 0)));
+  return <span className={styles.percent}>{percent}%</span>;
+}
 
 export function EditorShell() {
   const api = useEditorApi();
@@ -220,7 +226,7 @@ export function EditorShell() {
           <span className={styles.save} data-kind={saveState.kind} role="status">
             {saveState.kind === "saved" && (
               <>
-                <Check size={16} aria-hidden /> Saved
+                Saved
               </>
             )}
             {saveState.kind === "saving" && "Saving…"}
@@ -269,7 +275,15 @@ export function EditorShell() {
             className={styles.export}
             onClick={() => s.openExport()}
           >
-            {exporting || copying ? "Exporting…" : "Export"}
+            {exporting ? (
+              <>
+                Exporting <Percent />
+              </>
+            ) : copying ? (
+              "Exporting…"
+            ) : (
+              "Export"
+            )}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>

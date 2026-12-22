@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { formatCompact, framesText } from "../../domain/time";
 import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
 import type { Id, Sequence, Transition } from "../../domain/types";
+import { useLayout } from "../../app/layout/store";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./CutTransitionOverlay.module.css";
 
@@ -41,7 +42,9 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
                 title={`Add a transition at ${at(cut)}`}
                 onClick={() => {
                   api.getState().selectCut({ from: cut.from, to: cut.to });
-                  api.getState().setRailTool("effects");
+                  api.getState().setRailTool("transitions");
+                  // The library may be closed, or behind another tab.
+                  useLayout.getState().focusPanel("media");
                 }}
               >
                 <Plus size={14} strokeWidth={2.5} />

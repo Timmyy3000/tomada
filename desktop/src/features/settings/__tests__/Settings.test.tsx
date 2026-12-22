@@ -88,7 +88,7 @@ describe("Settings (24)", () => {
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     // Swatches show the palette in the appearance now in use.
     const swatch = within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-    expect(swatch.style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+    expect(swatch.style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     const again = createEditorStore(new FixtureClient());
@@ -114,10 +114,10 @@ describe("Settings (24)", () => {
       openWithKeys();
       await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
       const swatch = () => within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-      expect(swatch().style.background).toBe("rgb(246, 251, 253)"); // ocean's light panel, #f6fbfd
+      expect(swatch().style.background).toBe("rgb(234, 242, 246)"); // ocean's light ground, #eaf2f6
       dark = true;
       act(() => listeners.forEach((cb) => cb()));
-      expect(swatch().style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+      expect(swatch().style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     } finally {
       window.matchMedia = was;
     }
@@ -236,6 +236,69 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
     expect(matchesShortcut({ action: "Undo", keys: ["Ctrl+Z"] }, "ctrl+z")).toBe(true);
     expect(spacedKey("Ctrl+=")).toBe("Ctrl + =");
     expect(spacedKey("Alt+Shift+← / →")).toBe("Alt + Shift + ← / →");
+  });
+});
+
+describe("Settings > Project", () => {
+  const openProject = async () => {
+    const user = mount();
+    await act(async () => {
+      await store.getState().openProject("p-walkthrough");
+      store.getState().openSettings("project");
+    });
+    return user;
+  };
+
+  it("is there only with a project open", () => {
+    mount();
+    openWithKeys();
+    expect(within(dialog()).queryByRole("button", { name: "Project" })).toBeNull();
+  });
+
+  it("saves what was changed and closes; Save changes waits for a change", async () => {
+    const user = await openProject();
+    expect(within(dialog()).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
+    const save = within(dialog()).getByRole("button", { name: "Save changes" });
+    expect(save).toBeDisabled();
+    await user.clear(within(dialog()).getByLabelText("Name"));
+    await user.type(within(dialog()).getByLabelText("Name"), "Renamed cut");
+    await user.click(save);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().project?.name).toBe("Renamed cut");
+  });
+
+  it("starts over for another project, and never saves one's name into the other", async () => {
+    const user = await openProject();
+    await user.type(within(dialog()).getByLabelText("Name"), " two");
+    await act(async () => void (await store.getState().openProject("p-launch")));
+    expect(within(dialog()).getByLabelText("Name")).toHaveValue("Launch teaser");
+    expect(within(dialog()).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(store.getState().project?.name).toBe("Launch teaser");
+  });
+
+  it("refuses a save whose turn comes after another project has opened", async () => {
+    mount();
+    await act(async () => void (await store.getState().openProject("p-walkthrough")));
+    const next = store.getState().project!;
+    const save = store.getState().saveSettings({ title: "Typed for the first" });
+    store.setState({ project: { ...next, id: "p-other", name: "Other" } });
+    await expect(save).rejects.toThrow("Another project is open now. Nothing was saved.");
+    expect(store.getState().project?.name).toBe("Other");
+  });
+
+  it("asks before closing drops what was typed, also from another page", async () => {
+    const user = await openProject();
+    await user.type(within(dialog()).getByLabelText("Name"), " two");
+    await user.click(within(dialog()).getByRole("button", { name: "General" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Close" }));
+    const question = screen.getByRole("alertdialog", { name: "Discard changes?" });
+    await user.click(within(question).getByRole("button", { name: "Keep editing" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Project" }));
+    expect(within(dialog()).getByLabelText("Name")).toHaveValue("First walkthrough two");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().project?.name).toBe("First walkthrough");
   });
 });
 

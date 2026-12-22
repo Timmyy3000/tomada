@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ChevronRight, Ellipsis, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { NumberField } from "../../components/NumberField";
+import { Popover } from "../../components/Popover";
 import { PropertyRow } from "../../components/Section";
 import { Slider } from "../../components/Slider";
 import { Switch } from "../../components/Switch";
@@ -9,8 +11,9 @@ import type { Began } from "../../components/useDraft";
 import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectName, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
-import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
+import { keyframesOf, radiusTarget, sameTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
+import { setMediaCollapsed } from "../media/ToolRail";
 import { Diamond, KeyCard } from "./Keys";
 import { Why } from "./parts";
 import styles from "./parts.module.css";
@@ -24,6 +27,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
   const frame = useEditor((s) => s.frame);
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
   const effects = effectsOf(clip);
+  const selectedKey = useEditor((s) => s.selectedKey);
   const blocked = api.getState().unsupported("updateEffect") ?? (locked ? `${name} is on a locked track.` : null);
   const edit = (op: EditOp, label: string, undoLabel: string) => void api.getState().edit(op, label, undoLabel);
 
@@ -36,7 +40,7 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
               key={e.id}
               effect={e}
               name={name}
-              disabled={!!blocked}
+              disabled={blocked}
               onBypass={(bypass, label, undoLabel) => edit({ type: "updateEffect", clipId: clip.id, id: e.id, patch: { bypass } }, label, undoLabel)}
               onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
             />
@@ -51,7 +55,8 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
             key={e.id}
             effect={keyed ? { ...e, radius: Math.round(valueAt(clip, target, frame)) } : e}
             max={maxRadius(effects, e.id)}
-            disabled={!!blocked}
+            disabled={blocked}
+            picked={selectedKey?.clipId === clip.id && sameTarget(selectedKey.target, target)}
             diamond={<Diamond clip={clip} animated={animated} disabled={blocked} />}
             card={<KeyCard clip={clip} animated={animated} fps={fps} disabled={blocked} />}
             onType={(radius, began) =>
@@ -101,7 +106,14 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         );
       })}
       {!locked && <Why>{blocked}</Why>}
-      <Button variant="quiet" className={styles.add} onClick={() => api.getState().setRailTool("effects")}>
+      <Button
+        variant="quiet"
+        className={styles.add}
+        onClick={() => {
+          api.getState().setRailTool("effects");
+          setMediaCollapsed(false);
+        }}
+      >
         <Plus size={15} aria-hidden />
         Add effect
       </Button>
@@ -109,19 +121,69 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
   );
 }
 
-/** One effect's line: on or off, its name, and what is done to it. */
-function EffectHead({ effect, name, disabled, onBypass, onRemove, children }: { effect: Effect; name: string; disabled: boolean; onBypass: (bypass: boolean, label: string, undoLabel: string) => void; onRemove: (label: string, undoLabel: string) => void; children?: ReactNode }) {
+/** One effect's line: on or off, its name and what it is set to, a menu, and with `open` what it opens into. */
+function EffectHead({
+  effect,
+  name,
+  disabled,
+  says,
+  open,
+  onOpen,
+  onBypass,
+  onRemove,
+  children,
+}: {
+  effect: Effect;
+  name: string;
+  disabled: string | null;
+  says?: string;
+  open?: boolean;
+  onOpen?: () => void;
+  onBypass: (bypass: boolean, label: string, undoLabel: string) => void;
+  onRemove: (label: string, undoLabel: string) => void;
+  /** Items of its menu, before Remove. */
+  children?: ReactNode;
+}) {
+  const [menu, setMenu] = useState(false);
+  const close = useCallback(() => setMenu(false), []);
   const off = !!effect.bypass;
   const what = effectName(effect);
   const turn = off ? "on" : "off";
   return (
     <div className={styles.effect} data-off={off || undefined}>
-      <Switch label={`${what} on ${name}`} checked={!off} disabled={disabled} onChange={() => onBypass(!off, `Turned ${what} ${turn} for ${name}`, `Turn ${what} ${turn} for ${name}`)} />
-      <span className={styles.itemName}>{what}</span>
-      {children}
-      <IconButton label={`Remove ${what} from ${name}`} disabled={disabled} onClick={() => onRemove(`Removed ${what} from ${name}`, `Remove ${what} from ${name}`)}>
-        <Trash2 size={16} />
-      </IconButton>
+      <Switch label={`${what} on ${name}`} checked={!off} disabled={!!disabled} onChange={() => onBypass(!off, `Turned ${what} ${turn} for ${name}`, `Turn ${what} ${turn} for ${name}`)} />
+      <span className={styles.effectName} title={what}>
+        {what}
+      </span>
+      <span className={styles.effectSays}>{[says, off && "off"].filter(Boolean).join(", ")}</span>
+      <Popover
+        open={menu}
+        onClose={close}
+        placement="below"
+        align="end"
+        label={`More for ${what} on ${name}`}
+        trigger={
+          <IconButton label={`More for ${what} on ${name}`} data-popover-trigger aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+            <Ellipsis size={16} />
+          </IconButton>
+        }
+      >
+        <div onClick={(e) => (e.target as Element).closest('[role="menuitem"]:not([aria-disabled])') && close()}>
+          <Menu label={what}>
+            {children}
+            <MenuItem icon={<Trash2 size={16} />} danger reason={disabled} onClick={() => onRemove(`Removed ${what} from ${name}`, `Remove ${what} from ${name}`)}>
+              Remove effect
+            </MenuItem>
+          </Menu>
+        </div>
+      </Popover>
+      {onOpen ? (
+        <IconButton label={`Settings of ${what} on ${name}`} className={styles.chevron} aria-expanded={open} onClick={onOpen}>
+          <ChevronRight size={14} />
+        </IconButton>
+      ) : (
+        <span className={styles.chevron} />
+      )}
     </div>
   );
 }
@@ -137,6 +199,7 @@ function BlurRows({
   max,
   diamond,
   card,
+  picked,
 }: {
   /** 17F: the radius's keyframe diamond, and the selected key's card under the row. */
   diamond?: ReactNode;
@@ -144,8 +207,10 @@ function BlurRows({
   effect: Effect;
   /** The most this blur may take with the rest of the stack (the 192 cap). */
   max: number;
-  disabled: boolean;
+  disabled: string | null;
   name: string;
+  /** The key picked on the timeline is one of this blur. */
+  picked: boolean;
   onUpdate: (patch: { radius?: number; bypass?: boolean }, label: string, undoLabel: string) => void;
   onType: (radius: number, began: Began<number>) => Promise<string | null>;
   onRemove: (label: string, undoLabel: string) => void;
@@ -154,21 +219,38 @@ function BlurRows({
   // While the slider is dragged, which the number follows.
   const [draft, setDraft] = useState<number | null>(null);
   const radius = draft ?? effect.radius;
+  // One that is on is what is worked on; one that is off says what it is set to.
+  const [open, setOpen] = useState(!effect.bypass);
+  useEffect(() => {
+    if (picked) setOpen(true);
+  }, [picked]);
   return (
     <>
-      <EffectHead effect={effect} name={name} disabled={disabled} onBypass={(bypass, label, undoLabel) => onUpdate({ bypass }, label, undoLabel)} onRemove={onRemove}>
-        <IconButton label={`Reset Blur on ${name}`} disabled={disabled || effect.radius === DEFAULT_BLUR_RADIUS} onClick={() => onUpdate({ radius: DEFAULT_BLUR_RADIUS }, `Reset Blur on ${name}`, `Reset Blur on ${name}`)}>
-          <RotateCcw size={16} />
-        </IconButton>
+      <EffectHead
+        effect={effect}
+        name={name}
+        disabled={disabled}
+        says={`${radius} px`}
+        open={open}
+        onOpen={() => setOpen(!open)}
+        onBypass={(bypass, label, undoLabel) => onUpdate({ bypass }, label, undoLabel)}
+        onRemove={onRemove}
+      >
+        <MenuItem icon={<RotateCcw size={16} />} reason={disabled ?? (effect.radius === DEFAULT_BLUR_RADIUS ? `It is at ${DEFAULT_BLUR_RADIUS} px, where a blur begins.` : null)} onClick={() => onUpdate({ radius: DEFAULT_BLUR_RADIUS }, `Reset Blur on ${name}`, `Reset Blur on ${name}`)}>
+          Reset to {DEFAULT_BLUR_RADIUS} px
+        </MenuItem>
+        <MenuSeparator />
       </EffectHead>
-      <PropertyRow label="Radius" keys={diamond}>
+      {open && (
+        <>
+          <PropertyRow label="Radius" keys={diamond}>
         <Slider
           label="Blur radius"
           min={BLUR_RANGE.min}
           max={BLUR_RANGE.max}
           limit={max}
           value={effect.radius}
-          disabled={disabled}
+          disabled={!!disabled}
           valueText={`${radius} px`}
           onDrag={(v) => {
             setDraft(v);
@@ -179,9 +261,11 @@ function BlurRows({
             if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
           }}
         />
-        <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={disabled} least={BLUR_RANGE.min} most={max} onCommit={(v, began) => onType(clampRadius(v, max), began)} />
+        <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={!!disabled} least={BLUR_RANGE.min} most={max} onCommit={(v, began) => onType(clampRadius(v, max), began)} />
       </PropertyRow>
       {card}
+        </>
+      )}
     </>
   );
 }

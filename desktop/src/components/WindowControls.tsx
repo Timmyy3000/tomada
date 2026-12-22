@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Copy, Minus, Square, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { devApp } from "../devApp";
 import styles from "./WindowControls.module.css";
@@ -49,9 +50,7 @@ function Controls({ className }: { className?: string | undefined }) {
         </span>
       )}
       <button type="button" className={styles.button} aria-label="Minimize" title="Minimize" onClick={() => void win.minimize().catch(report("minimize"))}>
-        <svg viewBox="0 0 10 10" aria-hidden>
-          <path d="M0 5.5h10" />
-        </svg>
+        <Minus size={15} strokeWidth={1.5} aria-hidden />
       </button>
       <button
         type="button"
@@ -60,21 +59,10 @@ function Controls({ className }: { className?: string | undefined }) {
         title={maximized ? "Restore" : "Maximize"}
         onClick={() => void win.toggleMaximize().catch(report("maximize"))}
       >
-        {maximized ? (
-          <svg viewBox="0 0 10 10" aria-hidden>
-            <rect x="0.5" y="2.5" width="7" height="7" rx="1" />
-            <path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 10 10" aria-hidden>
-            <rect x="0.5" y="0.5" width="9" height="9" rx="1" />
-          </svg>
-        )}
+        {maximized ? <Copy size={13} strokeWidth={1.6} aria-hidden className={styles.restore} /> : <Square size={12} strokeWidth={1.7} aria-hidden />}
       </button>
       <button type="button" className={[styles.button, styles.close].join(" ")} aria-label="Close" title="Close" onClick={() => void win.close().catch(report("close"))}>
-        <svg viewBox="0 0 10 10" aria-hidden>
-          <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" />
-        </svg>
+        <X size={16} strokeWidth={1.5} aria-hidden />
       </button>
     </div>
   );

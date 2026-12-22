@@ -33,10 +33,9 @@ describe("Properties panel", () => {
     expect(within(screen.getByRole("list", { name: "Under the playhead" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["product.mp4Video", "interview-b.mp4Video", "warm-loop.m4aMusic"]);
     expect(screen.getByText("1920 × 1080")).toBeInTheDocument();
     expect(screen.getByText("30 fps")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Project settings" }));
-    expect(screen.getByRole("dialog", { name: "Project settings" })).toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More for the film" }));
+    await user.click(screen.getByRole("menuitem", { name: "Project settings" }));
+    expect(store.getState().settings).toBe("project");
     await user.click(screen.getByRole("button", { name: /^interview-b/ }));
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
   });
@@ -79,18 +78,18 @@ describe("Properties panel", () => {
   it("summarises several clips and shows asset usage", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-street", "c-beach"]));
-    expect(screen.getByRole("heading", { name: "2 clips selected" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "2 clips" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Selected" })).getAllByRole("button")).toHaveLength(2);
     await open(user, "Time");
     expect(screen.getByText("0:32.00")).toBeInTheDocument();
-    expect(screen.getByText("32.00 s")).toBeInTheDocument();
+    expect(screen.getByText("Total span").nextElementSibling).toHaveTextContent("32.00 s");
 
     act(() => {
       store.getState().selectClips([]);
       store.getState().selectAsset("m-interview");
     });
     const uses = within(screen.getByRole("list", { name: "On the timeline" })).getAllByRole("button");
-    expect(uses.map((b) => b.textContent)).toEqual(["0:06.00V1"]);
+    expect(uses.map((b) => b.textContent)).toEqual(["V10:06.0"]);
     expect(screen.getByText("1280 × 720")).toBeInTheDocument();
   });
 
@@ -98,9 +97,9 @@ describe("Properties panel", () => {
     const { store } = await setup();
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
     expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
-    expect(screen.getByText("Video on V1, 0:06.0 to 0:24.0, with its sound")).toBeInTheDocument();
+    expect(screen.getByText("Video, 0:06.0 to 0:24.0")).toHaveAttribute("title", "Video on V1 and its sound on A1, 0:06.00 to 0:24.00");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.getByText(/^Music on A\d, /)).toBeInTheDocument();
+    expect(screen.getByText(/^Music, /)).toHaveAttribute("title", expect.stringMatching(/^Music on A\d, /));
   });
 
   it("trims a linked picture and sound together", async () => {
@@ -126,11 +125,25 @@ describe("Properties panel", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "End −1 frame" })).toBeEnabled());
   });
 
+  it("keeps the section one is in when an effect comes from elsewhere, and opens Effects for a key of one", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    await open(user, "Time");
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    expect(screen.getByRole("button", { name: "End +1 frame" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Blur radius in pixels" })).toBeNull();
+    const target = { property: "effect", effect: "b1", param: "radius" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target, at: 0, set: { value: 5, ease: "linear" } }, "Key")));
+    act(() => store.getState().selectKey({ clipId: "c-product", target, at: 0 }));
+    expect(screen.getByRole("textbox", { name: "Blur radius in pixels" })).toBeInTheDocument();
+  });
+
   it("opens one section at a time, saves what was typed in the one that closes, and leaves the next clip's open", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
     await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
-    const radius = screen.getByRole("textbox", { name: "Blur radius in pixels" }); // opened by the effect that was added
+    await open(user, "Effects");
+    const radius = screen.getByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(radius);
     await user.type(radius, "9");
     await open(user, "Time");
