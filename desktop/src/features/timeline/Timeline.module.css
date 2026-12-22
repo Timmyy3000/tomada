@@ -13,78 +13,26 @@
 .root[data-dragging="move"] { cursor: grabbing; }
 .root[data-dragging="trim"] { cursor: ew-resize; }
 
-/* Toolbar */
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  height: 37px;
-  padding: 0 var(--space-16);
-  flex: none;
-}
-.group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
-/* Pointer states (decision 13): raised on hover, pressed while down, selected for active toggles.
-   Unavailable (decision 15): in place at 40% with no hover feedback. */
-:is(.toolbar, .header, .rulerCover) :global(button):hover:not(:disabled) { background: var(--color-raised); }
-:is(.toolbar, .header, .rulerCover) :global(button):active:not(:disabled) { background: var(--color-pressed); }
-/* Same weight as the hover rule and later, so an active toggle stays selected under the pointer. */
-:is(.toolbar, .header) :global(button[aria-pressed="true"]):not(:active) { background: var(--color-selected); }
-.toolbar :global(button):disabled { opacity: 0.4; }
-.divider { width: 1px; height: 16px; margin: 0 var(--space-4); background: var(--color-rule); flex: none; }
-/* Razor tool (C): a clip click splits it there; no move or trim. */
-.root[data-tool="razor"] .clip:not([data-locked]) { cursor: crosshair; }
-.root[data-tool="razor"] .handle { display: none; }
-/* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
-.timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.timecode .muted { font-weight: 400; }
+/* Toolbar: what a narrow panel has no room for (the zoom slider) is in its menu too. */
+.toolbar { container-type: inline-size; display: flex; align-items: center; gap: var(--space-4); height: 42px; padding: 0 10px 0 var(--space-16); flex: none; }
+/* Fit is where most films stand: said by the icon alone, without a box. */
+.toolbar :global(button[aria-pressed="true"]):not(:hover) { background: transparent; }
+.timecode { flex: none; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.total { margin-left: 2px; color: var(--color-text-dim); font-weight: var(--weight-regular); }
 /* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
 .steady { display: inline-grid; }
 .steady > * { grid-area: 1 / 1; }
 .sizer { visibility: hidden; }
-.muted { color: var(--color-text-muted); }
+.note { margin-left: var(--space-8); min-width: 0; overflow: hidden; color: var(--color-text-muted); font-size: var(--type-small-size); text-overflow: ellipsis; white-space: nowrap; }
+.zoom { flex: 0 0 98px; margin: 0 6px; }
+@container (max-width: 420px) { .zoom { display: none; } }
+.rowHeight { display: flex; align-items: center; gap: var(--space-8); width: 180px; padding-left: var(--space-8); }
+
+/* Razor tool (C): a clip click splits it there; no move or trim. */
+.root[data-tool="razor"] .clip:not([data-locked]) { cursor: crosshair; }
+.root[data-tool="razor"] .handle { display: none; }
 /* Read by screen readers, not shown (the same text is the tooltip). */
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
-
-.zoom {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 72px;
-  height: 16px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.zoom::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--color-pressed); }
-.zoom::-moz-range-track { height: 4px; border-radius: 2px; background: var(--color-pressed); }
-.zoom::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--color-text); }
-.zoom::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--color-text); }
-
-.rowZoom { display: inline-flex; align-items: center; gap: var(--space-4); margin-left: var(--space-8); color: var(--color-text-muted); }
-.rowZoom > .zoom { width: 48px; }
-
-.mixerButton { display: inline-flex; align-items: center; gap: var(--space-4); }
-.mixerButton[aria-pressed="true"] { background: var(--color-selected); color: var(--color-accent); }
-
-.menu { display: flex; flex-direction: column; width: 240px; }
-.menuRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  font-size: var(--type-meta-size);
-  text-align: left;
-}
-.menuRowIcon { justify-content: flex-start; gap: var(--space-8); }
-.menuRow:hover:not(:disabled) { background: var(--color-hover); }
-.menuRow:disabled { opacity: 0.4; cursor: default; }
-.kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
-
 /* Scroll area (OverlayScroll): the toolbar sits outside it; inside, the ruler band sticks to the
    top and the headers stick to the left, so only the track rows scroll vertically and only time
    scrolls sideways. Vertical scroll only appears when the shell gives the timeline less height
@@ -98,11 +46,6 @@
 .rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-panel); }
 /* Width comes from TRACK_AREA_LEFT inline. */
 .rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-panel); }
-/* "Tracks +" (10D): the label at x 11 on the tick-label line, add at x 122. */
-.tracksLabel { position: absolute; left: 11px; top: 5px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-muted); }
-/* The Popover anchor wraps the button. */
-.rulerCover > :last-child:not(.tracksLabel) { position: absolute; left: 111px; top: 3px; }
-.addTrack { width: 22px; height: 22px; }
 .ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
 /* 10D: no rule under the toolbar; labels at the band's top, ticks from y 14 (4 px each second, 8 px majors). */
 .major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
