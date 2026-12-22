@@ -329,6 +329,24 @@ impl Lane {
     }
 }
 
+/// When a layer and its motion begin and how long they stay, as stored.
+pub(crate) type Times = ((Time, Option<Time>), Option<(Time, Option<Time>)>);
+
+pub(crate) fn times(layer: &Layer) -> Option<Times> {
+    let s = layer.staging()?;
+    Some(((s.start, s.duration), layer.motion().map(|m| (m.start, m.duration))))
+}
+
+/// Put back what [`times`] gave.
+pub(crate) fn put_times(layer: &mut Layer, (own, motion): Times) {
+    if let (Some(m), Some(was)) = (layer.motion_mut(), motion) {
+        (m.start, m.duration) = was;
+    }
+    if let Some(s) = layer.staging_mut() {
+        (s.start, s.duration) = own;
+    }
+}
+
 /// Give a layer a time of its own, in place of one its motion has.
 pub(crate) fn retime(layer: &mut Layer, start: Time, duration: Option<Time>) {
     if let Some(m) = layer.motion_mut() {

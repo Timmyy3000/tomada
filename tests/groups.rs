@@ -615,3 +615,41 @@ fn a_project_without_groups_is_as_it_was() {
     let hash = ws.edit_apply(P, 0, &ops, None, None).unwrap().state_hash;
     assert_eq!(hash, "f9e22f5e388640322ebb47b0241698a76cc34402ecfdceff9a0572a75b8b0b53");
 }
+
+/// Undoing the edit of a group stores where and when its layers were, not the layers.
+#[test]
+fn an_edit_of_a_large_group_stores_little() {
+    let root = Root::new("little");
+    let mut s = Studio::new(&root);
+    let words = "Many words in this line, as a page of text has, so that a copy of it is no small thing to keep";
+    let motion = json!({ "start": 1, "projection": { "vanish_x": 5, "vanish_y": 6, "focal": 900 }, "opacity": { "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1, "stagger": "1/30", "ease": { "out": 3 } }] } });
+    let font = s.font.clone();
+    s.edit((0..400).map(|i| {
+        let mut op = json!({ "op": "add_text", "id": format!("t{i}"), "text": words, "font": font, "size_px": 20, "x": i as f64 / 7.0, "y": i as f64 / 3.0, "group": "page/text" });
+        if i % 3 == 0 { op["motion"] = motion.clone(); } else { op["start"] = json!("1/3"); }
+        op
+    }).collect());
+    s.edit(json!([{ "op": "set_keyframes", "layer": "t1", "property": "position", "keys": [{ "at": 0, "value": { "x": 0.1, "y": 0.7 } }, { "at": 1, "value": { "x": 0.3, "y": 0.9 } }] }]));
+    let size = |s: &Studio| {
+        rusqlite::Connection::open(root.0.join(P))
+            .unwrap()
+            .query_row("SELECT length(inverse) FROM revisions WHERE id = ?1", [s.head], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    for (op, most) in [
+        (json!({ "op": "move_group", "group": "page", "dx": 0.1, "dy": -0.3 }), 45_000),
+        (json!({ "op": "move_group", "group": "page", "delta_frames": 7 }), 45_000),
+        (json!({ "op": "trim_group", "group": "page/text", "edge": "end", "to": 9 }), 45_000),
+        (json!({ "op": "rename_group", "group": "page", "to": "sheet" }), 25_000),
+    ] {
+        let before = s.hash();
+        s.edit(json!([op.clone()]));
+        let (stored, after) = (size(&s), s.hash());
+        assert!(stored < most, "{op}: {stored} bytes for 404 layers");
+        s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+        assert_eq!(s.hash(), before, "to the bit: {op}");
+        s.head = s.ws.edit_redo(P, s.head).unwrap().revision;
+        assert_eq!(s.hash(), after);
+    }
+    s.ws.project_replay(P).unwrap();
+}
