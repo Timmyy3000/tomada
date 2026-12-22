@@ -1,0 +1,41 @@
+import { expect, it, vi } from "vitest";
+import { FixtureClient } from "../../adapter/fixtureClient";
+import type { MediaAsset, Project } from "../../domain/types";
+import { createEditorStore } from "../store";
+
+const kept = (client: FixtureClient) => (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+
+it("does a change to a text again on top of an agent's that came first", async () => {
+  const client = new FixtureClient();
+  kept(client).sequence.layers = [{ id: "title-1", kind: "text", words: "Hi", start: 0, end: 90, x: 10, y: 20, opacity: 100 }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  const real = client.applyEdit.bind(client);
+  const tries = vi.fn(async (...a: Parameters<typeof real>) => {
+    if (tries.mock.calls.length > 1) return real(...a);
+    // The agent has moved it, which this app hasn't heard of.
+    kept(client).sequence.layers![0]!.x = 500;
+    throw Object.assign(new Error("the head is another"), { code: "stale_revision" });
+  });
+  client.applyEdit = tries;
+  expect(await store.getState().tryEdit({ type: "layers", ids: ["title-1"], act: { do: "move", dx: 5, dy: 0 } }, "Moved")).toBeNull();
+  expect(tries).toHaveBeenCalledTimes(2);
+  expect(store.getState().project!.sequence.layers![0]!.x).toBe(505);
+});
+
+it("keeps what was found of the media though some of it changed meanwhile", async () => {
+  const client = new FixtureClient();
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  const [a, b] = store.getState().project!.media as [MediaAsset, MediaAsset];
+  let answer = (_: MediaAsset[]) => {};
+  Object.assign(client, { lookAgain: () => new Promise<MediaAsset[]>((f) => (answer = f)) });
+  const looking = store.getState().lookAgain();
+  // One is relinked while the disk is still asked.
+  store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.id === b.id ? { ...m, name: "relinked.mp4" } : m)) } }));
+  answer([{ ...a, status: "missing" }, { ...b, status: "missing" }]);
+  await looking;
+  const now = store.getState().project!.media;
+  expect(now.find((m) => m.id === a.id)!.status).toBe("missing");
+  expect(now.find((m) => m.id === b.id)).toMatchObject({ name: "relinked.mp4", status: b.status });
+});

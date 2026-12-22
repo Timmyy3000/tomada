@@ -3,6 +3,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import type { ExportProgress } from "../../client";
 import { EngineClient } from "../engineClient";
 import { plainError } from "../errors";
+import { McpClient } from "../mcp";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /*
@@ -102,9 +103,16 @@ describe.skipIf(!BIN)("an Editable project copy (TOMADA_MCP)", { timeout: 60_000
     expect((await other.openProject(id)).media.map((m) => m.status)).toEqual(["ready"]);
     const edited = await place(other, copy, 30);
     expect(edited.sequence.clips.length).toBeGreaterThan(copy.sequence.clips.length);
-    // The history came along: past the new edit, back to before the clip was placed.
+    // The app undoes the new edit, and stops at the copy as it was opened.
     await other.undo(id);
-    await other.undo(id);
+    expect(await other.undo(id)).toBeNull();
+    expect((await other.openProject(id)).sequence.clips).toEqual(copy.sequence.clips);
+    // The history came along: an agent's own undo goes on, back to before the clip was placed.
+    const agent = new McpClient(await spawn(root));
+    await agent.initialize();
+    const { head_revision } = await agent.callTool<{ head_revision: number }>("project_status", { project: id });
+    await agent.callTool("edit_undo", { project: id, expected_revision: head_revision });
+    agent.close();
     expect((await other.openProject(id)).sequence.clips).toEqual([]);
     expect((await client.openProject(project.id)).sequence).toEqual(project.sequence);
   });

@@ -2,32 +2,56 @@
 
 ## Unreleased
 
-- Security: a path in a project is judged before the disk is asked about it. A project from somebody else could name a file on a network server, and drawing it on Windows contacted that server, which may be sent sign-in details. Such paths are refused untouched unless you allowed a folder there yourself.
-- Security: a media file can no longer make the engine read other files or open network connections. A playlist named as a video, such as an ffconcat, HLS or DASH file, is refused. The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG, and MPEG-TS, AVI, AIFF and W64 under one of those names, by what a file holds and not by its name.
-- **Effects as files.** Write a look in WGSL with a manifest of its parameters, store it in the project with `effect_create`, see it with `effect_test` and put it on a clip with `add_effect`. Numbers, colours and points can have keyframes. `effect_list`, `effect_read` and `effect_allow` go with it. Filters of one pass for now, on video clips and on text and vector layers, so words can glow, cast a shadow or change colour as one. See [docs/effect-files.md](docs/effect-files.md). Contract 0.39.0; a project that uses one needs this engine or a newer one, and all others open and render as before.
-- **`colour_adjust`**, a built-in effect: exposure, white balance, contrast and saturation, each with keyframes.
-- Text and vector layers can be on screen for part of the timeline, with a `start` and `duration` of their own.
-- Keyframes move, scale, turn and fade a whole text or vector layer, with the operations clips use and an anchor to scale and turn about. See [moving graphics](docs/moving-graphics.md).
-- A text or vector layer can be drawn below a video track, so words can pass behind a clip. `timeline_inspect` and `layer_inspect` report the drawing order.
-- A film can be graphics alone: the timeline also ends with the last layer that has a duration of its own.
-- Masks on video clips: a shape that can be keyframed, or a matte from a second video, with invert, grow and feather. See [masks](docs/masks.md).
-- `matte_make` cuts people out of a video, everyone or one person of several, on your own machine: a matte for `set_mask`, with a contact sheet that shows the frames most likely to be wrong first, and points to correct it. See [cutouts](docs/cutouts.md). The project format is unchanged by it.
-- A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
-- An engine can be allowed to read single files outside its folders (`--file`, `--file-list`, and `files` in the app's record), so a project that links one clip in Downloads does not open all of Downloads.
-- Groups of layers, one inside another: hide, lock, move, trim, rename or remove a group as one, and move, scale, turn and fade it with keyframes, which draws words sharp at every size of a push. See [groups](docs/groups.md).
-- Hide and lock for video tracks, audio tracks and layers, stored in the project. See [hide and lock](docs/hide-and-lock.md).
-- For editing by hand in an app: `render_png` can draw a frame `without` some layers and clips, or `only` those on a transparent background; `layer_inspect` without a layer gives the box of everything that shows; `asset_read` gives back an embedded font or SVG.
-- New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
-- Colours: an exported `.mp4` now says how its colours were made, and HD uses BT.709. Before, players showed HD exports with skin too red and yellow too orange. HD video that does not name its matrix is read as BT.709, as players read it, so a paused frame, playback and the export agree. Frames kept by an older engine are drawn again. An HD `.mp4` that an earlier Tomada exported does not name its colours: used as a source it now looks as players show it, slightly redder than when it was made. Render it again for the right colours; `.mkv` renders are not affected.
-- Drawing one frame of many clips is much quicker: clips that are not in memory are decoded together, and what a preview decoded is kept, up to 128 MB, so that the frame is drawn again after an edit without decoding. That is some 15 pictures of 1080p or hundreds of small ones: a frame made of more full-size clips than fit still decodes the rest at each edit.
-- Rendering a range is quicker: source frames are read ahead, and finished ones go into the cache and to the encoder, while the next is drawn.
-- Exporting a whole film runs below normal priority on Windows, so that the computer stays usable meanwhile.
-- Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
-- Fixed: circles and other curves under a scale could leave bright one-pixel lines to the right edge of the shape.
-- A push into a large page draws only what shows.
 - History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
+- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
 - Bundled fonts are found however their name is written ("dm sans", "DMSans-700"), and a font that is not found is answered with the names of those there are.
-- Contract 0.45.0. A project that uses these answers `newer_format` in an older engine.
+- Contract 0.46.0. A project in which somebody went back to an earlier step answers `newer_format` in an older engine.
+
+## 0.2.0 (22 December 2026)
+
+Text and graphics now have their own rows on the timeline. Ask your agent to make a title, then pick out a single word and edit it by hand.
+
+- Click a word, shape or clip in the picture to select it on the timeline, or the other way round. Open groups to see individual words.
+- Move, resize, turn, fade, trim or delete text and graphics. Retype a word or change its colour. Tomada saves what you've typed before it closes.
+- Make rows taller or shorter. Hide and lock settings stay with the project and apply to agent edits and exports.
+- Ask your agent to animate text and graphics, move words behind a clip or make a film entirely from graphics.
+- Ask for effects on clips and text that change over time, or adjust exposure, white balance, contrast and saturation through your agent.
+- Ask your agent to show a shot through a moving shape or cut a person out of a video. Cutouts run on your PC. Check fine edges such as hair.
+- Your agent can group items to edit them together. The groups shown on the timeline can differ from the agent's.
+- The preview shows text, graphics, effects, masks and cutouts. It keeps the last picture on screen while the next one is being prepared.
+- Open a project from any folder, including by double-clicking a `.toma` file. Exports go beside it. Cancelling **Open project** leaves your current project open.
+- Tomada asks before using files outside the project folder or someone else's effects. It lists network files separately with the computer each would contact.
+- HD `.mp4` exports no longer show skin too red in players. Curved shapes no longer leave thin bright lines.
+- Demanding scenes export in about half the time on our test PC.
+- The Media list handles thousands of files. Tomada draws single frames faster when many clips are on screen.
+
+Films with lots of graphics or effects still don't play smoothly the first time. **Keep a copy of your project before using the new features.** Once you use them, 0.1.2 can't open it again.
+
+Read the [release notes](docs/releases/v0.2.0.md) for how to update and the known limits.
+
+## 0.1.2 (22 December 2026)
+
+Undo no longer takes away work from before you opened the project, and what you undo can be brought back after a new edit.
+
+- Undo and Redo cover what happened since you opened the project, your edits and the agent's. Undo stops where the project was when you opened it, and says so. Before, one press too many could take back an agent's whole edit from before that.
+- When Undo takes back something the agent made, or a lot at once, the status says what left and how much, with Redo beside it.
+- Muting an empty track, or changing its other settings, no longer ends Redo.
+- When a new edit does end Redo, the status and the Edit menu offer **Bring back what you undid**. It also works after you close and reopen the project.
+- A change that only the app holds, such as hiding a video track, no longer offers an Undo that would take back something else.
+
+Read the [release notes](docs/releases/v0.1.2.md) for how to update and the known limits.
+
+## 0.1.1 (22 December 2026)
+
+A security update. Please install it if you have 0.1.0-alpha.1.
+
+- Security: opening a project no longer contacts a network server that the project names. Media on a network share, a mapped network drive or a device outside your workspace folder shows as not available, and says why. The engine refuses such paths before it asks the disk about them, unless you allowed a folder there yourself.
+- Security: a media file can no longer make the engine read other files or go online. A playlist named as a video, such as an ffconcat, HLS or DASH file, is refused. The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG, and MPEG-TS, AVI, AIFF and W64 under one of those names, by what a file holds and not by its name.
+- A file Tomada can't read as video or sound now says which kinds it reads.
+- Choosing several files on Home puts them all on the timeline, in the order you chose.
+- A value typed for a clip is saved on that clip, at the frame where you typed it, wherever the playhead or the selection goes before you press Enter.
+
+Read the [release notes](docs/releases/v0.1.1.md) for how to update and the known limits.
 
 ## 0.1.0-alpha.1 (22 December 2026)
 

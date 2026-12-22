@@ -1,6 +1,7 @@
 import { useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { CircleCheck, Keyboard, Palette as PaletteIcon, Plug, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
@@ -187,6 +188,8 @@ function General() {
         </div>
       </section>
       <NewProjectsFolder />
+      <hr className={styles.rule} />
+      <p className="selectable">Tomada {version}</p>
     </>
   );
 }

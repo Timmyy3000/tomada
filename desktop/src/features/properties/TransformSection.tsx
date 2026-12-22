@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import type { EditOp } from "../../domain/edits";
 import { framedSize, framingOf, keyframesOf, positionAt, sameTarget, targetKey, valueAt, type NumberTarget } from "../../domain/properties";
@@ -7,6 +7,7 @@ import { formatCompact } from "../../domain/time";
 import type { Clip, Ease, KeyTarget, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
+import { FieldWhy, isTheirs, useDraft, type Began } from "./useDraft";
 
 /*
  * Transform with keyframes (17F). Each property has a diamond: it adds a key at the playhead, or removes the one
@@ -42,14 +43,15 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
   const blocked = api.getState().unsupported("value") ?? (locked ? `${name} is on a locked track.` : null);
   type Field = NumberTarget | "x" | "y";
   const position = positionAt(clip, frame);
-  const now = (f: Field) => Math.round(typeof f === "string" ? position[f] : valueAt(clip, f, frame));
-  const set = (f: Field, value: number, label: string, unit: string) =>
-    void api
+  const now = (f: Field) => said(typeof f === "string" ? position[f] : valueAt(clip, f, frame));
+  const set = (f: Field, value: number, label: string, unit: string, at: { frame: number; project?: string | undefined } = { frame }) =>
+    api
       .getState()
-      .edit(
-        { type: "value", clipIds: [clip.id], ...(typeof f === "string" ? { target: POSITION, axis: f } : { target: f }), value, frame },
+      .tryEdit(
+        { type: "value", clipIds: [clip.id], ...(typeof f === "string" ? { target: POSITION, axis: f } : { target: f }), value, frame: at.frame },
         `Set ${label} on ${name} to ${minus(value)}${unit}`,
         `Set ${label} on ${name}`,
+        at.project,
       );
   const asset = project.media.find((m) => m.id === clip.assetId);
   const box = framedSize(project.sequence.frame, asset, framingOf(clip));
@@ -61,7 +63,7 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
       value={now(f)}
       unit={unit}
       disabled={!!blocked}
-      onCommit={(v) => set(f, v, label, unit === "px" ? " px" : unit)}
+      onCommit={(v, began) => set(f, v, label, unit === "px" ? " px" : unit, began)}
     />
   );
   const row = (a: Animated, children: React.ReactNode) => (
@@ -111,7 +113,7 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
       {row(
         { target: OPACITY, label: "Opacity" },
         <>
-          <OpacitySlider value={now(OPACITY)} disabled={!!blocked} onCommit={(v) => set(OPACITY, v, "Opacity", "%")} />
+          <OpacitySlider value={now(OPACITY)} disabled={!!blocked} onCommit={(v) => void set(OPACITY, v, "Opacity", "%").then((why) => why && api.getState().notify(why))} />
           <span className={styles.unitField}>{field(OPACITY, "Opacity", "%")}</span>
         </>,
       )}
@@ -120,36 +122,44 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
   );
 }
 
-/** A number typed and saved on Enter or leaving the field; blank or not a number puts the old value back. */
-export function NumberField({ label, value, unit, disabled, onCommit }: { label: string; value: number; unit: string; disabled: boolean; onCommit: (v: number) => void }) {
-  const [text, setText] = useState<string | null>(null);
+/** What a number field says of a value: to one decimal, or with those that matter for a small one. */
+export const said = (v: number) => (Math.abs(v) >= 1 ? Math.round(v * 10) / 10 : Number(v.toPrecision(2)));
+
+/** A number typed and saved on Enter or leaving the field (useDraft.tsx); left blank, the old value is back. */
+export function NumberField({ label, value, unit, disabled, least = -Infinity, most = Infinity, onCommit }: { label: string; value: number; unit: string; disabled: boolean; least?: number; most?: number; onCommit: (v: number, began: Began<number>) => Promise<string | null> }) {
+  const draft = useDraft<number, number>(value, (text, shown) => {
+    if (!text.trim()) return null;
+    const v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
+    if (!Number.isFinite(v)) return { why: "Type a number." };
+    const to = said(Math.min(most, Math.max(least, v)));
+    return to === shown ? null : { value: to };
+  }, onCommit);
+  const text = draft.text ?? minus(value);
   return (
     <>
       <input
         type="text"
         inputMode="numeric"
         aria-label={label}
-        value={text ?? minus(value)}
+        aria-invalid={draft.why ? true : undefined}
+        value={text}
         disabled={disabled}
-        style={{ width: `${Math.max(3, minus(value).length)}ch` }}
-        onChange={(e) => setText(e.currentTarget.value)}
+        style={{ width: `${Math.max(3, text.length)}ch` }}
+        onChange={(e) => draft.type(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setText(null);
+          if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
+          if (e.key === "Escape" && isTheirs(e)) draft.drop();
         }}
-        onBlur={() => {
-          const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
-          setText(null);
-          if (Number.isFinite(v) && Math.round(v) !== value) onCommit(Math.round(v));
-        }}
+        onBlur={draft.commit}
       />
       {unit}
+      <FieldWhy why={draft.why} />
     </>
   );
 }
 
 /** Opacity's slider: saved once, on release. */
-function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
+export function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
   const [draft, setDraft] = useState<number | null>(null);
   const end = () => {
     if (draft === null) return;
@@ -171,6 +181,21 @@ function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled:
       onKeyUp={end}
       onBlur={end}
     />
+  );
+}
+
+/** A time with − and + for one frame. */
+export function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
+  return (
+    <span className={styles.stepper}>
+      <IconButton className={styles.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
+        <Minus size={14} />
+      </IconButton>
+      <span className={styles.tc}>{value}</span>
+      <IconButton className={styles.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
+        <Plus size={14} />
+      </IconButton>
+    </span>
   );
 }
 

@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMovesIn, trackMoves, withLocalTracks, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim, outsideWorkspace } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -703,5 +703,30 @@ describe("keyframes (contract 0.31.0)", () => {
     for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes", "reset", "setCaptions", "cueText", "cueTime", "removeCue", "captionStyle", "captionTrack"] as const) {
       expect(UNSUPPORTED_EDITS[k]).toBeUndefined();
     }
+  });
+
+  it("stores hide and lock in an engine that keeps them, and holds a track's itself for an older one", () => {
+    const timeline = { frame_rate: "30", audio_rate: 48000, clips: [], audio_tracks: [{ track: 0, role: "audio" as const, muted: false, solo: false, locked: true }], video_tracks: [{ track: 1, hidden: true }] };
+    const seq = { ...toSequence(timeline, { width: 1920, height: 1080 }, parseTime("30")), layers: [{ id: "a", kind: "text" as const, start: 0, end: 9, x: 0, y: 0, opacity: 100, hidden: true }, { id: "b", kind: "text" as const, start: 0, end: 9, x: 0, y: 0, opacity: 100 }] };
+    expect(seq.tracks.map((t) => [t.id, t.hidden, t.locked])).toEqual([["V2", true, false], ["V1", false, false], ["A1", false, true]]);
+    expect(withLocalTracks(seq, undefined, undefined, true).tracks).toMatchObject([{ hidden: true }, { hidden: false }, { locked: true }]);
+    const c = { seq, clips: new Map(), media: new Map(), fps: parseTime("30") };
+    const ops = (op: EditOp, keepsState = true) => toEngineOps(op, { ...c, keepsState });
+    expect(ops({ type: "track", trackId: "V2", patch: { hidden: false, locked: true } })).toEqual([{ op: "set_track", stream: "video", track: 1, hidden: false, locked: true }]);
+    expect(ops({ type: "track", trackId: "A1", patch: { locked: false } })).toEqual([{ op: "set_track", track: 0, locked: false }]);
+    expect(ops({ type: "layerState", ids: ["a", "b"], patch: { hidden: true } })).toEqual([{ op: "set_layer", layer: "b", hidden: true }]);
+    expect(ops({ type: "track", trackId: "V1", patch: { hidden: true } }, false)).toEqual([]);
+    expect(() => ops({ type: "layerState", ids: ["a"], patch: { hidden: false } }, false)).toThrow("can't hide or lock text and graphics yet");
+  });
+});
+
+describe("several track moves in one edit", () => {
+  const move = (from: number, to: number, stream: "video" | "audio" = "audio") => ({ op: "move_track", stream, from, to }) as const;
+  it("say where each track ends up after all of them", () => {
+    expect(trackMovesIn([])).toBeUndefined();
+    expect(trackMovesIn([move(0, 2)])).toEqual(movePermutation("audio", 0, 2));
+    // A1 to the bottom of three, then what is now on top there too: A3 has gone up twice.
+    expect(trackMovesIn([move(0, 2), move(0, 2)])).toEqual(new Map([["A1", "A2"], ["A2", "A3"], ["A3", "A1"]]));
+    expect(trackMovesIn([move(0, 1), move(0, 1, "video")])).toEqual(new Map([["A1", "A2"], ["A2", "A1"], ["V1", "V2"], ["V2", "V1"]]));
   });
 });

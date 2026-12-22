@@ -146,7 +146,7 @@ export class FixtureClient implements TomadaClient {
     const project = this.blank(name, folder);
     this.projects.set(project.id, project);
     const result = await this.importFiles(project.id, files);
-    // One video opens with a linked clip; several stay in the bin (timeline empty).
+    // One video opens with a linked clip; several are placed by the store, as real files are.
     const videos = result.imported.filter((a) => a.kind === "video");
     if (files.length === 1 && videos.length === 1) {
       const v = videos[0]!;

@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import { levelAt } from "../../../features/media/peaks";
 import { enginePeaks } from "../../peakSource";
 import { EngineClient } from "../engineClient";
@@ -16,7 +17,7 @@ function engine(peaks: Record<string, unknown>) {
   const asked: unknown[] = [];
   let head = 1;
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: "1",

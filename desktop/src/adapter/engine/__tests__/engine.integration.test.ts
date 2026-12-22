@@ -61,6 +61,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   async function fresh(level: "empty" | "media" | "pair" = "pair"): Promise<void> {
     ({ client: a } = await start());
     project = await a.createProject({ name: `Cut ${++made}`, folder: root });
+    // On screen, as in the app: read again, it isn't opened again.
+    a.showing(project.id);
     if (level === "empty") return;
     await a.importPaths(project.id, [`${root}/media/clip.mp4`]);
     project = await a.openProject(project.id);
@@ -135,7 +137,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(r.rejected[0]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[1]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[2]!.reason).toMatch(/does not exist/);
-    expect(r.rejected[3]!.reason).toMatch(/ffprobe/);
+    expect(r.rejected[3]!.reason).toMatch(/reading "bad\.mp4" failed/);
     project = await a.openProject(project.id);
     expect(project.media.map((m) => m.id)).toEqual([r.imported[0]!.id]);
   });
@@ -342,7 +344,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [first]), delta: 3 }, "Move clip.mp4");
       // Pushed, not polled: well inside the old one-second tick, caught up from timeline_diff with no status read.
       await waitFor(() => expect(store.getState().project!.sequence.clips.map((c) => c.start)).toEqual([3, 3]), { timeout: 500 });
-      expect(tools.mock.calls.map((c) => c[0])).toEqual(["timeline_diff"]);
+      // The history follows, for Undo; in the app another engine reads that.
+      expect(tools.mock.calls.map((c) => c[0]).filter((name) => name !== "history_list")).toEqual(["timeline_diff"]);
       tools.mockRestore();
       expect(store.getState().toast?.text).toBe("Updated from agent");
       // Selection and playhead stay; the agent's edit is the one Undo would take back.
@@ -401,18 +404,20 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const reopened = await a.openProject(project.id);
     expect(reopened.sequence.clips).toEqual(project.sequence.clips);
     expect(await a.historyState(project.id)).toEqual(history);
-    // Session-held track settings don't survive; the engine's do.
-    expect(reopened.sequence.tracks.find((x) => x.id === "V1")).toMatchObject({ locked: false, color: null });
+    // A colour is this session's alone; a lock and a mute are the project's.
+    expect(reopened.sequence.tracks.find((x) => x.id === "V1")).toMatchObject({ locked: true, color: null });
     expect(reopened.sequence.tracks.find((x) => x.id === "A1")!.muted).toBe(true);
     project = reopened;
   });
 
-  it("keeps a split's source alignment and links after a restart, and undoes it whole", async () => {
+  it("keeps a split's source alignment and links after a restart, and undoes it whole before one", async () => {
     await fresh();
     const [first] = project.sequence.clips;
     const at = first!.start + Math.floor(first!.duration / 2);
     const split = await a.applyEdit(project.id, { type: "split", clipIds: [first!.id], at });
     expect(split.sequence.clips).toHaveLength(4);
+    expect((await a.undo(project.id))!.sequence.clips).toEqual(project.sequence.clips);
+    expect((await a.redo(project.id))!.sequence.clips).toEqual(split.sequence.clips);
     a.close();
     await procs.at(-1)!.exited;
     ({ client: a } = await start());
@@ -430,9 +435,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     }
     const right = reopened.sequence.clips.find((c) => c.start === at)!;
     expect(right.sourceIn).toBe(first!.sourceIn + (at - first!.start));
-    const undone = await a.undo(project.id);
-    expect(undone!.sequence.clips).toEqual(project.sequence.clips);
-    project = { ...project, sequence: undone!.sequence };
+    // Opened again: what was there then isn't taken back.
+    expect(await a.undo(project.id)).toBeNull();
+    expect(shape(await a.openProject(project.id))).toEqual(shape(reopened));
   });
 
   it("opens a clip another client placed (0.14.0 transform and framing) and keeps it through the app's edits", async () => {

@@ -4,11 +4,13 @@ import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import type { Layer } from "../../domain/layers";
-import { animationOf, type RawLane, type RawMotion } from "./layerMotion";
+import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
+import { changesIn } from "../../domain/layerEdits";
+import { layerOps, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
-import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
+import { add, frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
@@ -97,15 +99,28 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 }
 
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
-export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
+export function layersOf(layers: unknown, fps: Rational, end: number, set: unknown = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  type Group = { group: string; hidden?: boolean; locked?: boolean; keyframes?: { property: string; keys?: unknown[] }[] };
+  type Raw = { id: string; group?: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
   return (layers as Raw[]).map((l): Layer => {
+    // "page/card" is in "page" too (docs/groups.md).
+    const around = l.group && Array.isArray(set) ? (set as Group[]).filter((g) => `${l.group}/`.startsWith(`${g.group}/`)) : [];
+    const lanes = around.flatMap((g) => g.keyframes ?? []).filter((k) => k.keys?.length);
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
     const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
-    const scale = typeof l.scale === "object" ? l.scale?.x : l.scale;
+    // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
+    const lane = (property: string) => l.keyframes?.find((k) => k.property === property)?.keys ?? [];
+    const fixed = lane("scale").length === 1 ? (lane("scale")[0]!.value as number | { x: number }) : 1;
+    const placed = (typeof l.scale === "object" ? l.scale?.x : l.scale) ?? 1;
+    const scale = placed * (typeof fixed === "object" ? fixed.x : fixed);
+    const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
+    const path = lane("position").map((k) => k.value as { x: number; y: number });
+    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
+    const duration = own.duration == null ? null : parseTime(own.duration);
+    const moves = movesOf(l, duration, fps).map(({ from: a, to: b }): [number, number] => [from + a, from + b]);
     return {
       id: l.id,
       kind: l.kind === "vector" ? "vector" : "text",
@@ -118,9 +133,17 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
       ...(l.color !== undefined ? { color: l.color } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
-      ...(l.hidden ? { hidden: true } : {}),
-      ...(l.locked ? { locked: true } : {}),
-      ...(scale != null && scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(l.hidden || around.some((g) => g.hidden) ? { hidden: true } : {}),
+      ...(l.locked || around.some((g) => g.locked) ? { locked: true } : {}),
+      ...(lanes.length ? { carried: lanes.some((k) => k.property !== "opacity") ? ("moves" as const) : ("fades" as const) } : {}),
+      ...(l.tracking_px ? { tracking: l.tracking_px } : {}),
+      ...(scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(placed !== 1 ? { placed } : {}),
+      ...(turn ? { turn } : {}),
+      ...(path.length ? { path } : {}),
+      ...(own.duration == null ? { open: true as const } : {}),
+      ...(Object.keys(keys).length ? { keys } : {}),
+      ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
     };
   });
@@ -135,15 +158,18 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
   }
   const settings = new Map((timeline.audio_tracks ?? []).map((t) => [t.track, t]));
   for (const t of settings.keys()) maxAudio = Math.max(maxAudio, t);
+  const pictures = new Map((timeline.video_tracks ?? []).map((t) => [t.track, t]));
+  for (const t of pictures.keys()) maxVideo = Math.max(maxVideo, t);
 
   const tracks: Track[] = [];
-  for (let k = maxVideo; k >= 0; k--) tracks.push(track(trackId("video", k), "video", "video", false, false));
+  for (let k = maxVideo; k >= 0; k--) tracks.push({ ...track(trackId("video", k), "video", "video", false, false), hidden: !!pictures.get(k)?.hidden, locked: !!pictures.get(k)?.locked });
   for (let k = 0; k <= maxAudio; k++) {
     const s = settings.get(k);
     // A solo an older client stored is shown as stale, not previewed: 0.17+ leaves it out of every mix, and preview
     // equals export. Turning it off clears it in the engine (see "track" in toEngineOps); a new solo stays the app's.
     const t = track(trackId("audio", k), s?.role ?? "audio", "audio", s?.muted ?? false, s?.solo ?? false);
     if (s?.gain_db) t.gainDb = s.gain_db;
+    if (s?.locked) t.locked = true;
     if (s?.duck) t.duck = { by: s.duck.by, depthDb: s.duck.depth_db, attack: seconds(s.duck.attack), recovery: seconds(s.duck.recovery) };
     tracks.push(t);
   }
@@ -499,10 +525,12 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
   });
 }
 
+/** Until the engine stores it (contract 0.41). */
+export const LAYER_STATE = "This Tomada's engine can't hide or lock text and graphics yet.";
+
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
-  layerState: "Hiding and locking text and graphics isn't available yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -531,8 +559,12 @@ export interface EditContext {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   fps: Rational;
+  /** The rest of the engine's state: its layers. */
+  state?: Record<string, unknown>;
   /** Audio tracks the engine itself holds soloed (a legacy solo another client stored). */
   storedSolo?: ReadonlySet<Id>;
+  /** The engine stores hide and lock (contract 0.41); an older one leaves a track's to this client, for the session. */
+  keepsState?: boolean;
 }
 
 /** The audio tracks an engine timeline stores as soloed. */
@@ -541,7 +573,7 @@ export const storedSolos = (timeline: EngineTimeline): Set<Id> =>
 
 const LOCAL_KEYS = ["hidden", "locked", "soloed", "color"] as const;
 /**
- * Track settings the engine doesn't store: kept by the client for the session only. `undefined` in a patch
+ * Track settings the engine doesn't store: kept by the client for the session only. Hide and lock are the engine's since 0.41. `undefined` in a patch
  * drops the setting, so the engine's value shows again.
  */
 export type LocalTrack = { [K in (typeof LOCAL_KEYS)[number]]?: Track[K] | undefined };
@@ -566,13 +598,13 @@ const trackRef = (plan: EditPlan, id: Id): TrackRef | null => parseTrackId(plan.
  * Resolve the session-held track settings over the engine's: a held value wins, otherwise the engine's
  * (the engine stores none of them; its legacy solo only marks `storedSolo`). Safe to call again on an already-resolved sequence.
  */
-export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined, storedSolo: ReadonlySet<Id> = new Set()): Sequence {
+export function withLocalTracks(seq: Sequence, local: Map<Id, LocalTrack> | undefined, storedSolo: ReadonlySet<Id> = new Set(), keepsState = false): Sequence {
   return {
     ...seq,
     tracks: seq.tracks.map((t) => {
       const l = local?.get(t.id) ?? {};
       const { storedSolo: _stale, ...rest } = t;
-      return { ...rest, hidden: l.hidden ?? false, locked: l.locked ?? false, color: l.color ?? null, soloed: l.soloed ?? false, ...(storedSolo.has(t.id) ? { storedSolo: true as const } : {}) };
+      return { ...rest, hidden: l.hidden ?? (keepsState && t.hidden), locked: l.locked ?? (keepsState && t.locked), color: l.color ?? null, soloed: l.soloed ?? false, ...(storedSolo.has(t.id) ? { storedSolo: true as const } : {}) };
     }),
   };
 }
@@ -734,7 +766,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const ref = parseTrackId(op.trackId);
       const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
       if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
-      const out: { muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number } = {};
+      const out: { muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number; hidden?: boolean; locked?: boolean } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
         if (key === "soloed" && value === false && ctx.storedSolo?.has(op.trackId)) {
           // A solo stored in the engine (shown as stale, never applied): turning it off clears it there, as one
@@ -745,6 +777,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
           continue; // already so; nothing to ask for
         } else if (key === "soloed" && value === false) {
           plan.local.set(op.trackId, { ...plan.local.get(op.trackId), soloed: undefined });
+        } else if (ctx.keepsState && (key === "locked" || (key === "hidden" && ref.stream === "video")) && typeof value === "boolean") {
+          out[key] = value;
         } else if (key === "hidden" || key === "locked" || key === "color" || key === "soloed") {
           // Held by this client for the session; the engine doesn't store them. Solo is monitoring only: it never
           // reaches the engine, so it never changes an export.
@@ -757,7 +791,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         }
         else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
       }
-      return Object.keys(out).length ? [{ op: "set_track", track: ref.track, ...out }] : [];
+      if (!Object.keys(out).length) return [];
+      return [ref.stream === "video" ? { op: "set_track", stream: "video", track: ref.track, ...out } : { op: "set_track", track: ref.track, ...out }];
     }
 
     case "master":
@@ -797,6 +832,8 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       plan.local.set(op.trackId, { hidden: undefined, locked: undefined, soloed: undefined, color: undefined });
       // A stored solo would stay on the engine's row and come back on sound put there later.
       const clear: EngineOp[] = ctx.storedSolo?.has(op.trackId) ? [{ op: "set_track", track: ref.track, solo: false }] : [];
+      // So would a stored hide.
+      if (ctx.keepsState && ref.stream === "video" && ctx.seq.tracks.some((t) => t.id === op.trackId && t.hidden)) clear.push({ op: "set_track", stream: "video", track: ref.track, hidden: false });
       return [...clear, ...[...ctx.clips.values()]
         .filter((c) => c.stream === ref.stream && c.track === ref.track)
         .map((c) => ({ op: "remove_clip" as const, id: c.id }))];
@@ -886,7 +923,25 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "captionTrack":
       return [{ op: "set_caption_track", ...op.patch }];
 
-    case "layerState":
+    case "layers": {
+      const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
+      return changesIn(ctx.seq, op.ids, op.act).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+    }
+    case "removeLayers":
+      return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
+
+    case "layerState": {
+      if (!ctx.keepsState) throw unsupported(LAYER_STATE);
+      const own = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as { id: string; hidden?: boolean; locked?: boolean }[]) : []).map((l) => [l.id, l]));
+      for (const l of (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)))
+        for (const k of ["hidden", "locked"] as const)
+          if (op.patch[k] === false && l[k] && own.has(l.id) && !own.get(l.id)![k]) throw unsupported(`Its group is ${k}. Ask the agent to ${k === "hidden" ? "show" : "unlock"} the group.`);
+      // What is so already is left out: the engine refuses an edit that changes nothing.
+      return (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)).flatMap((l): EngineOp[] => {
+        const patch = Object.fromEntries(Object.entries(op.patch).filter(([k, v]) => v !== undefined && v !== !!l[k as "hidden" | "locked"]));
+        return Object.keys(patch).length ? [{ op: "set_layer", layer: l.id, ...patch }] : [];
+      });
+    }
     case "props":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");
@@ -914,6 +969,18 @@ export function movePermutation(stream: "video" | "audio", from: number, to: num
   moves.set(trackId(stream, from), trackId(stream, to));
   for (let k = to; k !== from; k += step) moves.set(trackId(stream, k), trackId(stream, k + step));
   return moves;
+}
+
+/** Where each track ends up after all the track moves among `ops`, one after another; undefined when there are none. */
+export function trackMovesIn(ops: readonly EngineOp[]): Map<Id, Id> | undefined {
+  let all: Map<Id, Id> | undefined;
+  for (const o of ops) {
+    if (o.op !== "move_track") continue;
+    const next = movePermutation(o.stream, o.from, o.to);
+    const so: Map<Id, Id> = all ?? new Map();
+    all = new Map([...new Set([...so.keys(), ...next.keys()])].map((id) => [id, next.get(so.get(id) ?? id) ?? so.get(id) ?? id]));
+  }
+  return all;
 }
 
 /**

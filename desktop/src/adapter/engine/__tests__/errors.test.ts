@@ -1,3 +1,4 @@
+import engineMedia from "../../../../../src/media.rs?raw";
 import { describe, expect, it } from "vitest";
 import { cleanEngineMessage, plainEngineError, plainError } from "../errors";
 import { lackingOriginals } from "../engineClient";
@@ -167,5 +168,14 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
       { assetId: c, changed: false },
     ]);
     expect(lackingOriginals("no project at this path")).toEqual([]);
+  });
+
+  it("says which kinds of file it reads, in whatever words the engine lists them", () => {
+    // The engine's own sentence, as this tree has it.
+    const reads = /const READS: &str = "([^"]+)"/.exec(engineMedia)![1]!;
+    const kinds = /^The engine reads (.+?), by what /.exec(reads)![1]!;
+    expect(kinds).toContain("MP4");
+    for (const said of ["this is not a video or sound file the engine reads", 'reading "x.mp4" failed: Invalid data found when processing input'])
+      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
   });
 });

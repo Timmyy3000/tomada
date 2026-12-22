@@ -46,7 +46,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   };
 }
 
-function engine(contract = "0.37.1") {
+function engine(contract = ENGINE_CONTRACT) {
   const t = new FakeTransport();
   t.responder = (m) => (m.method === "initialize" ? initResult(m.id!, contract) : undefined);
   return t;
@@ -228,7 +228,7 @@ describe("DesktopEngineClient", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: head,
           head_revision: head,
           state_hash: String(head),
@@ -278,7 +278,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: 1,
           head_revision: 1,
           state_hash: "1",
@@ -531,7 +531,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: 1,
           head_revision: 1,
           state_hash: "1",

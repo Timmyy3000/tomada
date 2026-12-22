@@ -86,6 +86,15 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Clips "[^"]*" and "[^"]*" cannot be joined: (.*)$/i, say: ([why]) => `Couldn't join: ${joinReason(why!)}` },
   { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn't in this project any more. Import it again." },
   { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn't change that text: it would break a styled part of it." },
+  // Hide and lock (0.41).
+  { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
+  { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
+  {
+    // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,
+    // by what they hold and not by their name, …". The kinds are the engine's to word (src/media.rs READS).
+    re: /\bThe engine reads (.+?), by what /i,
+    say: ([kinds]) => `Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
+  },
   // Export (render_range).
   {
     re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,
