@@ -114,4 +114,37 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(field("Scale in percent")).toBeDisabled();
     expect(screen.getAllByText("product.mp4 is on a locked track.").length).toBeGreaterThan(0);
   });
+
+  it("saves what is typed at the frame and on the clip it was begun on, wherever the playhead or the selection goes first", async () => {
+    const { store, user } = await setup();
+    const scale = { property: "scale" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: scale, at: 2, set: { value: 100, ease: "linear" } }, "Key")));
+    act(() => store.getState().seek(362));
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "150");
+    // The ruler moves the playhead as it is pressed, before the field is left.
+    act(() => store.getState().seek(386));
+    await user.tab();
+    await waitFor(() => expect(keyframesOf(product(store), scale)).toEqual([{ at: 2, value: 150, ease: "linear" }]));
+
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: radiusTarget("b1"), at: 26, set: { value: 5, ease: "linear" } }, "Key")));
+    await user.clear(field("Blur radius in pixels"));
+    await user.type(field("Blur radius in pixels"), "9");
+    act(() => store.getState().seek(400));
+    await user.tab();
+    await waitFor(() => expect(keyframesOf(product(store), radiusTarget("b1"))).toMatchObject([{ at: 26, value: 9 }]));
+
+    // Another clip pressed, and then nothing selected at all.
+    const other = store.getState().project!.sequence.clips.find((c) => c.id !== "c-product" && c.trackId === product(store).trackId.replace("2", "1"))!;
+    for (const [to, angle] of [[[other.id], 12], [[], 34]] as const) {
+      act(() => store.getState().selectClips(["c-product"]));
+      await user.clear(field("Rotation in degrees"));
+      await user.type(field("Rotation in degrees"), String(angle));
+      act(() => store.getState().selectClips([...to]));
+      if (to.length) await user.tab();
+      await waitFor(() => expect(product(store).transform?.rotation).toBe(angle));
+    }
+    expect(store.getState().project!.sequence.clips.find((c) => c.id === other.id)!.transform?.rotation ?? 0).toBe(0);
+  });
 });

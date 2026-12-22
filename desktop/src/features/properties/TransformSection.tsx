@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import type { EditOp } from "../../domain/edits";
@@ -123,6 +123,21 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
 /** A number typed and saved on Enter or leaving the field; blank or not a number puts the old value back. */
 export function NumberField({ label, value, unit, disabled, onCommit }: { label: string; value: number; unit: string; disabled: boolean; onCommit: (v: number) => void }) {
   const [text, setText] = useState<string | null>(null);
+  /** What is typed, with what it was typed for: saving it later goes to that clip and that frame, wherever the playhead or the selection has gone. */
+  const typed = useRef<{ text: string; value: number; onCommit: (v: number) => void } | null>(null);
+  const type = (to: string | null) => {
+    typed.current = to === null ? null : { ...(typed.current ?? { value, onCommit }), text: to };
+    setText(to);
+  };
+  const save = useRef(() => {});
+  save.current = () => {
+    const t = typed.current;
+    const v = !t?.text.trim() ? NaN : Number(t.text.replace("\u2212", "-"));
+    type(null);
+    if (t && Number.isFinite(v) && Math.round(v) !== t.value) t.onCommit(Math.round(v));
+  };
+  // Pressing something else can take the field away before it is left.
+  useEffect(() => () => save.current(), []);
   return (
     <>
       <input
@@ -132,16 +147,12 @@ export function NumberField({ label, value, unit, disabled, onCommit }: { label:
         value={text ?? minus(value)}
         disabled={disabled}
         style={{ width: `${Math.max(3, minus(value).length)}ch` }}
-        onChange={(e) => setText(e.currentTarget.value)}
+        onChange={(e) => type(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setText(null);
+          if (e.key === "Escape") type(null);
         }}
-        onBlur={() => {
-          const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
-          setText(null);
-          if (Number.isFinite(v) && Math.round(v) !== value) onCommit(Math.round(v));
-        }}
+        onBlur={() => save.current()}
       />
       {unit}
     </>

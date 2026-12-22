@@ -6,7 +6,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
-import { Diamond, KeyCard } from "./TransformSection";
+import { Diamond, KeyCard, NumberField } from "./TransformSection";
 import styles from "./PropertiesPanel.module.css";
 
 /**
@@ -110,7 +110,6 @@ function BlurRows({
 }) {
   // While a drag or a typed value is in progress; saved on release, Enter or leaving the field.
   const [draft, setDraft] = useState<number | null>(null);
-  const [text, setText] = useState<string | null>(null);
   const radius = draft ?? effect.radius;
   const setRadius = (v: number) => {
     const r = clampRadius(v, max);
@@ -172,25 +171,7 @@ function BlurRows({
           onBlur={endDrag}
         />
         <span className={styles.unitField}>
-          <input
-            type="text"
-            inputMode="numeric"
-            aria-label="Blur radius in pixels"
-            value={text ?? String(radius)}
-            disabled={!!disabled}
-            onChange={(e) => setText(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") setText(null);
-            }}
-            onBlur={() => {
-              // Blank is no number (Number("") is 0): the old radius comes back, with no edit.
-              const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
-              setText(null);
-              if (Number.isFinite(v)) setRadius(v);
-            }}
-          />
-          px
+          <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={!!disabled} onCommit={setRadius} />
         </span>
         {diamond}
       </div>
