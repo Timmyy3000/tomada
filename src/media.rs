@@ -811,6 +811,8 @@ impl Format {
 pub struct Encoder {
     child: Child,
     stdin: Option<ChildStdin>,
+    /// The time of the last grey frame, in milliseconds.
+    last: Option<i64>,
 }
 
 impl Encoder {
@@ -826,7 +828,7 @@ impl Encoder {
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
-        Ok(Encoder { child, stdin })
+        Ok(Encoder { child, stdin, last: None })
     }
 
     /// Encodes packed 8-bit grey frames, losslessly and without sound, to
@@ -841,15 +843,19 @@ impl Encoder {
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
-        let mut e = Encoder { child, stdin };
+        let mut e = Encoder { child, stdin, last: None };
         e.frame(&grey_head(width, height))?;
         Ok(e)
     }
 
-    /// One grey frame, `at` seconds from the start.
+    /// One grey frame, `at` seconds from the start. The file counts in
+    /// milliseconds and no two frames may share one: of frames closer than
+    /// that, which some streams have, the later is put a millisecond on.
     pub fn grey_frame(&mut self, at: f64, grey: &[u8]) -> Result<()> {
         // A cluster of its own, so its time is written in full.
-        let time = element(&[0xE7], &((at * 1e6).round() as u64).to_be_bytes());
+        let ms = ((at * 1e3).round() as i64).max(self.last.map_or(0, |l| l + 1));
+        self.last = Some(ms);
+        let time = element(&[0xE7], &(ms as u64 * 1000).to_be_bytes());
         let block = 4 + grey.len();
         let mut head = vec![0x1F, 0x43, 0xB6, 0x75];
         head.extend(size(time.len() + 1 + 8 + block));
@@ -1026,6 +1032,16 @@ mod probe_tests {
         for i in 0..times.len() as i64 {
             assert_eq!(read.frame(i).unwrap()[0], i as u8 * 3, "brightness as given");
         }
+        // Closer together than the file can say: still one after another.
+        let close = dir.join("close.mkv");
+        let mut e = Encoder::grey(&close, 32, 18).unwrap();
+        for at in [0.0, 0.0001, 0.0002, 0.0333, 0.0335, 0.0667] {
+            e.grey_frame(at, &[9; 32 * 18]).unwrap();
+        }
+        e.finish().unwrap();
+        let (_, index) = probe(&close, "", "", "", 0).unwrap();
+        let ms: Vec<i64> = (0..6).map(|i| (index.time_of(i).unwrap().as_f64() * 1e3).round() as i64).collect();
+        assert_eq!(ms, [0, 1, 2, 33, 34, 67]);
         // Nowhere to write: said while frames are given, not at the end.
         let mut e = Encoder::grey(&dir.join("none").join("grey.mkv"), 320, 180).unwrap();
         let died = (0..2000).find_map(|i| e.grey_frame(i as f64 / 30.0, &[9; 320 * 180]).err()).expect("the encoder ended");
