@@ -3530,7 +3530,8 @@ impl Workspace {
         let file = pending.tmp().join(&name);
         // The new disk's room, asked again below once the media are known.
         let size = conn.path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
-        room_for(pending.tmp(), size)?;
+        // Twice: the draft and the file made from it are there together for a moment.
+        room_for(pending.tmp(), size.saturating_mul(2))?;
         // The records are changed in a draft, and the file to hand on is then
         // written from the draft's records: a file changed in place would
         // keep old paths in its unused parts.
