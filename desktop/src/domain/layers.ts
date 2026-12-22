@@ -45,6 +45,8 @@ export interface Layer {
   hidden?: boolean;
   /** Edits skip it. */
   locked?: boolean;
+  /** A group of the engine's around it is animated: it "moves" it, so what is seen is not where its own numbers say, or only "fades" it. */
+  carried?: "moves" | "fades";
 }
 
 /** Whether these layers are hidden (or locked): all, none, or some of them. */

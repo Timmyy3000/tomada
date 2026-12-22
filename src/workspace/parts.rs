@@ -3,6 +3,7 @@
 //! lies.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::{union, Assets, Drawn, Laid, Workspace};
 use crate::contract::*;
@@ -235,7 +236,7 @@ impl Workspace {
             if reuse.as_ref().is_none_or(|r| r.rendered == 0) {
                 (reuse, drawn) = (Some(one.reuse), one.composited);
             }
-            Ok(one.rgb)
+            Ok(Arc::unwrap_or_clone(one.rgb))
         };
         let black = over(self, None)?;
         let white = over(self, Some(WHITE))?;

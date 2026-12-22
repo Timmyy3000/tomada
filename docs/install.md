@@ -38,6 +38,10 @@ The alpha installer isn't signed, so SmartScreen stops it the first time with "W
 
 Only do this for an installer you downloaded from the project's own Releases page.
 
+## "Smart App Control blocked an app that may be unsafe"
+
+On some Windows 11 PCs, Smart App Control blocks Tomada and offers no way to run it, because Tomada isn't signed yet. We're working on signing it. Until then, Tomada won't run on a PC where Smart App Control is on. You can see whether it's on in **Windows Security > App & browser control > Smart App Control**.
+
 ## Where things live
 
 | What | Where |
@@ -46,7 +50,7 @@ Only do this for an installer you downloaded from the project's own Releases pag
 | Your projects | `Documents\Tomada\`, or the folder chosen in **Settings > General**; one opened from elsewhere stays where it is |
 | Which projects outside it you opened | `%APPDATA%\dev.tomada.desktop\projects.json` |
 | Copies of the media you import | `Documents\Tomada\media\` |
-| Exported videos and project copies | `Documents\Tomada\exports\` |
+| Exported videos and project copies | `Documents\Tomada\exports\`; for a project opened from elsewhere, an `exports` folder beside it |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
 | Speech models for captions | `%LOCALAPPDATA%\Tomada\models\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |

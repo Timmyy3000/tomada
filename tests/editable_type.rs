@@ -775,3 +775,19 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     assert_eq!(ws.asset_import(p, "mark.svg", AssetKind::Image).unwrap_err().code, Code::InvalidRequest, "an SVG is not an image asset");
     assert_eq!(ws.project_status(p, None).unwrap().assets.len(), assets);
 }
+
+/// Nobody has a font file beside a new project: the bundled ones are there by name.
+#[test]
+fn a_bundled_font_is_imported_by_name() {
+    let root = Root::new("bundled-font");
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create("b.toma", 320, 200).unwrap();
+    let hash = |ws: &mut Workspace, name: &str| ws.asset_import("b.toma", name, AssetKind::Font).unwrap().hash;
+    let (plain, bold, noto) = (hash(&mut ws, "DM Sans"), hash(&mut ws, "DM Sans 700"), hash(&mut ws, "Noto Sans 400"));
+    assert_eq!(plain, hash(&mut ws, "DM Sans 600"));
+    assert!(plain != bold && bold != noto);
+    commit(&mut ws, "b.toma", &[text("t", "Hello", &bold, &[&noto], 40.0, 20.0, 100.0)]);
+    for (name, kind) in [("DM Sans 650", AssetKind::Font), ("Comic Sans", AssetKind::Font), ("DM Sans", AssetKind::Image)] {
+        assert_eq!(ws.asset_import("b.toma", name, kind).unwrap_err().code, tomada::Code::InvalidRequest, "{name}");
+    }
+}

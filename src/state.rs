@@ -97,18 +97,16 @@ fn holds_a_tick(c: &Clip, rate: Time) -> Result<bool> {
 
 /// Where every layer is, for the inverse of set_canvas.
 fn places_of(state: &State) -> Vec<LayerPlace> {
-    state
-        .layers
-        .iter()
-        .map(|l| {
-            let (x, y, vanish) = match l {
-                Layer::Title(t) => (t.x, t.y, None),
-                Layer::Text(t) => (t.x, t.y, t.motion.as_ref().and_then(|m| m.projection).map(|p| (p.vanish_x, p.vanish_y))),
-                Layer::Vector(v) => (v.x, v.y, None),
-            };
-            LayerPlace { layer: l.id().to_string(), x, y, vanish_x: vanish.map(|v| v.0), vanish_y: vanish.map(|v| v.1), positions: staging::positions(l) }
-        })
-        .collect()
+    state.layers.iter().map(place_of).collect()
+}
+
+pub(crate) fn place_of(l: &Layer) -> LayerPlace {
+    let (x, y, vanish) = match l {
+        Layer::Title(t) => (t.x, t.y, None),
+        Layer::Text(t) => (t.x, t.y, t.motion.as_ref().and_then(|m| m.projection).map(|p| (p.vanish_x, p.vanish_y))),
+        Layer::Vector(v) => (v.x, v.y, None),
+    };
+    LayerPlace { layer: l.id().to_string(), x, y, vanish_x: vanish.map(|v| v.0), vanish_y: vanish.map(|v| v.1), positions: staging::positions(l) }
 }
 
 pub(crate) fn shift_layer(layer: &mut Layer, dx: f64, dy: f64) {
@@ -125,7 +123,7 @@ pub(crate) fn shift_layer(layer: &mut Layer, dx: f64, dy: f64) {
     staging::shift_positions(layer, dx, dy);
 }
 
-fn put_layer(layer: &mut Layer, place: &LayerPlace) {
+pub(crate) fn put_layer(layer: &mut Layer, place: &LayerPlace) {
     match layer {
         Layer::Title(t) => (t.x, t.y) = (place.x, place.y),
         Layer::Text(t) => {

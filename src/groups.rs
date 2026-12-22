@@ -5,9 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Animated, Code, Edge, Error, GroupState, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_SCALE};
-use crate::staging::{self, Anchor};
-use crate::state::AssetCheck;
+use crate::contract::{Animated, Code, Edge, Error, GroupState, Keyframes, Layer, LayerPlace, Op, Result, State, Time, MAX_KEYS, MAX_SCALE};
+use crate::staging::{self, Anchor, Times};
+use crate::state::{place_of, put_layer, AssetCheck};
 
 /// What is set on a group. One with nothing set has no entry.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -39,6 +39,53 @@ pub struct LayerGroup {
 pub struct LayerAt {
     pub index: usize,
     pub layer: Layer,
+}
+
+/// What was otherwise of a layer that a group op moved: all that undoing the
+/// op needs, where a whole copy of hundreds of layers would be read again
+/// with the history each time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerWas {
+    pub layer: String,
+    /// Where it was, with its position keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<LayerPlace>,
+    /// When it was on screen: its start and duration, and those of its motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<Times>,
+    /// The group it was in. `null`: none.
+    #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
+    pub group: Option<Option<String>>,
+}
+
+impl LayerWas {
+    /// What takes `now` back to `was`, when these few things can.
+    fn of(was: &Layer, now: &Layer) -> Option<LayerWas> {
+        let group = |l: &Layer| of(l).map(str::to_string);
+        let (place, times) = (place_of(was), staging::times(was));
+        let out = LayerWas {
+            layer: was.id().to_string(),
+            times: times.filter(|t| staging::times(now) != Some(*t)),
+            group: (group(was) != group(now)).then(|| group(was)),
+            place: (place != place_of(now)).then_some(place),
+        };
+        let mut back = now.clone();
+        out.put(&mut back);
+        (back == *was).then_some(out)
+    }
+
+    fn put(&self, layer: &mut Layer) {
+        if let Some(place) = &self.place {
+            put_layer(layer, place);
+        }
+        if let Some(times) = self.times {
+            staging::put_times(layer, times);
+        }
+        if let (Some(group), Some(s)) = (&self.group, layer.staging_mut()) {
+            s.group = group.clone();
+        }
+    }
 }
 
 /// Most names in a path, and most characters in one.
@@ -166,13 +213,18 @@ fn swap(state: &mut State, layers: Vec<Layer>, groups: Vec<LayerGroup>) -> Op {
     let now: std::collections::HashMap<&str, &Layer> = state.layers.iter().map(|l| (l.id(), l)).collect();
     let before: std::collections::HashSet<String> = was.iter().map(|l| l.id().to_string()).collect();
     let gone = state.layers.iter().map(|l| l.id().to_string()).filter(|id| !before.contains(id)).collect();
-    let layers = was
-        .into_iter()
-        .enumerate()
-        .filter(|(_, l)| now.get(l.id()).is_none_or(|n| *n != l))
-        .map(|(index, layer)| LayerAt { index, layer })
-        .collect();
-    Op::RestoreLayers { layers, gone, groups: had }
+    let (mut layers, mut changed) = (Vec::new(), Vec::new());
+    for (index, layer) in was.into_iter().enumerate() {
+        match now.get(layer.id()) {
+            Some(same) if **same == layer => {}
+            Some(moved) => match LayerWas::of(&layer, moved) {
+                Some(was) => changed.push(was),
+                None => layers.push(LayerAt { index, layer }),
+            },
+            None => layers.push(LayerAt { index, layer }),
+        }
+    }
+    Op::RestoreLayers { layers, gone, changed, groups: had }
 }
 
 /// Give every layer of `group` what `change` makes of it.
@@ -271,6 +323,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             Op::RestoreLayers {
                 layers: Vec::new(),
                 gone: Vec::new(),
+                changed: Vec::new(),
                 groups: had,
             }
         }
@@ -450,7 +503,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             let groups = state.layer_groups.iter().filter(|g| !within(&g.group, group)).cloned().collect();
             swap(state, layers, groups)
         }
-        Op::RestoreLayers { layers, gone, groups } => {
+        Op::RestoreLayers { layers, gone, changed, groups } => {
             if live {
                 return Err(invalid(
                     "restore_layers is what the engine stores to undo an edit of a group; use the group ops",
@@ -478,6 +531,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     None if *index <= now.len() => now.insert(*index, layer.clone()),
                     None => return Err(invalid(format!("index {index} is past the top of {} layers", now.len()))),
                 }
+            }
+            for was in changed {
+                let layer = now.iter_mut().find(|l| l.id() == was.layer).ok_or_else(|| invalid(format!("no layer {:?} to put back", was.layer)))?;
+                was.put(layer);
+                staging::check(layer)?;
             }
             swap(state, now, groups.clone())
         }

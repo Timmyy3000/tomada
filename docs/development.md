@@ -67,7 +67,7 @@ The **CI** workflow (`.github/workflows/ci.yml`) tests every push to `main`, `re
 - **App:** the types, the tests without an engine and the build in one job; the tests against this tree's engine and the last release's in another.
 - **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main` and `release/**` always run everything, and so does a run started by hand or started again.
 
-A test that fails by chance is never tried again by itself. **Re-run failed jobs** on the run's page runs only the job it was in.
+Only a test marked `retry` gets a second try by itself, and the run then warns about it. **Re-run failed jobs** on the run's page runs only the job it was in.
 
 The **Installer** workflow is described in [install.md](install.md#how-the-installer-is-built).
 

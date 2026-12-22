@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
-import { barNow, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { barNow, carriedReason, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
@@ -206,7 +206,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   }, [boxes, key, frame, seq.layers, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bar = path?.at(-1);
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !api.getState().unsupported("layers");
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !carriedReason(bar, "move") && !api.getState().unsupported("layers");
   useEffect(() => {
     let live = true;
     setMids(null);

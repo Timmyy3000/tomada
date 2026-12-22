@@ -1261,7 +1261,7 @@ export class EngineClient implements TomadaClient {
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
     p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
-    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq));
+    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), p.state.layer_groups);
     if (layers.length) p.seq.layers = layers;
   }
 

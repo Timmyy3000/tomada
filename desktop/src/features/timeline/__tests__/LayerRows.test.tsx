@@ -22,13 +22,13 @@ const RAW = [
 ];
 const BOXES: Record<string, Box> = { "line-are-3": { x0: 400, y0: 100, x1: 600, y1: 200 }, "line-we-2": { x0: 100, y0: 100, x1: 300, y1: 200 }, "shade-1": { x0: 0, y0: 0, x1: 1920, y1: 500 }, "under-1": { x0: 700, y0: 700, x1: 900, y1: 800 } };
 
-async function setup(blocked: string | null = null, raw: object[] = RAW) {
+async function setup(blocked: string | null = null, raw: object[] = RAW, set: object[] = []) {
   const client = new FixtureClient();
   if (blocked) client.unsupported = (cap) => (cap === "layerState" ? blocked : null);
   const layerBox = vi.fn(async (_p: string, id: string, _frame: number) => BOXES[id] ?? null);
   Object.assign(client, { layerBox });
   const kept = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
-  kept.sequence.layers = layersOf(raw, FPS, 960);
+  kept.sequence.layers = layersOf(raw, FPS, 960, set);
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   store.setState({ frame: 60, zoom: 8 });
@@ -415,6 +415,30 @@ describe("text and graphics on the timeline", () => {
     expect(screen.getByText("Shade is locked.")).toBeInTheDocument();
     expect(screen.getByLabelText("Position X in pixels")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
+  });
+
+  it("leaves what an animated group carries where it is, by any way, and says why; its words and colour can change", async () => {
+    const { store } = await setup(null, RAW.map((l) => ({ ...l, group: "page/line" })), [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }]);
+    const why = "It moves with its group. Ask the agent to change it.";
+    const layers = () => JSON.stringify(store.getState().project!.sequence.layers);
+    const before = layers();
+    const pull = async (press: () => void) => {
+      press();
+      fireEvent.pointerMove(window, { clientX: 600, clientY: 150 });
+      await act(async () => void fireEvent.pointerUp(window, { clientX: 600, clientY: 150 }));
+    };
+    // In the picture it is only selected: no corners, and a pull does nothing.
+    click(500, 150);
+    await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    await pull(() => click(500, 150));
+    expect(document.querySelector("[data-corner]")).toBeNull();
+    for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
+    expect(screen.getByLabelText("Words")).toBeEnabled();
+    expect(screen.getByLabelText("Colour")).toBeEnabled();
+    // On the timeline.
+    await pull(() => fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0, clientX: 500 }));
+    expect(JSON.stringify(store.getState().toast)).toContain(why);
+    expect(layers()).toBe(before);
   });
 
   describe("by hand on the timeline", () => {

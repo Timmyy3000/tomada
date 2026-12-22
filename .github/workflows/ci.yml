@@ -157,66 +157,25 @@ jobs:
       - uses: ./.github/actions/desktop-packages
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx tsc -p agent-host --noEmit
-      - run: bunx vitest run
+      # A test that is known to fail by chance may have one second try, written on the test itself. It is listed here.
+      - run: |
+          set -o pipefail
+          bunx vitest run | tee /tmp/vitest.log
+          grep -F '(retry x' /tmp/vitest.log | sed 's/^ */::warning title=Passed on its second try::/' || true
       - run: bunx vite build
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build
         # Source maps keep the original source text, so check only the code that runs.
         run: "! grep -rl --include=*.js __tomadaClient dist"
 
-  # The two engines the app is tested with, each built once and then restored from the cache.
-  app-engine:
+  # The app with the engine: the one of its own tree, as a branch can need one newer than the released pin (what the
+  # release pairs is tested where the pin is used, in installer.yml). Each engine is built once and then restored from
+  # the cache.
+  desktop-engine:
     needs: plan
     if: needs.plan.outputs.desktop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The engine of the app's own tree: a branch can need one newer than the released pin. What the release pairs
-          # is tested where the pin is used, in installer.yml.
-          - { engine: tree, folder: tomada-engine }
-          # The engine of the last release, for what it says to a project saved by this one.
-          - { engine: last-release, folder: tomada-engine-old, commit: cd84e43c9bfb4eb359dd5a913c7d823e7a029009 }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.commit }}
-      - name: Restore the engine
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: ~/${{ matrix.folder }}/tomada-mcp
-          key: tomada-mcp-${{ runner.os }}-${{ matrix.commit || hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
-      - uses: dtolnay/rust-toolchain@master
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          toolchain: 1.91.1
-      - uses: Swatinem/rust-cache@v2
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          shared-key: engine-release
-          save-if: ${{ matrix.engine == 'tree' }}
-      - name: Build the engine
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          cargo build --locked --release --bin tomada-mcp
-          mkdir -p ~/${{ matrix.folder }}
-          cp target/release/tomada-mcp ~/${{ matrix.folder }}/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-engine-${{ matrix.engine }}
-          path: ~/${{ matrix.folder }}/tomada-mcp
-          if-no-files-found: error
-          retention-days: 3
-          overwrite: true
-
-  # The app with the engine.
-  desktop-engine:
-    needs: app-engine
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
     defaults:
       run:
         working-directory: desktop
@@ -224,23 +183,56 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/desktop-packages
-      - uses: actions/download-artifact@v4
+      - name: Restore the engine
+        id: engine-cache
+        uses: actions/cache@v4
         with:
-          name: app-engine-tree
-          path: ${{ runner.temp }}/engine
-      - uses: actions/download-artifact@v4
+          path: ~/tomada-engine/tomada-mcp
+          key: tomada-mcp-${{ runner.os }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
+      # The engine of the last release, for what it says to a project saved by this one.
+      - name: Restore the last release's engine
+        id: old-cache
+        uses: actions/cache@v4
         with:
-          name: app-engine-last-release
-          path: ${{ runner.temp }}/engine-old
+          path: ~/tomada-engine-old/tomada-mcp
+          key: tomada-mcp-${{ runner.os }}-cd84e43c9bfb4eb359dd5a913c7d823e7a029009
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.engine-cache.outputs.cache-hit != 'true' || steps.old-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          shared-key: engine-release
+      - name: Build the engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        working-directory: .
+        run: |
+          cargo build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine
+          cp target/release/tomada-mcp ~/tomada-engine/
+      - uses: actions/checkout@v4
+        if: steps.old-cache.outputs.cache-hit != 'true'
+        with:
+          ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
+          path: engine-old
+      - name: Build the last release's engine
+        if: steps.old-cache.outputs.cache-hit != 'true'
+        working-directory: engine-old
+        run: |
+          cargo build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine-old
+          cp target/release/tomada-mcp ~/tomada-engine-old/
+          cd .. && rm -rf engine-old
+
       # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal. The app expects the
       # contract it is told here, as Tomada Dev does, not the released pin's.
       - name: vitest with the engine
         run: |
-          chmod +x "$RUNNER_TEMP"/engine*/tomada-mcp
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
           contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)
           export VITE_TOMADA_DEV_CONTRACT="$contract" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
-          TOMADA_MCP="$RUNNER_TEMP/engine/tomada-mcp" TOMADA_MCP_OLD="$RUNNER_TEMP/engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/engine-tests.json
+          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/engine-tests.json
       # A test that is skipped here has never met the engine it is about.
       - name: no engine test was skipped
         run: |
@@ -250,7 +242,7 @@ jobs:
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-unit, engine-build, engine-tests, desktop, app-engine, desktop-engine]
+    needs: [plan, engine-unit, engine-build, engine-tests, desktop, desktop-engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
