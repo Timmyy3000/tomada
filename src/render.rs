@@ -268,6 +268,8 @@ pub enum GpuFault {
     Lost,
     /// Ask for a texture larger than the card allows.
     Refused,
+    /// Report a lost card once the frame is given to it, before it is fetched.
+    LostLate,
 }
 
 /// The textures and buffers of the last frame, for the next to draw into.
@@ -299,9 +301,9 @@ fn reuse<K: PartialEq, T>(spare: &mut Vec<(K, T)>, key: &K, sort: impl Fn(&K) ->
 }
 
 /// What the renderer has asked of the card, for the log line of a failure.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Asked {
-    /// Frames finished since the renderer started.
+    /// Frames begun since the renderer started, the one being drawn among them.
     frames: Cell<u64>,
     /// Textures and buffers made since then.
     made: Cell<u64>,
@@ -316,6 +318,7 @@ struct Asked {
 
 impl Asked {
     fn start(&self) {
+        self.frames.set(self.frames.get() + 1);
         (self.textures.set(0), self.buffers.set(0), self.bytes.set(0));
     }
 
@@ -332,7 +335,7 @@ impl Asked {
             "[tomada] graphics failure on {} ({}): frame {} of this renderer at {width}x{height} held {} textures and {} buffers, {:.1} MB, and asked last for {}; the most a frame held was {:.1} MB; {} textures and buffers made in all",
             adapter.name,
             adapter.backend,
-            self.frames.get() + 1,
+            self.frames.get(),
             self.textures.get(),
             self.buffers.get(),
             mb(self.bytes.get()),
@@ -346,7 +349,7 @@ impl Asked {
 /// Put a test's fault into the frame being drawn, once its textures are made.
 fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     match fault {
-        None => {}
+        None | Some(GpuFault::LostLate) => {}
         Some(GpuFault::Memory) => {
             let words = "Validation Error\n\nCaused by:\n  In Device::create_texture, label = 'out'\n    Not enough memory left.\n";
             faults.note(Fault::of(words), words);
@@ -368,13 +371,34 @@ fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
     }
 }
 
+/// A frame given to the card whose pixels have not been fetched.
+pub struct Flight {
+    width: u32,
+    height: u32,
+    /// Bytes from one row of the readback to the next.
+    row: u32,
+    /// Handed over as RGBA, for a live preview; otherwise as RGB.
+    rgba: bool,
+    readback: wgpu::Buffer,
+    submitted: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    /// What it draws with, for a later frame once it has landed.
+    used: Pool,
+    /// What it asked for: a later frame may be drawing when this one fails.
+    asked: Asked,
+    marks: Option<Marks>,
+}
+
 pub struct Renderer {
     asked: Asked,
-    pool: Pool,
+    /// One for each frame that was in flight at once.
+    pools: Vec<Pool>,
     /// Hand frames over this large, as RGBA: for a live preview.
     pub(crate) view: Option<(u32, u32)>,
     faults: Faults,
     injected: Option<GpuFault>,
+    /// Frames given to the card and not fetched since.
+    flying: u32,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: Adapter,
@@ -597,7 +621,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), view: None, faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -613,20 +637,62 @@ impl Renderer {
     /// error, and no pixels are returned. The renderer is then best dropped:
     /// that gives back all its memory, and a lost device never recovers.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let flight = self.launch(width, height, background, plates, groups)?;
+        self.land(flight)
+    }
+
+    /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
+    /// waits for its pixels. The next frame can be launched before this one lands.
+    pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         let faults = self.faults.clone();
+        let late = self.injected == Some(GpuFault::LostLate);
+        self.asked.start();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups)))?;
             self.draw(width, height, background, plates, groups)
         });
         if out.is_err() {
-            eprintln!("{}", self.asked.line(&self.adapter, width, height));
+            let before = if self.flying > 0 { "; or the frame before it failed, which was still being drawn" } else { "" };
+            eprintln!("{}{before}", self.asked.line(&self.adapter, width, height));
+            return out;
+        }
+        self.flying += 1;
+        if late {
+            faults.note(Fault::Lost, "a test's fault");
+        }
+        out
+    }
+
+    /// Wait until the card has drawn all it was given, and fail if that failed.
+    /// What is given to it next then answers for its own faults and time only.
+    pub fn settle(&mut self) -> Result<()> {
+        let faults = self.faults.clone();
+        let out = faults.watch(|| {
+            let _ = self.device.poll(wgpu::Maintain::Wait);
+            self.sound()
+        });
+        self.flying = 0;
+        if out.is_err() {
+            eprintln!("[tomada] graphics failure on {} ({}): frame {} of this renderer or one before it, still being drawn", self.adapter.name, self.adapter.backend, self.asked.frames.get());
+        }
+        out
+    }
+
+    /// The pixels of a launched frame, as [`Renderer::render`] gives them.
+    pub fn land(&mut self, flight: Flight) -> Result<Vec<u8>> {
+        let faults = self.faults.clone();
+        let (width, height, asked) = (flight.width, flight.height, flight.asked.clone());
+        let out = faults.watch(|| self.read(flight));
+        self.flying = self.flying.saturating_sub(1);
+        if out.is_err() {
+            eprintln!("{}", asked.line(&self.adapter, width, height));
         }
         out
     }
 
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
-        self.pool = Pool::default();
+        self.pools.clear();
     }
 
     /// Put a fault into the next frame.
@@ -643,8 +709,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
-        self.asked.start();
+    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
         let (w, h) = (width, height);
         let clock = crate::timing::start();
         let injected = self.injected.take();
@@ -653,7 +718,7 @@ impl Renderer {
         use wgpu::TextureUsages as U;
         // What this frame takes leaves `spare` for `used`, so nothing serves
         // twice in one frame; what it does not take is let go at the end.
-        let spare = RefCell::new(std::mem::take(&mut self.pool));
+        let spare = RefCell::new(self.pools.pop().unwrap_or_default());
         let used = RefCell::new(Pool::default());
         let asked = &self.asked;
         let tex = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
@@ -1108,26 +1173,30 @@ impl Renderer {
         }
         let commands = enc.finish();
         self.sound()?;
-        queue.submit([commands]);
-        let clock = crate::timing::add("gpu: encode and submit", clock);
+        let submitted = queue.submit([commands]);
+        crate::timing::add("gpu: encode and submit", clock);
         self.sound()?;
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        let (tx, mapped) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let _ = device.poll(wgpu::Maintain::Wait);
+        Ok(Flight { width: w, height: h, row: padded, rgba: self.view.is_some(), readback, submitted, mapped, used: used.take(), asked: asked.clone(), marks })
+    }
+
+    fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
+        let clock = crate::timing::start();
+        let Flight { width: w, height: h, row, rgba, readback, submitted, mapped, used, marks, .. } = flight;
+        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
         self.sound()?;
-        rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
-        let clock = crate::timing::add("gpu: draw and wait for readback", clock);
-        let channels = if self.view.is_some() { 4 } else { 3 };
-        let mut rgb = vec![0u8; (w * h * channels) as usize];
-        if channels == 4 {
-            let data = slice.get_mapped_range();
-            data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 4) as usize)).for_each(|(row, out)| out.copy_from_slice(&row[..out.len()]));
+        mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
+        let clock = crate::timing::add("gpu: wait for the frame", clock);
+        let mut rgb = vec![0u8; (w * h * if rgba { 4 } else { 3 }) as usize];
+        if rgba {
+            let data = readback.slice(..).get_mapped_range();
+            data.chunks_exact(row as usize).zip(rgb.chunks_exact_mut((w * 4) as usize)).for_each(|(row, out)| out.copy_from_slice(&row[..out.len()]));
         } else {
-            let data = slice.get_mapped_range();
-            for (row, out) in data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
+            let data = readback.slice(..).get_mapped_range();
+            for (row, out) in data.chunks_exact(row as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
                 for (px, o) in row[..(w * 4) as usize].chunks_exact(4).zip(out.chunks_exact_mut(3)) {
                     o.copy_from_slice(&px[..3]);
                 }
@@ -1135,10 +1204,9 @@ impl Renderer {
         }
         readback.unmap();
         if let Some(marks) = &marks {
-            marks.report(device, queue.get_timestamp_period());
+            marks.report(&self.device, self.queue.get_timestamp_period());
         }
-        self.pool = used.take();
-        self.asked.frames.set(self.asked.frames.get() + 1);
+        self.pools.push(used);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
     }
@@ -1242,9 +1310,25 @@ mod tests {
         for frame in 0..300 {
             let (under, over) = if frame % 2 == 0 { (&one, &two) } else { (&two, &one) };
             renderer.render(64, 48, Some(under), &[plate(over, 3.0)], &[]).unwrap();
-            held.push((renderer.asked.made.get(), renderer.pool.textures.len(), renderer.pool.buffers.len()));
+            held.push((renderer.asked.made.get(), renderer.pools[0].textures.len(), renderer.pools[0].buffers.len()));
         }
         assert_eq!(held[0].0 as usize, held[0].1 + held[0].2, "all the first frame made is kept");
         assert!(held.iter().all(|h| *h == held[0]), "{:?} at first, {:?} at the end", held[0], held[299]);
+    }
+
+    /// Two frames on the card at once: each lands as itself, and keeps its own
+    /// number and count for the log line, whichever was launched last.
+    #[test]
+    fn frames_in_flight_keep_their_own_account() {
+        let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
+        let mut renderer = Renderer::new().unwrap();
+        let plain = renderer.render(64, 48, Some(&one), &[], &[]).unwrap();
+        let busy = renderer.render(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
+        let first = renderer.launch(64, 48, Some(&one), &[], &[]).unwrap();
+        let second = renderer.launch(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
+        assert_eq!((first.asked.frames.get(), second.asked.frames.get()), (3, 4));
+        assert!(first.asked.textures.get() < second.asked.textures.get());
+        assert!(renderer.land(first).unwrap() == plain);
+        assert!(renderer.land(second).unwrap() == busy);
     }
 }

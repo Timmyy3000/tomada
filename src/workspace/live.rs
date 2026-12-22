@@ -33,14 +33,14 @@ impl Workspace {
     }
 
     /// One frame as RGBA, `view` pixels large: what [`Workspace::render_frame_pixels`] draws, made smaller on the card.
-    pub fn live_frame(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Vec<u8>> {
+    pub fn live_frame(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Arc<Vec<u8>>> {
         if !(0..film.frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {}", film.frames)));
         }
         let mut out = None;
         self.view = Some(view);
         let done = self.frames(&film.conn, &film.state, &film.library, frame, frame + 1, false, |_, pixels| {
-            out = Some(pixels.to_vec());
+            out = Some(pixels.clone());
             Ok(())
         });
         self.view = None;

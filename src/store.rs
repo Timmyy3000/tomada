@@ -394,8 +394,11 @@ impl Row {
 /// read still reads every row of the file; only a row that is not the one
 /// held here is parsed and hashed.
 static ROWS: std::sync::Mutex<Vec<(String, Vec<Arc<Row>>)>> = std::sync::Mutex::new(Vec::new());
-/// How many projects' rows are kept.
+/// How many projects' rows are kept, and how many bytes of a project's rows
+/// at the most: a larger one is read and parsed whole each time, as every
+/// project was before.
 const PROJECTS: usize = 2;
+const MOST_ROWS: usize = 64 << 20;
 
 /// Every revision, and beside each a hash of what decides its state as it
 /// is stored: its number, its parent, its operations and its state hash.
@@ -417,7 +420,8 @@ fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
         });
     }
     let out = now.iter().map(|row| (row.revision.clone(), row.mark)).unzip();
-    if let Some(file) = file {
+    let bytes: usize = now.iter().map(|row| row.ops.len()).sum();
+    if let Some(file) = file.filter(|_| bytes <= MOST_ROWS) {
         let mut kept = ROWS.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|(of, _)| *of != file);
         kept.insert(0, (file, now));
@@ -1089,7 +1093,8 @@ pub fn media_library(conn: &Connection) -> Result<Library> {
         });
     }
     let out = now.iter().map(|row| (row.hash.clone(), row.media.clone())).collect();
-    if let Some(file) = file {
+    let bytes: usize = now.iter().map(|row| row.info.len() + row.index.len()).sum();
+    if let Some(file) = file.filter(|_| bytes <= MOST_ROWS) {
         let mut kept = MEDIA.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|(of, _)| *of != file);
         kept.insert(0, (file, now));

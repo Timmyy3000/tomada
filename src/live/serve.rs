@@ -371,7 +371,7 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
 
 /// One frame. A card that was lost or was full is tried once more: the
 /// engine starts anew on it by itself.
-fn one(ws: &mut Workspace, film: &Film, frame: i32, view: (u32, u32)) -> Result<Vec<u8>> {
+fn one(ws: &mut Workspace, film: &Film, frame: i32, view: (u32, u32)) -> Result<Arc<Vec<u8>>> {
     match ws.live_frame(film, i64::from(frame), view) {
         Err(e) if matches!(e.code, Code::GpuLost | Code::GpuMemory) => ws.live_frame(film, i64::from(frame), view),
         done => done,
