@@ -79,4 +79,20 @@ it("keeps the last picture over footage that hasn't loaded yet", async () => {
   answer = false;
   act(() => store.getState().seek(200));
   expect(still()).toMatch(/^still-0\.png/);
+  expect(screen.getByText("Loading the picture…")).toBeTruthy();
+});
+
+it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", async () => {
+  const frame = vi.fn(async (f: number) => `still-${f}.png`);
+  const { store, still, stretch } = await shown(frame);
+  await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
+  act(() => store.setState({ frame: 90 }));
+  await vi.waitFor(() => expect(still()).toMatch(/^still-90\.png/));
+  fireEvent.keyDown(window, { key: "j" });
+  expect(store.getState().playing).toBe(true);
+  act(() => store.setState({ frame: 80 }));
+  await vi.waitFor(() => expect(still()).toMatch(/^still-80\.png/));
+  act(() => store.setState({ frame: 70 }));
+  await vi.waitFor(() => expect(still()).toMatch(/^still-70\.png/));
+  expect(stretch).not.toHaveBeenCalled();
 });

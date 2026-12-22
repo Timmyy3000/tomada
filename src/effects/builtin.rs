@@ -1,0 +1,35 @@
+//! Tomada's own effects: files like any other, compiled into the engine. The
+//! first time a project uses one, that exact version is copied into it, so a
+//! later engine's better one never changes a film that is done.
+
+use std::sync::{Arc, OnceLock};
+
+use super::File;
+
+const SOURCES: &[&str] = &[include_str!("builtin/colour_adjust.wgsl")];
+
+/// Hashes of versions earlier engines shipped, which projects may still hold.
+/// When a built-in file changes, its hash before goes here.
+const EARLIER: &[&str] = &[];
+
+pub fn all() -> &'static [Arc<File>] {
+    static FILES: OnceLock<Vec<Arc<File>>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        SOURCES
+            .iter()
+            .map(|s| Arc::new(File::parse_own(s).expect("a built-in effect passes its own checks")))
+            .collect()
+    })
+}
+
+/// The version this engine has, by name or by hash. Both spellings of colour do.
+pub fn find(asked: &str) -> Option<Arc<File>> {
+    let name = asked.replace("color_", "colour_");
+    all().iter().find(|f| f.manifest.name == name || f.hash == asked).cloned()
+}
+
+/// Whether a file is Tomada's own, in this version or an earlier one: it is
+/// always drawn, whoever's project it is in.
+pub fn own(hash: &str) -> bool {
+    EARLIER.contains(&hash) || all().iter().any(|f| f.hash == hash)
+}

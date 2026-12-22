@@ -14,10 +14,11 @@ On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe -
 ## Starting and stopping
 
 ```
-tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 ```
 
 - One process serves one workspace: one or more root directories. Projects, media and outputs stay inside them. `--root` may be given more than once, and relative paths start at the first. Without `--root` the roots are the app's project folders (see [The app beside the server](#the-app-beside-the-server)), or the current directory when there are none. The cache is in `.tomada-cache` inside the first root unless `--cache-dir` names another place, which may be anywhere.
+- `--file` lets the server read one more file, wherever it is, and may be given more than once. `--file-list` names a JSON file with such files, `{"version": 1, "files": ["<absolute file>", ...]}`, read again on every call, so a caller can allow and withdraw files while the server runs; write it beside and rename it into place. See [Single files](#single-files).
 - It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
 - `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render that drew a frame. A preview frame shown as the source frame it is draws nothing, so its result has no `adapter`.
 - The server starts the GPU on a background thread as it starts, so the first drawn frame does not wait for it. `TOMADA_GPU_EARLY=0` turns that off: the GPU then starts when a frame is first drawn. A source frame already in the frame cache is found without the GPU or running FFmpeg: the FFmpeg build that decoded it is noted beside the cache, checked against the FFmpeg program file, and FFmpeg itself is asked only before decoding. A drawn frame's key names the adapter and driver the GPU reports, so finding one waits for the GPU.
@@ -103,7 +104,8 @@ The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Toma
 
 ```json
 { "version": 1, "pid": 4242, "app_version": "0.9.0", "started": "2026-12-20T10:00:00Z", "updated": "2026-12-20T10:00:30Z",
-  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }] }
+  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }],
+  "files": ["C:\\Users\\me\\Downloads\\clip.mp4"] }
 ```
 
 The app writes it to a temporary file and renames it, rewrites it when a project is opened or closed or its branch or revision changes and at least every 30 seconds, and deletes it on a clean exit. The server goes by the file's modified time: a record not written for 90 seconds is passed over, which is how the record of an app that crashed stops counting. It does not look at `pid`, and it ignores fields it does not know. `path` must be absolute.
@@ -111,16 +113,30 @@ The app writes it to a temporary file and renames it, rewrites it when a project
 What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
-- `app_session` returns the roots and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- Each of `files`, which may be left out, can be read for as long as a live record lists it: see [Single files](#single-files).
+- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
 - `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
 
 Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
 
+## Single files
+
+A project may link media outside its folder, such as one clip in Downloads. Allowing that one file, rather than its folder, lets a server read it and nothing beside it. A file is allowed with `--file`, in the `--file-list`, or in the `files` of an app's record.
+
+- It can be imported (`media_import`, `asset_import`, `effect_create` with `path`) and decoded wherever a project links it. It is named by its absolute path.
+- It is only read. No output goes to its folder or replaces it, and a `.toma` file allowed this way is still not opened: a project is written to, so its folder must be a root.
+- Where a path leads decides, not its name. A link in a root to an allowed file reads that file, and one outside the roots is refused like any other path there; a link in the place of an allowed file that leads elsewhere is refused. `--file` allows the file its path leads to when the server starts. In a list or a record the file must be named itself: an entry that is a link is passed over.
+- Withdrawn from the list or the record, or moved, it is refused from the next call on, as media that is missing.
+- What is allowed is read once for each call, at its start. A long export goes on with what was allowed when it began.
+- Withdrawing a file also ends the use of what the engine kept of it: its cached frames, sound and peaks are not returned.
+- A path is checked and then opened, in two steps. Someone who can write to the file's folder can swap the file, or put a link in its place, between the two, and the engine then reads what is there. Its content hash is checked against the one imported, but not at that same instant. Allow files only in folders that nobody else can write to.
+- No tool allows a file: only who starts the server, or writes the list or record, can.
+
 ## Paths
 
-- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
-- A path is judged as text before the disk is asked about it, whether a caller gives it or a project holds it: asking about `\\server\share\x.mp4` makes Windows contact that server, and a project can come from somebody else. Two kinds pass: a relative path that stays in the first root, and a whole path (`C:\...`, or `/...` elsewhere) inside a root, by its real path or the one it was given by. Links on the way are read and judged the same way before they are followed.
-- A path on a network share passes only when a root is on that share. Any other spelling is refused, naming the server when there is one: `\\.\` and `\\?\` paths other than the `\\?\C:\...` and `\\?\UNC\...` the engine writes itself, paths from the top of the current drive (`\x.mp4`), and drive paths without a slash (`D:x.mp4`).
+- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots, or for reading when it names a [file allowed by itself](#single-files); anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path is judged as text before the disk is asked about it, whether a caller gives it or a project holds it: asking about `\\server\share\x.mp4` makes Windows contact that server, and a project can come from somebody else. Two kinds pass: a relative path that stays in the first root, and a whole path (`C:\...`, or `/...` elsewhere) inside a root or of a single allowed file, by its real path or the one it was given by. Links on the way are read and judged the same way before they are followed.
+- A path on a network share passes only when a root, or the allowed file, is on that share. Any other spelling is refused, naming the server when there is one: `\\.\` and `\\?\` paths other than the `\\?\C:\...` and `\\?\UNC\...` the engine writes itself, paths from the top of the current drive (`\x.mp4`), and drive paths without a slash (`D:x.mp4`).
 - Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
 - File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
 
@@ -163,6 +179,9 @@ Anything running as the user can write these records, so they can widen what a s
 | Step forward again | `edit_redo` |
 | Read exact boundaries | `timeline_inspect` |
 | Show a frame | `render_png` with `frame` |
+| Drag something without waiting for the engine | `render_png` with `frame` twice: `without` it, and `only` it. See [editing by hand](#editing-by-hand) |
+| Find what is under the pointer | `layer_inspect` with `frame` and no `layer` |
+| Draw a layer in the app itself | `asset_read` for its font or SVG |
 | Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
 | Feed a player its sound, window by window | `render_pcm_window` on one pinned revision |
 | Decode a player's sound ahead of it | `audio_prewarm` on the same revision |
@@ -171,6 +190,33 @@ Anything running as the user can write these records, so they can widen what a s
 `scripts/perf.py` measures the paths a client waits on (imports, a preview frame anywhere in a long file, reads and edits on a 200-clip project, 1080p render) against the budgets in `perf/baseline.json`; run it with `--check --machine <name>` before pushing a change to any of them.
 
 The README lists every operation. `scripts/engine_smoke.py` shows these in order with real arguments.
+
+## Editing by hand
+
+A frame takes too long to draw for a picture to follow a hand. When something is selected, fetch the frame in two parts and move one over the other in the app; send the edit when the hand lets go.
+
+```json
+{"name":"render_png","arguments":{"project":"film.toma","output":".app/rest.png","overwrite":true,"frame":90,"without":[{"layer":"title"}]}}
+{"name":"render_png","arguments":{"project":"film.toma","output":".app/title.png","overwrite":true,"frame":90,"only":[{"layer":"title"}]}}
+```
+
+- `without` gives the whole canvas as if those items were hidden. `only` gives them with their effects, masks, blur and opacity on a transparent background, RGBA with straight alpha, cut to what shows. `region` is the canvas pixels the picture covers. Laid there over the first, the two make the frame, to within 2 of 255 in a channel, as long as nothing else is drawn between or over the items.
+- An item is `{"layer": id}` or `{"clip": id}`, a video clip. Without `frame`, layers are drawn at rest. A hidden item stays hidden. With nothing to show, `region` is absent and the picture is one clear pixel.
+- The reply to `only` says when that is not so. `between` lists what else is drawn between the items, lowest first: they are then not one picture that can be moved. Fetch them in parts, those below and those above it, and lay everything in order. `above` lists what is drawn over the highest of them: fetch that with `only` too and lay it on top. Both are left out when empty.
+- `layer_inspect` with `frame` and no `layer` lists what can be seen, topmost first: `bounds` is the upright box round the outlines, `corners` the item's own box as it is moved, scaled and turned. Test a click against `corners` in that order.
+
+Moving the picture is what the edit will give, except here. Draw the real frame when the hand lets go in every case.
+
+| When | What differs |
+| --- | --- |
+| Something is drawn over the item: a higher layer or clip, or captions | The app shows the item on top, unless it lays a picture of what `above` lists over it. Captions are in the first picture and not listed |
+| `clipped` is true | What lay past the edge of the canvas is not in the picture, so moving it inwards shows a cut edge |
+| A text with a motion that has `depth` or `camera` | Its letters are seen from a point fixed on the canvas, so moving it changes how they are spread |
+| The move is not whole pixels, or the item is scaled or turned | The app resamples a picture; the engine draws outlines afresh, sharp at any size |
+| A clip in a dissolve | Each of the two is drawn past its own edge as in the frame, the one coming in as strongly as the dissolve has it by then. Moving a clip off its cut in time removes the dissolve |
+| A clip that filled the canvas, or a layer with `below_track` | Moving it can uncover or hide other things; `without` shows what is behind it |
+
+Effects, effect files and masks of a clip are worked out on its own picture and move with it.
 
 ## Windows
 

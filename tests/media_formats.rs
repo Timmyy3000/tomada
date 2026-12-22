@@ -165,7 +165,7 @@ fn a_file_that_points_to_others_is_refused_and_not_followed() {
     for (list, _) in &lists {
         let file = root.0.join(format!("{list}.mp4"));
         assert!(tomada::media::frame_times(&file).is_err() && tomada::media::packet_times(&file).is_err(), "{list}");
-        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None).unwrap();
+        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None, None).unwrap();
         let named = |e: tomada::Error| assert!(e.message.contains(&format!("{list}.mp4")) && e.message.contains("The engine reads MP4, MOV"), "{list}: {}", e.message);
         named(reader.frame(0).err().unwrap_or_else(|| panic!("{list}: no picture of another file")));
         // Its sound, for a mix and for its peaks.

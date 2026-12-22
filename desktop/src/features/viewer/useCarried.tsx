@@ -67,9 +67,11 @@ export function useCarried({ project, frame, ids, box, busy, waiting, settled, d
 
   const to = (at: Box, turn: number) =>
     setCarry((c) => {
-      if (c) return { ...c, at, turn };
+      if (c?.ids === key) return { ...c, at, turn };
       const p = parts.current;
-      return p && p.layers === layers && p.frame === frame && p.ids === key ? { ...p, at, turn } : null;
+      if (p && p.layers === layers && p.frame === frame && p.ids === key) return { ...p, at, turn };
+      // Something else was let go just before: it stays where it was put, and of this only the box moves.
+      return c;
     });
   const back = (at: Box, turn: number) => (waiting.current ? to(at, turn) : setCarry(null));
 

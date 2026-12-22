@@ -701,6 +701,30 @@ describe("text and graphics on the timeline", () => {
       expect(carried()).toBeNull();
     });
 
+    it("moves only the box of what is dragged right after another thing, not the other's picture", async () => {
+      const it = await setup();
+      const frameParts = vi.fn(async (_p: string, ids: string[]) => ({ rest: "rest.png", runs: [{ url: `${ids.join()}.png`, region: { x: 0, y: 0, width: 10, height: 10 }, moves: true }] }));
+      Object.assign(it.client, { frameParts });
+      const carried = () => document.querySelector<HTMLElement>("[data-carried-layers]");
+      click(500, 150);
+      await vi.waitFor(() => expect(frameParts).toHaveBeenCalledTimes(1));
+      await act(async () => void (await new Promise((f) => setTimeout(f, 20))));
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 550, clientY: 150 });
+      it.drawn(false);
+      await act(async () => void fireEvent.pointerUp(window));
+      expect(carried()).toHaveAttribute("src", "line-are-3.png");
+      const left = carried()!.style.left;
+      // Another word, before the engine has drawn the first where it is now.
+      click(200, 150);
+      await vi.waitFor(() => expect(it.store.getState().selectedLayerIds).not.toContain("line-are-3"));
+      await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));
+      click(200, 150);
+      fireEvent.pointerMove(window, { clientX: 300, clientY: 250 });
+      expect(carried()).toHaveAttribute("src", "line-are-3.png");
+      expect(carried()!.style.left).toBe(left);
+    });
+
     it("saves a drag in no other project than the one it began in", async () => {
       const { store, client } = await setup();
       const edits = vi.spyOn(client, "applyEdit");

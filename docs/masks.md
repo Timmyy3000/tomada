@@ -15,7 +15,7 @@ Put the same clip on two tracks, at one `start` and `source_in`. Blur the lower 
   { "op": "add_text", "id": "words", "text": "BEHIND", "font": "<hash>", "size_px": 400, "x": 960, "y": 680, "align": "center", "below_track": 1 } ] }
 ```
 
-Then look at a few frames with `render_png` before rendering the range.
+Then look at a few frames with `render_png` before rendering the range. `matte_make` makes the matte: see [cutouts](cutouts.md).
 
 ## The mask
 

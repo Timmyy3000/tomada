@@ -150,7 +150,7 @@ fn a_clip_changes_track_and_stays_the_same_clip() {
         if e.message.contains("changes nothing") {
             continue;
         }
-        let batch = [Op::SetTrack { track: 9, role: Some(Role::Music), muted: None, gain_db: None, solo: None }, op];
+        let batch = [Op::SetTrack { stream: None, hidden: None, locked: None, track: 9, role: Some(Role::Music), muted: None, gain_db: None, solo: None }, op];
         assert!(ws.edit_apply(P, head, &batch, None, None).is_err(), "{why}, in a batch");
     }
     let status = ws.project_status(P, None).unwrap();
@@ -168,7 +168,7 @@ fn a_clip_changes_track_and_stays_the_same_clip() {
     head = untraded.revision;
 
     // The clip is heard as its new track is: muted there, it is silent.
-    head = ws.edit_apply(P, head, &[Op::SetTrack { track: 5, role: None, muted: Some(true), gain_db: None, solo: None }], None, None).unwrap().revision;
+    head = ws.edit_apply(P, head, &[Op::SetTrack { stream: None, hidden: None, locked: None, track: 5, role: None, muted: Some(true), gain_db: None, solo: None }], None, None).unwrap().revision;
     let (all, pcm) = mix(&mut ws, MixOptions::default());
     assert!(all.silent_tracks.is_empty() && same(&pcm, &sum(&[&stems[0], &stems[1], &stems[2]])));
     let muted = ws.edit_apply(P, head, &[to("a", None, None, Some(5))], None, None).unwrap();
@@ -180,7 +180,7 @@ fn a_clip_changes_track_and_stays_the_same_clip() {
         .edit_apply(
             P,
             head,
-            &[Op::SetTrack { track: 4, role: Some(Role::Voiceover), muted: None, gain_db: None, solo: None }, Op::SetDuck { track: 2, by: vec![Role::Voiceover], depth_db: -12.0, attack: t(1, 5), recovery: t(1, 2) }],
+            &[Op::SetTrack { stream: None, hidden: None, locked: None, track: 4, role: Some(Role::Voiceover), muted: None, gain_db: None, solo: None }, Op::SetDuck { track: 2, by: vec![Role::Voiceover], depth_db: -12.0, attack: t(1, 5), recovery: t(1, 2) }],
             None,
             None,
         )

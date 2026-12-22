@@ -37,7 +37,7 @@ fn make(file: &Path, rate: &str, input: &[&str], codec: &[&str]) {
 }
 
 fn run(file: &Path, first: i64, last: i64, seek: Option<&media::Seek>) -> Vec<Vec<u8>> {
-    let mut reader = FrameReader::open(file, 160, 90, first, last, seek).unwrap();
+    let mut reader = FrameReader::open(file, 160, 90, first, last, seek, None).unwrap();
     (first..=last).map(|f| reader.frame(f).unwrap().to_vec()).collect()
 }
 
@@ -106,7 +106,7 @@ fn a_kept_decoder_reads_on() {
     make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
     let (_, index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
     let whole = run(&file, 0, 179, None);
-    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref()).unwrap();
+    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref(), None).unwrap();
     assert!(reader.frame(50).unwrap() == whole[50]);
     assert!(reader.serves(51, 51) && reader.serves(50, 50) && reader.serves(50 + media::WARM_REACH, 170));
     assert!(!reader.serves(49, 49), "it cannot go back");
@@ -152,9 +152,9 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     };
     let_go(&ws, 20);
     // A machine that stalls for a second right after a preview finds its decoder gone already: try again.
-    let mut at_100 = String::new();
-    let waits = (0..5).any(|_| {
-        at_100 = ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256;
+    // Each time a frame not drawn before: one that was comes from memory and needs no decoder.
+    let waits = (120..125).any(|frame| {
+        ws.render_frame_png(P, "kept.png", None, frame, true).unwrap();
         let kept = ws.kept_decoders();
         assert!(kept <= 1, "one preview keeps one decoder, not {kept}");
         kept == 1
@@ -162,7 +162,7 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     assert!(waits, "a decoder waits after a preview");
     // It goes after about a second; the rest is room for a slow machine.
     let_go(&ws, 5);
-    assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, at_100);
+    assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, kept[0]);
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 101, true).unwrap().pixels_sha256, kept[1]);
 }
 

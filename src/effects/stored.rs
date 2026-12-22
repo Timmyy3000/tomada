@@ -3,7 +3,7 @@
 
 use super::file::Manifest;
 use super::types::{EffectKind, EffectParam, EffectParams, ParamValue};
-use crate::contract::{Clip, Code, Effect, Error, KeyValue, Result, BLUR_RADIUS};
+use crate::contract::{Code, Effect, Error, KeyValue, Keyframes, Op, Result, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
 use crate::state::AssetCheck;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -40,7 +40,7 @@ fn named(kind: EffectKind, hash: Option<&String>, check: &dyn AssetCheck) -> Res
             "the project has no effect {asked:?}. effect_list shows those it has; effect_create puts one in the project"
         ))
     })?;
-    if kind.as_str() != found.1.name && kind.as_str() != found.0 {
+    if hash.is_some() && kind.as_str() != found.1.name && kind.as_str() != found.0 {
         return Err(invalid(format!("effect {} is named {:?}, not {:?}", found.0, found.1.name, kind.as_str())));
     }
     Ok(found)
@@ -168,10 +168,50 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
     })
 }
 
+/// The rules of a stack of effects and its lanes of keys, whether it is on a
+/// clip or a layer: `what` names it. Pure: replay runs it too.
+pub fn valid(what: &str, effects: &[Effect], lanes: &[Keyframes]) -> Result<()> {
+    if effects.len() > MAX_EFFECTS {
+        return Err(invalid(format!("{what} can hold at most {MAX_EFFECTS} effects")));
+    }
+    for (i, e) in effects.iter().enumerate() {
+        if super::types::Name::new(&e.id).is_none() {
+            return Err(invalid("an effect id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
+        }
+        if effects[..i].iter().any(|o| o.id == e.id) {
+            return Err(invalid(format!("{what} already has an effect with id {:?}", e.id)));
+        }
+        well_formed(lanes, e)?;
+    }
+    // Counted with the bypassed ones, so turning one on never goes past it,
+    // and at the largest value each takes, static or keyed.
+    let widest = |e: &Effect| {
+        let keys = lanes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)).flat_map(|l| &l.keys);
+        let keyed = keys.filter_map(|k| if let KeyValue::Number(v) = k.value { Some(v) } else { None });
+        keyed.fold(e.radius.unwrap_or(0.0), f64::max)
+    };
+    let blurs = effects.iter().filter(|e| e.effect == EffectKind::Blur);
+    let stacked = blurs.map(|e| widest(e).powi(2)).sum::<f64>().sqrt();
+    if stacked > MAX_STACKED_BLUR {
+        return Err(invalid(format!("the blurs of {what} add up to a radius of {stacked:.1} (the square root of the sum of their squares, bypassed ones included); at most {MAX_STACKED_BLUR} is drawn")));
+    }
+    Ok(())
+}
+
+/// Lanes in one order: by property, then as their effects are stacked, then
+/// by the names of the parameters.
+pub fn sort_lanes(effects: &[Effect], lanes: &mut [Keyframes]) {
+    lanes.sort_by(|a, b| {
+        let place = |l: &Keyframes| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| &e.id == id)));
+        let param = |l: &Keyframes| l.param.map(|p| p.as_str().to_string());
+        place(a).cmp(&place(b)).then_with(|| param(a).cmp(&param(b)))
+    });
+}
+
 /// What every stored effect must be, whether or not its file can be looked
 /// up: a blur with a radius, or a file by hash with values that are finite.
-pub fn well_formed(clip: &Clip, e: &Effect) -> Result<()> {
-    let lanes = || clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id));
+fn well_formed(all: &[Keyframes], e: &Effect) -> Result<()> {
+    let lanes = || all.iter().filter(|l| l.effect.as_ref() == Some(&e.id));
     if e.effect == EffectKind::Blur {
         radius(e.radius)?;
         if e.hash.is_some() || !e.params.is_empty() {
@@ -215,15 +255,15 @@ pub fn well_formed(clip: &Clip, e: &Effect) -> Result<()> {
     Ok(())
 }
 
-/// A clip's effects checked against their files: every value and every key
-/// is one its effect takes.
-pub fn checked(clip: &Clip, check: &dyn AssetCheck) -> Result<()> {
-    for e in clip.effects.iter().filter(|e| e.effect != EffectKind::Blur) {
+/// A stack checked against its files: every value and every key is one its
+/// effect takes.
+pub fn checked(effects: &[Effect], lanes: &[Keyframes], check: &dyn AssetCheck) -> Result<()> {
+    for e in effects.iter().filter(|e| e.effect != EffectKind::Blur) {
         let (_, m) = named(e.effect, e.hash.as_ref(), check)?;
         if filled(&m, &e.params, &EffectParams::new())? != e.params {
             return Err(invalid(format!("effect {:?} does not have exactly the params of {:?}", e.id, m.name)));
         }
-        for lane in clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)) {
+        for lane in lanes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)) {
             let name = lane.param.as_ref().map_or("", |p| p.as_str());
             let keyed: Vec<&str> = m.params.iter().filter(|p| p.keyed()).map(|p| p.name()).collect();
             let param = m.param(name).filter(|p| p.keyed()).ok_or_else(|| {
@@ -238,6 +278,139 @@ pub fn checked(clip: &Clip, check: &dyn AssetCheck) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Apply an effect op to a stack, wherever it is. The stored form of the op
+/// is `op` made whole; its inverse is the caller's to know. `new_id` is for
+/// an effect added without one.
+pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, op: &Op, new_id: String, check: Option<&dyn AssetCheck>) -> Result<Op> {
+    let find = |effects: &[Effect], id: &str| {
+        effects
+            .iter()
+            .position(|e| e.id == id)
+            .ok_or_else(|| invalid(format!("{what} has no effect {id:?}")))
+    };
+    let done = match op {
+        Op::AddEffect {
+            clip,
+            layer,
+            effect,
+            hash,
+            radius,
+            params,
+            id,
+            index,
+            bypass,
+            keyframes,
+        } => {
+            let id = id.clone().unwrap_or(new_id);
+            let index = index.unwrap_or(effects.len() as u32);
+            if index as usize > effects.len() {
+                return Err(invalid(format!("index {index} is past the end of the {} effects of {what}", effects.len())));
+            }
+            let asked = Asked {
+                effect: Some(*effect),
+                hash: hash.as_ref(),
+                radius: *radius,
+                params: params.as_ref(),
+                bypass: Some(*bypass),
+            };
+            let new = added(id.clone(), &asked, check)?;
+            effects.insert(index as usize, new.clone());
+            if !keyframes.is_empty() {
+                if check.is_some() {
+                    return Err(invalid(
+                        "keyframes is set by the engine when it undoes remove_effect; add keys with set_keyframe",
+                    ));
+                }
+                if keyframes.iter().any(|l| l.effect.as_ref() != Some(&id)) {
+                    return Err(invalid(format!("the keyframes of effect {id:?} are its own lanes")));
+                }
+                lanes.extend(keyframes.iter().cloned());
+            }
+            add_op((clip.clone(), layer.clone()), new, index, keyframes.clone())
+        }
+        Op::UpdateEffect {
+            clip,
+            layer,
+            id,
+            effect,
+            hash,
+            params,
+            radius,
+            bypass,
+            index,
+        } => {
+            if effect.is_none() && hash.is_none() && params.is_none() && radius.is_none() && bypass.is_none() && index.is_none() {
+                return Err(invalid("update_effect needs at least one of effect, params, radius, bypass and index"));
+            }
+            let was = find(effects, id)?;
+            let before = effects.remove(was);
+            let to = index.unwrap_or(was as u32);
+            if to as usize > effects.len() {
+                return Err(invalid(format!("index {to} is past the end of the {} effects of {what}", effects.len() + 1)));
+            }
+            let after = updated(
+                &before,
+                &Asked {
+                    effect: *effect,
+                    hash: hash.as_ref(),
+                    radius: *radius,
+                    params: params.as_ref(),
+                    bypass: *bypass,
+                },
+                check,
+            )?;
+            if after == before && to as usize == was {
+                return Err(invalid("update_effect changes nothing"));
+            }
+            effects.insert(to as usize, after.clone());
+            update_op((clip.clone(), layer.clone()), &after, to)
+        }
+        Op::RemoveEffect { id, .. } => {
+            effects.remove(find(effects, id)?);
+            lanes.retain(|l| l.effect.as_ref() != Some(id));
+            op.clone()
+        }
+        _ => unreachable!("only effect ops come here"),
+    };
+    sort_lanes(effects, lanes);
+    valid(what, effects, lanes)?;
+    Ok(done)
+}
+
+/// The op that puts `e` in a stack, whole, with its lanes. `on` is the clip
+/// or the layer.
+pub fn add_op(on: (Option<String>, Option<String>), e: Effect, index: u32, keyframes: Vec<Keyframes>) -> Op {
+    let params = (e.effect != EffectKind::Blur).then_some(e.params);
+    Op::AddEffect {
+        clip: on.0,
+        layer: on.1,
+        effect: e.effect,
+        hash: e.hash,
+        radius: e.radius,
+        params,
+        id: Some(e.id),
+        index: Some(index),
+        bypass: e.bypass,
+        keyframes,
+    }
+}
+
+/// The op that gives the effect with `e`'s id all of `e`'s values and place.
+pub fn update_op(on: (Option<String>, Option<String>), e: &Effect, index: u32) -> Op {
+    let file = e.effect != EffectKind::Blur;
+    Op::UpdateEffect {
+        clip: on.0,
+        layer: on.1,
+        id: e.id.clone(),
+        effect: file.then_some(e.effect),
+        hash: e.hash.clone(),
+        params: file.then(|| e.params.clone()),
+        radius: e.radius,
+        bypass: Some(e.bypass),
+        index: Some(index),
+    }
 }
 
 impl From<KeyValue> for ParamValue {

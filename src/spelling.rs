@@ -156,6 +156,12 @@ impl Spelled {
         Some(Spelled { base: from.base.clone(), up: 0, parts: from.parts[..keep].iter().cloned().chain(self.parts).collect() })
     }
 
+    /// The same text for every spelling of one path.
+    pub fn key(&self) -> String {
+        let whole = format!("{:?}\0{}", self.base, self.parts.join("\0"));
+        if FOLDS { whole.to_lowercase() } else { whole }
+    }
+
     /// The names that lead from `folder` to this path, when it is inside it
     /// or is it.
     pub fn inside(&self, folder: &Spelled) -> Option<&[String]> {
