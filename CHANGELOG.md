@@ -37,5 +37,6 @@ The first release, and the first public version of the desktop app. [Release not
 - Save edits as revisions in a local `.toma` project. Branch from a previous cut, undo changes and compare rendered frames and audio.
 - Preview a selected range, reuse unchanged frames across edits and export a cuts-only OpenTimelineIO timeline with a report of omitted effects.
 - [Copy a project with its original media](docs/reference.md#export) into one folder that opens and edits on another machine.
+- An export keeps its graphics memory from frame to frame instead of asking for it again each time, and a graphics card that runs out of memory or is reset gives an error rather than ending the engine.
 
 The numbers in the [engine contract](docs/engine-process.md) describe API compatibility. They are separate from the release versions above.

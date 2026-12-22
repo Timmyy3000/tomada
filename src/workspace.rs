@@ -17,7 +17,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
-use crate::render::{Group, Paint, Plate, Renderer};
+use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
 use crate::{audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
@@ -509,6 +509,8 @@ pub struct Workspace {
     stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
     /// The GPU being started on another thread; see [`Workspace::start_gpu_early`].
     gpu_starting: Option<std::thread::JoinHandle<Result<Renderer>>>,
+    /// A fault for a test to meet after so many more drawn frames.
+    gpu_fault: Option<(u32, GpuFault)>,
     /// The last frame written as a PNG. See [`PngMemo`].
     png_memo: Option<PngMemo>,
     png_memo_hits: u64,
@@ -966,6 +968,23 @@ mod file_url_tests {
     }
 }
 
+/// `TOMADA_TEST_GPU_FAULT=memory@5` makes the GPU of a debug build fail once,
+/// after five drawn frames, so a test can watch the server meet it.
+fn fault_from_environment() -> Option<(u32, GpuFault)> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let asked = std::env::var("TOMADA_TEST_GPU_FAULT").ok()?;
+    let (kind, frames) = asked.split_once('@')?;
+    let fault = match kind {
+        "memory" => GpuFault::Memory,
+        "lost" => GpuFault::Lost,
+        "refused" => GpuFault::Refused,
+        _ => return None,
+    };
+    Some((frames.parse().ok()?, fault))
+}
+
 /// A name for a media file in an exported folder: its own made portable, and
 /// numbered when another file has it in any case.
 fn package_name(name: &str, taken: &mut HashSet<String>) -> String {
@@ -1070,7 +1089,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2083,6 +2102,36 @@ impl Workspace {
         Ok(self.renderer.as_mut().unwrap())
     }
 
+    /// Draw one frame on the GPU. After any failure the renderer is let go,
+    /// which gives back the memory it held; the next use starts a new one.
+    fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let fault = match &mut self.gpu_fault {
+            Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
+            Some((frames, _)) => {
+                *frames -= 1;
+                None
+            }
+            None => None,
+        };
+        let renderer = self.renderer()?;
+        if let Some(fault) = fault {
+            renderer.fail_next(fault);
+        }
+        let out = renderer.render(width, height, background, plates, groups);
+        if out.is_err() {
+            let failed = self.renderer.take();
+            // wgpu may panic while it waits for a device that is gone.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));
+        }
+        out
+    }
+
+    /// Make the GPU fail after `frames` more drawn frames, once. For tests.
+    #[doc(hidden)]
+    pub fn fail_gpu(&mut self, frames: u32, fault: GpuFault) {
+        self.gpu_fault = Some((frames, fault));
+    }
+
     /// Lay one layer out in device space: shape its text, or place its
     /// paths. With a frame rate, a layer that has a motion also gets its rig.
     fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
@@ -2166,7 +2215,7 @@ impl Workspace {
             .iter()
             .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
-        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
+        self.drawn(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -2194,7 +2243,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -2225,6 +2274,10 @@ impl Workspace {
         // Whatever the render planned to read from the cache, it is done with.
         if let Some(cache) = self.cache.as_mut() {
             cache.release();
+        }
+        // After a range, the card's memory goes back; between previews one frame's worth is kept.
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| end - first > 1) {
+            renderer.release();
         }
         pass
     }
@@ -3477,10 +3530,17 @@ impl Workspace {
         let file = pending.tmp().join(&name);
         // The new disk's room, asked again below once the media are known.
         let size = conn.path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
-        room_for(pending.tmp(), size)?;
-        store::copy_to(&conn, &file)?;
+        // Twice: the draft and the file made from it are there together for a moment.
+        room_for(pending.tmp(), size.saturating_mul(2))?;
+        // The records are changed in a draft, and the file to hand on is then
+        // written from the draft's records: a file changed in place would
+        // keep old paths in its unused parts.
+        let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {output:?}: {e}"));
+        let draft = pending.tmp().join("draft");
+        std::fs::create_dir(&draft).map_err(writing)?;
+        store::copy_to(&conn, &draft.join(&name))?;
         // From here on the copy says what the project is; the project itself may move on.
-        let mut copy = store::open(&file)?;
+        let mut copy = store::open(&draft.join(&name))?;
         let mut used = HashSet::new();
         for branch in store::branches(&copy)? {
             let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
@@ -3510,8 +3570,13 @@ impl Workspace {
         let total = found.iter().map(|(_, from, _)| Ok(Self::size_and_time(from)?.0)).sum::<Result<u64>>()?;
         room_for(pending.tmp(), total)?;
         store::move_media(&mut copy, &paths)?;
+        store::copy_to(&copy, &file)?;
+        copy.close().map_err(|(_, e)| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        // The draft goes with whatever SQLite kept beside it; an export that cannot remove it is refused.
+        std::fs::remove_dir_all(&draft).map_err(writing)?;
+        let copy = store::open(&file)?;
         let dir = pending.tmp().join("media");
-        std::fs::create_dir(&dir).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        std::fs::create_dir(&dir).map_err(writing)?;
         let mut bytes = 0;
         for (info, from, named) in &found {
             let to = dir.join(named);

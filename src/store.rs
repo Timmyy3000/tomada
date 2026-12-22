@@ -898,18 +898,20 @@ pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
     Ok(out)
 }
 
-/// Write a consistent copy of the whole project, as it is now, to a new file.
+/// Write a consistent copy of the whole project, as it is now, to a new
+/// file. It is written from the records alone, so it holds nothing that was
+/// deleted or replaced before.
 pub fn copy_to(conn: &Connection, file: &Path) -> Result<()> {
     conn.execute("VACUUM INTO ?1", [file.to_string_lossy()]).map_err(db)?;
     Ok(())
 }
 
 /// Give every media record a new path, and forget every stamp: the files
-/// are elsewhere now.
+/// are elsewhere now. The old paths stay legible in unused parts of this
+/// file, where SQLite leaves them when it splits a page, whatever
+/// `secure_delete` says. A file for someone else is a [`copy_to`] of it.
 pub fn move_media(conn: &mut Connection, paths: &HashMap<String, String>) -> Result<()> {
     let infos = media_infos(conn)?;
-    // The old paths are overwritten, not only let go: the file goes to someone else.
-    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(())).map_err(db)?;
     let tx = conn.transaction().map_err(db)?;
     tx.execute_batch(STAMPS).map_err(db)?;
     tx.execute("DELETE FROM media_stamps", []).map_err(db)?;
@@ -1061,4 +1063,49 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
 
 fn transitions_of(state: &State) -> Vec<crate::contract::Transition> {
     state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod move_media_tests {
+    use super::*;
+
+    /// Whatever its length and form, no part of an old path is left in the
+    /// file, also not in space no record uses.
+    #[test]
+    fn old_paths_leave_no_trace() {
+        let dir = std::env::temp_dir().join(format!("tomada-move-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut left = Vec::new();
+        for length in [0, 60, 130, 300] {
+            for count in [6, 40] {
+                for index in [0, 3000] {
+                    let (from, to) = (dir.join("from.toma"), dir.join("to.toma"));
+                    let _ = (std::fs::remove_file(&from), std::fs::remove_file(&to));
+                    let conn = create(&from, Canvas { width: 160, height: 90 }, None).unwrap();
+                    let mut paths = HashMap::new();
+                    for n in 0..count {
+                        let hash = sha256_hex(format!("{n}").as_bytes());
+                        let path = format!("\\\\?\\C:\\Users\\someone\\{}private-card\\day {n}\\take{n}.mp4", "x".repeat(length));
+                        let info = serde_json::json!({ "hash": hash, "name": format!("take{n}.mp4"), "path": path, "bytes": 1 });
+                        conn.execute("INSERT INTO media VALUES (?1, ?2, ?3)", params![hash, info.to_string(), "7".repeat(index)]).unwrap();
+                        paths.insert(hash, format!("./media/take{n}.mp4"));
+                    }
+                    copy_to(&conn, &to).unwrap();
+                    let mut draft = open(&to).unwrap();
+                    move_media(&mut draft, &paths).unwrap();
+                    let last = dir.join("last.toma");
+                    let _ = std::fs::remove_file(&last);
+                    copy_to(&draft, &last).unwrap();
+                    let bytes = std::fs::read(&last).unwrap();
+                    for text in ["private-card", "someone", "day 0"] {
+                        if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                            left.push((length, count, index, text));
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(left.is_empty(), "{} left: {:?}", left.len(), &left[..left.len().min(12)]);
+    }
 }
