@@ -56,7 +56,7 @@ The files are in `mattes`, beside the project. The same media, range, person and
 
 ## The models
 
-The first call is refused with the size of the download, about 140 MB. When the user agrees, call again with `download: true`. Every file is checked by SHA-256 and kept only when all passed. They go to `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the per-user Tomada data folder; delete that folder to remove them.
+The first call is refused with the size of the download, about 140 MB, and what it is for, even with `download: true`: nobody can have agreed before that. Ask the user, and when they agree call again with `download: true`. Every file is checked by SHA-256 and kept only when all passed. They go to `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the per-user Tomada data folder; delete that folder to remove them.
 
 | | For | Licence |
 | --- | --- | --- |
@@ -77,4 +77,3 @@ Five times a second SAM finds each person as a mask of their own and follows the
 - Thin dark lines right behind hair, such as writing on a wall, can be taken for hair. One point removes them: see above.
 - Things people hold or sit on are not people: add them with a point.
 - A person who leaves the picture and comes back needs a point with `belongs: true` when they are back.
-- Frames closer together than 1/250 s share one frame of the matte.

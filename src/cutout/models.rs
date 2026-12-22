@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -133,8 +134,13 @@ fn folder() -> Result<PathBuf> {
     found.ok_or_else(|| Error::new(Code::NotFound, "no models folder: set TOMADA_MODELS to a folder for the cutout models"))
 }
 
-fn io(what: &str, path: &Path, e: impl std::fmt::Display) -> Error {
-    Error::new(Code::Io, format!("{what} {}: {e}", path.display()))
+fn io(what: &str, path: &Path, e: std::io::Error) -> Error {
+    let code = if e.kind() == std::io::ErrorKind::StorageFull {
+        Code::NoSpace
+    } else {
+        Code::Io
+    };
+    Error::new(code, format!("{what} {}: {e}", path.display()))
 }
 
 /// The files still to download. One is in place when it is there at its
@@ -154,52 +160,94 @@ fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
 /// says the user agreed. Gives their folder.
 pub fn ready(download: bool, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     static RUNTIME_HERE: Option<Runtime> = RUNTIME;
-    let runtime = RUNTIME_HERE
-        .as_ref()
-        .ok_or_else(|| Error::new(Code::Unsupported, "cutouts have no model runtime for this platform"))?;
+    /// Whether this engine has said what the download is.
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, "matte_make cannot run its models on this kind of machine. A matte made elsewhere works here: import the video with media_import and give it to set_mask as matte"))?;
     let dir = folder()?;
     let todo = missing(&dir, runtime);
     if todo.is_empty() {
         return Ok(dir);
     }
-    let mb = todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000);
-    if !download {
-        return Err(Error::new(Code::NotFound, format!("the cutout models are not on this machine. They are a {mb} MB download from huggingface.co and the makers of ONNX Runtime, kept in {}; the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: true", dir.display())));
+    if !agreed(&SAID, download) {
+        let mb = todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000);
+        let early = if download {
+            "download: true counts only once the user has been asked. "
+        } else {
+            ""
+        };
+        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {mb} MB download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: true", dir.display())));
     }
-    fetch(&dir, &todo, Some(runtime), progress, cancelled)?;
+    let all: Vec<&Source> = FILES.iter().chain([&runtime.archive]).collect();
+    fetch(&dir, &all, Some(runtime), progress, cancelled)?;
     Ok(dir)
+}
+
+/// Whether the user can have agreed: only after what they agree to was said.
+fn agreed(said: &AtomicBool, download: bool) -> bool {
+    said.swap(true, Ordering::Relaxed) && download
 }
 
 /// How long a server may send nothing before a download gives up.
 const STALLED: Duration = Duration::from_secs(30);
 
-/// Download `todo` into a staging folder, each checked by size and SHA-256.
-/// They are put in place only when every one passed.
-fn fetch(dir: &Path, todo: &[&Source], runtime: Option<&Runtime>, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<()> {
+/// Hold the models folder for one download, waiting for another engine's to end.
+fn hold(dir: &Path, cancelled: &dyn Fn() -> bool) -> Result<std::fs::File> {
+    let path = dir.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io("opening", &path, e))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if cancelled() => {
+                return Err(Error::new(Code::Cancelled, "cancelled while another Tomada was downloading the models"))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(200)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(io("locking", &path, e)),
+        }
+    }
+}
+
+/// Download those of `files` that are not in `dir` into a staging folder,
+/// each checked by size and SHA-256. They are put in place only when every
+/// one passed. One download at a time: two engines may ask at once, and
+/// what the first put in place the second finds there and leaves alone.
+fn fetch(dir: &Path, files: &[&Source], runtime: Option<&Runtime>, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| io("making", dir, e))?;
+    let _held = hold(dir, cancelled)?;
+    // Whatever is half done was left by an engine that stopped: nobody else holds the folder.
+    for left in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if left.file_name().to_string_lossy().starts_with(".partial-") {
+            let _ = std::fs::remove_dir_all(left.path());
+        }
+    }
+    let there = |s: &Source| match runtime.filter(|r| r.archive.path == s.path) {
+        Some(r) => dir.join(r.library).is_file(),
+        None => std::fs::metadata(dir.join(s.path)).is_ok_and(|m| m.is_file() && m.len() == s.bytes),
+    };
+    let todo: Vec<&Source> = files.iter().filter(|s| !there(s)).copied().collect();
     let need: u64 = todo.iter().map(|s| s.bytes).sum();
     // An archive is unpacked beside itself, to about four times its size.
     crate::paths::room_for(dir, need + need / 2)?;
-    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let staging = dir.join(format!(
-        ".partial-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let staging = dir.join(format!(".partial-{}", std::process::id()));
     let result = (|| {
         let mut done = 0;
-        for s in todo {
+        for s in &todo {
             let to = staging.join(s.path);
             let parent = to.parent().expect("a file has a folder");
             std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
             download(s, &to, &|got| progress((done + got) as f64 / need as f64), cancelled, STALLED)?;
             done += s.bytes;
         }
-        for s in todo {
+        for s in &todo {
             if let Some(r) = runtime.filter(|r| r.archive.path == s.path) {
                 unpack(&staging.join(s.path), &staging.join(r.library))?;
                 let top = Path::new(r.library).components().next().expect("a library has a folder");
                 let to = dir.join(top);
+                // Only ever a folder without its library in it: see `there`.
                 let _ = std::fs::remove_dir_all(&to);
                 std::fs::rename(staging.join(top), &to).map_err(|e| io("putting in place", &to, e))?;
             } else {
@@ -296,7 +344,9 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     let out = c.output().map_err(|e| io("running tar on", archive, e))?;
     if !out.status.success() || !library.is_file() {
-        return Err(io("unpacking", archive, String::from_utf8_lossy(&out.stderr).trim()));
+        let said = String::from_utf8_lossy(&out.stderr);
+        let code = if said.contains("No space left") { Code::NoSpace } else { Code::Io };
+        return Err(Error::new(code, format!("unpacking {}: {}", archive.display(), said.trim())));
     }
     std::fs::remove_file(archive).map_err(|e| io("removing", archive, e))
 }
@@ -308,7 +358,13 @@ fn load(dir: &Path) -> Result<()> {
     LOADED
         .get_or_init(|| {
             ort::init_from(&library)
-                .map_err(|e| format!("loading {}: {e}", library.display()))?
+                .map_err(|e| {
+                    format!(
+                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew",
+                        library.display(),
+                        dir.display()
+                    )
+                })?
                 .with_name("tomada")
                 .commit();
             Ok(())
@@ -631,7 +687,7 @@ mod tests {
         fresh();
         get(&[&first, &second], false).unwrap();
         assert_eq!(std::fs::read(dir.join("m/b")).unwrap(), b);
-        assert_eq!(left(), 1, "only the finished folder stays");
+        assert_eq!(left(), 2, "only the finished folder and the lock stay");
 
         fresh();
         let wrong = Source {
@@ -640,10 +696,10 @@ mod tests {
         };
         let e = get(&[&first, &wrong], false).unwrap_err();
         assert!(e.code == Code::Io && e.message.contains("Nothing was kept"), "{e}");
-        assert_eq!(left(), 0);
+        assert_eq!(left(), 1, "only the lock stays");
         assert_eq!(get(&[&first, &source("m/none", b"x")], false).unwrap_err().code, Code::Io);
         assert_eq!(get(&[&second], true).unwrap_err().code, Code::Cancelled);
-        assert_eq!(left(), 0);
+        assert_eq!(left(), 1, "only the lock stays");
         fresh();
     }
 
@@ -681,6 +737,49 @@ mod tests {
             "{e}"
         );
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_is_only_agreed_to_after_it_was_explained() {
+        let said = AtomicBool::new(false);
+        assert!(!agreed(&said, true), "nobody can have asked the user yet");
+        assert!(agreed(&said, true));
+        assert!(!agreed(&said, false));
+    }
+
+    #[test]
+    fn two_engines_downloading_at_once_download_once() {
+        let body = vec![3u8; 2_000_000];
+        let base = serve(vec![("/m/a", body.clone())]);
+        let s = Source {
+            path: "m/a",
+            url: leak(format!("{base}/m/a")),
+            sha256: leak(crate::state::hex(&Sha256::digest(&body))),
+            bytes: body.len() as u64,
+        };
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Left half done by an engine that crashed.
+        std::fs::create_dir_all(dir.join(".partial-1").join("m")).unwrap();
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let seen = |f: f64| {
+            if f >= 1.0 {
+                asked.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| fetch(&dir, &[&s], None, &seen, &|| false).unwrap());
+            }
+        });
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "downloaded once");
+        assert_eq!(std::fs::read(dir.join("m/a")).unwrap(), body);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the file's folder and the lock");
+        // While another holds the folder, a cancel is heard.
+        let held = hold(&dir, &|| false).unwrap();
+        assert_eq!(fetch(&dir, &[&s], None, &|_| {}, &|| true).unwrap_err().code, Code::Cancelled);
+        drop(held);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

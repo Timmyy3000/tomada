@@ -268,10 +268,40 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
         )
         .unwrap();
     assert!(!other.reused && other.media.path != made.media.path);
+    // Nor is one that is another file by now: it is neither used nor linked.
+    let other_file = root.0.join(&other.media.path);
+    std::fs::copy(root.0.join("film.mkv"), &other_file).unwrap();
+    let linked = |ws: &mut Workspace| ws.project_status(P, None).unwrap().media.len();
+    let before = linked(&mut ws);
+    let point = MatteTouch {
+        at: Time::int(1),
+        x: 5.0,
+        y: 8.0,
+        belongs: false,
+    };
+    let anew = ws
+        .matte_make_with(
+            P,
+            &MatteOrder {
+                points: vec![point],
+                ..order.clone()
+            },
+            &mut Colours::default(),
+        )
+        .unwrap();
+    assert!(!anew.reused && anew.media.path != other.media.path && linked(&mut ws) == before);
+    // What a crash left long ago goes; what is being written stays.
+    let (old, new) = (root.0.join("mattes/.film-x.mkv.1-0.tmp"), root.0.join("mattes/.film-y.mkv.1-0.tmp"));
+    for f in [&old, &new] {
+        std::fs::write(f, "half").unwrap();
+    }
+    let hours = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(hours).unwrap();
     // Nor is one whose sheet was deleted taken for whole.
     std::fs::remove_file(root.0.join(&made.sheet.path)).unwrap();
     let new = ws.matte_make_with(P, &order, &mut Colours::default()).unwrap();
     assert!(!new.reused && new.media.path != made.media.path);
+    assert!(!old.exists() && root.0.join("mattes/.film-y.mkv.1-0.tmp").exists());
     assert!(ws.matte_make_with(P, &order, &mut Never).unwrap().reused);
 }
 
@@ -325,8 +355,8 @@ fn a_dissolve_plays_on_with_the_matte_past_the_clips_edge() {
 #[test]
 fn uneven_frame_times_keep_the_matte_in_step() {
     let root = Root::new("uneven");
-    // Every third frame comes late.
-    root.film("film.mkv", ",settb=1/1000,setpts='(N*33+12*eq(mod(N\\,3)\\,1))'");
+    // Every third frame comes late, and once two are 8 ms apart.
+    root.film("film.mkv", ",settb=1/1000,setpts='(N*33+12*eq(mod(N\\,3)\\,1)-13*eq(N\\,20))'");
     let mut ws = root.workspace();
     let film = ws.media_import(P, "film.mkv").unwrap();
     assert!(film.warnings.iter().any(|w| w.contains("irregular")), "{:?}", film.warnings);
@@ -336,6 +366,8 @@ fn uneven_frame_times_keep_the_matte_in_step() {
         ..Default::default()
     };
     let made = ws.matte_make_with(P, &order, &mut Colours::default()).unwrap();
+    // Close frames do not make it longer: each is written once.
+    assert_eq!(made.media.video.as_ref().unwrap().frames, made.frames);
     let clip = json!([{ "op": "add_clip", "id": "a", "media": film.hash, "stream": "video", "track": 0, "start": 0, "source_in": "1/10", "duration": "3/2" },
         { "op": "set_mask", "clip": "a", "mask": made.mask }]);
     let head = ws.edit_apply(P, 0, &ops(clip), None, None).unwrap().revision;
@@ -439,20 +471,20 @@ fn the_models_are_only_downloaded_when_the_user_agreed() {
     ws.media_import(P, "film.mkv").unwrap();
     // An empty folder of its own, whatever this machine has. No other test here reads it.
     std::env::set_var("TOMADA_MODELS", root.0.join("models"));
-    let e = ws
-        .matte_make(
-            P,
-            &MatteOrder {
-                media: Some("film.mkv".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-    if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
-        assert!(
-            e.code == Code::NotFound && e.message.contains("MB") && e.message.contains("download: true"),
-            "{e}"
-        );
+    // Not even with download: true, before it was said what is downloaded.
+    for download in [true, false] {
+        let order = MatteOrder {
+            media: Some("film.mkv".into()),
+            download,
+            ..Default::default()
+        };
+        let e = ws.matte_make(P, &order).unwrap_err();
+        if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
+            assert!(
+                e.code == Code::NotFound && e.message.contains("MB") && e.message.contains("download: true") && e.message.contains("Ask the user"),
+                "{e}"
+            );
+        }
     }
     assert!(!root.0.join("models").exists());
 }

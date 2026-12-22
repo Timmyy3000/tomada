@@ -110,30 +110,6 @@ impl Index {
         Time::int(*pts).times(tb)
     }
 
-    /// An even rate, and how often to repeat each frame of `first ..= last` at
-    /// it, so that a video made that way and starting with `first` has each
-    /// frame as the nearest in time to itself. `nominal` when the frames keep
-    /// to it, each once; otherwise fast enough for the two closest frames.
-    pub fn even(&self, first: i64, last: i64, nominal: Time) -> Result<(Time, Vec<usize>)> {
-        let start = self.time_of(first)?.as_f64();
-        let at = (first..=last).map(|i| Ok(self.time_of(i)?.as_f64() - start)).collect::<Result<Vec<f64>>>()?;
-        if nominal.is_positive() && at.iter().enumerate().all(|(i, t)| (t * nominal.as_f64() - i as f64).abs() < 0.4) {
-            return Ok((nominal, vec![1; at.len()]));
-        }
-        // ponytail: frames closer than 1/250 s share a matte frame; no camera makes them.
-        let closest = at.windows(2).map(|w| w[1] - w[0]).fold(1.0, f64::min);
-        let rate = (2.0 / closest).ceil().clamp(2.0, 500.0);
-        let upto = |i: usize| ((at[i] + at[i + 1]) / 2.0 * rate).floor() as usize + 1;
-        let mut done = 0;
-        let repeats = (0..at.len()).map(|i| {
-            let end = if i + 1 < at.len() { upto(i) } else { (at[i] * rate).round() as usize + 1 };
-            let n = end.saturating_sub(done);
-            done = done.max(end);
-            n
-        });
-        Ok((Time::int(rate as i64), repeats.collect()))
-    }
-
     /// The frame whose timestamp is nearest to source time `s`, the earlier of two as near.
     pub fn frame_near(&self, s: Time) -> Result<i64> {
         let i = self.frame_at(s)?;
@@ -787,24 +763,45 @@ impl Encoder {
         Ok(Encoder { child, stdin })
     }
 
-    /// Encodes packed 8-bit grey frames, losslessly and without sound, to Matroska.
-    pub fn grey(output: &Path, width: u32, height: u32, frame_rate: Time) -> Result<Encoder> {
+    /// Encodes packed 8-bit grey frames, losslessly and without sound, to
+    /// Matroska, each at its own time: see [`Encoder::grey_frame`].
+    pub fn grey(output: &Path, width: u32, height: u32) -> Result<Encoder> {
         let mut c = ffmpeg();
-        c.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", &format!("{width}x{height}"), "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den()), "-i", "-"]);
+        c.args(["-y", "-f", "matroska", "-i", "-", "-fps_mode", "passthrough"]);
         c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
-        Ok(Encoder { child, stdin })
+        let mut e = Encoder { child, stdin };
+        e.frame(&grey_head(width, height))?;
+        Ok(e)
     }
 
-    pub fn frame(&mut self, rgb: &[u8]) -> Result<()> {
-        // A failed write means the encoder exited; `finish` reports why.
-        let _ = self.stdin.as_mut().unwrap().write_all(rgb);
-        Ok(())
+    /// One grey frame, `at` seconds from the start.
+    pub fn grey_frame(&mut self, at: f64, grey: &[u8]) -> Result<()> {
+        // A cluster of its own, so its time is written in full.
+        let time = element(&[0xE7], &((at * 1e6).round() as u64).to_be_bytes());
+        let block = 4 + grey.len();
+        let mut head = vec![0x1F, 0x43, 0xB6, 0x75];
+        head.extend(size(time.len() + 1 + 8 + block));
+        head.extend(time);
+        head.push(0xA3);
+        head.extend(size(block));
+        head.extend([0x81, 0, 0, 0x80]);
+        self.frame(&head)?;
+        self.frame(grey)
     }
 
-    pub fn finish(mut self) -> Result<()> {
+    /// Give the encoder more. When it has ended, as on a full disk, this says why.
+    pub fn frame(&mut self, bytes: &[u8]) -> Result<()> {
+        match self.stdin.as_mut().map(|s| s.write_all(bytes)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(self.ended().err().unwrap_or_else(|| err("encoding failed: the encoder stopped early"))),
+        }
+    }
+
+    /// Wait for the encoder to end, and say what went wrong if anything did.
+    fn ended(&mut self) -> Result<()> {
         drop(self.stdin.take());
         let mut stderr = String::new();
         if let Some(mut e) = self.child.stderr.take() {
@@ -812,10 +809,46 @@ impl Encoder {
         }
         let status = self.child.wait().map_err(|e| err(format!("encoding: {e}")))?;
         if !status.success() {
-            return Err(err(format!("encoding failed: {}", stderr.trim())));
+            return Err(encoding_error(&stderr));
         }
         Ok(())
     }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.ended()
+    }
+}
+
+/// What FFmpeg said when it failed, as an error a caller can act on.
+fn encoding_error(said: &str) -> Error {
+    if said.contains("No space left") || said.contains("not enough space") {
+        return Error::new(Code::NoSpace, "the disk is full: the file could not be finished and was removed. Free some space and try again");
+    }
+    err(format!("encoding failed: {}", said.trim()))
+}
+
+/// The length of a Matroska element, in the eight bytes it may always take.
+fn size(n: usize) -> [u8; 8] {
+    (n as u64 | 1 << 56).to_be_bytes()
+}
+
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    [id, &size(body.len()), body].concat()
+}
+
+/// The start of a Matroska stream of raw grey frames, times in microseconds.
+/// Raw video on a pipe has no times of its own; this has.
+fn grey_head(width: u32, height: u32) -> Vec<u8> {
+    let video = [element(&[0xB0], &width.to_be_bytes()), element(&[0xBA], &height.to_be_bytes()), element(&[0x2E, 0xB5, 0x24], b"Y800")].concat();
+    let track = [element(&[0xD7], &[1]), element(&[0x73, 0xC5], &[1]), element(&[0x83], &[1]), element(&[0x86], b"V_UNCOMPRESSED"), element(&[0xE0], &video)].concat();
+    let info = [element(&[0x2A, 0xD7, 0xB1], &1000u32.to_be_bytes()), element(&[0x4D, 0x80], b"tomada"), element(&[0x57, 0x41], b"tomada")].concat();
+    let doc = [element(&[0x42, 0x82], b"matroska"), element(&[0x42, 0x87], &[4]), element(&[0x42, 0x85], &[2])].concat();
+    let mut out = element(&[0x1A, 0x45, 0xDF, 0xA3], &doc);
+    // The segment goes on until the stream ends.
+    out.extend([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+    out.extend(element(&[0x15, 0x49, 0xA9, 0x66], &info));
+    out.extend(element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track)));
+    out
 }
 
 impl Drop for Encoder {
@@ -853,22 +886,32 @@ mod probe_tests {
     use super::*;
 
     #[test]
-    fn an_even_copy_has_each_frame_nearest_to_itself() {
-        let index = |pts: &[i64]| Index { time_base: Time::new(1, 1000), pts: pts.to_vec() };
-        // 30 a second in whole milliseconds is still 30 a second.
-        let steady = index(&(0..90).map(|i| (i * 1000 + 15) / 30 + 7).collect::<Vec<_>>());
-        assert_eq!(steady.even(3, 80, Time::int(30)).unwrap(), (Time::int(30), vec![1; 78]));
-        // A phone's: some frames late, some close together, one long gap.
-        let phone = index(&[0, 33, 70, 81, 133, 400, 433, 470]);
-        for (first, last) in [(0, 7), (2, 5), (4, 4)] {
-            let (rate, repeats) = phone.even(first, last, Time::int(30)).unwrap();
-            let shown: Vec<i64> = repeats.iter().zip(first..).flat_map(|(n, i)| std::iter::repeat_n(i, *n)).collect();
-            let copy = Index { time_base: Time::int(1).over(rate).ok(), pts: (0..shown.len() as i64).collect() };
-            for i in first..=last {
-                let near = copy.frame_near(phone.time_of(i).unwrap().minus(phone.time_of(first).unwrap()).unwrap()).unwrap();
-                assert_eq!(shown[near as usize], i, "frame {i} of {first}..={last} at {rate}");
-            }
+    fn grey_frames_keep_their_own_times_and_a_dead_encoder_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("tomada-grey-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A phone's: some late, two 8 ms apart, one long gap.
+        let times = [0.0, 0.033, 0.070, 0.078, 0.133, 0.4, 0.433];
+        let file = dir.join("grey.mkv");
+        let mut e = Encoder::grey(&file, 32, 18).unwrap();
+        for (i, t) in times.iter().enumerate() {
+            e.grey_frame(*t, &[i as u8 * 40; 32 * 18]).unwrap();
         }
+        e.finish().unwrap();
+        let (info, index) = probe(&file, "", "", "", 0).unwrap();
+        assert_eq!(info.video.unwrap().frames, 7, "each frame once");
+        for (i, t) in times.iter().enumerate() {
+            assert!((index.time_of(i as i64).unwrap().as_f64() - t).abs() < 0.0011, "frame {i}: {:?}", index);
+        }
+        let mut read = FrameReader::open(&file, 32, 18, 0, 6, None).unwrap();
+        for i in 0..7 {
+            assert_eq!(read.frame(i).unwrap()[0], i as u8 * 40, "brightness as given");
+        }
+        // Nowhere to write: said while frames are given, not at the end.
+        let mut e = Encoder::grey(&dir.join("none").join("grey.mkv"), 320, 180).unwrap();
+        let died = (0..2000).find_map(|i| e.grey_frame(i as f64 / 30.0, &[9; 320 * 180]).err()).expect("the encoder ended");
+        assert!(died.message.contains("encoding failed"), "{died}");
+        assert_eq!(encoding_error("av_interleaved_write_frame(): No space left on device").code, Code::NoSpace);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

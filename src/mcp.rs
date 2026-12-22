@@ -864,15 +864,15 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                 let token = msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get("progressToken")).cloned();
                 if let Some(token) = token.filter(|_| call) {
                     let output = output.clone();
-                    let sent: Mutex<Option<(std::time::Instant, f64)>> = Mutex::new(None);
+                    let sent: Mutex<Option<(std::time::Instant, f64, String)>> = Mutex::new(None);
                     job = job.on_progress(move |fraction, doing| {
                         let progress = (fraction * 1000.0).floor() / 10.0;
                         let mut sent = sent.lock().unwrap_or_else(|e| e.into_inner());
-                        // Never back, never the same, and not more often than every 100 ms unless done.
-                        if sent.is_some_and(|(at, last)| progress <= last || (progress < 100.0 && at.elapsed() < PROGRESS_EVERY)) {
+                        // Never back, never the same, and not more often than every 100 ms unless done or at something else.
+                        if sent.as_ref().is_some_and(|(at, last, was)| progress <= *last || (progress < 100.0 && was == doing && at.elapsed() < PROGRESS_EVERY)) {
                             return;
                         }
-                        *sent = Some((std::time::Instant::now(), progress));
+                        *sent = Some((std::time::Instant::now(), progress, doing.to_string()));
                         let _ = send_to(&output, &json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": progress, "total": 100, "message": doing } }));
                     });
                 }

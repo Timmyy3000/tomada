@@ -497,6 +497,22 @@ impl Job {
         }
     }
 
+    /// Do `work`, and when it fails in a way `again` says another go may
+    /// mend, do it once more, told of the failure. That it starts again is
+    /// reported at once as `why`, and the progress goes on from where it was.
+    fn restarting<T>(&mut self, why: &str, mut work: impl FnMut(&dyn Fn(f64, &str), Option<Error>) -> Result<T>, again: impl Fn(&Error) -> bool) -> Result<T> {
+        let reached = std::cell::Cell::new(0.0f64);
+        let failed = match work(&|f, doing| { reached.set(reached.get().max(f)); self.progress(f, doing) }, None) {
+            Err(e) if again(&e) && !self.is_cancelled() => e,
+            done => return done,
+        };
+        let (lo, hi) = self.range;
+        self.stage(lo + (hi - lo) * reached.get(), hi);
+        // A little further, or a client that only takes progress that grows would not hear it.
+        self.progress(0.01, why);
+        work(&|f, doing| self.progress(0.01 + 0.99 * f, doing), Some(failed))
+    }
+
     /// The stage from `lo` to `hi` of the whole call.
     fn stage(&mut self, lo: f64, hi: f64) {
         self.range = (lo, hi);
@@ -3325,12 +3341,9 @@ impl Workspace {
             let (start, end) = timeline::plays(tl, c)?;
             let (a, b) = (source.index.frame_at(start)?, source.index.frame_at(end)?);
             let b = if b > a && source.index.time_of(b)? >= end { b - 1 } else { b };
-            // A frame is covered when the matte reaches its middle: the files may round times differently.
-            let half = match source.info.video.as_ref() {
-                Some(v) if v.frame_rate.is_positive() => Time::int(1).over(v.frame_rate.times(Time::int(2))?)?,
-                _ => Time::ZERO,
-            };
-            if from > source.index.time_of(a)?.plus(half)? || until < source.index.time_of(b)?.plus(half)? {
+            // Files round their times, to a millisecond at most.
+            let slack = Time::new(1, 500).expect("a time");
+            if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
                 warnings.push(format!("the matte of clip {0} covers source times {from} .. {until} s and the clip plays {start} .. {end} s, its transitions included: outside the matte its first or last frame is held, and the cutout falls out of step. For a matte of all of it call matte_make with clip {0} and the same person and points, and set_mask with the mask it gives", c.id));
             }
         }
@@ -3917,14 +3930,20 @@ impl Workspace {
         if let Some(mut made) = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice::<Matte>(&b).ok()) {
             let beside = |path: &str| folder.join(Path::new(path).file_name().unwrap_or_default());
             let (matte, sheet) = (beside(&made.media.path), beside(&made.sheet.path));
-            if matte.is_file() && sheet.is_file() {
+            // Linked only when it is still the matte that was made; otherwise it is made anew, beside it.
+            if matte.is_file() && sheet.is_file() && self.hash_of(&matte)? == made.mask.matte {
                 drop(conn);
                 made.media = self.media_import(project, &self.root.short(&matte))?;
-                if made.media.hash == made.mask.matte {
-                    (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
-                    return Ok(made);
-                }
-                return Err(Error::new(Code::Media, format!("{:?} is no longer the matte that was made; delete it and make it again", made.media.path)));
+                (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
+                return Ok(made);
+            }
+        }
+        // What a crash left behind. A matte being written now is written to all the time.
+        for left in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = left.file_name().to_string_lossy().into_owned();
+            let old = left.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 3600));
+            if name.starts_with('.') && name.ends_with(".tmp") && old {
+                let _ = std::fs::remove_file(left.path());
             }
         }
         // A matte is never written over: one whose sheet was deleted may still mask a clip.
@@ -3935,39 +3954,47 @@ impl Workspace {
 
         let file = self.locate(&info)?;
         let job = self.job.clone();
-        let (rate, repeats) = index.even(first, last, video.frame_rate)?;
         // Five key frames a second.
         let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);
         let step = (((last - first + 1) as f64 / seconds / 5.0).round() as i64).max(1);
         let wanted = cutout::Order { file: &file, index, width: video.width as usize, height: video.height as usize, first, last, step, person, touches };
         let mut warnings = Vec::new();
-        let make = |models: &mut dyn cutout::Models, job: &Job| -> Result<(cutout::Made, crate::paths::Pending)> {
+        let make = |models: &mut dyn cutout::Models, progress: &dyn Fn(f64, &str)| -> Result<(cutout::Made, crate::paths::Pending)> {
             let pending = self.root.begin(&matte, "mkv", false, &kept)?;
-            let mut encoder = Encoder::grey(pending.tmp(), video.width, video.height, rate)?;
-            let mut write = |at: i64, grey: &[u8]| (0..repeats[(at - first) as usize]).try_for_each(|_| encoder.frame(grey));
-            let made = cutout::make(&wanted, models, &mut write, &|f, doing| job.progress(f, doing), &|| job.is_cancelled())?;
+            let mut encoder = Encoder::grey(pending.tmp(), video.width, video.height)?;
+            // Each frame once, at its own time.
+            let mut write = |at: i64, grey: &[u8]| encoder.grey_frame(index.time_of(at)?.minus(covered.0)?.as_f64(), grey);
+            let made = cutout::make(&wanted, models, &mut write, progress, &|| job.is_cancelled())?;
             encoder.finish()?;
             Ok((made, pending))
         };
-        let mut job = job;
+        let mut stages = self.job.clone();
         let ((made, pending), device) = match stand_in {
-            Some(models) => (make(models, &job)?, models.device()),
+            Some(models) => (make(models, &|f, doing| job.progress(f, doing))?, models.device()),
             None => {
-                job.stage(0.0, 0.2);
-                let dir = cutout::models::ready(order.download, &|f| job.progress(f, "downloading the models"), &|| job.is_cancelled())?;
-                job.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
+                stages.stage(0.0, 0.2);
+                let dir = cutout::models::ready(order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
+                stages.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
                 let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let mut models = held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?;
-                let device = cutout::Models::device(&models);
-                match make(&mut models, &job) {
-                    Err(e) if models.on_card() && e.code == Code::Render => {
-                        drop(models);
-                        warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
-                        let mut models = cutout::models::Real::open(&dir, false)?;
-                        (make(&mut models, &job)?, cutout::Models::device(&models))
-                    }
-                    other => {
-                        let made = other?;
+                let (device, on_card) = (cutout::Models::device(&models), models.on_card());
+                let mut first = Some(&mut models);
+                let mut second = None;
+                let made = stages.restarting(
+                    "the graphics card failed: starting again on the processor, which is much slower",
+                    |progress, failed| match (failed, first.take()) {
+                        (None, Some(models)) => make(models, progress),
+                        (Some(e), _) if on_card && e.code == Code::Render => {
+                            warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
+                            make(second.insert(cutout::models::Real::open(&dir, false)?), progress)
+                        }
+                        (failed, _) => Err(failed.unwrap_or_else(|| Error::new(Code::Render, "the models did not start"))),
+                    },
+                    |e| on_card && e.code == Code::Render,
+                )?;
+                match second {
+                    Some(models) => (made, cutout::Models::device(&models)),
+                    None => {
                         self.keep_models(models);
                         (made, device)
                     }
@@ -4396,5 +4423,45 @@ impl Drop for Workspace {
         if let Some(starting) = self.gpu_starting.take() {
             let _ = starting.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_starts_again_says_so_at_once_and_never_goes_back() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let job = {
+            let heard = heard.clone();
+            Job::new().on_progress(move |f, doing| heard.lock().unwrap().push((f, doing.to_string())))
+        };
+        let mut stages = job.clone();
+        stages.stage(0.2, 1.0);
+        let card = |e: &Error| e.code == Code::Render;
+        let done = stages.restarting("starting again", |progress, failed| match failed {
+            None => {
+                progress(0.5, "drawing");
+                Err(Error::new(Code::Render, "the card is gone"))
+            }
+            Some(e) => {
+                progress(0.1, "finding people");
+                progress(1.0, "drawing");
+                Ok(e.message)
+            }
+        }, card);
+        assert_eq!(done.unwrap(), "the card is gone");
+        let heard = std::mem::take(&mut *heard.lock().unwrap());
+        assert_eq!(heard[1].1, "starting again", "{heard:?}");
+        // By more than the tenth of a percent a client is told of.
+        assert!(heard.windows(2).all(|w| w[1].0 > w[0].0 + 0.001) && heard.last().unwrap().0 > 0.999, "{heard:?}");
+        // Another kind of failure, and a cancel, are not tried again.
+        let mut tries = 0;
+        let mut fail = |code: Code| job.clone().restarting("", |_, _| -> Result<()> { tries += 1; Err(Error::new(code.clone(), "")) }, card).unwrap_err().code;
+        assert_eq!(fail(Code::Media), Code::Media);
+        job.cancel();
+        assert_eq!(fail(Code::Render), Code::Render);
+        assert_eq!(tries, 2);
     }
 }
