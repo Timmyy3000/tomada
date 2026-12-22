@@ -638,7 +638,9 @@ export class EngineClient implements TomadaClient {
         const again = [...steps].reverse();
         const names = again.flatMap((s) => s.label ?? []);
         try {
-          return await this.commitRest(projectId, p, opsOf(ops, again), names.length === 1 ? names[0] : `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
+          const name = again.length === 1 ? names[0] : undefined;
+          const r = await this.commitRest(projectId, p, opsOf(ops, again), name ?? `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
+          return r && { ...r, brought: name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps` };
         } catch (e) {
           // Something changed since stands in its way: it stays, and the ones before it may fit.
           if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;

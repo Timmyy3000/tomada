@@ -41,4 +41,11 @@ it("offers no Undo for what made no step, and drops \"Took back\" once it is mad
   expect(s().toast).toMatchObject({ offer: "redo" });
   expect(await s().redo()).toBe(true);
   expect(s().toast).toBeNull();
+  // Nor does an edit's status stay, whose Undo would take back what was made again.
+  await s().undo();
+  await s().edit({ type: "track", trackId: s().project!.sequence.tracks[0]!.id, patch: { hidden: false } }, "Showed V2");
+  client.redo = async () => ({ sequence: s().project!.sequence, canUndo: true, canRedo: false });
+  expect(s().toast).toMatchObject({ undoable: true });
+  expect(await s().redo()).toBe(true);
+  expect(s().toast).toBeNull();
 });

@@ -26,6 +26,8 @@ export interface EditResult {
   endedRedo?: boolean;
   /** What an undo took back, whether someone else than the person made it, and how many texts and graphics went with it. */
   undone?: { label?: string; agent: boolean; layers?: number };
+  /** What was brought back, by the name of its step or how many there were. */
+  brought?: string;
   /** Only this app holds the change: no revision was made, and there is nothing of it to undo. */
   local?: boolean;
   /** False when the edit changed nothing, so no undo step was recorded. */

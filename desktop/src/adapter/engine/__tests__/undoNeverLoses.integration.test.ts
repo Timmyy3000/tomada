@@ -88,6 +88,7 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
     expect(present(app)).toEqual(new Set(["music"]));
     await app.s().undo();
     expect(await app.s().bringBack()).toBe(true);
+    expect(app.s().toast?.text).toBe("Brought back \u201csound\u201d");
     expect(present(app).size).toBe(MANY);
     app.c.close();
   });
