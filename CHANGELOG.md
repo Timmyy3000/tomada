@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0 (23 December 2026)
+
+Tomada has a new look, from the icon on your desktop to the clips on the timeline. Your 0.2.0 projects open as before.
+
+- Home shows your last project large, with the other recent projects underneath.
+- Slim track heads leave more room for clips. Use the eye to hide a picture track or the speaker to mute a sound track.
+- Open the mixer in the timeline. Each sound track has its level control beside it.
+- Point at a sound clip or select it to see its volume line.
+- Read headings, lists, tables and code in the Agent panel. Links show where they lead.
+- Open Settings in its own window. Connect Claude Code or Codex under **Agent** and find the version under **About**.
+- Choose light or dark and a colour theme. If you never chose a theme, Tomada opens in dark Neutral.
+- Export shows progress on a small card. When it finishes, you can carry on typing where you were.
+- Menus, dialogs and buttons move a little as they open or answer a press. When your agent finishes, what it changed on the timeline glows once. If Windows is set to show fewer animations, movement is off.
+- Playing no longer flashes black when a prepared picture takes over.
+- On a large project on our test PC, dragging and scrolling sideways take about half as long as before.
+- The installer is larger than before, about 157 MB. We chose faster builds over a smaller download.
+
+Read the [release notes](docs/releases/v0.3.0.md) for how to update and the known limits.
+
 ## 0.2.0 (22 December 2026)
 
 Text and graphics now have their own rows on the timeline. Ask your agent to make a title, then pick out a single word and edit it by hand.
