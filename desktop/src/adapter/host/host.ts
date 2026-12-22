@@ -98,12 +98,14 @@ export const newProjectsFolder = (): Promise<string | null> => ask<string | null
 export const pickNewProjectsFolder = (): Promise<string | null> => ask("pick_new_projects_folder");
 export const resetNewProjectsFolder = (): Promise<void> => ask("reset_new_projects_folder");
 
-/** Calls `open` with each project Windows hands to the app: a double-click, or "Open with". Returns how to stop. */
-export async function onProjectFromSystem(open: (path: string) => void): Promise<() => void> {
-  const take = () => void ask<string | null>("take_opened_project").then((path) => path && open(path), () => {});
+/** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
+export async function onProjectFromSystem(open: (path: string) => void, signal: AbortSignal): Promise<void> {
+  // Taking one is final, so a listener that is over must leave it for the next.
+  const take = () => void (signal.aborted || ask<string | null>("take_opened_project").then((path) => path && open(path), () => {}));
   const stop = await listen("tomada://open-project", take);
+  if (signal.aborted) return stop();
+  signal.addEventListener("abort", stop);
   take(); // the one the app was started with
-  return stop;
 }
 
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */

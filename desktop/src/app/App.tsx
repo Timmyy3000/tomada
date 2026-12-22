@@ -42,23 +42,19 @@ function ProjectsFromSystem() {
   const api = useEditorApi();
   useEffect(() => {
     if (!isTauri()) return;
-    let gone = false;
-    let stop: (() => void) | null = null;
+    const stop = new AbortController();
     const open = async (path: string) => {
-      while (api.getState().busy && !gone) await new Promise((r) => setTimeout(r, 100));
+      while (api.getState().busy && !stop.signal.aborted) await new Promise((r) => setTimeout(r, 100));
       const { client, screen, project, openProject } = api.getState();
       const id = client.projectAt?.(path) ?? null;
-      if (gone || id === null || (screen === "editor" && project?.id === id)) return;
+      if (stop.signal.aborted || id === null || (screen === "editor" && project?.id === id)) return;
       await openProject(id);
       // Home shows why it didn't open; in the editor the project there stays, and the reason is said.
       const { homeError, screen: now, notify } = api.getState();
       if (homeError && now === "editor") notify(homeError);
     };
-    void onProjectFromSystem((path) => void open(path)).then((s) => (gone ? s() : (stop = s)));
-    return () => {
-      gone = true;
-      stop?.();
-    };
+    void onProjectFromSystem((path) => void open(path), stop.signal);
+    return () => stop.abort();
   }, [api]);
   return null;
 }
