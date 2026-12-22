@@ -8,6 +8,8 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -818,7 +820,9 @@ pub const LOOK_AHEAD: i64 = 240;
 
 /// Decodes a run of source video frames in order as packed RGB8.
 pub struct FrameReader {
-    child: Child,
+    child: Arc<Mutex<Child>>,
+    /// Set when nobody wants more of it, from whichever thread.
+    ended: Arc<AtomicBool>,
     stdout: ChildStdout,
     first: i64,
     /// Index of the frame held in `frame`; `first - 1` before any read.
@@ -858,7 +862,7 @@ impl FrameReader {
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()), matrix })
+        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()), matrix })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -883,10 +887,16 @@ impl FrameReader {
             if self.stdout.read_exact(&mut self.frame).is_err() {
                 // A seek that did not arrive passes no frame at all. Count from the start instead.
                 let file = self.sought.take().filter(|_| self.at == self.first - 1).ok_or_else(|| err(format!("the decoder stopped before source frame {index}")))?;
-                // The buffer keeps its size; only the process is new.
-                let frame = std::mem::take(&mut self.frame);
-                *self = FrameReader::start(&file, 0, 0, self.first, self.last, None, self.matrix)?;
-                self.frame = frame;
+                // The buffer keeps its size; only the process is new. The old one ends with `new`.
+                let mut new = FrameReader::start(&file, 0, 0, self.first, self.last, None, self.matrix)?;
+                {
+                    let mut child = held(&self.child);
+                    if self.ended.load(Ordering::SeqCst) {
+                        return Err(err("reading the source frames was ended"));
+                    }
+                    std::mem::swap(&mut *child, &mut *held(&new.child));
+                }
+                std::mem::swap(&mut self.stdout, &mut new.stdout);
                 continue;
             }
             self.at += 1;
@@ -897,9 +907,14 @@ impl FrameReader {
 
 impl Drop for FrameReader {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = held(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
+}
+
+fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Reads the frames of a run on a thread of its own, ahead of the frame being
@@ -910,6 +925,9 @@ pub struct Ahead<T> {
     /// The frames still to come, last first.
     coming: Vec<i64>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The reader's process, to end a read that is under way.
+    child: Arc<Mutex<Child>>,
+    ended: Arc<AtomicBool>,
 }
 
 impl<T: Clone + Send + 'static> Ahead<T> {
@@ -919,6 +937,7 @@ impl<T: Clone + Send + 'static> Ahead<T> {
     pub fn new(mut reader: FrameReader, run: Vec<i64>, waiting: usize, make: impl Fn(i64, &[u8]) -> T + Send + 'static) -> Ahead<T> {
         let (give, made) = std::sync::mpsc::sync_channel(waiting);
         let frames = run.clone();
+        let (child, ended) = (reader.child.clone(), reader.ended.clone());
         let thread = std::thread::spawn(move || {
             for frame in frames {
                 let clock = crate::timing::start();
@@ -933,7 +952,7 @@ impl<T: Clone + Send + 'static> Ahead<T> {
                 }
             }
         });
-        Ahead { made: Some(made), held: None, coming: run.into_iter().rev().collect(), thread: Some(thread) }
+        Ahead { made: Some(made), held: None, coming: run.into_iter().rev().collect(), thread: Some(thread), child, ended }
     }
 
     /// True when `frame` is the one last given or still to come.
@@ -956,8 +975,11 @@ impl<T: Clone + Send + 'static> Ahead<T> {
 
 impl<T> Drop for Ahead<T> {
     fn drop(&mut self) {
-        // The thread stops at the next frame it would give, and its decoder with it.
+        // The thread stops at the next frame it would give. A read under way, which may take long or
+        // never end, ends with its process. Said first, so that no other is started in its place.
         self.made = None;
+        self.ended.store(true, Ordering::SeqCst);
+        let _ = held(&self.child).kill();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

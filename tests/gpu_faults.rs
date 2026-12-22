@@ -12,7 +12,7 @@ use tomada::render::GpuFault;
 use tomada::{Code, Op, Stream, Time, Workspace};
 
 const P: &str = "film.toma";
-const FAULTS: [(GpuFault, Code); 3] = [(GpuFault::Memory, Code::GpuMemory), (GpuFault::Lost, Code::GpuLost), (GpuFault::Refused, Code::Render)];
+const FAULTS: [(GpuFault, Code); 4] = [(GpuFault::Memory, Code::GpuMemory), (GpuFault::Lost, Code::GpuLost), (GpuFault::Refused, Code::Render), (GpuFault::LostLate, Code::GpuLost)];
 
 struct Root(PathBuf);
 
@@ -82,6 +82,17 @@ fn a_fault_fails_the_call_keeps_nothing_and_the_next_call_works() {
         assert_eq!(ws.render_frame_pixels(P, Some(b), 5).unwrap().1, preview, "{fault:?}: the next preview is right");
         ws.cache_clear();
 
+        if fault == GpuFault::Memory {
+            // Two frames at once were too much for the card: from there on they are drawn one at a time.
+            ws.fail_gpu(10, fault);
+            let made = ws.render_range(P, "out.mkv", Some(b), None, None, false, true).unwrap();
+            assert_eq!((&made.frames_sha256, &made.frame_hashes), (&whole.frames_sha256, &whole.frame_hashes));
+            assert_eq!((made.reuse.reused, ws.cache_status().entries), (0, 60), "each was drawn for this file, and kept");
+            ws.fail_gpu(70, fault);
+            assert!(!ws.render_compare_clean(P, a, b, None, None).unwrap().differing_frames.is_empty());
+            continue;
+        }
+
         // An export that fails after ten frames: no file, and only frames fetched before it are kept.
         ws.fail_gpu(10, fault);
         assert_eq!(ws.render_range(P, "out.mkv", Some(b), None, None, false, false).unwrap_err().code, code);
@@ -90,6 +101,13 @@ fn a_fault_fails_the_call_keeps_nothing_and_the_next_call_works() {
         assert_eq!(ws.cache_status().entries, 9, "{fault:?}");
         let again = ws.render_range(P, "out.mkv", Some(b), None, None, false, true).unwrap();
         assert_eq!((&again.frames_sha256, &again.frame_hashes), (&whole.frames_sha256, &whole.frame_hashes), "{fault:?}: what was kept before the fault is right too");
+        ws.cache_clear();
+
+        // The first frame fails while it is drawn, and the next is begun: neither is kept.
+        ws.fail_gpu(0, fault);
+        assert_eq!(ws.render_range(P, "none.mkv", Some(b), None, None, false, false).unwrap_err().code, code);
+        assert_eq!(ws.cache_status().entries, 0, "{fault:?}");
+        assert!(ws.render_verify(P, Some(b), None, None).unwrap().identical);
         ws.cache_clear();
 
         // A comparison that fails while it draws its second revision.
@@ -105,7 +123,8 @@ fn a_fault_fails_the_call_keeps_nothing_and_the_next_call_works() {
 fn the_server_answers_with_the_error_and_stays_up() {
     let root = Root::new("server");
     build(&mut Workspace::without_cache(&root.0).unwrap());
-    for (fault, code) in [("memory@3", "gpu_memory"), ("lost@3", "gpu_lost"), ("refused@3", "render")] {
+    // Out of memory with two frames on the card it goes on with one, so the call works; the log tells.
+    for (fault, code, frame) in [("memory@3", None, 4), ("lost@3", Some("gpu_lost"), 4), ("refused@3", Some("render"), 4), ("late@0", Some("gpu_lost"), 2)] {
         let mut server = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--no-app", "--root"])
             .arg(&root.0)
@@ -131,8 +150,8 @@ fn the_server_answers_with_the_error_and_stays_up() {
         ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "gpu", "version": "0" } }));
         let export = json!({ "name": "render_range", "arguments": { "project": P, "output": "o.mkv", "clean": true, "overwrite": true } });
         let failed = ask(2, "tools/call", export.clone());
-        assert_eq!((&failed["isError"], &failed["structuredContent"]["error"]["code"]), (&json!(true), &json!(code)), "{fault}: {failed}");
-        assert!(!root.0.join("o.mkv").exists());
+        assert_eq!((&failed["isError"], failed["structuredContent"]["error"]["code"].as_str()), (&json!(code.is_some()), code), "{fault}: {failed}");
+        assert_eq!(root.0.join("o.mkv").exists(), code.is_none());
         let made = ask(3, "tools/call", export);
         assert_eq!(made["isError"], json!(false), "{fault}: {made}");
         std::fs::remove_file(root.0.join("o.mkv")).unwrap();
@@ -141,6 +160,7 @@ fn the_server_answers_with_the_error_and_stays_up() {
         let log = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{fault}");
         let line = log.lines().find(|l| l.contains("graphics failure on")).unwrap_or_else(|| panic!("{fault}: no line in {log}"));
-        assert!(line.contains("frame 4 of this renderer at 160x90") && line.contains("textures and"), "{line}");
+        assert!(line.contains(&format!("frame {frame} of this renderer at 160x90")) && line.contains("textures and"), "{line}");
+        assert!(line.contains("or the frame before it failed"), "{line}");
     }
 }

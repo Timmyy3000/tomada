@@ -393,6 +393,8 @@ pub struct Renderer {
     pools: Vec<Pool>,
     faults: Faults,
     injected: Option<GpuFault>,
+    /// Frames given to the card and not fetched since.
+    flying: u32,
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: Adapter,
@@ -615,7 +617,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), faults, injected: None, flying: 0, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -646,8 +648,12 @@ impl Renderer {
             self.draw(width, height, background, plates, groups)
         });
         if out.is_err() {
-            eprintln!("{}", self.asked.line(&self.adapter, width, height));
-        } else if late {
+            let before = if self.flying > 0 { "; or the frame before it failed, which was still being drawn" } else { "" };
+            eprintln!("{}{before}", self.asked.line(&self.adapter, width, height));
+            return out;
+        }
+        self.flying += 1;
+        if late {
             faults.note(Fault::Lost, "a test's fault");
         }
         out
@@ -661,6 +667,7 @@ impl Renderer {
             let _ = self.device.poll(wgpu::Maintain::Wait);
             self.sound()
         });
+        self.flying = 0;
         if out.is_err() {
             eprintln!("[tomada] graphics failure on {} ({}): frame {} of this renderer or one before it, still being drawn", self.adapter.name, self.adapter.backend, self.asked.frames.get());
         }
@@ -672,6 +679,7 @@ impl Renderer {
         let faults = self.faults.clone();
         let (width, height, asked) = (flight.width, flight.height, flight.asked.clone());
         let out = faults.watch(|| self.read(flight));
+        self.flying = self.flying.saturating_sub(1);
         if out.is_err() {
             eprintln!("{}", asked.line(&self.adapter, width, height));
         }
