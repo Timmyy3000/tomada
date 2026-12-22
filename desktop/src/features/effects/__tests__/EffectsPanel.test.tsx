@@ -191,7 +191,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(store.getState().effectPreview).toBeNull();
   });
 
-  it("keeps a clip's blurs under the 192 cap: Apply is off, the radius stops short, the demo refuses", async () => {
+  it("keeps a clip's blurs under the 192 cap: Apply is off, a radius past it is refused, the demo refuses", async () => {
     const { store, user } = await blurred();
     for (const [id, radius] of [["fx1", 100], ["fx2", 100], ["fx3", 100], ["fx4", 82]] as const) {
       if (id === "fx1") await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id, patch: { radius } }, "x"));
@@ -207,7 +207,8 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(50));
     await user.clear(fields[3]!);
     await user.type(fields[3]!, "95{Enter}");
-    await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(82));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 82.");
+    expect(product(store).effects?.[3]?.radius).toBe(50);
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx5", effect: "blur", radius: 12 } }, "x"));
     expect(product(store).effects).toHaveLength(4);
   });
