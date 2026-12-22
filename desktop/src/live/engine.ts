@@ -215,6 +215,8 @@ export class LiveEngine {
 
   private stopped() {
     this.engine = null;
+    // Its picture stands still from now on: the viewer's own plays until a new engine has drawn one.
+    this.shown = null;
     this.opened = this.asked = null;
     this.source = null;
     this.stream?.abort();

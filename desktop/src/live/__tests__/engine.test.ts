@@ -192,6 +192,21 @@ describe("the live preview's engine", () => {
     expect(e.live.covers).toBe(false);
   });
 
+  it("covers again only with a picture of the new engine", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    e.exit();
+    await settled();
+    e.live.tick(10);
+    expect(e.last().do).toBe("show");
+    expect(e.live.covers).toBe(false);
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+  });
+
   it("goes on without an engine that can't start", async () => {
     const start = vi.fn(async () => Promise.reject(new Error("no such program")));
     const live = new LiveEngine(document.createElement("canvas"), start, () => {});
