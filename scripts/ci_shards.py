@@ -10,11 +10,14 @@ target/nextest/ci. `split` writes a nextest filter per job, shard-1.txt and so o
 in ci_test_times.json. A test that isn't in there counts as a short one, so the times need no upkeep to be right, only
 to be fast: write them again when the jobs drift apart.
 """
-import argparse, collections, json, pathlib, sys
+import argparse, collections, json, pathlib, re, sys, tomllib
 import xml.etree.ElementTree as ET
 
 TIMES = pathlib.Path(__file__).with_name("ci_test_times.json")
 SHORT = 0.3
+NEXTEST = pathlib.Path(__file__).parent.parent / ".config/nextest.toml"
+# What a test that has the machine to itself costs a job, against one that shares it.
+ALONE = 1.4
 
 
 def listed(paths):
@@ -35,10 +38,17 @@ def ran(paths):
                 yield (suite.get("name"), case.get("name")), not bad, float(case.get("time") or 0)
 
 
+def alone():
+    """The programs and the tests .config/nextest.toml gives the machine to."""
+    filters = " ".join(o["filter"] for o in tomllib.loads(NEXTEST.read_text(encoding="utf-8"))["profile"]["default"]["overrides"])
+    return set(re.findall(r"binary\((\w+)\)", filters)), set(re.findall(r"test\(=(\w+)\)", filters))
+
+
 def split(tests, times, shards):
     """The longest first, each to the job with the least so far."""
     jobs = [[0.0, i, []] for i in range(shards)]
-    cost = lambda test: times.get("::".join(test), SHORT)
+    programs, names = alone()
+    cost = lambda test: times.get("::".join(test), SHORT) * (ALONE if test[0].split("::")[-1] in programs or test[1] in names else 1)
     for test in sorted(tests, key=lambda t: (-cost(t), t)):
         job = min(jobs, key=lambda j: (j[0], j[1]))
         job[0] += cost(test)

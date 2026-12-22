@@ -64,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-tests
+          # engine-build saves it.
           save-if: false
       - run: cargo nextest run --locked --lib --profile ci
       - name: List them, for the count at the end
@@ -88,12 +89,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.91.1
-      # Saved where other branches can read it, or where it is used again soon: there is room for 10 GB in all, and
-      # building the dependencies takes 20 s.
+      # The dependencies, which take two minutes to build.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-tests
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
       # All that `cargo test` builds, the unit tests aside.
       - run: cargo nextest archive --locked --bins --examples --test '*' --archive-file tests.tar.zst
       - name: Share the tests out
@@ -198,7 +197,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         with:
           shared-key: engine-release
-          save-if: ${{ matrix.engine == 'tree' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
+          save-if: ${{ matrix.engine == 'tree' }}
       - name: Build the engine
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
