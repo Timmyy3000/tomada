@@ -3519,6 +3519,9 @@ pub struct PcmWindow {
 pub enum StatusDetail {
     /// The whole state, every branch, asset and media.
     Full,
+    /// The summary, and in short what is in the project and what there is to
+    /// use: clips, layers, files, fonts and effects by name.
+    Start,
 }
 
 /// What [`Request::MediaImportMany`] did, one entry per path in the order given.

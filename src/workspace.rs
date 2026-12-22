@@ -30,6 +30,7 @@ mod effects;
 mod landed;
 mod parts;
 mod sheet;
+mod start;
 pub use sheet::Moments;
 
 /// Longest range one render or comparison accepts.
@@ -5180,6 +5181,7 @@ impl Workspace {
                 None => out(self.project_create(&project, width, height)?),
             },
             Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Full) } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Start) } => self.status_to_start(&project, revision),
             Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),

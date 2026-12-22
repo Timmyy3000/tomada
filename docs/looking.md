@@ -2,6 +2,14 @@
 
 An agent that checks its work spends most of its time and context on turns and on pictures, not on the engine. These calls are made so that a look is one call, and no larger than it has to be.
 
+## Before the first edit
+
+```json
+{"name":"project_status","arguments":{"project":"film.toma","detail":"start"}}
+```
+
+One short reply with what is in the project and what there is to use: the summary (revision, canvas, frame rate, duration), `clips` in the order they play, `layers` in paint order with their words and times, `media` and `assets` by name with the hash that edits take, `bundled_fonts`, and `effects` by name with when to use each. Forty of each are listed at most, and `more` counts the rest; `detail: "full"` has every setting.
+
 ## One frame
 
 ```json
