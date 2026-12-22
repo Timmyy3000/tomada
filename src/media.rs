@@ -1287,7 +1287,23 @@ mod probe_tests {
     /// are the engine's own and of a format it states, may write `-i`.
     #[test]
     fn no_source_file_is_opened_without_limits() {
-        // Every source file of the engine, its tests aside.
+        // Every source file of the engine, its tests aside: each test module, wherever it stands, and what is after it is
+        // looked at like the rest.
+        let without_tests = |text: &str| {
+            let (mut kept, mut lines) = (String::new(), text.lines().peekable());
+            while let Some(line) = lines.next() {
+                if line == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.starts_with("mod ") && next.ends_with('{')) {
+                    // A module at the top of a file ends with the first brace at the start of a line.
+                    assert!(lines.any(|l| l == "}"), "a test module without an end");
+                    continue;
+                }
+                kept.push_str(line);
+                kept.push('\n');
+            }
+            kept
+        };
+        let spread = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\nfn c() {}\n#[cfg(test)]\nmod more {\n}\nfn d() {}\n";
+        assert_eq!(without_tests(spread), "fn a() {}\nfn c() {}\nfn d() {}\n");
         let mut left = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut code = std::collections::BTreeMap::new();
         while let Some(at) = left.pop() {
@@ -1296,17 +1312,19 @@ mod probe_tests {
                     left.push(entry);
                 } else if entry.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&entry).unwrap();
-                    code.insert(entry.file_name().unwrap().to_string_lossy().into_owned(), text.split("#[cfg(test)]\nmod").next().unwrap().to_string());
+                    // By its path: more than one is called mod.rs.
+                    let name = entry.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap().to_string_lossy().replace('\\', "/");
+                    code.insert(name, without_tests(&text));
                 }
             }
         }
-        assert!(code.len() > 20 && code.contains_key("workspace.rs"), "{:?}", code.keys());
+        assert!(code.len() > 20 && code["workspace.rs"].lines().count() > 3000, "{:?}", code.iter().map(|(n, t)| (n, t.lines().count())).collect::<Vec<_>>());
         let media = code.remove("media.rs").unwrap();
         // The one that starts the engine itself, to check an effect file apart. It is given no file.
-        let apart = code.remove("apart.rs").unwrap();
+        let apart = code.remove("effects/apart.rs").unwrap();
         assert!(apart.matches("Command::new").count() == 1 && apart.contains("Command::new(program)") && !apart.contains("\"-i\""));
         // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
-        let models = code.remove("models.rs").unwrap();
+        let models = code.remove("cutout/models.rs").unwrap();
         assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
         for (name, text) in &code {
             for call in ["Command::new", "process::Command", "\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""] {
