@@ -13,6 +13,9 @@ use crate::{Code, Error, Film, Result, Workspace};
 
 /// How often clips are looked for ahead while playing, in frames.
 const LOOK_EVERY: i32 = 10;
+/// How long a frame rests before clips are opened for playing on from it. A
+/// hand that drags asks for the next sooner, and those would only be in its way.
+const RESTED: Duration = Duration::from_millis(150);
 /// How long the page may take to send the few lines that ask for the stream.
 const ASK_WAIT: Duration = Duration::from_secs(5);
 
@@ -34,6 +37,10 @@ struct Asked {
 }
 
 impl Asked {
+    fn past(&self, id: i32) -> bool {
+        self.closed || self.open.is_some() || self.newest != id
+    }
+
     /// End the connection, and with it a write that waits for the page.
     fn hang_up(&mut self) {
         if let Some(stream) = self.stream.take() {
@@ -55,8 +62,21 @@ impl Desk {
 
     /// Whether `id` is no longer what is wanted.
     fn past(&self, id: i32) -> bool {
-        let asked = self.look();
-        asked.closed || asked.open.is_some() || asked.newest != id
+        self.look().past(id)
+    }
+
+    /// Wait whether anything newer than `id` comes within `time`. True when nothing did.
+    fn rests(&self, id: i32, time: Duration) -> bool {
+        let until = Instant::now() + time;
+        let mut asked = self.look();
+        while !asked.past(id) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            asked = self.rung.wait_timeout(asked, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        false
     }
 
     fn take(&self, ask: Ask) {
@@ -116,7 +136,7 @@ impl Way {
                     let asked = desk.look();
                     *stream = asked.stream.as_ref().and_then(|s| s.try_clone().ok());
                     if stream.is_none() {
-                        if asked.closed || asked.open.is_some() || asked.newest != head.request {
+                        if asked.past(head.request) {
                             return Ok(false);
                         }
                         drop(desk.rung.wait_timeout(asked, Duration::from_millis(100)));
@@ -354,7 +374,7 @@ fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, f
             eprintln!("[tomada] live: frame {k} for request {id} after {:.0} ms", began.elapsed().as_secs_f64() * 1e3);
         }
         // With the first frame on the screen: what playing on from here will need.
-        if k == frame || (k - frame) % LOOK_EVERY == 0 {
+        if play && (k - frame) % LOOK_EVERY == 0 || !play && desk.rests(id, RESTED) {
             ws.live_ahead(&film, i64::from(k), || desk.past(id))?;
         }
         if !play {

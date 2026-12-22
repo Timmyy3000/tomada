@@ -864,6 +864,12 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
 /// How far ahead of its position a kept decoder is read forward rather than
 /// replaced by a new one that seeks, in frames.
 pub const WARM_REACH: i64 = 90;
+/// And in bytes of frames read on the way, which for large ones comes sooner:
+/// 17 frames of 1080p, about what finding the place anew takes.
+const WARM_BYTES: i64 = 110_000_000;
+/// Threads of a decoder that starts part-way into a file. Each holds back a
+/// frame before the first comes out, and more than this do not read faster.
+const SEEK_THREADS: &str = "8";
 /// How many frames past a single preview frame a decoder is opened for, so
 /// that the frames after it are already on their way.
 pub const LOOK_AHEAD: i64 = 240;
@@ -924,6 +930,9 @@ impl FrameReader {
 
     fn start(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
         let mut c = ffmpeg();
+        if seek.is_some() {
+            c.args(["-threads", SEEK_THREADS]);
+        }
         let pick = pick(&mut c, file, first, last, seek);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
@@ -945,7 +954,7 @@ impl FrameReader {
     /// `index ..= last` sooner than a new one would: the run lies ahead of
     /// it, within [`WARM_REACH`] frames.
     pub fn serves(&self, index: i64, last: i64) -> bool {
-        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH
+        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH.min(WARM_BYTES / (self.frame.len() as i64).max(1))
     }
 
     /// How many frames it reads to get to `index`, when it can.

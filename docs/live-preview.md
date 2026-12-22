@@ -69,7 +69,7 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
-After a frame is shown, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It keeps at most 8 clips open.
+When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It keeps at most 8 clips open.
 
 A line it does not understand is answered with `failed` and the line's id, or 0.
 
