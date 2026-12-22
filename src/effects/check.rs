@@ -2,22 +2,37 @@
 //! bindings of its own, and sure to end. The author's text comes first in
 //! the finished code, so a line number in it is a line number in the file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use wgpu::naga::proc::TypeResolution;
+use wgpu::naga::valid::{FunctionInfo, ModuleInfo};
 use wgpu::naga::{
-    self, AddressSpace, BinaryOperator, Block, Expression, Function, Handle, Literal, LocalVariable, Module, ScalarKind, Span, Statement, TypeInner, VectorSize,
+    self, AddressSpace, Arena, BinaryOperator, Block, Expression, Function, Handle, Literal, LocalVariable, Module, Range, ScalarKind, Span, Statement,
+    TypeInner, VectorSize,
 };
 
 use super::file::{at_line, wrong, Input, Manifest, Param};
-use super::{MAX_STEPS, MAX_VARIABLE_BYTES, MAX_WORK};
+use super::{MAX_HELD_BYTES, MAX_STEPS, MAX_VARIABLE_BYTES, MAX_WORK};
 use crate::contract::{Error, Result};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
 
 pub struct Checked {
-    pub wgsl: String,
+    pub module: Module,
     pub work: u64,
+}
+
+/// What keeps an effect from running for ever.
+#[derive(Clone, Copy)]
+pub enum Guard {
+    /// The checks, and the budget should they miss something.
+    Whole,
+    /// Only a budget of this many turns. For its own test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Budget(u32),
+    /// Neither. For the test of the time limit.
+    None,
 }
 
 /// What Tomada adds below the author's text: the bindings, what the inputs
@@ -26,10 +41,12 @@ fn added(m: &Manifest) -> String {
     let mut out = String::from("\n");
     let _ = writeln!(
         out,
-        "struct tomada_Given {{ size: vec4f, clock: vec4f, values: array<vec4f, {}> }};",
+        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, values: array<vec4f, {}> }};",
         m.params.len().max(1)
     );
     out.push_str("@group(0) @binding(0) var<uniform> tomada_given: tomada_Given;\n@group(0) @binding(1) var tomada_picture: texture_2d<f32>;\n");
+    // What is left of the turns all loops together may take. See `on_a_budget`.
+    out.push_str("var<private> tomada_turns: u32 = 1u;\n");
     out.push_str("var<private> size: vec2f;\n");
     for (input, name) in [(Input::Time, "time"), (Input::Seed, "seed")] {
         if m.takes(input) {
@@ -65,7 +82,7 @@ fn added(m: &Manifest) -> String {
 /// `tomada_draw` for drawing and `tomada_raw`, whose values are as the
 /// function returned them, for testing.
 fn entries(m: &Manifest) -> String {
-    let mut out = String::from("fn tomada_ready() {\n    size = tomada_given.size.xy;\n");
+    let mut out = String::from("fn tomada_uv(at: vec2f) -> vec2f {\n    let m = tomada_given.back;\n    let p = at - tomada_given.at.xy;\n    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size;\n}\nfn tomada_ready() {\n    size = tomada_given.size.xy;\n");
     if m.takes(Input::Time) {
         out.push_str("    time = tomada_given.clock.x;\n");
     }
@@ -86,14 +103,13 @@ fn entries(m: &Manifest) -> String {
     let function = &m.passes[0].function;
     let _ = write!(
         out,
-        "}}\n@fragment\nfn tomada_draw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    let c = {function}(at.xy / size);\n    let whole = vec4f(tomada_finite(c.r), tomada_finite(c.g), tomada_finite(c.b), tomada_finite(c.a));\n    return premultiply(clamp(whole, vec4f(0.0), vec4f(1.0)));\n}}\n@fragment\nfn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    return {function}(at.xy / size);\n}}\n"
+        "}}\n@fragment\nfn tomada_draw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    let c = {function}(tomada_uv(at.xy));\n    if (tomada_turns == 0u) {{\n        return vec4f(1.0, 0.0, 1.0, 1.0);\n    }}\n    let whole = vec4f(tomada_finite(c.r), tomada_finite(c.g), tomada_finite(c.b), tomada_finite(c.a));\n    return premultiply(clamp(whole, vec4f(0.0), vec4f(1.0)));\n}}\n@fragment\nfn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    let c = {function}(tomada_uv(at.xy));\n    if (tomada_turns == 0u) {{\n        return vec4f(1.0, 0.0, 1.0, {SPENT:?});\n    }}\n    return c;\n}}\n"
     );
     out
 }
 
-/// Check the author's text and finish it. `bounded` false leaves the loops
-/// and the work unchecked; only a test asks for that.
-pub fn check(source: &str, m: &Manifest, bounded: bool) -> Result<Checked> {
+/// Check the author's text and finish it.
+pub fn check(source: &str, m: &Manifest, guard: Guard) -> Result<Checked> {
     if let Some((line, _)) = source.lines().enumerate().find(|(_, l)| l.contains("tomada_")) {
         return Err(at_line(
             source,
@@ -109,9 +125,9 @@ pub fn check(source: &str, m: &Manifest, bounded: bool) -> Result<Checked> {
 
     wgsl.push_str(&entries(m));
     let author = Author { source, module_text: &wgsl, m };
-    let module = naga::front::wgsl::parse_str(&wgsl).map_err(|e| author.unread(&e))?;
+    let mut module = naga::front::wgsl::parse_str(&wgsl).map_err(|e| author.unread(&e))?;
     let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
-    validator.validate(&module).map_err(|e| {
+    let info = validator.validate(&module).map_err(|e| {
         // Each error wraps the next, from the function in; the innermost says what is wrong.
         let mut cause: &dyn std::error::Error = e.as_inner();
         while let Some(next) = cause.source() {
@@ -122,8 +138,93 @@ pub fn check(source: &str, m: &Manifest, bounded: bool) -> Result<Checked> {
         spans.sort_by_key(|s| s.to_range().map_or(usize::MAX, |r| r.len()));
         author.at(&spans, &in_wgsl(cause.to_string()))
     })?;
-    let work = if bounded { author.work(&module)? } else { 0 };
-    Ok(Checked { wgsl, work })
+    let (work, turns) = match guard {
+        Guard::Whole => {
+            let cost = author.work(&module, &info)?;
+            // Room to spare: an effect that passed never gets near the end of it.
+            (cost.work, Some(cost.turns.saturating_mul(2).saturating_add(64).min(u32::MAX as u64) as u32))
+        }
+        Guard::Budget(turns) => (0, Some(turns)),
+        Guard::None => (0, None),
+    };
+    if let Some(turns) = turns {
+        on_a_budget(&mut module, turns);
+        let again = validator.validate(&module);
+        again.map_err(|e| wrong(format!("the code cannot be given a turn budget: {}", e.as_inner())))?;
+    }
+    Ok(Checked { module, work })
+}
+
+/// The alpha `tomada_raw` gives a pixel whose loops spent their budget.
+/// Drawn, such a pixel is magenta.
+pub const SPENT: f32 = -1000.0;
+
+/// Make every loop of every function take one from a common budget at each
+/// turn, and end when there is none. Whatever the checks believe of a loop,
+/// this is what the card does.
+fn on_a_budget(module: &mut Module, turns: u32) {
+    let budget = module
+        .global_variables
+        .iter()
+        .find(|(_, v)| v.name.as_deref() == Some("tomada_turns"))
+        .map(|(h, _)| h)
+        .expect("Tomada declared it");
+    let start = module.global_expressions.append(Expression::Literal(Literal::U32(turns)), Span::UNDEFINED);
+    module.global_variables.get_mut(budget).init = Some(start);
+    let functions = module.functions.iter_mut().map(|(_, f)| f);
+    for f in functions.chain(module.entry_points.iter_mut().map(|e| &mut e.function)) {
+        let mut add = |e| f.expressions.append(e, Span::UNDEFINED);
+        let left = add(Expression::GlobalVariable(budget));
+        let none = add(Expression::Literal(Literal::U32(0)));
+        let one = add(Expression::Literal(Literal::U32(1)));
+        let mut body = std::mem::take(&mut f.body);
+        count_down(&mut body, &mut f.expressions, left, none, one);
+        f.body = body;
+    }
+}
+
+fn count_down(block: &mut Block, expressions: &mut Arena<Expression>, left: Handle<Expression>, none: Handle<Expression>, one: Handle<Expression>) {
+    for statement in block.iter_mut() {
+        match statement {
+            Statement::Block(inner) => count_down(inner, expressions, left, none, one),
+            Statement::If { accept, reject, .. } => {
+                count_down(accept, expressions, left, none, one);
+                count_down(reject, expressions, left, none, one);
+            }
+            Statement::Switch { cases, .. } => cases.iter_mut().for_each(|c| count_down(&mut c.body, expressions, left, none, one)),
+            Statement::Loop { body, continuing, .. } => {
+                count_down(body, expressions, left, none, one);
+                count_down(continuing, expressions, left, none, one);
+                // if (left == 0) { break; } left = left - 1;
+                let mut add = |e| expressions.append(e, Span::UNDEFINED);
+                let now = add(Expression::Load { pointer: left });
+                let spent = add(Expression::Binary {
+                    op: BinaryOperator::Equal,
+                    left: now,
+                    right: none,
+                });
+                let next = add(Expression::Binary {
+                    op: BinaryOperator::Subtract,
+                    left: now,
+                    right: one,
+                });
+                let stop = Statement::If {
+                    condition: spent,
+                    accept: Block::from_vec(vec![Statement::Break]),
+                    reject: Block::new(),
+                };
+                let first = vec![
+                    Statement::Emit(Range::new_from_bounds(now, next)),
+                    stop,
+                    Statement::Store { pointer: left, value: next },
+                ];
+                let mut whole = Block::from_vec(first);
+                whole.append(body);
+                *body = whole;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Types as the author writes them, in place of the checker's own words.
@@ -136,6 +237,46 @@ fn in_wgsl(mut what: String) -> String {
         what = what.replace(&format!("Scalar({scalar})"), long).replace(&scalar, long);
     }
     what.replace("Scalar(Scalar { kind: Bool, width: 1 })", "bool")
+}
+
+/// Bytes of every type of a module. naga counts them in 32 bits, where a
+/// large enough array comes out small.
+struct Sizes(Vec<u64>);
+
+impl Sizes {
+    fn of(module: &Module) -> Sizes {
+        let mut sizes = Sizes(Vec::with_capacity(module.types.len()));
+        // A type comes after every type it is made of, so each is worked out once.
+        for (_, ty) in module.types.iter() {
+            let bytes = sizes.inner(&ty.inner, module);
+            sizes.0.push(bytes);
+        }
+        sizes
+    }
+
+    fn get(&self, ty: Handle<naga::Type>) -> u64 {
+        self.0[ty.index()]
+    }
+
+    fn inner(&self, inner: &TypeInner, module: &Module) -> u64 {
+        match inner {
+            TypeInner::Array { base, size, stride } => {
+                let count = if let naga::ArraySize::Constant(n) = size { n.get() as u64 } else { u64::MAX };
+                count.saturating_mul(self.get(*base).max(*stride as u64))
+            }
+            TypeInner::Struct { members, span } => {
+                // What the members take at the most, each on a boundary of its own.
+                let most = members.iter().map(|m| self.get(m.ty).saturating_add(15) / 16 * 16).fold(0, u64::saturating_add);
+                // Under 4 GB naga's own count, with its exact spacing, cannot have wrapped.
+                if most <= u32::MAX as u64 {
+                    *span as u64
+                } else {
+                    most
+                }
+            }
+            simple => simple.size(module.to_ctx()) as u64,
+        }
+    }
 }
 
 struct Author<'a> {
@@ -206,8 +347,9 @@ impl Author<'_> {
         if let Some((handle, _)) = module.overrides.iter().next() {
             return Err(self.at(&[module.overrides.get_span(handle)], "an effect has no overrides; use a param or a const"));
         }
-        for (handle, ty) in module.types.iter() {
-            if ty.inner.size(module.to_ctx()) > MAX_VARIABLE_BYTES {
+        let sizes = Sizes::of(module);
+        for (handle, _) in module.types.iter() {
+            if sizes.get(handle) > MAX_VARIABLE_BYTES {
                 // An array written in place has no name of its own; what is declared with it does.
                 let globals = module
                     .global_variables
@@ -222,6 +364,33 @@ impl Author<'_> {
                 });
                 let spans: Vec<Span> = globals.chain(locals).chain([module.types.get_span(handle)]).collect();
                 return Err(self.at(&spans, &format!("a value of this type takes more than {MAX_VARIABLE_BYTES} bytes")));
+            }
+        }
+        self.natural(module)
+    }
+
+    /// Room made by hand between a struct's members is counted in 32 bits,
+    /// and one backend writes it out piece by piece. No effect needs any.
+    fn natural(&self, module: &Module) -> Result<()> {
+        let mut layouts = naga::proc::Layouter::default();
+        let sound = layouts.update(module.to_ctx()).is_ok();
+        for (handle, ty) in module.types.iter() {
+            let TypeInner::Struct { members, span } = &ty.inner else { continue };
+            let (mut end, mut widest) = (0u32, naga::proc::Alignment::ONE);
+            let mut own = sound;
+            for m in members.iter().filter(|_| sound) {
+                // No size wraps here: the largest type was looked at before this.
+                let layout = layouts[m.ty];
+                let at = layout.alignment.round_up(end);
+                own &= m.offset == at;
+                widest = widest.max(layout.alignment);
+                end = at + layout.size;
+            }
+            if !own || widest.round_up(end) != *span {
+                return Err(self.at(
+                    &[module.types.get_span(handle)],
+                    "a struct has @size or @align in it; leave them out, an effect has no use for them",
+                ));
             }
         }
         Ok(())
@@ -247,37 +416,67 @@ impl Author<'_> {
         }
     }
 
-    /// The most work one pixel can take, from how often each loop can turn.
-    fn work(&self, module: &Module) -> Result<u64> {
+    /// The most work one pixel can take, from how often each loop can turn
+    /// and how large what it moves is.
+    fn work(&self, module: &Module, info: &ModuleInfo) -> Result<Cost> {
+        let sizes = Sizes::of(module);
         let mut known = HashMap::new();
         // A function comes after every function it calls.
         for (handle, f) in module.functions.iter() {
-            let work = Turns {
-                author: self,
-                module,
-                f,
-                known: &known,
-            }
-            .block(&f.body)?;
-            known.insert(handle, work);
+            let cost = Turns::new(self, module, f, &info[handle], &sizes, &known).cost()?;
+            known.insert(handle, cost);
         }
-        let draw = module.entry_points.iter().find(|e| e.name == "tomada_draw").expect("Tomada wrote it");
-        let work = Turns {
-            author: self,
-            module,
-            f: &draw.function,
-            known: &known,
+        let draw = module.entry_points.iter().position(|e| e.name == "tomada_draw").expect("Tomada wrote it");
+        let mut cost = Turns::new(self, module, &module.entry_points[draw].function, info.get_entry_point(draw), &sizes, &known).cost()?;
+        // Private variables are there for every pixel, and start out set.
+        for (_, var) in module.global_variables.iter().filter(|(_, v)| v.space == AddressSpace::Private) {
+            let bytes = sizes.get(var.ty);
+            cost.held = cost.held.saturating_add(bytes);
+            cost.work = cost.work.saturating_add(weight(bytes));
         }
-        .block(&draw.function.body)?;
-        if work > MAX_WORK {
-            return Err(wrong(format!(
-                "{} can take {work} operations for one pixel; at most {MAX_WORK} are allowed. Take fewer samples, or fewer turns of the loops inside loops",
-                self.m.name
+        // Often one word away from being cheap: say where, and what to write.
+        let too_much = |what: String| {
+            match cost.copied {
+            Some(span) => self.at(&[span], &format!("{what}. Here an array held by let or const is indexed, which copies all of it each time: copy it into a var first, as in `var table = TABLE;`, and index that")),
+            None => wrong(what),
+        }
+        };
+        if cost.held > MAX_HELD_BYTES {
+            return Err(too_much(format!(
+                "{} holds {} bytes of variables at once, in private variables and the functions that call each other; at most {MAX_HELD_BYTES} are allowed",
+                self.m.name, cost.held
             )));
         }
-        Ok(work)
+        if cost.work > MAX_WORK {
+            return Err(too_much(format!(
+                "{} can take {} operations for one pixel; at most {MAX_WORK} are allowed. Take fewer samples, fewer turns of the loops inside loops, or smaller arrays",
+                self.m.name, cost.work
+            )));
+        }
+        Ok(cost)
     }
 }
+
+/// What a value of this size costs to make, read, write or hand over: one
+/// operation for each 16 bytes, which is one vec4f.
+fn weight(bytes: u64) -> u64 {
+    bytes.div_ceil(16).max(1)
+}
+
+/// What one call of a function takes.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    work: u64,
+    /// Turns of all its loops, those of the functions it calls included.
+    turns: u64,
+    /// Bytes of variables held at once, those of the functions it calls included.
+    held: u64,
+    /// Where an array that is in no variable is indexed, here or in what it calls.
+    copied: Option<Span>,
+}
+
+/// Expressions worked out again on every turn of a loop.
+type Anew = HashSet<Handle<Expression>>;
 
 /// A constant a loop counts with.
 #[derive(Clone, Copy)]
@@ -292,15 +491,155 @@ struct Turns<'a> {
     author: &'a Author<'a>,
     module: &'a Module,
     f: &'a Function,
-    known: &'a HashMap<Handle<Function>, u64>,
+    info: &'a FunctionInfo,
+    sizes: &'a Sizes,
+    known: &'a HashMap<Handle<Function>, Cost>,
 }
 
-impl Turns<'_> {
+impl<'a> Turns<'a> {
+    fn new(
+        author: &'a Author<'a>,
+        module: &'a Module,
+        f: &'a Function,
+        info: &'a FunctionInfo,
+        sizes: &'a Sizes,
+        known: &'a HashMap<Handle<Function>, Cost>,
+    ) -> Turns<'a> {
+        Turns {
+            author,
+            module,
+            f,
+            info,
+            sizes,
+            known,
+        }
+    }
+
+    fn cost(&self) -> Result<Cost> {
+        self.once()?;
+        let own: Vec<u64> = self.f.local_variables.iter().map(|(_, v)| self.sizes.get(v.ty)).collect();
+        // A value that is indexed gets a variable to be copied into.
+        let copied: HashSet<Handle<Expression>> = self.f.expressions.iter().filter_map(|(e, _)| self.copies(e)).collect();
+        let array = |e: Handle<Expression>| self.copies(e).is_some_and(|base| self.bytes(base) > 16);
+        let here = self.f.expressions.iter().find(|(e, _)| array(*e)).map(|(e, _)| self.f.expressions.get_span(e));
+        let held = own.iter().copied().chain(copied.iter().map(|e| self.bytes(*e)));
+        Ok(Cost {
+            // Every call sets its variables to their first values.
+            work: own.iter().copied().map(weight).fold(self.block(&self.f.body)?, u64::saturating_add),
+            turns: self.turned(&self.f.body)?,
+            held: held.fold(self.calls(&self.f.body), u64::saturating_add),
+            copied: here.or_else(|| self.f.body.iter().find_map(|s| self.copied_in(s))),
+        })
+    }
+
+    /// The value a dynamic index into it makes the card copy whole: one that
+    /// is in no variable, such as a `let` or a `const`.
+    fn copies(&self, e: Handle<Expression>) -> Option<Handle<Expression>> {
+        let Expression::Access { base, .. } = self.f.expressions[e] else {
+            return None;
+        };
+        let pointer = self.info[base].ty.inner_with(&self.module.types).pointer_space().is_some();
+        (!pointer).then_some(base)
+    }
+
+    /// naga copies a value into a variable for every dynamic index into it,
+    /// and with two into one value loses track of the first: what it writes
+    /// is no code a card can take, and trying costs the card.
+    fn once(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        for (e, _) in self.f.expressions.iter() {
+            let Some(base) = self.copies(e) else { continue };
+            let whole = matches!(
+                self.info[base].ty.inner_with(&self.module.types),
+                TypeInner::Array { .. } | TypeInner::Matrix { .. }
+            );
+            if whole && !seen.insert(base) {
+                return Err(self.author.at(
+                    &[self.f.expressions.get_span(e)],
+                    "a value held by let, or passed to the function, is indexed twice with numbers worked out in the code, which cards cannot do: put it in a var first, as in `var table = values;`, and index that",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The turns of every loop in a block at the most.
+    fn turned(&self, block: &Block) -> Result<u64> {
+        let mut sum = 0u64;
+        for (i, statement) in block.iter().enumerate() {
+            sum = sum.saturating_add(match statement {
+                Statement::Block(inner) => self.turned(inner)?,
+                Statement::If { accept, reject, .. } => self.turned(accept)?.max(self.turned(reject)?),
+                Statement::Switch { cases, .. } => cases
+                    .iter()
+                    .try_fold(0u64, |sum, c| Ok::<_, Error>(sum.saturating_add(self.turned(&c.body)?)))?,
+                // Its last look at the condition is a turn begun. `block` has refused a loop without an end.
+                Statement::Loop { body, continuing, .. } => {
+                    let inside = self.turned(body)?.saturating_add(self.turned(continuing)?);
+                    (self.turns(&block[..i], body, continuing).unwrap_or(0) + 1).saturating_mul(inside.saturating_add(1))
+                }
+                Statement::Call { function, .. } => self.known.get(function).map_or(0, |c| c.turns),
+                _ => 0,
+            });
+        }
+        Ok(sum)
+    }
+
+    /// Where a function called from a statement indexes such an array.
+    fn copied_in(&self, s: &Statement) -> Option<Span> {
+        let of = |b: &Block| b.iter().find_map(|s| self.copied_in(s));
+        match s {
+            Statement::Call { function, .. } => self.known.get(function)?.copied,
+            Statement::Block(inner) => of(inner),
+            Statement::If { accept, reject, .. } => of(accept).or_else(|| of(reject)),
+            Statement::Switch { cases, .. } => cases.iter().find_map(|c| of(&c.body)),
+            Statement::Loop { body, continuing, .. } => of(body).or_else(|| of(continuing)),
+            _ => None,
+        }
+    }
+
+    /// The most bytes any function called from `block` holds.
+    fn calls(&self, block: &Block) -> u64 {
+        let of = |s: &Statement| match s {
+            Statement::Call { function, .. } => self.known.get(function).map_or(0, |c| c.held),
+            Statement::Block(inner) => self.calls(inner),
+            Statement::If { accept, reject, .. } => self.calls(accept).max(self.calls(reject)),
+            Statement::Switch { cases, .. } => cases.iter().map(|c| self.calls(&c.body)).max().unwrap_or(0),
+            Statement::Loop { body, continuing, .. } => self.calls(body).max(self.calls(continuing)),
+            _ => 0,
+        };
+        block.iter().map(of).max().unwrap_or(0)
+    }
+
+    fn bytes(&self, e: Handle<Expression>) -> u64 {
+        match &self.info[e].ty {
+            TypeResolution::Handle(ty) => self.sizes.get(*ty),
+            TypeResolution::Value(inner) => self.sizes.inner(inner, self.module),
+        }
+    }
+
+    /// The weight of an expression's value.
+    fn size(&self, e: Handle<Expression>) -> u64 {
+        weight(self.bytes(e))
+    }
+
+    /// The work of making an expression's value.
+    fn making(&self, e: Handle<Expression>) -> u64 {
+        let more = match self.f.expressions[e] {
+            Expression::ImageLoad { .. } => 3,
+            _ => self.copies(e).map_or(0, |base| self.size(base)),
+        };
+        self.size(e).saturating_add(more)
+    }
+
     fn block(&self, block: &Block) -> Result<u64> {
         let mut sum = 0u64;
         for (i, (statement, span)) in block.span_iter().enumerate() {
             sum = sum.saturating_add(match statement {
-                Statement::Emit(range) => range.clone().map(|e| if matches!(self.f.expressions[e], Expression::ImageLoad { .. }) { 4 } else { 1 }).sum(),
+                Statement::Emit(range) => range
+                    .clone()
+                    .map(|e| self.making(e))
+                    .fold(0, u64::saturating_add),
                 Statement::Block(inner) => self.block(inner)?,
                 Statement::If { accept, reject, .. } => self.block(accept)?.max(self.block(reject)?).saturating_add(1),
                 // A case can fall into the next, so they are added up.
@@ -313,9 +652,17 @@ impl Turns<'_> {
                             &format!("this loop has no fixed end. Write it as `for (var i = 0; i < 32; i++)`, with constants for the start, the end and the step, at most {MAX_STEPS} turns, and nothing else that changes i. To stop sooner, for example at a param, use `if (…) {{ break; }}` inside"),
                         ));
                     };
-                    self.block(body)?.saturating_add(self.block(continuing)?).saturating_add(1).saturating_mul(turns)
+                    // The condition is worked out once more than the loop turns.
+                    let last = body.iter().map_while(|s| if let Statement::Emit(range) = s { Some(range.clone()) } else { None });
+                    let last = last.flatten().map(|e| self.making(e)).fold(1, u64::saturating_add);
+                    let turn = self.block(body)?.saturating_add(self.block(continuing)?).saturating_add(1);
+                    turn.saturating_mul(turns).saturating_add(last)
                 }
-                Statement::Call { function, .. } => self.known.get(function).copied().unwrap_or(0).saturating_add(1),
+                Statement::Call { function, arguments, result } => {
+                    let handed = arguments.iter().chain(result).map(|e| self.size(*e)).fold(1, u64::saturating_add);
+                    self.known.get(function).map_or(0, |c| c.work).saturating_add(handed)
+                }
+                Statement::Store { value, .. } | Statement::Return { value: Some(value) } => self.size(*value),
                 _ => 1,
             });
         }
@@ -346,27 +693,38 @@ impl Turns<'_> {
         }
     }
 
-    fn reads(&self, e: Handle<Expression>, v: Handle<LocalVariable>) -> bool {
-        matches!(self.f.expressions[e], Expression::Load { pointer } if self.variable(pointer) == Some(v))
+    /// Whether `e` is the variable read afresh: in one of `anew`, which are
+    /// worked out again on every turn. Read before the loop it never changes.
+    /// What is made of a fresh read is fresh too, so nothing else need be asked.
+    fn reads(&self, e: Handle<Expression>, v: Handle<LocalVariable>, anew: &Anew) -> bool {
+        anew.contains(&e) && matches!(self.f.expressions[e], Expression::Load { pointer } if self.variable(pointer) == Some(v))
     }
 
     /// The largest number of turns of a loop shaped as `for` with constants,
     /// and `None` for any other. `before` is what comes before it in its block.
     fn turns(&self, before: &[Statement], body: &Block, continuing: &Block) -> Option<u64> {
         let real = |s: &&Statement| !matches!(s, Statement::Emit(_));
+        // What is worked out before the first real statement of a block.
+        let anew = |block: &Block| -> Anew {
+            let first = block
+                .iter()
+                .map_while(|s| if let Statement::Emit(range) = s { Some(range.clone()) } else { None });
+            first.flatten().collect()
+        };
         // The step: one store, i = i ± constant.
         let mut steps = continuing.iter().filter(real);
         let (Statement::Store { pointer, value }, None) = (steps.next()?, steps.next()) else {
             return None;
         };
         let v = self.variable(*pointer)?;
+        let stepped = anew(continuing);
         let Expression::Binary { op, left, right } = self.f.expressions[*value] else {
             return None;
         };
         let (step, up) = match op {
-            BinaryOperator::Add if self.reads(left, v) => (self.constant(right)?, true),
-            BinaryOperator::Add if self.reads(right, v) => (self.constant(left)?, true),
-            BinaryOperator::Subtract if self.reads(left, v) => (self.constant(right)?, false),
+            BinaryOperator::Add if self.reads(left, v, &stepped) => (self.constant(right)?, true),
+            BinaryOperator::Add if self.reads(right, v, &stepped) => (self.constant(left)?, true),
+            BinaryOperator::Subtract if self.reads(left, v, &stepped) => (self.constant(right)?, false),
             _ => return None,
         };
         // The end: the loop begins with `if (condition) {} else { break; }`.
@@ -389,20 +747,20 @@ impl Turns<'_> {
         if writes(self.f, &self.f.body, v) != stores {
             return None;
         }
-        self.end(*condition, v, start, step, up)
+        self.end(*condition, v, start, step, up, &anew(body))
     }
 
-    fn end(&self, condition: Handle<Expression>, v: Handle<LocalVariable>, start: Count, step: Count, up: bool) -> Option<u64> {
+    fn end(&self, condition: Handle<Expression>, v: Handle<LocalVariable>, start: Count, step: Count, up: bool, anew: &Anew) -> Option<u64> {
         use BinaryOperator as B;
         let Expression::Binary { op, left, right } = self.f.expressions[condition] else {
             return None;
         };
         if op == B::LogicalAnd {
-            return self.end(left, v, start, step, up).or_else(|| self.end(right, v, start, step, up));
+            return self.end(left, v, start, step, up, anew).or_else(|| self.end(right, v, start, step, up, anew));
         }
-        let (op, end) = if self.reads(left, v) {
+        let (op, end) = if self.reads(left, v, anew) {
             (op, self.constant(right)?)
-        } else if self.reads(right, v) {
+        } else if self.reads(right, v, anew) {
             let turned = match op {
                 B::Less => B::Greater,
                 B::LessEqual => B::GreaterEqual,
@@ -424,8 +782,9 @@ impl Turns<'_> {
             (Count::U32(start), Count::U32(step), Count::U32(end)) => whole(start, step, end, up, with_end, 0, u32::MAX as i64)?,
             (Count::F32(start), Count::F32(step), Count::F32(end)) => {
                 let largest = start.abs().max(end.abs()).max(step);
-                // Smaller steps can be lost to rounding, and the loop with them.
-                if !(largest.is_finite() && step > 0.0 && step * 1_048_576.0 >= largest) {
+                // Smaller steps can be lost to rounding, and the loop with them. The
+                // smallest numbers of all are nothing on some cards.
+                if !(largest.is_finite() && step >= f32::MIN_POSITIVE as f64 && step * 1_048_576.0 >= largest) {
                     return None;
                 }
                 let way = if up { end - start } else { start - end };

@@ -9,11 +9,14 @@ import "./styles/global.css";
 import { App } from "./app/App";
 import { createClient, startClient, type TomadaClient } from "./adapter";
 import { EngineStartError } from "./app/EngineStartError";
+import { AppBoundary } from "./app/Failure";
 import { installViewCommands } from "./app/layout/commands";
 import { installInputModality } from "./app/inputModality";
 
 installViewCommands();
 installInputModality();
+// Before anything needs them: a weight first used by the editor would hold up a project's first picture.
+for (const weight of [400, 500, 600, 700]) void document.fonts?.load(`${weight} 14px "DM Sans"`).catch(() => {});
 
 /** Start the engine (desktop) or the demo client (browser), then show the app. */
 function Boot() {
@@ -59,7 +62,11 @@ function Boot() {
       />
     );
   }
-  return <App client={state.client} />;
+  return (
+    <AppBoundary>
+      <App client={state.client} />
+    </AppBoundary>
+  );
 }
 
 function close(client: TomadaClient) {

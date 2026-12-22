@@ -20,7 +20,7 @@ describe("clip fx badge (17B)", () => {
 });
 
 describe("ClipFxBadge on the timeline", () => {
-  it("shows on a clip once Blur is applied, and goes with Undo", async () => {
+  it("names Blur on a wide clip once it is applied, and goes with Undo", async () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     render(
@@ -29,10 +29,10 @@ describe("ClipFxBadge on the timeline", () => {
       </StoreContext.Provider>,
     );
     const clipEl = () => document.querySelector<HTMLElement>('[data-clip-id="c-product"]')!;
-    expect(within(clipEl()).queryByText("fx")).toBeNull();
+    expect(within(clipEl()).queryByText("Blur")).toBeNull();
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "Applied Blur"));
-    expect(within(clipEl()).getByText("fx")).toBeInTheDocument();
+    expect(within(clipEl()).getByText("Blur")).toBeInTheDocument();
     await act(() => store.getState().undo());
-    expect(within(clipEl()).queryByText("fx")).toBeNull();
+    expect(within(clipEl()).queryByText("Blur")).toBeNull();
   });
 });

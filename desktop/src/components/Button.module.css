@@ -41,5 +41,7 @@
 }
 .icon:hover:not(:disabled) { background: var(--color-hover); }
 .icon:disabled { color: var(--color-text-muted); opacity: 0.6; }
+/* Unavailable, but reachable for its reason. */
+.icon[aria-disabled="true"], .icon[aria-disabled="true"]:hover { background: transparent; opacity: 0.45; cursor: default; }
 .icon[aria-pressed="true"] { background: var(--color-selected); }
 .muted { color: var(--color-text-muted); }

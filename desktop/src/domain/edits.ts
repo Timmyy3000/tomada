@@ -65,6 +65,8 @@ export type EditOp =
   | { type: "captionStyle"; cueId?: Id; patch: Partial<CaptionStyle> | null }
   /** The CC track's eye and lock. */
   | { type: "captionTrack"; patch: { hidden?: boolean; locked?: boolean } }
+  /** The eye and lock of text and graphics layers: a word's, or everything in a group. */
+  | { type: "layerState"; ids: Id[]; patch: { hidden?: boolean; locked?: boolean } }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
   /**
@@ -171,6 +173,10 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "captionStyle":
     case "captionTrack":
       return applyCaptionOp(seq, op);
+    case "layerState": {
+      const ids = new Set(op.ids);
+      return seq.layers ? { ...seq, layers: seq.layers.map((l) => (ids.has(l.id) ? { ...l, ...op.patch } : l)) } : seq;
+    }
     case "move": {
       const ids = new Set(op.clipIds);
       const moving = seq.clips.filter((c) => ids.has(c.id) && !isLocked(seq, c.trackId));

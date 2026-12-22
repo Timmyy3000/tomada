@@ -19,7 +19,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
+use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -696,6 +696,11 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
+        if let Some(looks) = layer.looks(Some(frame), &scene.files)? {
+            for step in &looks.steps {
+                field(&mut h, "layer effect", &step.identity());
+            }
+        }
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
         field(&mut h, "caption", &cue.stored);
@@ -725,6 +730,8 @@ struct Scene {
     background: Option<image::Rgba>,
     /// The asset hash of `background`.
     still: Option<String>,
+    /// The effect files its layers draw with.
+    files: look::Files,
     /// The shape masks of the clips a range of frames shows, laid out, by clip.
     masks: HashMap<usize, mask::Laid>,
 }
@@ -753,12 +760,12 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over });
+            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
         }
-        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over });
+        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over, looks: None });
         out
     }
 }
@@ -781,9 +788,21 @@ struct Drawn {
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
     poser: Option<Poser>,
+    /// Its effects, when any is drawn.
+    stack: Option<LayerStack>,
     /// The layer as the project stores it: its canonical JSON. With the
     /// assets it names by hash, this is all that decides how it is drawn.
     stored: Vec<u8>,
+}
+
+/// The effects of a layer and what they are drawn with.
+struct LayerStack {
+    effects: Vec<Effect>,
+    lanes: Vec<Keyframes>,
+    /// The layer's box at rest, which is the picture the effects see.
+    bounds: Rect,
+    /// The layer's own opacity. It comes after the effects.
+    opacity: f32,
 }
 
 enum Rig {
@@ -833,6 +852,24 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
     }
 
+    /// What the layer's effects do at an output frame, or at rest. `None`: it
+    /// has none, or is not on screen.
+    fn looks(&self, frame: Option<i64>, files: &look::Files) -> Result<Option<Looks>> {
+        let Some(stack) = &self.stack else { return Ok(None) };
+        let (at, pose) = match (frame, &self.poser) {
+            (Some(frame), _) if !self.covers(frame) => return Ok(None),
+            (Some(frame), Some(poser)) => (Some(poser.seconds(frame)?), self.pose(frame)?),
+            _ => (None, None),
+        };
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        // Seconds since the layer appeared: moving it in time changes no picture.
+        let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files)?;
+        let place = look::Place::layer(stack.bounds, pose.map_or(svg::IDENTITY, |p| p.map()));
+        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32) }))
+    }
+
     /// The layer as it appears in a frame.
     fn paints(&self) -> Vec<Paint<'_>> {
         match &self.laid {
@@ -865,7 +902,8 @@ impl Drawn {
         if keyed.is_some_and(|p| p.flat()) {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
         }
-        let alpha = keyed.map_or(self.color[3], |p| p.opacity as f32) as f64;
+        // With effects, the opacity comes after them.
+        let alpha = keyed.filter(|_| self.stack.is_none()).map_or(self.color[3], |p| p.opacity as f32) as f64;
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
         let [r, g, b, _] = self.color;
@@ -942,7 +980,7 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
+        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -950,19 +988,25 @@ impl Scene {
         self.layers.iter().map(|l| l.made(frame)).collect()
     }
 
+    /// Per layer, what its effects do at `frame`. See [`Drawn::looks`].
+    fn looks(&self, frame: Option<i64>) -> Result<Vec<Option<Looks>>> {
+        self.layers.iter().map(|l| l.looks(frame, &self.files)).collect()
+    }
+
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is hidden.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], seats: &[Option<usize>]) -> Vec<Group<'a>> {
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
             .iter()
             .zip(made)
+            .zip(looks)
             .zip(seats)
-            .filter_map(|((layer, posed), seat)| {
+            .filter_map(|(((layer, posed), looks), seat)| {
                 let over = (*seat)?;
                 Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over },
+                    None => Group { paints: layer.paints(), blur: 0.0, over, looks },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks },
                 })
             })
             .collect();
@@ -2226,8 +2270,9 @@ impl Workspace {
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
-        if plates.iter().any(|p| !p.steps.is_empty()) {
-            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), plates);
+        let files = crate::render::files(crate::render::steps_of(plates, groups));
+        if !files.is_empty() {
+            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files);
         }
         let out = renderer.render(width, height, background, plates, groups);
         out.map_err(|e| self.let_go(e, &[]))
@@ -2246,7 +2291,7 @@ impl Workspace {
         let id = layer.id().to_string();
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
                 let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
@@ -2255,7 +2300,7 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
@@ -2264,10 +2309,15 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stack: None, stored: json }
             }
         };
-        drawn.poser = rate.map(|rate| Poser::new(layer, drawn.line_box(layer), rate));
+        let bounds = drawn.line_box(layer);
+        drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate));
+        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass)) {
+            let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
+            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity });
+        }
         Ok(drawn)
     }
 
@@ -2292,7 +2342,7 @@ impl Workspace {
             layers.push(drawn.clone());
             self.laid.insert(key, drawn);
         }
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), masks: HashMap::new() })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new() })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -2332,7 +2382,7 @@ impl Workspace {
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
         let clock = timing::start();
         let made = scene.made(frame)?;
-        let mut groups = scene.groups(&made, seats);
+        let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
         timing::add("cpu: pose the layers", clock);
         if let Some(frame) = frame {
             groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
@@ -2345,7 +2395,8 @@ impl Workspace {
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
-        let scene = self.scene(conn, state)?;
+        let mut scene = self.scene(conn, state)?;
+        scene.files = self.effect_files(conn, state, &[], None)?;
         self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
     }
 
@@ -2369,7 +2420,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0 }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -2438,7 +2489,8 @@ impl Workspace {
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
-        let effect_files = self.effect_files(conn, tl, &stacks)?;
+        let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)))?;
+        scene.files = effect_files.clone();
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
         for clip in files.keys().copied().collect::<Vec<_>>() {
@@ -4361,7 +4413,7 @@ impl Workspace {
             }
             Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
-            Request::EffectTest { project, effect, output, clip, overwrite } => out(self.effect_test(&project, &effect, &output, clip.as_deref(), overwrite)?),
+            Request::EffectTest { project, effect, output, clip, layer, overwrite } => out(self.effect_test_on(&project, &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),

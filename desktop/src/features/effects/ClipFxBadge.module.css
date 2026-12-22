@@ -11,3 +11,7 @@
   line-height: var(--type-meta-leading);
   font-weight: var(--weight-semibold);
 }
+/* By name, after the clip's own: it gives way before the name does. */
+.named { flex: 0 1 auto; min-width: 0; margin-left: 0; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 18px; }
+.named > svg { flex: none; }
+.named > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

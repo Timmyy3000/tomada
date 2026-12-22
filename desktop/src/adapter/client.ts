@@ -158,6 +158,9 @@ export interface TomadaClient {
    */
   enginePicture?(projectId: Id): EnginePicture | null;
 
+  /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
+  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null>;
+
   /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
   allowEffects?(projectId: Id): Promise<void>;
 
@@ -167,7 +170,8 @@ export interface TomadaClient {
 
   /** A new project; `settings` are its canvas, rates and target (group 23), each left at the default when absent. */
   createProject(input: NewProject): Promise<Project>;
-  openProject(id: Id): Promise<Project>;
+  /** `quick`: show it before its files have been looked for; `lookAgain` then has its media as it is. */
+  openProject(id: Id, options?: { quick?: boolean }): Promise<Project>;
   /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
   pickMediaPaths?(): Promise<string[]>;
   pickProjectPath?(): Promise<string | null>;

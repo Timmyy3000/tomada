@@ -20,8 +20,12 @@
 // The rest is WGSL. Tomada calls this once for every pixel. uv runs from
 // (0, 0) at the picture's top left corner to (1, 1) at its bottom right.
 // Return the pixel: sRGB-encoded red, green, blue and straight alpha, 0 to 1.
+// On a clip the picture is opaque. On a text or vector layer it is the
+// layer's box, and empty round the ink: keep picture.a, as below, or the
+// whole frame is painted.
 fn effect(uv: vec2f) -> vec4f {
-    // sample(uv) reads the picture. Past an edge it repeats the edge.
+    // sample(uv) reads the picture. Past the edge of a clip's it repeats the
+    // edge; round a layer it is empty, or whatever ink reaches there.
     let picture = sample(uv);
 
     // size is the picture's width and height in pixels.

@@ -28,7 +28,7 @@ use crate::mask_pass;
 use crate::text::Shape;
 
 mod effects;
-pub use effects::{apart, files, Frame, Limit, Raw};
+pub use effects::{apart, files, Frame, Limit, Looks, Raw};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
@@ -49,6 +49,8 @@ pub struct Group<'a> {
     pub blur: f64,
     /// How many of the plates lie below the group. Groups come in this order.
     pub over: usize,
+    /// Effects drawn on the group once it is composited alone and blurred.
+    pub looks: Option<Looks>,
 }
 
 /// A picture drawn over the background, below the groups that say so. Stretched to
@@ -93,6 +95,11 @@ impl Plate<'_> {
         let (y0, y1) = side(h as f64 / 2.0 + self.y, sin.abs() * hw + cos.abs() * hh, h);
         (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
     }
+}
+
+/// Every effect step of a frame.
+pub fn steps_of<'a>(plates: &'a [Plate], groups: &'a [Group]) -> impl Iterator<Item = &'a Step> {
+    plates.iter().flat_map(|p| p.steps).chain(groups.iter().filter_map(|g| g.looks.as_ref()).flat_map(|l| &l.steps))
 }
 
 /// Cosine and sine of an angle in degrees, exact at every quarter turn.
@@ -166,9 +173,17 @@ struct Stage<'a> {
     radius: u32,
     /// How many plates are drawn before it.
     over: usize,
+    looks: Option<&'a Looks>,
     batches: Vec<Batch>,
     /// The box round every tile, in the target's own pixels.
     ink: Option<[u32; 4]>,
+}
+
+impl Stage<'_> {
+    /// Whether it is composited alone and then laid over the picture.
+    fn alone(&self) -> bool {
+        self.radius > 0 || self.looks.is_some()
+    }
 }
 
 /// What went wrong on the graphics card.
@@ -371,6 +386,8 @@ pub struct Renderer {
     layer_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
     paste_pipe: wgpu::RenderPipeline,
+    /// A layer that effects have drawn on.
+    fade_pipe: wgpu::RenderPipeline,
     masks: mask_pass::Pipes,
     /// A plate that effect files have drawn on.
     alpha_pipe: wgpu::RenderPipeline,
@@ -566,6 +583,7 @@ impl Renderer {
         let layer_pipe = pipeline("layer", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba16Float, Some(build_up));
         let blur_pipe = pipeline("blur", &tex_layout, "vs_full", "fs_blur", &[], list, F::Rgba16Float, None);
         let paste_pipe = pipeline("paste", &tex_layout, "vs_full", "fs_paste", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
+        let fade_pipe = pipeline("paste faded", &tex_layout, "vs_full", "fs_paste_faded", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
         let alpha_pipe = pipeline("plate with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
 
         let masks = mask_pass::Pipes::new(&device, over, premultiplied_over);
@@ -577,7 +595,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -595,7 +613,7 @@ impl Renderer {
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
         let faults = self.faults.clone();
         let out = faults.watch(|| {
-            self.compile(effects::files(plates.iter().flat_map(|p| p.steps)))?;
+            self.compile(effects::files(steps_of(plates, groups)))?;
             self.draw(width, height, background, plates, groups)
         });
         if out.is_err() {
@@ -683,13 +701,13 @@ impl Renderer {
         for group in groups {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
-                Some(last) if radius == 0 && last.radius == 0 && last.over == group.over => last.paints.extend(group.paints.iter()),
-                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, batches: Vec::new(), ink: None }),
+                Some(last) if radius == 0 && group.looks.is_none() && !last.alone() && last.over == group.over => last.paints.extend(group.paints.iter()),
+                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), batches: Vec::new(), ink: None }),
             }
         }
         // Blurred layers are drawn with this margin round the canvas. The
         // coverage atlas is as large, so any tile (clipped to its target) fits.
-        let margin = stages.iter().map(|s| s.radius).max().unwrap_or(0);
+        let margin = stages.iter().map(|s| s.radius + s.looks.map_or(0, |l| l.reach())).max().unwrap_or(0);
         let (lw, lh) = (w + 2 * margin, h + 2 * margin);
 
         let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
@@ -803,7 +821,7 @@ impl Renderer {
         let mut tiles: Vec<f32> = Vec::new();
         for stage in &mut stages {
             // The target in canvas coordinates.
-            let pad = if stage.radius > 0 { margin as f64 } else { 0.0 };
+            let pad = if stage.alone() { margin as f64 } else { 0.0 };
             let (left, top, right, bottom) = (-pad, -pad, w as f64 + pad, h as f64 + pad);
             let (mut cx, mut cy, mut shelf) = (0u32, 0u32, 0u32);
             let (mut seg_start, mut tile_start) = ((segs.len() / SEG_FLOATS) as u32, (tiles.len() / TILE_FLOATS) as u32);
@@ -881,10 +899,12 @@ impl Renderer {
         // What a blurred stage needs: two float layers the size of the padded
         // canvas, and for each stage its two sets of weights.
         struct Blurred {
-            across: wgpu::BindGroup,
-            down: wgpu::BindGroup,
+            /// Across and down, when it is blurred.
+            blur: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
+            /// The passes of its effects, and how what they leave is laid down.
+            looks: Option<(Vec<effects::Run>, wgpu::BindGroup)>,
         }
-        let layers = (margin > 0).then(|| {
+        let layers = stages.iter().any(|s| s.alone()).then(|| {
             let make = |label: &str| tex(label, lw, lh, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
             let (a, b) = (make("layer"), make("layer blurred across"));
             let layer_uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, lw as f32, lh as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
@@ -896,17 +916,23 @@ impl Renderer {
         let blurred: Vec<Option<Blurred>> = stages
             .iter()
             .map(|stage| {
-                let (a, b, ..) = layers.as_ref().filter(|_| stage.radius > 0 && stage.ink.is_some())?;
-                let weights = gaussian(stage.sigma, stage.radius);
-                let uniform = |label: &str, step: [f32; 2]| {
-                    let mut data = vec![step[0], step[1], stage.radius as f32, 0.0, lw as f32, lh as f32, 0.0, 0.0];
-                    data.extend_from_slice(&weights);
-                    buffer(label, bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
-                };
-                Some(Blurred {
-                    across: bind("blur across", &self.tex_layout, &uniform("blur across", [1.0, 0.0]), Some(a)),
-                    down: bind("blur down", &self.tex_layout, &uniform("blur down", [0.0, 1.0]), Some(b)),
-                })
+                let (a, b, ..) = layers.as_ref().filter(|_| stage.alone() && stage.ink.is_some())?;
+                let blur = (stage.radius > 0).then(|| {
+                    let weights = gaussian(stage.sigma, stage.radius);
+                    let uniform = |label: &str, step: [f32; 2]| {
+                        let mut data = vec![step[0], step[1], stage.radius as f32, 0.0, lw as f32, lh as f32, 0.0, 0.0];
+                        data.extend_from_slice(&weights);
+                        buffer(label, bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
+                    };
+                    (bind("blur across", &self.tex_layout, &uniform("blur across", [1.0, 0.0]), Some(a)), bind("blur down", &self.tex_layout, &uniform("blur down", [0.0, 1.0]), Some(b)))
+                });
+                let looks = stage.looks.map(|looks| {
+                    let mut runs = Vec::new();
+                    let made = self.chain(&looks.steps, a.clone(), (lw, lh), &looks.place.padded(margin as f64), looks.place.scale(), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
+                    let uniform = buffer("paste faded", bytemuck::cast_slice(&[margin as f32, margin as f32, looks.fade, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                    (runs, bind("paste faded", &self.tex_layout, &uniform, Some(&made)))
+                });
+                Some(Blurred { blur, looks })
             })
             .collect();
 
@@ -987,7 +1013,7 @@ impl Renderer {
             // Where the stage's tiles are composited: the picture, or the layer.
             let (target, pipe, target_bind) = match (blurred, &layers) {
                 (Some(_), Some((a, _, layer_bind, _))) => (a, &self.layer_pipe, layer_bind),
-                _ if stage.radius > 0 => continue, // a blurred stage with no ink on its target
+                _ if stage.alone() => continue, // one with no ink on its target
                 _ => (&out_view, &self.comp_pipe, &comp_bind),
             };
             if blurred.is_some() {
@@ -1019,12 +1045,21 @@ impl Renderer {
             let r = stage.radius;
             let across = [ink[0].saturating_sub(r), ink[1], (ink[2] + r).min(lw), ink[3]];
             let down = [across[0], ink[1].saturating_sub(r), across[2], (ink[3] + r).min(lh)];
-            for (label, view, bind, area) in [("blur across", b, &blurred.across, across), ("blur down", a, &blurred.down, down)] {
+            for (label, view, bind, area) in blurred.blur.iter().flat_map(|(x, y)| [("blur across", b, x, across), ("blur down", a, y, down)]) {
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, clear)], ..Default::default() });
                 p.set_pipeline(&self.blur_pipe);
                 p.set_bind_group(0, bind, &[]);
                 p.set_scissor_rect(area[0], area[1], area[2] - area[0], area[3] - area[1]);
                 p.draw(0..3, 0..1);
+            }
+            if let Some((runs, laid)) = &blurred.looks {
+                // An effect can draw anywhere, so all of the canvas is laid down.
+                effects::draw(&mut enc, runs);
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste faded"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
+                p.set_pipeline(&self.fade_pipe);
+                p.set_bind_group(0, laid, &[]);
+                p.draw(0..3, 0..1);
+                continue;
             }
             // The part of the blurred box that is on the canvas.
             let (x0, y0) = (down[0].max(margin) - margin, down[1].max(margin) - margin);
@@ -1123,7 +1158,7 @@ mod tests {
         let (red, veil) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.4, 1.0, 0.5]);
         let ink = |blur: f64| {
             let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false }];
-            vec![Group { paints: paints(&near, red), blur, over: 0 }, Group { paints: paints(&far, veil), blur: 0.0, over: 1 }]
+            vec![Group { paints: paints(&near, red), blur, over: 0, looks: None }, Group { paints: paints(&far, veil), blur: 0.0, over: 1, looks: None }]
         };
         type Drawing<'a> = Box<dyn Fn(&mut Renderer) -> Vec<u8> + 'a>;
         let drawings: Vec<Drawing> = vec![

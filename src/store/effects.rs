@@ -73,24 +73,31 @@ fn sound(row: Row) -> Result<Row> {
     Ok(row)
 }
 
-/// Store a checked file as the newest of its name. Older versions of that
-/// name which no revision ever used go. Returns whether these very bytes
-/// were there already.
-pub fn keep(conn: &mut Connection, file: &File) -> Result<bool> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-    tx.execute_batch(TABLE).map_err(db)?;
-    let next: i64 = tx.query_row("SELECT coalesce(max(added), 0) + 1 FROM effects", [], |r| r.get(0)).map_err(db)?;
-    let already = tx
+/// Store a checked file as the newest of its name, within the caller's
+/// transaction. Returns whether these very bytes were there already.
+pub fn put(conn: &Connection, file: &File) -> Result<bool> {
+    conn.execute_batch(TABLE).map_err(db)?;
+    let next: i64 = conn
+        .query_row("SELECT coalesce(max(added), 0) + 1 FROM effects", [], |r| r.get(0))
+        .map_err(db)?;
+    let already = conn
         .execute("UPDATE effects SET added = ?2 WHERE hash = ?1", params![file.hash, next])
         .map_err(db)?
         == 1;
     if !already {
-        tx.execute(
+        conn.execute(
             "INSERT INTO effects VALUES (?1, ?2, ?3, ?4)",
             params![next, file.hash, file.manifest.name, file.source],
         )
         .map_err(db)?;
     }
+    Ok(already)
+}
+
+/// [`put`] on its own. Older versions of the name which no revision ever used go.
+pub fn keep(conn: &mut Connection, file: &File) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let already = put(&tx, file)?;
     tx.execute(
         "DELETE FROM effects WHERE name = ?1 AND hash != ?2 AND NOT EXISTS (SELECT 1 FROM revisions WHERE instr(revisions.ops, effects.hash) OR instr(revisions.inverse, effects.hash))",
         params![file.manifest.name, file.hash],

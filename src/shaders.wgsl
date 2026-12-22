@@ -252,7 +252,7 @@ fn fs_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // ---------- paste: a blurred layer over the picture ----------
 
 struct Paste {
-    margin: vec4<f32>, // layer texel of canvas pixel (0, 0): x, y; unused, unused
+    margin: vec4<f32>, // layer texel of canvas pixel (0, 0): x, y; opacity (only when faded); unused
 };
 @group(0) @binding(0) var<uniform> paste: Paste;
 @group(0) @binding(1) var layer_tex: texture_2d<f32>;
@@ -262,4 +262,11 @@ fn fs_paste(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let t = floor(pos.xy) + paste.margin.xy;
     // Premultiplied; the pipeline blends it as source-over.
     return textureLoad(layer_tex, vec2<i32>(i32(t.x), i32(t.y)), 0);
+}
+
+// The same for a layer with effects, whose opacity comes last.
+@fragment
+fn fs_paste_faded(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = floor(pos.xy) + paste.margin.xy;
+    return textureLoad(layer_tex, vec2<i32>(i32(t.x), i32(t.y)), 0) * paste.margin.z;
 }
