@@ -61,6 +61,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
   async function fresh(level: "empty" | "media" | "pair" = "pair"): Promise<void> {
     ({ client: a } = await start());
     project = await a.createProject({ name: `Cut ${++made}`, folder: root });
+    // On screen, as in the app: read again, it isn't opened again.
+    a.showing(project.id);
     if (level === "empty") return;
     await a.importPaths(project.id, [`${root}/media/clip.mp4`]);
     project = await a.openProject(project.id);
@@ -407,12 +409,14 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     project = reopened;
   });
 
-  it("keeps a split's source alignment and links after a restart, and undoes it whole", async () => {
+  it("keeps a split's source alignment and links after a restart, and undoes it whole before one", async () => {
     await fresh();
     const [first] = project.sequence.clips;
     const at = first!.start + Math.floor(first!.duration / 2);
     const split = await a.applyEdit(project.id, { type: "split", clipIds: [first!.id], at });
     expect(split.sequence.clips).toHaveLength(4);
+    expect((await a.undo(project.id))!.sequence.clips).toEqual(project.sequence.clips);
+    expect((await a.redo(project.id))!.sequence.clips).toEqual(split.sequence.clips);
     a.close();
     await procs.at(-1)!.exited;
     ({ client: a } = await start());
@@ -430,9 +434,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     }
     const right = reopened.sequence.clips.find((c) => c.start === at)!;
     expect(right.sourceIn).toBe(first!.sourceIn + (at - first!.start));
-    const undone = await a.undo(project.id);
-    expect(undone!.sequence.clips).toEqual(project.sequence.clips);
-    project = { ...project, sequence: undone!.sequence };
+    // Opened again: what was there then isn't taken back.
+    expect(await a.undo(project.id)).toBeNull();
+    expect(shape(await a.openProject(project.id))).toEqual(shape(reopened));
   });
 
   it("opens a clip another client placed (0.14.0 transform and framing) and keeps it through the app's edits", async () => {

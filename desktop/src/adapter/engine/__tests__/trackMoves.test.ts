@@ -101,6 +101,7 @@ describe("held track settings follow track moves", () => {
 
   it("an agent's move read back with project_status takes the lock to the track's new id", async () => {
     const { client, agent, next } = await opened([sound("one", 0), sound("two", 1), sound("three", 2)]);
+    await client.applyEdit("p.toma", { type: "track", trackId: "A1", patch: { muted: true } });
     // The agent moved A3 to the top; this client's undo then reads the project (it undoes a revision it didn't make).
     agent([sound("three", 0), sound("one", 1), sound("two", 2)]);
     next.undone = 99;

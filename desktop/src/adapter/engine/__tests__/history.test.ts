@@ -53,7 +53,8 @@ describe("history state never moves the head past the timeline on screen", () =>
     const project = await client.openProject("p.toma");
     expect(project.sequence.clips.map((c) => c.id)).toEqual(["mine"]);
     // As enterProject does, right after opening.
-    expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Mine" });
+    // Undo goes no further back than this, so it names nothing yet.
+    expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false });
     expect(reads()).toBe(1);
     // The user's move was planned on head 1; the agent's commit makes it stale.
     await expect(client.applyEdit("p.toma", { type: "move", clipIds: ["mine"], delta: 3 })).rejects.toMatchObject({ code: "stale_revision" });

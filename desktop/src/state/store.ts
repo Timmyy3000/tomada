@@ -1,4 +1,5 @@
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
+import { tookBack } from "./tookBack";
 import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
@@ -128,7 +129,9 @@ export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
-  /** The project an undoable status's Undo acts on: it is offered only while that project is open. */
+  /** Offer Redo (after an undo that took a lot away), or to bring back what waited for Redo when this edit was made. */
+  offer?: "redo" | "bringBack";
+  /** The project the status's Undo, or its offer, acts on: it is there only while that project is open. */
   projectId?: Id;
   /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
   detail?: string;
@@ -210,6 +213,8 @@ export interface EditorState {
   saveState: SaveState;
   canUndo: boolean;
   canRedo: boolean;
+  /** Undone steps that a later edit put out of Redo's reach are still there to bring back. */
+  canBringBack: boolean;
   /** What Undo would take back, when the client says (the engine's edit label). */
   undoLabel: string | null;
   toast: Toast | null;
@@ -376,6 +381,8 @@ export interface EditorActions {
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
+  /** Make again what was undone before a later edit ended Redo. */
+  bringBack(): Promise<boolean>;
   dismissToast(): void;
   /**
    * Engine mode: render the whole timeline to an MP4 in the workspace's exports
@@ -595,6 +602,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           frame: Math.min(frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
+          canBringBack: r.canBringBack ?? false,
           undoLabel: r.undoLabel ?? null,
           // A preview was built on the clip as it was: any edit (undo, the agent's) makes it stale.
           effectPreview: null,
@@ -704,7 +712,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
         // A trim that shortened a level change or a fade says so under Details, in the engine's words.
-        toast: { id: ++toastId, text: label + note, undoable: true, projectId: p.id, ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
+        toast: { id: ++toastId, text: label + note, undoable: true, projectId: p.id, ...(r.endedRedo ? { offer: "bringBack" as const } : {}), ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
       });
       return true;
     };
@@ -747,10 +755,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) {
-        set({ canUndo: false, undoLabel: null });
+        // Nothing before the opening is taken back: whoever made it, the user hasn't seen it being made.
+        const h = await client.historyState(p.id).catch(() => null);
+        if (!sameSession(mine, p.id)) return false;
+        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That's how it was when you opened it.", undoable: false } });
         return false;
       }
-      applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
+      const told = tookBack(get().project?.sequence ?? r.sequence, r);
+      applyResult(r, { toast: { id: ++toastId, text: told ?? "Undone", undoable: false, ...(told ? { offer: "redo" as const, projectId: p.id } : {}) } });
       return true;
     };
     const runRedo = async (): Promise<boolean> => {
@@ -772,6 +784,25 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       applyResult(r);
       return true;
+    };
+    const runBringBack = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking || !client.bringBack) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.bringBack(p.id);
+      } catch (e) {
+        if (!sameSession(mine, p.id)) return false;
+        const why = plainError(e);
+        if ((e as { code?: string }).code === "stale_revision") await failed(p.id, e);
+        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) set({ canBringBack: false });
+      else applyResult(r, { toast: { id: ++toastId, text: "Brought back what you undid", undoable: true, projectId: p.id } });
+      return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
       const p = get().project;
@@ -913,6 +944,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
+        canBringBack: history.canBringBack ?? false,
         undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
         effectPreview: null,
@@ -976,6 +1008,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       saveState: { kind: "unsaved" },
       canUndo: false,
       canRedo: false,
+      canBringBack: false,
       undoLabel: null,
       toast: null,
       selectedClipIds: [],
@@ -1327,6 +1360,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }),
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
+      bringBack: () => serial(runBringBack),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
