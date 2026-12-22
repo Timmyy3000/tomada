@@ -1,11 +1,13 @@
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, Shapes, Type } from "lucide-react";
+import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
+import { movedBy, trimmedTo } from "./names";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
 import { underHead, type MenuPlace } from "./PlacedMenu";
 import { snapThresholdFrames, tallRow, timeToX, trimZoneWidth } from "./timelineMath";
@@ -95,6 +97,8 @@ interface Drag {
   /** How far all of it moves; 0 while it is trimmed. */
   by: Frames;
   guide: Frames | null;
+  /** What it says, by the pointer. */
+  readout: { x: number; y: number; says: string; detail?: string };
 }
 
 /** The bar as the hand has it now; one with nothing in the drag is the same object, so it doesn't render again. */
@@ -117,6 +121,8 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
   const [drag, setDrag] = useState<Drag | null>(null);
+  /** Let go: it stays where it is until the project says so too, and says nothing any more. */
+  const [letGo, setLet] = useState(false);
   const grab = useCallback(
     (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => {
       const s = api.getState();
@@ -132,6 +138,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const by = grip === "move" ? shiftBy(bar, raw) : trimBy(bar, grip, raw);
         return { act: grip === "move" ? { do: "shift", by } : { do: "trim", edge: grip, by }, by };
       };
+      setLet(false);
       let now: ReturnType<typeof plan> | null = null;
       let shown: Drag | null = null;
       let fixed = grip === "move" ? carriedReason(bar, "shift") : null;
@@ -149,10 +156,11 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           const to = raw + (snap?.offset ?? 0);
           now = plan(to);
           const patches = new Map(changesTo(bar, now.act).map((c) => [c.id, c.patch]));
-          shown = { layers: new Map(bar.layers.filter((l) => patches.has(l.id)).map((l) => [l.id, patched(l, patches.get(l.id)!)])), by: grip === "move" ? now.by : 0, guide: snap && now.by === to ? snap.target.frame : null };
+          shown = { layers: new Map(bar.layers.filter((l) => patches.has(l.id)).map((l) => [l.id, patched(l, patches.get(l.id)!)])), by: grip === "move" ? now.by : 0, guide: snap && now.by === to ? snap.target.frame : null, readout: { x: ev.clientX, y: ev.clientY, ...(grip === "move" ? movedBy(bar.start + now.by, now.by, seq.fps) : trimmedTo(grip, bar.start + (grip === "start" ? now.by : 0), bar.end + (grip === "end" ? now.by : 0), now.by, seq.fps)) } };
           setDrag(shown);
         },
         () => {
+          setLet(true);
           if (!now?.by) return setDrag(null);
           const left = { ...shown!, guide: null };
           setDrag(left);
@@ -237,7 +245,12 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           </div>
         );
       })}
-      {drag?.guide != null && <span className={styles.snapLine} style={{ left: headerWidth + timeToX(drag.guide, ppf) - 1, top: 0, bottom: 0 }} aria-hidden />}
+      {drag?.guide != null && <span className={styles.snapLine} style={{ left: headerWidth + timeToX(drag.guide, ppf), top: 4, bottom: 8 }} aria-hidden />}
+      {drag && !letGo && (
+        <PointerReadout x={drag.readout.x} y={drag.readout.y} detail={drag.readout.detail}>
+          {drag.readout.says}
+        </PointerReadout>
+      )}
       {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} onClose={closeMenu} />}
     </div>
   );

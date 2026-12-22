@@ -30,17 +30,16 @@ async function setup() {
   return store;
 }
 
-/** Where a drag lands: announced to screen readers only, no bubble on screen. */
+/** What a drag says by the pointer; where it lands is in it for screen readers. */
 const landing = () => {
   const el = screen.getByRole("status");
-  expect(el).toHaveClass("visually-hidden");
+  expect(el).not.toHaveAttribute("data-warn");
   return el;
 };
-/** A refused move: the only drag message shown on screen. */
+/** A refused move says why, as a warning. */
 const refusal = () => {
   const el = screen.getByRole("status");
-  expect(el).not.toHaveClass("visually-hidden");
-  expect(el).toHaveAttribute("data-blocked");
+  expect(el).toHaveAttribute("data-warn");
   return el;
 };
 const clip = (name: RegExp) => screen.getAllByRole("button", { name }).find((el) => el.hasAttribute("data-clip-id"))!;
@@ -238,6 +237,36 @@ describe("Timeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
+  });
+
+  it("while an edge is dragged in, the clip stays and what goes is drawn over it and its sound; the readout says the rest", async () => {
+    const store = await setup();
+    const el = clip(/^interview-b\.mp4, V1/);
+    const width = el.style.width;
+    const edge = el.querySelector('[data-edge="end"]')!;
+    fireEvent.pointerDown(edge, { button: 0, clientX: 400, clientY: 50 });
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 50 });
+    expect(clip(/^interview-b\.mp4, V1/).style.width).toBe(width);
+    expect([...document.querySelectorAll<HTMLElement>("[data-gone]")].map((g) => g.dataset.gone)).toEqual(["c-interview", "c-interview-a"]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Ends 0:\d\d\.\d\d[\d.]+ s long, \u2212[\d.]+ s$/);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector("[data-gone]")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("the razor says where it would cut, and picking what it would take, before the press", async () => {
+    const store = await setup();
+    const el = clip(/^interview-b\.mp4, V1/);
+    el.getBoundingClientRect = () => DOMRect.fromRect({ x: 200, y: 60, width: 500, height: 52 });
+    act(() => store.getState().setTool("razor"));
+    fireEvent.pointerMove(el, { clientX: 300, clientY: 80 });
+    expect(screen.getByRole("status")).toHaveTextContent(/^Split at 0:\d\d\.\d\dwith its sound$/);
+    act(() => store.getState().setTool("select"));
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => store.getState().startPick());
+    fireEvent.pointerMove(el, { clientX: 300, clientY: 80 });
+    expect(screen.getAllByRole("status").map((x) => x.textContent)).toContain("interview-b.mp40:06.00 to 0:24.00");
   });
 
   it("clicking an empty lane clears the selection", async () => {

@@ -20,9 +20,9 @@ import {
   splitPlan,
   splitTargets,
   trimDelta,
-  trimReadout,
   type DragContext,
 } from "../editMath";
+import { byHow, clock, movedBy, spanOf, trimmedTo } from "../names";
 import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft, TRACK_AREA_LEFT, trimZoneWidth } from "../timelineMath";
 
 const FPS = 30;
@@ -41,6 +41,15 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
   const p = project();
   return { seq: p.sequence, media: p.media, playhead: 12 * FPS, snapping: true, threshold: 8, ...over };
 };
+
+it("says times to the frame, and by how much", () => {
+  expect([0, 45 * FPS + 18, 3725 * FPS + 3].map((f) => clock(f, FPS))).toEqual(["0:00.00", "0:45.18", "1:02:05.03"]);
+  expect([0, 1, -12, 36].map((f) => byHow(f, FPS))).toEqual(["0", "+1 frame", "\u221212 frames", "+1.2 s"]);
+  expect(movedBy(58 * FPS + 15, 36, FPS)).toEqual({ says: "+1.2 s", detail: "starts 0:58.15" });
+  // A later start leaves it shorter, whichever way the edge went.
+  expect(trimmedTo("start", 60, 150, 30, FPS)).toEqual({ says: "Starts 0:02.00", detail: "3 s long, \u22121 s" });
+  expect(spanOf(180, 0, FPS)).toEqual({ says: "6 s", detail: "0:00.00 to 0:06.00" });
+});
 
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
@@ -153,7 +162,7 @@ describe("drag math", () => {
     const r = trimDelta(ctx({ snapping: false }), product, "end", 99, 8 * FPS);
     expect(r.delta).toBe(0); // already uses the whole 8 s file
     const shorter = trimDelta(ctx({ snapping: false }), product, "end", -2 * FPS, 8 * FPS);
-    expect(trimReadout(product, "end", shorter.delta, 8 * FPS, FPS)).toBe("End 0:18 · 6 s of 8 s used · 2 s trimmed");
+    expect(trimmedTo("end", product.start, product.start + product.duration + shorter.delta, shorter.delta, FPS)).toEqual({ says: "Ends 0:18.00", detail: "6 s long, \u22122 s" });
   });
 
   it("writes human labels", () => {

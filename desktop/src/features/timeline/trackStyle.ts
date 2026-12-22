@@ -75,12 +75,3 @@ export function rulerPickRange(
   if (end - start < 1 || pixels < minPixels) return null;
   return { kind: "range", start, end, label: `${formatCompact(start, fps)}–${formatCompact(end, fps)}` };
 }
-
-/** "0:11–0:14 · 3 s" for the range readout while picking. */
-export function rangeReadout(start: Frames, end: Frames, fps: number): string {
-  const lo = Math.min(start, end);
-  const hi = Math.max(start, end);
-  const secs = (hi - lo) / fps;
-  const len = secs >= 10 || Number.isInteger(secs) ? String(Math.round(secs)) : secs.toFixed(1);
-  return `${formatCompact(lo, fps)}–${formatCompact(hi, fps)} · ${len} s`;
-}

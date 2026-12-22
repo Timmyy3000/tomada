@@ -8,7 +8,7 @@ import { Timeline } from "../Timeline";
 import { cancelPointer, moveTo, pressItem } from "../../../test/itemDrag";
 import { planInsert } from "../editMath";
 import type { EditOp } from "../../../domain/edits";
-import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
+import { defaultRole, isAudioTrack, rulerPickRange } from "../trackStyle";
 
 const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
 const timelineCss = readFileSync("src/features/timeline/TrackMenu.module.css", "utf8");
@@ -248,7 +248,7 @@ describe("Pick on timeline", () => {
 
   it("shows the hint and clicking a clip adds a reference without selecting or seeking", async () => {
     const store = await picking();
-    expect(screen.getByText("Pick a clip or drag a range · Esc to cancel")).toBeInTheDocument();
+    expect(screen.getByText("Pick a clip, or drag a range")).toBeInTheDocument();
     // Locked tracks can still be picked: picking isn't an edit.
     await act(async () => store.getState().edit({ type: "track", trackId: "t-v2", patch: { locked: true } }, "Locked V2"));
     const productClip = clip(/product\.mp4, V2/);
@@ -259,7 +259,7 @@ describe("Pick on timeline", () => {
     expect(store.getState().selectedClipIds).toEqual(["c-street"]);
     expect(store.getState().frame).toBe(100);
     expect(trackOf(store, "t-v2").color).toBeNull();
-    expect(screen.queryByText(/Esc to cancel/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pick a clip/)).not.toBeInTheDocument();
   });
 
   it("clicking a track's role icon picks the track instead of opening the menu", async () => {
@@ -291,7 +291,7 @@ describe("Pick on timeline", () => {
 
     fireEvent.pointerDown(ruler, { button: 0, clientX: 300 });
     fireEvent.pointerMove(window, { clientX: 400 });
-    expect(screen.getByText(/^\d+:\d\d–\d+:\d\d · [\d.]+ s$/)).toBeInTheDocument();
+    expect(screen.getAllByRole("status").map((el) => el.textContent)).toContainEqual(expect.stringMatching(/^[\d.]+ s\d+:\d\d\.\d\d to \d+:\d\d\.\d\d$/));
     fireEvent.pointerUp(window, { button: 0, clientX: 400 });
     expect(store.getState().picking).toBeNull();
     const target = refs(store)[0]!.target;
@@ -304,8 +304,6 @@ describe("Pick on timeline", () => {
     expect(rulerPickRange(420, 330, 30, 40)).toEqual({ kind: "range", start: 330, end: 420, label: "0:11–0:14" });
     expect(rulerPickRange(330, 330, 30, 40)).toBeNull();
     expect(rulerPickRange(330, 331, 30, 1)).toBeNull();
-    expect(rangeReadout(330, 420, 30)).toBe("0:11–0:14 · 3 s");
-    expect(rangeReadout(330, 375, 30)).toBe("0:11–0:12 · 1.5 s");
   });
 });
 

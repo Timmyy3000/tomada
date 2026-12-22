@@ -27,7 +27,7 @@ export function useTrackReorder(
   },
 ) {
   /** A track being dragged: how far its row is from its place, and the gap among its kind where it would go. */
-  const [reorder, setReorder] = useState<{ id: Id; by: number; gap: number | null; valid: boolean } | null>(null);
+  const [reorder, setReorder] = useState<{ id: Id; by: number; gap: number | null; valid: boolean; x: number; y: number } | null>(null);
   /** The last track move, said to screen readers. */
   const [moved, setMoved] = useState("");
   /** The click that ends a drag is not one on the icon. */
@@ -60,6 +60,15 @@ export function useTrackReorder(
     const above = rows[gap - 1];
     return above ? rowTop.get(above.id)! + extent(above) + ROW_GAP / 2 : rowTop.get(rows[0]!.id)! - ROW_GAP / 2;
   };
+  /** What a drop here would do: what the track would be in front of, or above. */
+  const says = !reorder ? null : (() => {
+    const t = tracks.find((x) => x.id === reorder.id)!;
+    const sound = isAudioTrack(t);
+    if (!reorder.valid) return `Only among the ${sound ? "sound" : "video"} tracks`;
+    if (reorder.gap === null) return `${t.ref} stays here`;
+    const next = kindRows(t)[reorder.gap];
+    return next ? `${sound ? "Above" : "In front of"} ${next.ref}` : `${sound ? "Below" : "Behind"} ${kindRows(t).at(-1)!.ref}`;
+  })();
   const reorderTrack = reorder ? tracks.find((t) => t.id === reorder.id) : undefined;
 
   /** One place up (-1) or down (1), by key or menu; null where there is none. */
@@ -91,7 +100,7 @@ export function useTrackReorder(
     const at = (ev: PointerEvent) => {
       const to = reorderGap(t, ev.clientY - origin);
       gap = to.gap;
-      setReorder({ id: t.id, by: ev.clientY - y, ...to });
+      setReorder({ id: t.id, by: ev.clientY - y, ...to, x: ev.clientX, y: ev.clientY });
     };
     track(
       (ev) => {
@@ -117,5 +126,5 @@ export function useTrackReorder(
     );
   };
 
-  return { reorder, moved, dragged, kindRows, reorderRuleY, reorderTrack, step, onIconKeyDown, onIconPointerDown };
+  return { reorder, says, moved, dragged, kindRows, reorderRuleY, reorderTrack, step, onIconKeyDown, onIconPointerDown };
 }

@@ -45,6 +45,7 @@ export const ClipView = memo(function ClipView({
   height,
   selected,
   dimmed,
+  lifted,
   silent,
   picking,
   tool,
@@ -64,6 +65,8 @@ export const ClipView = memo(function ClipView({
   height: number;
   selected: boolean;
   dimmed: boolean;
+  /** In the hand, on its way to another place. */
+  lifted?: boolean;
   silent: boolean;
   picking: boolean;
   /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
@@ -141,6 +144,7 @@ export const ClipView = memo(function ClipView({
       data-tinted={t.color ? "" : undefined}
       data-selected={selected || undefined}
       data-dim={dimmed || undefined}
+      data-lifted={lifted || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
       data-film={(!audio && !clip.text) || undefined}
@@ -214,9 +218,10 @@ function keyframeTimes(clip: Clip): Frames[] {
   return [...at].sort((a, b) => a - b);
 }
 
-/** The source left outside the clip on the edge being trimmed. */
+/** The source left outside the clip on the edge being trimmed, while that makes the clip longer. */
 export function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
   const d = clampTrim(clip, edge, delta, asset.duration);
+  if (edge === "start" ? d >= 0 : d <= 0) return null;
   const start = edge === "start" ? clip.start + d : clip.start;
   const sourceIn = edge === "start" ? clip.sourceIn + d : clip.sourceIn;
   const dur = edge === "start" ? clip.duration - d : clip.duration + d;

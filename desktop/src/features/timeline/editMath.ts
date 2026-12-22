@@ -1,6 +1,5 @@
 import { clipName } from "../../domain/clips";
 import { applyEdit, clipEnd, type EditOp } from "../../domain/edits";
-import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, Id, MediaAsset, Sequence, Track } from "../../domain/types";
 import { isAudioTrack } from "./trackStyle";
 
@@ -100,14 +99,6 @@ export function trimDelta(ctx: DragContext, clip: Clip, edge: "start" | "end", r
 export function formatSeconds(f: Frames, fps: number): string {
   const s = Math.round((f / fps) * 10) / 10;
   return `${Number.isInteger(s) ? s : s.toFixed(1)} s`;
-}
-
-/** Shown while trimming: "End 0:18 · 6 s of 8 s used · 2 s trimmed". */
-export function trimReadout(clip: Clip, edge: "start" | "end", delta: Frames, assetDuration: Frames, fps: number): string {
-  const start = edge === "start" ? clip.start + delta : clip.start;
-  const duration = edge === "start" ? clip.duration - delta : clip.duration + delta;
-  const at = edge === "start" ? `Start ${formatCompact(start, fps)}` : `End ${formatCompact(start + duration, fps)}`;
-  return `${at} · ${formatSeconds(duration, fps)} of ${formatSeconds(assetDuration, fps)} used · ${formatSeconds(Math.max(0, assetDuration - duration), fps)} trimmed`;
 }
 
 /** "6 frames earlier", "1 frame later", "2 s later". */
