@@ -26,33 +26,54 @@ export function useListWindow(scroller: RefObject<HTMLElement | null>, count: nu
     for (let top = 0; r < rows - 1; r++) if ((top += heights.get(r) ?? average) > y) break;
     return r;
   };
-  const latest = useRef((): string => "");
-  latest.current = () => {
+  /** The rows for where the list is scrolled to, by the heights known now. */
+  const wanted = (): readonly [number, number] => {
     const el = scroller.current;
-    if (!el) return `0,${Math.min(rows, 12)}`;
-    if (!el.clientHeight) return `0,${rows}`;
-    return `${Math.max(0, rowAt(el.scrollTop) - MARGIN)},${Math.min(rows, rowAt(el.scrollTop + el.clientHeight) + 1 + MARGIN)}`;
+    if (!el) return [0, Math.min(rows, 12)];
+    if (!el.clientHeight) return [0, rows];
+    return [Math.max(0, rowAt(el.scrollTop) - MARGIN), Math.min(rows, rowAt(el.scrollTop + el.clientHeight) + 1 + MARGIN)];
   };
-  const changed = useRef(() => {});
-  const now = useSyncExternalStore(
+  const latest = useRef(wanted);
+  latest.current = wanted;
+  const last = useRef(rows);
+  last.current = rows;
+  /*
+   * Worked out when the list scrolls, changes size or is another one, and then only when what is drawn no longer covers
+   * what is in view with a row to spare. Drawing other rows measures them and moves the list by a fraction of a pixel,
+   * which at the edge of a row asks for the ones before again: without that it goes round without end.
+   */
+  const kept = useRef<{ key: string; rows: number; range: readonly [number, number] } | null>(null);
+  if (kept.current?.key !== key || kept.current.rows !== rows) kept.current = { key, rows, range: wanted() };
+  const tell = useRef(() => {});
+  const range = useSyncExternalStore(
     useCallback(
       (change: () => void) => {
-        changed.current = change;
+        tell.current = change;
+        const moved = () => {
+          const [from, to] = latest.current();
+          const [a, b] = kept.current!.range;
+          // `from` and `to` are MARGIN rows out from what is in view, or the list's ends.
+          const covers = (a === 0 || a < from + MARGIN) && (b === last.current || b > to - MARGIN);
+          if (covers && b - a <= to - from + 2 * MARGIN) return;
+          kept.current!.range = [from, to];
+          change();
+        };
         const el = scroller.current;
         if (!el) return () => {};
-        el.addEventListener("scroll", change, { passive: true });
-        const ro = new ResizeObserver(change);
+        el.addEventListener("scroll", moved, { passive: true });
+        const ro = new ResizeObserver(moved);
         ro.observe(el);
+        moved();
         return () => {
-          el.removeEventListener("scroll", change);
+          el.removeEventListener("scroll", moved);
           ro.disconnect();
         };
       },
       [scroller, count === 0], // eslint-disable-line react-hooks/exhaustive-deps -- the scroller goes while the list is empty
     ),
-    () => latest.current(),
+    () => kept.current!.range,
   );
-  const [from, to] = now.split(",").map(Number) as [number, number];
+  const [from, to] = range;
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -62,6 +83,14 @@ export function useListWindow(scroller: RefObject<HTMLElement | null>, count: nu
       const h = items[i + columns]!.offsetTop - items[i]!.offsetTop;
       if (h > 0) heights.set(r, h);
     }
+    // The rows turned out shorter than taken, and don't fill the view: more of them. Only ever more, so this ends.
+    const [first, end] = [items[0], items[items.length - 1]];
+    if (!first || !end || !heights.size) return;
+    const lacksAbove = from > 0 && first.offsetTop > el.scrollTop;
+    const lacksBelow = to < rows && end.offsetTop < el.scrollTop + el.clientHeight;
+    if (!lacksAbove && !lacksBelow) return;
+    kept.current!.range = [lacksAbove ? Math.max(0, from - MARGIN) : from, lacksBelow ? Math.min(rows, to + MARGIN) : to];
+    tell.current();
   });
 
   return {
@@ -75,7 +104,8 @@ export function useListWindow(scroller: RefObject<HTMLElement | null>, count: nu
       const row = Math.floor(i / columns);
       if (!el || (row >= from && row < to)) return;
       el.scrollTop = topOf(row);
-      changed.current();
+      kept.current!.range = latest.current();
+      tell.current();
     },
   };
 }

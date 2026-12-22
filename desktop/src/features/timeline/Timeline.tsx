@@ -1028,7 +1028,8 @@ function TimelineBody({ project }: { project: Project }) {
 
   // While a drag or drop previews new rows, they are drawn as ghost rows; nothing exists until the drop.
   const preview = drag?.kind === "move" && drag.plan?.ok ? drag.plan.placement : slot?.placement;
-  const tracks = preview?.tracks ?? seq.tracks;
+  // The same rows are the same list, or every header would be drawn again with each move of the pointer.
+  const tracks = preview && (preview.tracks.length !== seq.tracks.length || preview.tracks.some((t, i) => t !== seq.tracks[i])) ? preview.tracks : seq.tracks;
   const real = useMemo(() => new Set(seq.tracks.map((t) => t.id)), [seq.tracks]);
   const isGhost = (t: Track) => !real.has(t.id);
   const slotRows = slot ? Object.values(slot.placement.rows) : [];
@@ -1127,14 +1128,22 @@ function TimelineBody({ project }: { project: Project }) {
   }
 
   // What the playhead allows: worked out on each tick, but the timeline renders only when one of them changes.
-  const atPlayhead = useEditor((s) => {
-    const split = splitPlan(seq, selected, s.frame);
-    const plan = (kind: "start" | "end" | "delete") => {
-      const p = ripplePlan(seq, kind, s.frame, selected, project.media);
-      return p.ok ? { ok: true } : { ok: false, reason: p.reason };
+  // It goes through every clip four times, so once per frame of the film, not once per render: a drag or a zoom has many.
+  const allowedAt = useMemo(() => {
+    let frame = -1;
+    let said = "";
+    return (at: Frames) => {
+      if (at === frame) return said;
+      const split = splitPlan(seq, selected, at);
+      const plan = (kind: "start" | "end" | "delete") => {
+        const p = ripplePlan(seq, kind, at, selected, project.media);
+        return p.ok ? { ok: true } : { ok: false, reason: p.reason };
+      };
+      frame = at;
+      return (said = JSON.stringify([{ n: split.ids.length, reason: split.reason }, plan("start"), plan("end"), plan("delete")]));
     };
-    return JSON.stringify([{ n: split.ids.length, reason: split.reason }, plan("start"), plan("end"), plan("delete")]);
-  });
+  }, [seq, selected, project.media]);
+  const atPlayhead = useEditor((s) => allowedAt(s.frame));
   const [splitNow, trimStart, trimEnd, rippleDelete] = useMemo(
     () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed, Allowed, Allowed],
     [atPlayhead],
