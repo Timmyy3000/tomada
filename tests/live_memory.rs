@@ -104,7 +104,7 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
 /// The megabytes it takes beyond its limit.
 fn plays(root: &Root, file: &Path, clips: u32, limit: u64) -> u64 {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
-    let project = format!("{clips}-{P}");
+    let project = format!("{}-{clips}-{P}", file.file_stem().unwrap().to_str().unwrap());
     ws.project_create_timeline(&project, 320, 180, Time::int(30), Some(48000)).unwrap();
     let name = file.file_name().unwrap().to_str().unwrap();
     let media = ws.media_import(&project, name).unwrap().hash;

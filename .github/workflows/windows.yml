@@ -54,4 +54,4 @@ jobs:
           cygpath -w "$PWD/ffmpeg-9.0.2-essentials_build/bin" >> "$GITHUB_PATH"
       - run: cargo test --locked --test live_memory -- --nocapture --test-threads=1
       - if: always()
-        run: cargo test --locked --lib live::
+        run: "cargo test --locked --lib live::"
