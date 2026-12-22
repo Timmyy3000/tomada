@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { changesIn } from "../../../domain/layerEdits";
 import { layerOps, type RawLayer } from "../layerOps";
 import { layersOf } from "../mapping";
+import { parseTime } from "../time";
 
 const FPS = { n: 30n, d: 1n };
 const word: RawLayer = { id: "w", kind: "text", x: 100, y: 200, size_px: 124, tracking_px: 2, motion: { start: "79/75", duration: "1/3" } };
@@ -99,5 +100,21 @@ describe("trimming what is animated", () => {
     const [quick, slow] = fades!.map(([, d]) => Number(d!.split("/")[0]) / Number(d!.split("/")[1]));
     expect([quick, slow! / quick!]).toEqual([expect.closeTo((0.2 * 11) / 21, 4), expect.closeTo(2.5, 3)]);
     expect(path).toHaveLength(4);
+  });
+
+  it.each(["30000/1001", "24000/1001", "60000/1001", "25"])("squeezes at %s frames a second to times the engine takes", (rate) => {
+    const fps = parseTime(rate);
+    const busy: RawLayer = { id: "b", kind: "vector", start: "1001/30000", duration: "3", keyframes: [{ property: "position", keys: ["0", "1/3", "7/9", "2", "3"].map((at, i) => ({ at, value: { x: i, y: 0 } })) }] };
+    const seq = { layers: layersOf([busy], fps, 900), fps: 30 };
+    for (const by of [-1, -17, -40]) {
+      const ops = changesIn(seq, ["b"], { do: "trim", edge: "end", by }).flatMap((c) => layerOps(c, busy, fps)) as Moved[];
+      const [time, path] = [ops.find((o) => o.op === "set_layer")!, ops.find((o) => o.op === "set_keyframes")!];
+      const times = [time.duration!, ...path.keys!.map((k) => k.at)].map(parseTime);
+      expect(times.every((t) => t.d <= 1000000n)).toBe(true);
+      const [length, ...at] = times.map((t) => Number(t.n) / Number(t.d));
+      expect(at.at(-1)!).toBeLessThanOrEqual(length! + 1e-9);
+      expect(length! - at.at(-1)!).toBeLessThan(0.5 / 24);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+    }
   });
 });

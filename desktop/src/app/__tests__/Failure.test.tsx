@@ -56,6 +56,9 @@ it("starts the app again when the app itself fails", async () => {
       <Broken />
     </AppBoundary>,
   );
+  // No more than is known: nothing here says that edits are saved, or that the project comes back by itself.
+  expect(screen.getByRole("alert")).toHaveTextContent("Start again, then open your project from the list. Everything saved in it is still there.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/your edits are saved|where you were/i);
   await user().click(screen.getByRole("button", { name: "Start again" }));
   expect(restart).toHaveBeenCalled();
 });

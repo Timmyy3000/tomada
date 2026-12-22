@@ -78,12 +78,33 @@ describe("changing text and graphics by hand", () => {
     // In for 10 frames, out for the last 20 of 100.
     const card = [text("card-1", "Hi", 0, 100, { moves: [[0, 10], [80, 100]] })];
     const retime = (by: number) => changesTo(barOf(card), { do: "trim", edge: "end", by })[0]!.patch.retime!;
-    expect(retime(-40)).toEqual({ start: 0, end: 100, to: { start: 0, end: 60 }, pace: 1 });
+    expect(retime(-40)).toEqual({ start: 0, end: 100, to: { start: 0, end: 60 }, out: [[80, 100]], pace: 1 });
     expect(retime(50).pace).toBe(1);
     expect(retime(-85).pace).toBe(0.5);
     // What fills all of its time is squeezed only by as much as it is cut.
     const busy = [text("card-1", "Hi", 0, 100, { moves: [[0, 80], [30, 100]] })];
     expect(changesTo(barOf(busy), { do: "trim", edge: "end", by: -1 })[0]!.patch.retime!.pace).toBeCloseTo(0.99);
+  });
+
+  it("keeps a word that changes colour while it moves in whole, however it is trimmed", () => {
+    // Orange for 12 of its 20 frames; its movement takes 14, so it goes on in the white: near the end by the clock.
+    const word = [text("w-hot-1", "Hi", 0, 12, { color: "#ff0000", moves: [[0, 14]] }), text("w-2", "Hi", 12, 20, { color: "#ffffff", moves: [[0, 14]] })];
+    for (const [edge, by] of [["end", 40], ["end", -6], ["start", 5], ["start", -0]] as const) {
+      const [hot, white] = after(barOf(word), { do: "trim", edge, by }, word);
+      expect([edge, by, hot!.end]).toEqual([edge, by, white!.start]);
+      expect([edge, by, hot!.end - hot!.start]).toEqual([edge, by, by === -6 ? 12 : 12]);
+    }
+    // Changes that overlap by a frame, or leave one, are one change too: never a gap that grows.
+    for (const second of [49, 51]) {
+      const loose = [text("w-hot-1", "Hi", 0, 50, { color: "#ff0000" }), text("w-2", "Hi", second, 100, { color: "#ffffff" })];
+      const [a, b] = after(barOf(loose), { do: "trim", edge: "end", by: 60 }, loose);
+      expect(b!.start - a!.end).toBe(second - 50);
+    }
+  });
+
+  it("turns to the angle asked for, however often it is asked", () => {
+    const once = after(we, { do: "turn", to: 30 });
+    expect(pick(after(we, { do: "turn", to: 40 }, once), "turn").flat()).toEqual([undefined, 40, 40, undefined]);
   });
 
   it("turns a thing about its middle, and a group about its own", () => {

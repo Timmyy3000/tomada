@@ -26,6 +26,8 @@ export type LayerAct =
   | { do: "grow"; by: number; about: Point }
   /** Degrees clockwise. A group turns about `about`, given from its place; `mids` is each layer's middle from the layer's own. */
   | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point> }
+  /** To an angle, as it is typed. */
+  | { do: "turn"; to: number }
   /** Per cent. A group's is of the size it has now. */
   | { do: "scale"; to: number }
   /** 0–100. `balance`: what each layer had before the whole was faded to nothing. */
@@ -39,6 +41,8 @@ export interface Retime {
   start: Frames;
   end: Frames;
   to: { start: Frames; end: Frames };
+  /** What belongs to the way out, from when to when. */
+  out: [Frames, Frames][];
   /** 1, or less when the way in and the way out no longer fit: both are that much shorter. */
   pace: number;
 }
@@ -143,23 +147,36 @@ const thingsIn = (bar: LayerBar): LayerBar[] => (bar.items ? bar.items.flatMap(t
 /** A frame for each thing it is in turn. */
 const least = (thing: LayerBar) => new Set(thing.layers.map((l) => l.start)).size;
 
-/** Whether what happens from `a` to `b` belongs to the way out: it is nearer the end than the start. */
-export const isExit = (a: Frames, b: Frames, of: { start: Frames; end: Frames }): boolean => of.end - b < a - of.start;
+/** Whether what happens from `a` to `b` belongs to the way out. */
+export const isExit = (a: Frames, b: Frames, out: [Frames, Frames][]): boolean => out.some(([x, y]) => a >= x - 1e-6 && b <= y + 1e-6);
 /** A time of the film once trimmed. */
 export const retimed = (t: Frames, exit: boolean, r: Retime): Frames => (exit ? r.to.end - (r.end - t) * r.pace : r.to.start + (t - r.start) * r.pace);
 
 /** One word or drawing on screen from `start` to `end`: it still arrives and leaves as it did. */
 function trimThing(thing: LayerBar, start: Frames, end: Frames): LayerChange[] {
-  // What has no end of its own never leaves.
-  const span = { start: thing.start, end: thing.layers.some((l) => l.open) ? Infinity : thing.end };
-  const happens = thing.layers.flatMap((l): [Frames, Frames][] => [...(l.moves ?? []), [l.start, l.start], ...(l.open ? [] : [[l.end, l.end] as [Frames, Frames]])]);
+  const states = [...thing.layers].sort((a, b) => a.start - b.start);
+  const happens = [
+    ...states.flatMap((l) => l.moves ?? []),
+    // A change from one state to the next is one moment, also where they overlap or leave a gap.
+    ...states.slice(1).map((l, i): [Frames, Frames] => [Math.min(states[i]!.end, l.start), Math.max(states[i]!.end, l.start)]),
+  ].sort((a, b) => a[0] - b[0]);
+  // What overlaps is one: a word that changes colour while it moves in goes with its movement, in all its states.
+  const parts: [Frames, Frames][] = [];
+  for (const [a, b] of happens) {
+    const last = parts.at(-1);
+    if (last && a <= last[1] + 1e-6) last[1] = Math.max(last[1], b);
+    else parts.push([a, b]);
+  }
+  // Out is what is nearer the end than the start. What has no end of its own never leaves.
+  const open = states.some((l) => l.open);
+  const out = open ? [] : parts.filter(([a, b]) => thing.end - b < a - thing.start);
   let [arrives, leaves] = [0, 0];
-  for (const [a, b] of happens)
-    if (isExit(a, b, span)) leaves = Math.max(leaves, span.end - a);
-    else arrives = Math.max(arrives, b - span.start);
+  for (const p of parts)
+    if (out.includes(p)) leaves = Math.max(leaves, thing.end - p[0]);
+    else arrives = Math.max(arrives, p[1] - thing.start);
   const pace = Math.min(1, (end - start) / Math.min(thing.end - thing.start, arrives + leaves || Infinity));
-  const retime: Retime = { start: thing.start, end: thing.end, to: { start, end }, pace };
-  const at = (t: Frames) => Math.min(end, Math.max(start, Math.round(retimed(t, isExit(t, t, span), retime))));
+  const retime: Retime = { start: thing.start, end: thing.end, to: { start, end }, out, pace };
+  const at = (t: Frames) => (t === thing.start ? start : t === thing.end ? end : Math.min(end, Math.max(start, Math.round(retimed(t, isExit(t, t, out), retime)))));
   const begins = new Map(thing.layers.map((l) => [l.start, Math.min(end - 1, at(l.start))]));
   return thing.layers.map((l) => {
     const from = begins.get(l.start)!;
@@ -217,7 +234,7 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
       return grown(bar, act.by, { x: at.x + act.about.x, y: at.y + act.about.y });
     }
     case "turn":
-      return turned(bar, act.by, act.about, act.mids);
+      return "to" in act ? turned(bar, act.to - (last.turn ?? 0)) : turned(bar, act.by, act.about, act.mids);
     case "scale": {
       if (bar.items) return grown(bar, act.to / 100, placeOf(bar));
       const now = last.scale ?? 100;

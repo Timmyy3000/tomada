@@ -569,6 +569,62 @@ describe("text and graphics on the timeline", () => {
       expect(field()).toHaveValue("lost");
     });
 
+    it("closes the words typed over when they are cleared, and on another frame, where they don't come back", async () => {
+      const { store } = await pressed();
+      const user = userEvent.setup({ delay: null });
+      const field = () => screen.queryByLabelText("Words in the picture");
+      const twice = async () => {
+        for (let i = 0; i < 2; i++) (click(500, 150), fireEvent.pointerUp(window));
+        await vi.waitFor(() => expect(field()).toHaveFocus());
+      };
+      await twice();
+      await user.clear(field()!);
+      await user.tab();
+      await vi.waitFor(() => expect(field()).toBeNull());
+      expect(layer(store, "line-are-3").words).toBe("are");
+      await vi.waitFor(() => expect(shown()).toBeTruthy());
+      await twice();
+      await user.keyboard("were");
+      // The end of the film's words: nothing is on screen there.
+      act(() => store.setState({ frame: 5000 }));
+      act(() => store.setState({ frame: 60 }));
+      expect(field()).toBeNull();
+      await vi.waitFor(() => expect(layer(store, "line-are-3").words).toBe("were"));
+    });
+
+    it("resizes about the right corner though the move before it isn't saved yet", async () => {
+      const { store, client } = await pressed();
+      const real = client.applyEdit.bind(client);
+      let go = () => {};
+      const gate = new Promise<void>((f) => (go = f));
+      client.applyEdit = async (...a) => (await gate, real(...a));
+      // Its box is at 400, 100, and its own place at 90, 20.
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 700, clientY: 150 });
+      fireEvent.pointerUp(window);
+      fireEvent.pointerDown(document.querySelector('[data-corner="se"]')!, { button: 0, clientX: 800, clientY: 200 });
+      fireEvent.pointerMove(window, { clientX: 1000, clientY: 300 });
+      fireEvent.pointerUp(window);
+      await act(async () => go());
+      // Moved by 200 to 290; then twice as big about the box's corner at 600, 100.
+      await vi.waitFor(() => expect(layer(store, "line-are-3").size).toBe(248));
+      expect([layer(store, "line-are-3").x, layer(store, "line-are-3").y]).toEqual([600 + (290 - 600) * 2, 100 + (20 - 100) * 2]);
+    });
+
+    it("has no corners to pull until all of it is measured", async () => {
+      const it = await setup();
+      let answer = () => {};
+      const held = new Promise<void>((f) => (answer = f));
+      it.layerBox.mockImplementation(async (_p, id) => (id === "line-we-2" && (await held), BOXES[id] ?? null));
+      act(() => it.store.setState({ frame: 61 }));
+      fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
+      fireEvent.pointerUp(window);
+      await vi.waitFor(() => expect(shown()).toBeTruthy());
+      expect(document.querySelector("[data-corner]")).toBeNull();
+      await act(async () => answer());
+      await vi.waitFor(() => expect(document.querySelectorAll("[data-corner]")).toHaveLength(4));
+    });
+
     it("still selects what is clicked inside the box, and holds a locked layer", async () => {
       const { store } = await setup();
       fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
@@ -613,6 +669,14 @@ describe("text and graphics on the timeline", () => {
       act(() => store.getState().selectClips(["c-street"]));
       await settles();
       expect(layers(store).map((l) => l.x)).toEqual([0, 10, 10, 500, 0]);
+    });
+
+    it("saves a colour from the swatch to its word when something else is pressed before the picker closes", async () => {
+      const { store } = await opened();
+      await press(/^We, 2 layers/);
+      fireEvent.input(screen.getByLabelText("Pick a colour"), { target: { value: "#0000ff" } });
+      await press(/^are, text/);
+      expect(layers(store).map((l) => l.color)).toEqual([undefined, "#ff6a4d", "#0000ff", "#ffffff", undefined]);
     });
 
     it("typed for a word never goes to its group, though both begin with the same layer", async () => {
