@@ -40,7 +40,8 @@
 .settingValue { flex: 1; min-width: 0; }
 .captions { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: var(--space-8); color: var(--color-text-dim); }
 
-.lost { display: flex; flex-direction: column; gap: var(--space-4); margin: var(--space-12) 0 0; padding: 0; list-style: none; overflow-y: auto; max-height: 220px; }
+.lost { display: flex; flex-direction: column; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.lostScroll { max-height: 220px; margin-top: var(--space-12); }
 .lost li { display: flex; align-items: center; gap: var(--space-12); padding: 6px 0; }
 .lostThumb { flex: none; width: 64px; height: 36px; overflow: hidden; border-radius: var(--radius-clip); background: var(--color-canvas); opacity: 0.45; }
 .lostThumb img,

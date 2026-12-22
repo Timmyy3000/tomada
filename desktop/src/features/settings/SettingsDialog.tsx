@@ -2,6 +2,7 @@ import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
+import { OverlayScroll } from "../../components/OverlayScroll";
 import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
 import appIcon from "../../../src-tauri/icons/128x128.png";
@@ -72,9 +73,9 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
               <X size={18} />
             </IconButton>
           </div>
-          <div className={styles.body}>
+          <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
             {page === "general" ? <General /> : page === "providers" ? <Providers /> : page === "about" ? <About /> : <Shortcuts />}
-          </div>
+          </OverlayScroll>
         </main>
       </div>
     </DialogFrame>
@@ -281,21 +282,21 @@ function Shortcuts() {
             <Button onClick={clear}>Clear search</Button>
           </div>
         ) : (
-          <div className={styles.results} role="region" aria-label="Matching shortcuts" tabIndex={0}>
+          <OverlayScroll wrapperClassName={styles.scroll} className={styles.results} role="region" aria-label="Matching shortcuts" tabIndex={0}>
             {results.map((g) => (
               <section key={g.tab}>
                 <h3 className={styles.resultTitle}>{g.tab}</h3>
                 <ShortcutTable rows={g.rows} caption={g.tab} />
               </section>
             ))}
-          </div>
+          </OverlayScroll>
         )
       ) : (
         <>
           <Tabs id={baseId} label="Shortcut categories" value={tab} onChange={setTab} options={REFERENCE_TABS.map((t) => ({ value: t, label: t }))} />
-          <div id={`${baseId}-panel-${tab}`} role="tabpanel" aria-labelledby={`${baseId}-tab-${tab}`} className={styles.results} tabIndex={0}>
+          <OverlayScroll key={tab} id={`${baseId}-panel-${tab}`} role="tabpanel" aria-labelledby={`${baseId}-tab-${tab}`} wrapperClassName={styles.scroll} className={styles.results} tabIndex={0}>
             <ShortcutTable rows={referenceRows(tab)} caption={tab} />
-          </div>
+          </OverlayScroll>
         </>
       )}
     </>
