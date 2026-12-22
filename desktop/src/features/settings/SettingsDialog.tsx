@@ -184,8 +184,8 @@ function NewProjectsFolder() {
 }
 
 const PROVIDERS: { id: AgentProviderId; mark: typeof CodexMark; install: string }[] = [
-  { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
   { id: "claude", mark: ClaudeMark, install: "Install Claude Code from Anthropic" },
+  { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
 ];
 
 /**
