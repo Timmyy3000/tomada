@@ -21,6 +21,8 @@ from draft_release import fail
 
 WORKFLOW = ".github/workflows/installer.yml"
 TESTS = ".github/workflows/ci.yml"
+# GitHub has no key: a person signs the draft on their own PC.
+UNSIGNED = "**Unsigned.** To sign it: scripts/signing/sign-release.ps1.\n\n"
 ARTIFACT = "tomada-windows-installer"
 # What goes into the installer. main, release branches, tags and runs by hand don't ask: they always build.
 PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan)\.py|docs/releases/.+")
@@ -147,8 +149,8 @@ def say(folder, taken):
     """One line for the run's summary: which file this is."""
     digest, name = (folder / draft_release.SUMS).read_text(encoding="ascii").split()
     if taken:
-        return f"**{name}** is taken from {taken}: the file that was built and tested there.\n\nSHA-256 `{digest}`\n"
-    return f"**{name}** was built here. It is not the file you tried from another run.\n\nSHA-256 `{digest}`\n"
+        return UNSIGNED + f"**{name}** is taken from {taken}: the file that was built and tested there.\n\nSHA-256 `{digest}`\n"
+    return UNSIGNED + f"**{name}** was built here. It is not the file you tried from another run.\n\nSHA-256 `{digest}`\n"
 
 
 def built(repo, branch, api):
