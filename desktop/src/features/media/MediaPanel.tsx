@@ -281,6 +281,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       onClose={closeOptions}
       placement="below"
       offset={-76}
+      gap={3}
       label="View options"
       trigger={
         <IconButton
