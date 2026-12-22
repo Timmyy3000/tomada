@@ -31,6 +31,7 @@ describe("how an answer is drawn", () => {
     expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["At", "What", ""]);
     // A row with more than the header has loses nothing.
     expect(screen.getAllByRole("cell").map((h) => h.textContent)).toEqual(["0:07", "Cut", "and more", "0:09", ""]);
+    expect(screen.getAllByRole("cell").at(-1)).toHaveAttribute("colspan", "2");
     expect(c.querySelector("hr")).not.toBeNull();
   });
 
@@ -52,6 +53,7 @@ describe("how an answer is drawn", () => {
       expect(c.textContent).toBe(text);
       expect(c.querySelector("img, b, script, a, em, strong")).toBeNull();
     }
+    expect(drawn("In C:\\Users\\me\\.cache\\_raw, and \\*so\\*.").textContent).toBe("In C:\\Users\\me\\.cache\\_raw, and *so*.");
     expect(drawn("# Use C#").querySelector("h3")!.textContent).toBe("Use C#");
   });
 
@@ -92,6 +94,30 @@ describe("links in an answer", () => {
     for (const fine of ["the guide", "www.e.f/g", "https://e.co/a/b?c", "version 1.2"]) expect(misleads(fine, fine.includes("e.co") ? "e.co" : "e.f")).toBe(false);
   });
 
+  it.each([
+    ["[https://bank.&#8203;com/login](https://evil.example)", "https://bank.com/login (evil.example)"],
+    ["[https://bank.\u200Bcom/login](https://evil.example)", "https://bank.com/login (evil.example)"],
+    ["[bank\u2060.com](https://evil.example)", "bank.com (evil.example)"],
+    ["[ba\u00ADnk.com](https://evil.example)", "bank.com (evil.example)"],
+    ["[a&#x202E;b](https://evil.example)", "ab"],
+    ["[http://10.0.0.1/login](https://evil.example)", "http://10.0.0.1/login (evil.example)"],
+    ["[10.0.0.1:80](https://evil.example)", "10.0.0.1:80 (evil.example)"],
+    ["[localhost](https://evil.example)", "localhost (evil.example)"],
+    ["[http://localhost:3000](https://evil.example)", "http://localhost:3000 (evil.example)"],
+    ["[https://intranet/x](https://evil.example)", "https://intranet/x (evil.example)"],
+    ["[![https://bank.com](https://bank.com)](https://evil.example)", "![https://bank.com](https://bank.com) (evil.example)"],
+    ["![bank.com](https://evil.example)", "bank.com (evil.example)"],
+    ["[http://10.0.0.1/a](http://10.0.0.1/b)", "http://10.0.0.1/a"],
+    ["[](https://evil.example/x)", "https://evil.example/x"],
+    ["[&#8203;](https://evil.example/x)", "https://evil.example/x"],
+  ])("show where they lead, whatever is hidden in %j", (text, shown) => {
+    expect(drawn(text).textContent).toBe(shown);
+  });
+
+  it("copy a mail address without what is hidden behind it", () => {
+    expect(address("mailto:a@b.co?bcc=c@d.co&body=x")).toEqual({ href: "a@b.co", owner: "a@b.co" });
+  });
+
   it("keep their own brackets and leave the sentence's signs", () => {
     expect(withAddresses("See https://e.f/a_(b), or (https://h.i/j).")).toEqual(["See ", "https://e.f/a_(b)", ", or (", "https://h.i/j", ")."]);
   });
@@ -99,6 +125,7 @@ describe("links in an answer", () => {
   it("have no characters that turn the direction of the text", () => {
     expect(drawn("a\u202Eb [x\u2066y](https://e.f/\u200Fg) `\u202Dc`").textContent).toBe("ab xy c");
     expect(drawn("```\na\u202Eb\n```").textContent).toBe("ab");
+    expect(drawn("a&#x202E;b").textContent).toBe("ab");
   });
 });
 
@@ -123,6 +150,25 @@ describe("an answer that means harm, or is only very long", () => {
     const t = performance.now();
     drawn(text, true);
     expect(performance.now() - t).toBeLessThan(20_000);
+  });
+
+  it("draws a table far wider than its rows in time, as typed", () => {
+    const text = `${"|a".repeat(1900)}|\n${"|-".repeat(1900)}|\n${"a\n".repeat(390)}`;
+    const t = performance.now();
+    const c = drawn(text, true);
+    expect(performance.now() - t).toBeLessThan(10_000);
+    expect(c.querySelectorAll("td, th")).toHaveLength(0);
+    expect(letters(c.textContent!)).toBe(letters(text));
+    // Below the limit of signs, above that of cells.
+    const wide = `${"|a".repeat(300)}|\n${"|-".repeat(300)}|\n${"a\n".repeat(100)}`;
+    expect(drawn(wide).querySelectorAll("td, th")).toHaveLength(0);
+    expect(drawn(`|a|b|c|\n|-|-|-|\n${"|a|b|c|\n".repeat(200)}`).querySelectorAll("td")).toHaveLength(600);
+  });
+
+  it.each(["\u2028", "\u2029", " \u2028x"])("draws 100 KB of backticks before %j in time", (end) => {
+    const t = performance.now();
+    drawn(`${"`".repeat(KB100)}${end}`, true);
+    expect(performance.now() - t).toBeLessThan(10_000);
   });
 
   it("draws many lengths of backticks in time", () => {
