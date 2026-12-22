@@ -855,13 +855,15 @@ function ViewerBody({ project }: { project: Project }) {
 function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: () => void }) {
   const api = useEditorApi();
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const allow = async () => {
     setBusy(true);
+    setFailed(null);
     try {
       await api.getState().client.allowEffects?.(projectId);
       onAllowed();
     } catch (e) {
-      api.getState().notify(plainError(e).text);
+      setFailed(plainError(e).text);
     } finally {
       setBusy(false);
     }
@@ -873,6 +875,7 @@ function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: 
       <Button compact disabled={busy} onClick={() => void allow()}>
         Allow effects
       </Button>
+      {failed && <span role="alert">{failed}</span>}
     </div>
   );
 }

@@ -4,16 +4,18 @@
 //! it over stdio (see `src/adapter/host` and `sidecar.rs`). Files,
 //! dialogs and media playback also go through official plugins. The custom
 //! commands report what the app shows to the session record (`session.rs`),
-//! which agents' engines read; `allow_media` lets the viewer play one media file
-//! outside the workspace; `projects.rs` holds the projects chosen elsewhere; `show_workspace` opens the workspace folder; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
+//! which agents' engines read; `outside.rs` lets the viewer play media outside a
+//! project's folder once the user allows it; `scraps.rs` deletes the app's own leftovers; `projects.rs` holds the projects chosen elsewhere; `show_workspace` opens the workspace folder; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
 //! commands start, feed and stop the
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
 #[cfg(feature = "dev-app")]
 mod dev_app;
+mod outside;
 mod projects;
 mod reveal;
+mod scraps;
 mod session;
 mod sidecar;
 
@@ -47,8 +49,7 @@ fn has_media_extension(p: &Path) -> bool {
 /// Whether `path` is an existing regular media file, by extension, both as named and where it really is (a link
 /// named clip.mp4 that points at a key file is refused). Returns its canonical form.
 /// ponytail: a hard link keeps its own name, so one named clip.mp4 still passes; sniff the content if that matters.
-fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
-    let p = Path::new(path);
+fn media_file(p: &Path) -> Result<std::path::PathBuf, String> {
     if !p.is_absolute() {
         return Err("not an absolute path".into());
     }
@@ -63,21 +64,6 @@ fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
         return Err("not a file".into());
     }
     Ok(canonical)
-}
-
-/// Let the viewer read one media file a project uses outside the workspace: that file only, never its folder.
-/// ponytail: the webview names the file, so any media file on disk can be opened; check it against the open
-/// project's media list here if the webview ever loads content that isn't the app's own.
-#[tauri::command]
-fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let file = media_file(&path)?;
-    let scope = app.asset_protocol_scope();
-    scope.allow_file(&file).map_err(|e| e.to_string())?;
-    // The webview asks with the path as the project names it; allow that spelling too when it differs.
-    if Path::new(&path) != file {
-        scope.allow_file(&path).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
@@ -186,10 +172,11 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        // No grant outlives the app: picked files are copied in at once, and `allow_media` runs again when a project
+        // No grant outlives the app: picked files are copied in at once, and `outside_media` runs again when a project
         // opens. (Builds before 0.1.0-alpha.1 saved theirs in .persisted-scope, an older workspace among them.)
         // Captures the sidecars' environment now, at startup.
         .manage(sidecar::Sidecars::new())
+        .manage(outside::Listed::default())
         .setup(|app| {
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
@@ -239,7 +226,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session_projects,
             session_roots,
-            allow_media,
+            outside::outside_media,
+            outside::answer_outside_media,
+            scraps::remove_scrap,
             show_workspace,
             free_space_at,
             projects::pick_project,
@@ -288,11 +277,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("folder.mp4")).unwrap();
         std::fs::write(dir.join("clip.MP4"), b"x").unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
-        assert!(media_file(dir.join("clip.MP4").to_str().unwrap()).is_ok());
-        assert!(media_file(dir.join("notes.txt").to_str().unwrap()).is_err());
-        assert!(media_file(dir.join("missing.mp4").to_str().unwrap()).is_err());
-        assert!(media_file(dir.join("folder.mp4").to_str().unwrap()).is_err());
-        assert!(media_file("clip.mp4").is_err());
+        assert!(media_file(&dir.join("clip.MP4")).is_ok());
+        assert!(media_file(&dir.join("notes.txt")).is_err());
+        assert!(media_file(&dir.join("missing.mp4")).is_err());
+        assert!(media_file(&dir.join("folder.mp4")).is_err());
+        assert!(media_file(std::path::Path::new("clip.mp4")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -309,9 +298,9 @@ mod tests {
         std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
         // Windows needs Developer Mode or admin rights for a symlink; without them there is nothing to check.
         if link(dir.join("notes.txt"), dir.join("bad.mp4")).is_ok() {
-            assert!(media_file(dir.join("bad.mp4").to_str().unwrap()).is_err());
+            assert!(media_file(&dir.join("bad.mp4")).is_err());
             link(dir.join("clip.mp4"), dir.join("good.mp4")).unwrap();
-            assert!(media_file(dir.join("good.mp4").to_str().unwrap()).is_ok());
+            assert!(media_file(&dir.join("good.mp4")).is_ok());
         } else {
             assert!(cfg!(windows), "symlinks always work on unix");
         }

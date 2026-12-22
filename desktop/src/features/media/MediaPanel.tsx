@@ -560,7 +560,7 @@ function MediaRow({
   /** Below the grid's width (UX): one line, the extension always shown, and no used check (said in the name instead). */
   compact: boolean;
   /** What can be done about a file Tomada can't use here (store.mediaFix). */
-  fix: "copy" | "locate" | null;
+  fix: "allow" | "copy" | "locate" | null;
   onFix: () => void;
   asset: MediaAsset;
   fps: number;
@@ -575,7 +575,7 @@ function MediaRow({
   const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
   const detail = problem ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read.")) : undefined;
   // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
-  const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
+  const short = asset.status === "missing" ? "File not found" : asset.asks ? "Not allowed" : asset.status === "noPreview" ? "Outside workspace" : undefined;
   const detailId = `media-detail-${asset.id}`;
   const item = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
@@ -664,9 +664,9 @@ function MediaRow({
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            title={fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
+            title={fix === "allow" ? "Let this project use this file" : fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
           >
-            {fix === "copy" ? "Copy into workspace" : "Locate…"}
+            {fix === "allow" ? "Allow" : fix === "copy" ? "Copy into workspace" : "Locate…"}
           </button>
         )}
       </span>

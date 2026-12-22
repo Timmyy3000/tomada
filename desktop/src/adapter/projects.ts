@@ -11,7 +11,7 @@ import { joinNative } from "./host/paths";
  * (src-tauri/src/projects.rs): here is only the routing.
  */
 
-export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
+export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
 
 /** Folder clients kept once nothing shows them, for their chats, unfinished work and a quick way back. */
 const KEPT = 3;
@@ -41,6 +41,10 @@ class Projects {
   private readonly exits = new Set<() => void>();
   /** Length and rate of projects opened in this run, for their cards. */
   private readonly seen = new Map<string, Pick<RecentProject, "duration" | "fps">>();
+  /** Projects inside the workspace that have an engine of their own folder all the same: made in the folder for new ones. */
+  private readonly apart = new Set<string>();
+  /** Engines that stopped by themselves and are not started again yet. */
+  private readonly dead = new Set<DesktopEngineClient>();
   private shown: Id | null = null;
   private uses = 0;
 
@@ -51,7 +55,9 @@ class Projects {
     private readonly host: ProjectsHost,
     /** Where new projects go; null is the workspace. */
     private newFolder: string | null,
-  ) {}
+  ) {
+    base.onEngineExit(() => void this.dead.add(base));
+  }
 
   get defaultFolder(): string {
     return this.newFolder ?? this.workspace;
@@ -73,8 +79,10 @@ class Projects {
       this.live.set(key, f);
       client.onEngineExit(() => {
         // Only the project on screen has something to say; any other starts again when it is next opened.
-        if (this.shown && isElsewhere(this.shown) && this.at(this.shown)?.folder === f) for (const cb of this.exits) cb();
-        else this.drop(key);
+        if (this.shown && isElsewhere(this.shown) && this.at(this.shown)?.folder === f) {
+          this.dead.add(client);
+          for (const cb of this.exits) cb();
+        } else this.drop(key);
       });
       return f;
     });
@@ -87,6 +95,7 @@ class Projects {
     const f = this.live.get(key);
     this.live.delete(key);
     this.folders.delete(key);
+    if (f) this.dead.delete(f.client);
     f?.client.close();
   }
 
@@ -96,7 +105,14 @@ class Projects {
     for (const [key] of idle.slice(KEPT)) this.drop(key);
   }
 
+  /** Whether the project at `path` is one made in the folder for new projects, its media beside it. */
+  private isApart(path: string): boolean {
+    const folder = keyOf(split(path)[0]);
+    return folder !== keyOf(this.workspace) && ((this.newFolder !== null && folder === keyOf(this.newFolder)) || this.apart.has(keyOf(path)));
+  }
+
   projectAt(path: string): Id | null {
+    if (isElsewhere(path) && this.isApart(path)) return path;
     return this.base.projectAt(path) ?? (isElsewhere(path) ? path : null);
   }
 
@@ -113,6 +129,8 @@ class Projects {
 
   async createProject(input: NewProject): Promise<Project> {
     if (keyOf(input.folder) === keyOf(this.workspace)) return this.base.createProject(input);
+    // Its drive can have been plugged in since the app started: that opens it again.
+    await this.host.newProjectsFolder();
     const f = await this.folder(input.folder);
     f.used = ++this.uses;
     const project = await f.client.createProject({ ...input, folder: "" });
@@ -126,13 +144,22 @@ class Projects {
 
   async listRecents(): Promise<RecentProject[]> {
     const [here, chosen] = await Promise.all([this.base.listRecents(), this.host.recentProjects().catch(() => [])]);
+    // The workspace's own list has only what is at its top. A project further down that it lacks was chosen, or made in
+    // the folder for new ones.
+    const listed = new Set(here.map((r) => r.id));
     const elsewhere = chosen
-      .filter((c) => this.base.projectAt(c.path) === null)
+      .filter((c) => {
+        const id = this.base.projectAt(c.path);
+        if (id === null || this.isApart(c.path)) return true;
+        if (listed.has(id) || !/[\\/]/.test(id)) return false;
+        this.apart.add(keyOf(c.path));
+        return true;
+      })
       .map((c): RecentProject => {
         const [folder, name] = split(c.path);
         return { id: c.path, name: name.replace(/\.toma$/i, ""), folder, path: c.path, modifiedAt: c.opened, openedAt: c.opened, duration: 0, fps: 0, ...this.seen.get(keyOf(c.path)), missing: !c.present };
       });
-    return [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
+    return [...here.filter((r) => !this.isApart(r.path)), ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
   }
   removeRecent(id: Id): Promise<void> {
     return isElsewhere(id) ? this.host.forgetProject(id) : this.base.removeRecent(id);
@@ -150,7 +177,14 @@ class Projects {
       this.base.showing(null);
       at.folder.client.showing(at.id);
     } else this.base.showing(id);
+    // One whose engine stopped while it was shown starts afresh when it is next opened.
+    for (const [key, f] of [...this.live]) if (f !== at?.folder && this.dead.has(f.client)) this.drop(key);
     this.tidy();
+  }
+
+  /** By path, not by project: it needs no engine. */
+  revealPath(path: string): Promise<void> {
+    return this.base.revealPath(path);
   }
 
   // A chat's id names no project: its own client knows it, and the others do nothing with it.
@@ -170,8 +204,14 @@ class Projects {
     };
   }
   get restartEngine(): (() => Promise<void>) | undefined {
-    const at = this.shown !== null && isElsewhere(this.shown) ? this.at(this.shown) : null;
-    return (at?.folder.client ?? this.base).restartEngine;
+    if (!this.base.restartEngine) return undefined;
+    // Those that stopped, whichever project is shown.
+    return async () => {
+      for (const client of [...this.dead]) {
+        await client.restartEngine?.();
+        this.dead.delete(client);
+      }
+    };
   }
 
   async pickNewProjectsFolder(): Promise<void> {

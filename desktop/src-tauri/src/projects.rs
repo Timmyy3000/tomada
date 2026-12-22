@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_fs::FsExt;
 
 /// How many projects are remembered; the longest unopened goes first.
@@ -34,6 +34,18 @@ struct Saved {
     /// Where new projects go; absent is the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     new_projects: Option<PathBuf>,
+    /// The user's answers about media outside a project's folder (outside.rs), the newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    media: Vec<Answers>,
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+struct Answers {
+    project: PathBuf,
+    #[serde(default)]
+    allowed: Vec<PathBuf>,
+    #[serde(default)]
+    refused: Vec<PathBuf>,
 }
 
 pub struct Projects {
@@ -43,6 +55,8 @@ pub struct Projects {
     waiting: Mutex<Option<String>>,
     /// Removed from Recent in this run, for Undo: only these can be put back without choosing them again.
     removed: Mutex<Vec<Remembered>>,
+    /// The last project dropped on the window. Opening it chooses it; a drop that was cancelled is never opened.
+    dropped: Mutex<Option<PathBuf>>,
 }
 
 fn now() -> u64 {
@@ -50,7 +64,7 @@ fn now() -> u64 {
 }
 
 /// The same path, whichever separators it is written with, and on Windows in whatever case.
-fn same(a: &Path, b: &Path) -> bool {
+pub fn same(a: &Path, b: &Path) -> bool {
     let part = |c: std::path::Component| if cfg!(windows) { c.as_os_str().to_string_lossy().to_lowercase().into() } else { c.as_os_str().to_owned() };
     a.components().map(part).eq(b.components().map(part))
 }
@@ -81,19 +95,64 @@ impl Projects {
     pub fn load(dir: Option<PathBuf>) -> Self {
         let file = dir.map(|d| d.join("projects.json"));
         let saved = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Projects { file, saved: Mutex::new(saved), waiting: Mutex::new(None), removed: Mutex::new(Vec::new()) }
+        Projects { file, saved: Mutex::new(saved), waiting: Mutex::new(None), removed: Mutex::new(Vec::new()), dropped: Mutex::new(None) }
     }
 
     fn change(&self, f: impl FnOnce(&mut Saved)) {
+        if let Err(e) = self.try_change(f) {
+            eprintln!("[tomada] couldn't save the recent projects: {e}");
+        }
+    }
+
+    fn try_change(&self, f: impl FnOnce(&mut Saved)) -> std::io::Result<()> {
         let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut saved);
         saved.projects.sort_by_key(|p| std::cmp::Reverse(p.opened));
         saved.projects.truncate(MOST);
-        let Some(file) = &self.file else { return };
-        let bytes = serde_json::to_vec_pretty(&*saved).unwrap_or_default();
-        if let Err(e) = crate::session::write_atomic(file, &bytes) {
-            eprintln!("[tomada] couldn't save the recent projects: {e}");
+        let over = saved.media.len().saturating_sub(MOST);
+        saved.media.drain(..over);
+        let Some(file) = &self.file else { return Ok(()) };
+        crate::session::write_atomic(file, &serde_json::to_vec_pretty(&*saved)?)
+    }
+
+    /// Media of `project` outside its folder that the user allowed, and that they refused.
+    pub fn answers(&self, project: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        saved.media.iter().find(|a| same(&a.project, project)).map(|a| (a.allowed.clone(), a.refused.clone())).unwrap_or_default()
+    }
+
+    /// Remember an answer about exactly these paths.
+    pub fn answer(&self, project: &Path, paths: &[PathBuf], allow: bool) -> Result<(), String> {
+        self.try_change(|s| {
+            let at = s.media.iter().position(|a| same(&a.project, project));
+            let mut a = at.map(|i| s.media.remove(i)).unwrap_or_else(|| Answers { project: project.into(), ..Answers::default() });
+            for list in [&mut a.allowed, &mut a.refused] {
+                list.retain(|x| !paths.iter().any(|p| same(p, x)));
+            }
+            if allow { &mut a.allowed } else { &mut a.refused }.extend_from_slice(paths);
+            s.media.push(a);
+        })
+        .map_err(|e| format!("Your answer couldn't be saved, so Tomada will ask again next time. {e}"))
+    }
+
+    /// Where the project at `path` really is, when the user chose it: now or in an earlier run, by dropping it, or by
+    /// having new projects go to its folder. Any other is refused by its name alone, before anything looks at it.
+    fn admit(&self, path: &Path) -> Result<PathBuf, String> {
+        let known = self.remembered(path);
+        let dropped = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| same(d, path));
+        // One made in the folder for new projects is the user's own choice too.
+        let folder = self.new_projects().filter(|d| path.parent().is_some_and(|p| same(p, d)));
+        if known.is_none() && !dropped && folder.is_none() {
+            return Err(format!("Choose {} with Open project first.", path.file_name().unwrap_or_default().to_string_lossy()));
         }
+        let real = check(path)?;
+        // A link put in its place since leads somewhere the user didn't choose. By where the folder really is: it can
+        // be a link itself.
+        let own = |d: PathBuf| d.canonicalize().is_ok_and(|d| real.parent().is_some_and(|p| same(p, &plain(d))));
+        if !dropped && !known.is_some_and(|k| same(&k, &real)) && !folder.is_some_and(own) {
+            return Err("That project was replaced by a link to another file. Choose it again with Open project.".into());
+        }
+        self.choose(&real)
     }
 
     /// The user chose this project: remember it. Its real path.
@@ -116,6 +175,7 @@ impl Projects {
         self.change(|s| {
             let (gone, kept) = std::mem::take(&mut s.projects).into_iter().partition(|p| same(&p.path, path));
             s.projects = kept;
+            s.media.retain(|a| !same(&a.project, path));
             removed.extend::<Vec<_>>(gone);
         });
     }
@@ -145,7 +205,7 @@ impl Projects {
 }
 
 /// Give this run's file and media access to a folder.
-fn open_up(app: &AppHandle, folder: &Path) -> Result<(), String> {
+fn open_up<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<(), String> {
     app.fs_scope().allow_directory(folder, true).map_err(|e| e.to_string())?;
     app.asset_protocol_scope().allow_directory(folder, true).map_err(|e| e.to_string())
 }
@@ -162,10 +222,11 @@ pub fn opened_from_system(app: &AppHandle, args: &[String], cwd: Option<&Path>) 
     let _ = app.emit("tomada://open-project", ());
 }
 
-/// Files dropped on the window: projects among them are chosen by that.
+/// Files dropped on the window: a project among them may be opened by that. It isn't looked at or remembered yet: Escape
+/// can have cancelled the drag, which only the webview knows.
 pub fn dropped(app: &AppHandle, paths: &[PathBuf]) {
     if let [path] = paths {
-        let _ = app.state::<Projects>().choose(path);
+        *app.state::<Projects>().dropped.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
     }
 }
 
@@ -190,20 +251,8 @@ pub async fn pick_project(app: AppHandle, window: tauri::WebviewWindow) -> Resul
 
 /// Give the app access to a project the user chose, now or in an earlier run. Its real path; any other is refused.
 #[tauri::command(async)]
-pub fn open_chosen_project(app: AppHandle, state: State<'_, Projects>, path: String) -> Result<String, String> {
-    // First, so a missing file or an unusable folder is said as that.
-    let real = check(Path::new(&path))?;
-    let known = state.remembered(Path::new(&path));
-    // One made in the folder for new projects is the user's own choice too.
-    let mine = || state.new_projects().is_some_and(|d| Path::new(&path).parent().is_some_and(|p| same(p, &d)));
-    if known.is_none() && !mine() {
-        return Err(format!("Choose {} with Open project first.", Path::new(&path).file_name().unwrap_or_default().to_string_lossy()));
-    }
-    // A link put in its place since leads somewhere the user didn't choose.
-    if known.is_some_and(|k| !same(&k, &real)) {
-        return Err("That project was replaced by a link to another file. Choose it again with Open project.".into());
-    }
-    state.choose(&real)?;
+pub fn open_chosen_project<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, path: String) -> Result<String, String> {
+    let real = state.admit(Path::new(&path))?;
     open_up(&app, real.parent().ok_or("not in a folder")?)?;
     Ok(real.to_str().ok_or("the file's name isn't valid text")?.to_owned())
 }
@@ -216,22 +265,30 @@ pub struct Recent {
     present: bool,
 }
 
+/// `ask` of each item, each on a thread of its own; None for one that hasn't answered in `LOOK`. A disk or server that is
+/// gone holds up nothing but itself.
+pub fn answers_in_time<T: Send + 'static, A: Send + 'static>(items: Vec<T>, ask: impl Fn(T) -> A + Send + Sync + 'static) -> Vec<Option<A>> {
+    let (tell, hear) = std::sync::mpsc::channel();
+    let mut answers: Vec<Option<A>> = items.iter().map(|_| None).collect();
+    let ask = std::sync::Arc::new(ask);
+    for (i, item) in items.into_iter().enumerate() {
+        let (tell, ask) = (tell.clone(), ask.clone());
+        std::thread::spawn(move || tell.send((i, ask(item))));
+    }
+    drop(tell);
+    let until = std::time::Instant::now() + LOOK;
+    while let Ok((i, answer)) = hear.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+        answers[i] = Some(answer);
+    }
+    answers
+}
+
 /// The remembered projects, newest first. One whose disk doesn't answer in time counts as away.
 #[tauri::command(async)]
 pub fn recent_projects(state: State<'_, Projects>) -> Vec<Recent> {
     let list = state.list();
-    let (tell, hear) = std::sync::mpsc::channel();
-    for (i, p) in list.iter().enumerate() {
-        let (tell, path) = (tell.clone(), p.path.clone());
-        std::thread::spawn(move || tell.send((i, path.is_file())));
-    }
-    drop(tell);
-    let mut present = vec![false; list.len()];
-    let until = std::time::Instant::now() + LOOK;
-    while let Ok((i, there)) = hear.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
-        present[i] = there;
-    }
-    list.into_iter().zip(present).filter_map(|(p, present)| Some(Recent { path: p.path.to_str()?.to_owned(), opened: p.opened, present })).collect()
+    let present = answers_in_time(list.iter().map(|p| p.path.clone()).collect(), |p| p.is_file());
+    list.into_iter().zip(present).filter_map(|(p, there)| Some(Recent { path: p.path.to_str()?.to_owned(), opened: p.opened, present: there == Some(true) })).collect()
 }
 
 #[tauri::command]
@@ -245,11 +302,12 @@ pub fn restore_project(state: State<'_, Projects>, path: String) {
     state.restore(Path::new(&path));
 }
 
-/// Where new projects go: null for the workspace. Ready to use when it is there.
+/// Where new projects go: null for the workspace. Ready to use when it is there, so it is asked for at the start and again
+/// before each new project: its drive can have been plugged in since.
 #[tauri::command(async)]
-pub fn new_projects_folder(app: AppHandle, state: State<'_, Projects>) -> Option<String> {
+pub fn new_projects_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>) -> Option<String> {
     let dir = state.new_projects()?;
-    if dir.is_dir() && folder_ok(&dir).is_ok() {
+    if answers_in_time(vec![dir.clone()], |d| folder_ok(&d).is_ok()) == [Some(true)] {
         let _ = open_up(&app, &dir);
     }
     dir.to_str().map(str::to_owned)
@@ -328,6 +386,127 @@ mod tests {
             assert!(folder_ok(&f).is_err(), "{}", f.display());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `open_chosen_project` in an app with nothing granted: what it answers, and whether it may read a file there after.
+    fn opened(projects: Projects, path: &Path) -> (Result<String, String>, bool) {
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(projects).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let said = open_chosen_project(app.handle().clone(), app.state(), path.to_str().unwrap().into());
+        let granted = app.fs_scope().is_allowed(path.parent().unwrap().join("media/a.mp4"));
+        (said, granted)
+    }
+
+    /// A folder link: a junction on Windows, which needs no rights.
+    fn link_folder(to: &Path, at: &Path) {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    #[test]
+    fn opens_a_chosen_project_and_its_folder() {
+        let dir = temp("open");
+        let cut = dir.join("film/cut.toma");
+        let p = Projects::load(None);
+        p.choose(&cut).unwrap();
+        let (said, granted) = opened(p, &cut);
+        assert!(same(Path::new(&said.unwrap()), &cut));
+        assert!(granted);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_one_nobody_chose_before_looking_at_it() {
+        let dir = temp("unchosen");
+        let (said, granted) = opened(Projects::load(None), &dir.join("film/cut.toma"));
+        assert_eq!(said.unwrap_err(), "Choose cut.toma with Open project first.");
+        assert!(!granted);
+        // Told apart from one that isn't there only by looking: the same words show nothing did.
+        let gone = if cfg!(windows) { r"\\tomada-no-such-server\share\gone.toma" } else { "/no/such/gone.toma" };
+        let t = std::time::Instant::now();
+        assert_eq!(opened(Projects::load(None), Path::new(gone)).0.unwrap_err(), "Choose gone.toma with Open project first.");
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_chosen_project_that_became_a_link() {
+        let dir = temp("replaced");
+        std::fs::create_dir_all(dir.join("secret")).unwrap();
+        std::fs::write(dir.join("secret/cut.toma"), b"x").unwrap();
+        let p = Projects::load(None);
+        p.choose(&dir.join("film/cut.toma")).unwrap();
+        std::fs::remove_dir_all(dir.join("film")).unwrap();
+        link_folder(&dir.join("secret"), &dir.join("film"));
+        let (said, granted) = opened(p, &dir.join("film/cut.toma"));
+        assert!(said.unwrap_err().contains("replaced by a link"));
+        assert!(!granted);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_link_in_the_new_projects_folder_is_refused_but_the_folder_may_be_one() {
+        let dir = temp("newlink");
+        for d in ["real", "secret"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("cut.toma"), b"x").unwrap();
+        }
+        link_folder(&dir.join("real"), &dir.join("chosen"));
+        let with = |folder: &str| {
+            let p = Projects::load(None);
+            p.change(|s| s.new_projects = Some(dir.join(folder)));
+            p
+        };
+        assert!(opened(with("real"), &dir.join("real/cut.toma")).0.is_ok());
+        assert!(opened(with("chosen"), &dir.join("chosen/cut.toma")).0.is_ok());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(dir.join("secret/cut.toma"), dir.join("real/link.toma"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(dir.join("secret/cut.toma"), dir.join("real/link.toma"));
+        // Windows needs Developer Mode or admin rights for a file link; CI has them.
+        if linked.is_ok() {
+            for folder in ["real", "chosen"] {
+                let (said, _) = opened(with(folder), &dir.join(folder).join("link.toma"));
+                assert!(said.unwrap_err().contains("replaced by a link"), "{folder}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_project_is_remembered_only_once_it_is_opened() {
+        let dir = temp("dropped");
+        let cut = dir.join("film/cut.toma");
+        let p = Projects::load(None);
+        *p.dropped.lock().unwrap() = Some(cut.clone());
+        assert!(p.list().is_empty());
+        assert!(p.admit(&cut).is_ok());
+        assert_eq!(p.list().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_projects_folder_that_comes_back_is_open_again() {
+        let dir = temp("replugged");
+        let p = Projects::load(None);
+        p.change(|s| s.new_projects = Some(dir.join("usb")));
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(p).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let ask = || new_projects_folder(app.handle().clone(), app.state());
+        assert!(ask().is_some());
+        assert!(!app.fs_scope().is_allowed(dir.join("usb/a.toma")));
+        std::fs::create_dir_all(dir.join("usb")).unwrap();
+        ask();
+        assert!(app.fs_scope().is_allowed(dir.join("usb/a.toma")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_holds_up_nothing() {
+        let t = std::time::Instant::now();
+        let said = answers_in_time(vec![0, 60], |s| std::thread::sleep(Duration::from_secs(s)));
+        assert_eq!(said, [Some(()), None]);
+        assert!(t.elapsed() < LOOK * 2);
     }
 
     #[test]

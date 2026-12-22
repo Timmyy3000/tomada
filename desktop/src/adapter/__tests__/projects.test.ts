@@ -9,7 +9,7 @@ const WORK = "C:\\Users\\ana\\Documents\\Tomada";
 /** A client of one folder: records its calls, and answers with projects named by their file. */
 function fake(folder: string) {
   const calls: [string, ...unknown[]][] = [];
-  let exit = () => {};
+  const exits = new Set<() => void>();
   const project = (id: string) => ({ id, name: id, path: `${folder}\\${id}`, sequence: { fps: 30, clips: [{ start: 0, duration: 90 }] }, media: [] }) as unknown as Project;
   const say = <T>(name: string, answer: (...a: never[]) => T) => (...a: unknown[]) => (calls.push([name, ...a]), answer(...(a as never[])));
   const client = {
@@ -19,18 +19,19 @@ function fake(folder: string) {
     projectAt: (p: string) => (p.toLowerCase().startsWith(`${WORK.toLowerCase()}\\`) ? p.slice(WORK.length + 1).replace(/\\/g, "/") : null),
     openProject: say("openProject", async (id: string) => project(id)),
     createProject: say("createProject", async (i: { name: string }) => project(`${i.name}.toma`)),
-    listRecents: async () => [{ id: "here.toma", name: "here", openedAt: 5 }],
+    listRecents: async () => [{ id: "here.toma", name: "here", path: `${WORK}\\here.toma`, openedAt: 5 }],
     removeRecent: say("removeRecent", async () => {}),
     applyEdit: say("applyEdit", async () => "edited"),
     exportVideo: say("exportVideo", () => new Promise(() => {})),
     enginePicture: say("enginePicture", (id: string) => `${folder}|${id}`),
     showing: say("showing", () => {}),
     stopAgent: say("stopAgent", () => {}),
-    onEngineExit: (cb: () => void) => ((exit = cb), () => {}),
+    onEngineExit: (cb: () => void) => (exits.add(cb), () => exits.delete(cb)),
+    revealPath: say("revealPath", async () => {}),
     restartEngine: async () => void calls.push(["restartEngine"]),
     close: say("close", () => {}),
   };
-  return { client: client as unknown as DesktopEngineClient, calls, exit: () => exit() };
+  return { client: client as unknown as DesktopEngineClient, calls, exit: () => exits.forEach((cb) => cb()) };
 }
 
 function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null) {
@@ -46,6 +47,7 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     recentProjects: async () => [],
     forgetProject: vi.fn(async () => {}),
     restoreProject: vi.fn(async () => {}),
+    newProjectsFolder: vi.fn(async () => null),
     pickNewProjectsFolder: async () => "E:\\films",
     resetNewProjectsFolder: async () => {},
     ...over,
@@ -138,5 +140,61 @@ describe("projects anywhere", () => {
     await client.restartEngine!();
     expect(opened.get("D:\\b")!.calls.at(-1)).toEqual(["restartEngine"]);
     expect(base.calls.some((c) => c[0] === "restartEngine")).toBe(false);
+  });
+
+  it("keeps a project made in a folder inside the workspace on Home, with the engine of that folder", async () => {
+    const clients = `${WORK}\\Clients`;
+    const one = `${clients}\\one.toma`;
+    const { client, base, opened, host } = setup({ recentProjects: async () => [{ path: one, opened: 9, present: true }, { path: `${WORK}\\here.toma`, opened: 8, present: true }] }, clients);
+    expect((await client.createProject({ name: "one", folder: client.defaultFolder })).id).toBe(one);
+    // Asked again first: the folder's drive can have come back.
+    expect(host.newProjectsFolder).toHaveBeenCalled();
+    expect((await client.listRecents()).map((r) => r.id)).toEqual([one, "here.toma"]);
+    expect(client.projectAt!(one)).toBe(one);
+    // Still so once new projects go elsewhere: its media is beside it.
+    await client.resetNewProjectsFolder!();
+    expect((await client.listRecents()).map((r) => r.id)).toEqual([one, "here.toma"]);
+    expect(client.projectAt!(one)).toBe(one);
+    await client.openProject(one);
+    expect(opened.get(clients)!.calls.at(-1)).toEqual(["openProject", "one.toma"]);
+    expect(base.calls).toEqual([]);
+  });
+
+  it("restarts the engine that stopped, not the one of the project shown", async () => {
+    const { client, base, opened } = setup();
+    const said = vi.fn();
+    client.onEngineExit!(said);
+    await client.openProject("D:\\a\\cut.toma");
+    client.showing!("D:\\a\\cut.toma");
+    base.exit();
+    expect(said).toHaveBeenCalledTimes(1);
+    await client.restartEngine!();
+    const restarted = (f: ReturnType<typeof fake>) => f.calls.filter((c) => c[0] === "restartEngine").length;
+    expect([restarted(base), restarted(opened.get("D:\\a")!)]).toEqual([1, 0]);
+    // Once is enough.
+    await client.restartEngine!();
+    expect(restarted(base)).toBe(1);
+  });
+
+  it("starts a new engine for a project whose engine stopped before the person went Home", async () => {
+    const { client, base, opened, open } = setup();
+    await client.openProject("D:\\a\\cut.toma");
+    client.showing!("D:\\a\\cut.toma");
+    const first = opened.get("D:\\a")!;
+    first.exit();
+    client.showing!(null);
+    expect(first.calls.at(-1)).toEqual(["close"]);
+    await client.restartEngine!();
+    expect(base.calls.some((c) => c[0] === "restartEngine")).toBe(false);
+    await client.openProject("D:\\a\\cut.toma");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a project elsewhere in Explorer by its whole path, open or not", async () => {
+    const { client, base } = setup();
+    await client.revealPath!("D:\\a\\cut.toma");
+    await client.openProject("D:\\a\\cut.toma");
+    await client.revealPath!("D:\\a\\cut.toma");
+    expect(base.calls).toEqual([["revealPath", "D:\\a\\cut.toma"], ["revealPath", "D:\\a\\cut.toma"]]);
   });
 });

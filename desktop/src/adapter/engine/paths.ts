@@ -54,11 +54,11 @@ export function mediaPath(root: string, p: string): string {
 }
 
 /**
- * Whether MediaInfo.path is a file outside `root`: only an absolute path (0.15) can be, and only when it isn't under
- * the root. Preview and export in this app read the root alone, so this is the one test for both.
+ * Whether MediaInfo.path is a file outside `root`: an absolute path (0.15) that isn't under it, or one that climbs out
+ * with "..". Preview and export in this app read the root alone, so this is the one test for both.
  */
 export function outsideWorkspace(root: string, p: string): boolean {
-  return isAbsolute(p) && relativeTo(root, stripVerbatim(p)) === null;
+  return relativeTo(root, mediaPath(root, p)) === null;
 }
 
 /** A path relative to the root, made absolute for display, in the root's own style. */

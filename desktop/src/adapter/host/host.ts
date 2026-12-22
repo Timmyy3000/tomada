@@ -2,8 +2,9 @@ import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api
 import { listen } from "@tauri-apps/api/event";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
+import type { OutsideMedia } from "../engine/engineClient";
 import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
 import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix, toEngineRelative, uniqueName } from "./paths";
@@ -186,7 +187,7 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
   const slash = path.lastIndexOf("/");
   const folder = joinNative(stripVerbatimPrefix(root), slash < 0 ? "" : path.slice(0, slash));
   const name = path.slice(slash + 1);
-  for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
+  for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await removeScrap(joinNative(folder, e.name));
 }
 
 const PREVIEW_DIR = ".tomada-preview";
@@ -202,7 +203,7 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
   const name = safeFileName(engine);
   const mine = joinNative(all, name);
   await mkdir(mine, { recursive: true });
-  for (const e of await readDir(all).catch(() => [])) if (e.isDirectory && e.name !== name) await remove(joinNative(all, e.name), { recursive: true }).catch(() => {});
+  for (const e of await readDir(all).catch(() => [])) if (e.isDirectory && e.name !== name) await removeScrap(joinNative(all, e.name)).catch(() => {});
   const files: PreviewFile[] = [];
   for (const e of await readDir(mine)) {
     const path = joinNative(mine, e.name);
@@ -210,13 +211,13 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
     const made = info?.mtime?.getTime() ?? 0;
     // Paused frames are one run's own: another window may still show today's.
     const kept = e.name.startsWith("part-") ? 7 * DAY_MS : DAY_MS;
-    if (Date.now() - made > kept) await remove(path).catch(() => {});
+    if (Date.now() - made > kept) await removeScrap(path).catch(() => {});
     else files.push({ name: e.name, bytes: info?.size ?? 0, at: made });
   }
   return {
     folder: toEngineRelative(`${PREVIEW_DIR}/${name}`),
     files,
-    remove: (file) => remove(joinNative(mine, file)),
+    remove: (file) => removeScrap(joinNative(mine, file)),
     bytes: async (file) => (await stat(joinNative(mine, file))).size,
     free: () => invoke<number | null>("free_space_at", { path: mine }),
   };
@@ -232,19 +233,14 @@ export async function fileExists(absPath: string): Promise<boolean> {
 }
 
 /**
- * Open one media file outside the workspace to the viewer (src-tauri allow_media: that file only, media
- * extensions only). False outside the app or when the host refuses; the asset then shows "Outside workspace".
+ * What the user said about media `project` lists outside its folder, one answer per path. The native side opens the
+ * allowed files to the viewer, looks at no others, and knows what the project lists by itself (src-tauri/src/outside.rs).
  */
-export async function allowMedia(absPath: string): Promise<boolean> {
-  if (!isTauri()) return false;
-  try {
-    await invoke("allow_media", { path: stripVerbatimPrefix(absPath) });
-    return true;
-  } catch (e) {
-    console.warn(`Tomada: can't preview ${absPath} (${String(e)}).`);
-    return false;
-  }
-}
+export const outsideMedia = (project: string, paths: string[]): Promise<OutsideMedia[]> => ask("outside_media", { project, paths });
+export const answerOutsideMedia = (project: string, paths: string[], allow: boolean): Promise<string | null> => ask("answer_outside_media", { project, paths, allow });
+
+/** Delete one of the app's own files: a preview picture or its folder, or a render's leftover. Any other is refused (src-tauri/src/scraps.rs). */
+const removeScrap = (path: string): Promise<void> => ask("remove_scrap", { path });
 
 const CHUNK = 4 * 1024 * 1024;
 
@@ -347,7 +343,8 @@ export interface Host {
   removeExportScraps(root: string, rel: string): Promise<void>;
   previewFolder(root: string, engine: string): Promise<PreviewFolder>;
   fileExists(absPath: string): Promise<boolean>;
-  allowMedia(absPath: string): Promise<boolean>;
+  outsideMedia(project: string, paths: string[]): Promise<OutsideMedia[]>;
+  answerOutsideMedia(project: string, paths: string[], allow: boolean): Promise<string | null>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -379,7 +376,8 @@ export const host: Host = {
   removeExportScraps,
   previewFolder,
   fileExists,
-  allowMedia,
+  outsideMedia,
+  answerOutsideMedia,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

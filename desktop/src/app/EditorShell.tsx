@@ -1,3 +1,4 @@
+import { AllowMedia } from "../features/media/AllowMedia";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
@@ -242,6 +243,7 @@ export function EditorShell() {
           )}
           <ShortcutsHost />
           <ExportHost />
+          <AllowMedia />
           <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </IconButton>

@@ -43,6 +43,10 @@ describe("effect files (docs/effect-files.md)", () => {
     const clip = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [engineClip] }, { width: 1920, height: 1080 }, FPS).clips[0]!;
     expect(clip.effects).toEqual([{ id: "b", effect: "blur", radius: 12 }, { id: "d", effect: "film_look", radius: 0 }]);
     expect(clip.keyframes).toBeUndefined();
+    // A file's own param can be called "radius" too: it isn't Blur's.
+    const radius = (effect: string) => ({ property: "effect" as const, effect, param: "radius", keys: [{ at: "0", value: 3, ease: "linear" as const }] });
+    const both = { ...engineClip, keyframes: [radius("d"), radius("b")] };
+    expect(toSequence({ frame_rate: "30", audio_rate: 48000, clips: [both] }, { width: 1920, height: 1080 }, FPS).clips[0]!.keyframes).toMatchObject([{ effect: "b", param: "radius" }]);
     expect(maxRadius(clip.effects!, "b")).toBe(100);
   });
 
@@ -68,6 +72,15 @@ describe("effect files (docs/effect-files.md)", () => {
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Allow effects" })).toBeNull());
     expect(client.allowEffects).toHaveBeenCalledWith("p-walkthrough");
     await vi.waitFor(() => expect(document.querySelector('img[src^="asset://still"]')).not.toBeNull());
+  });
+
+  it("say so on the spot when the permission couldn't be saved", async () => {
+    const { client, store } = await setup();
+    client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn't save that these effects are allowed."));
+    render(<StoreContext.Provider value={store}><Viewer /></StoreContext.Provider>);
+    await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Allow effects" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't save that these effects are allowed");
+    expect(screen.getByRole("button", { name: "Allow effects" })).toBeEnabled();
   });
 });
 

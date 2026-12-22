@@ -57,6 +57,13 @@ export function lackingOriginals(message: string): LackingOriginal[] {
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
 
+/** What the host says about one media file outside the root: not answered yet, not allowed, or allowed and there or not. */
+export interface OutsideMedia {
+  state: "ask" | "refused" | "ready" | "missing";
+  /** Looking at it contacts another computer. */
+  network: boolean;
+}
+
 export interface EngineClientOptions {
   /** Milliseconds; injectable for tests. */
   now?: () => number;
@@ -64,8 +71,13 @@ export interface EngineClientOptions {
   newId?: () => string;
   /** Host check that a linked media file is still on disk (absolute path). Without it, media isn't checked. */
   mediaPresent?: (absolutePath: string) => Promise<boolean>;
-  /** Open one media file outside the workspace to the viewer. Resolves false when the host can't. */
-  allowMedia?: (absolutePath: string) => Promise<boolean>;
+  /**
+   * What the user has said about media `project` (absolute) lists outside the root, one answer per path; the host opens
+   * the allowed ones to the viewer. Nothing else may look at such a path before that: a look can contact a server.
+   */
+  outsideMedia?: (project: string, paths: string[]) => Promise<OutsideMedia[]>;
+  /** Remember the user's answer for those paths. Resolves to why it holds only for this run, or null. */
+  answerOutsideMedia?: (project: string, paths: string[], allow: boolean) => Promise<string | null>;
   /** Host mapping from an absolute media path to a URL the webview can play. */
   mediaUrl?: (absolutePath: string) => string | undefined;
   timeoutMs?: number;
@@ -93,6 +105,8 @@ interface Open {
   storedSolo: Set<Id>;
   /** main's undo and redo state, as the engine reports it. */
   history: History;
+  /** Media outside the root that the user hasn't allowed (hashes). */
+  unlooked: Set<string>;
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
@@ -320,7 +334,7 @@ export class EngineClient implements TomadaClient {
   previewAudio(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null {
     const spawn = this.options.exportEngine;
     const o = this.open.get(projectId);
-    if (!spawn || !o) return null;
+    if (!spawn || !o || this.held(o)) return null;
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
@@ -335,6 +349,10 @@ export class EngineClient implements TomadaClient {
     const url = this.options.mediaUrl;
     if (!o || !folder || !url || !this.options.exportEngine) return null;
     const { rel, head: revision, fps } = o;
+    if (this.held(o)) {
+      const refuse = () => Promise.reject(EngineError.own("media", "Parts of the picture are missing until you allow this project's files from outside its folder. Choose Allow in Media."));
+      return { state: { ...o.state, canvas: o.canvas, timeline: o.timeline }, fps, frame: refuse, stretch: refuse, drawn: async () => new Map(), room: async () => ({ fits: true, removed: [] }), prune: async () => {} };
+    }
     const store = () => {
       this.previewStore ??= folder().then((f) => new PreviewStore(f));
       this.previewStore.catch(() => (this.previewStore = null));
@@ -379,7 +397,25 @@ export class EngineClient implements TomadaClient {
 
   async allowEffects(projectId: Id): Promise<void> {
     const p = await this.require(projectId);
-    await this.mcp.callTool("effect_allow", { project: p.rel });
+    const r = await this.mcp.callTool<{ notes?: string[] }>("effect_allow", { project: p.rel });
+    // Allowed only until that engine stops, and the pictures are drawn by another.
+    if (r.notes?.length) throw EngineError.own("io", `Tomada couldn't save that these effects are allowed, so it can't draw them yet. ${r.notes.join(" ")}`);
+  }
+
+  /**
+   * Whether a clip uses a file the user hasn't allowed. The engine must not draw or play the timeline then: it looks for
+   * the file's folder before it refuses one outside its root.
+   */
+  private held(p: Open): boolean {
+    return p.timeline.clips.some((c) => p.unlooked.has(c.media));
+  }
+
+  /** The user's answer about media outside the project's folder; every asset again, as it is after it. */
+  async answerOutsideMedia(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }> {
+    const p = await this.require(projectId);
+    const paths = assetIds.map((id) => p.media.get(id)).filter((m) => m !== undefined).map((m) => mediaPath(this.root, m.path));
+    const note = (await this.options.answerOutsideMedia?.(joinRoot(this.root, p.rel), paths, allow)) ?? null;
+    return { media: await this.assets(p), note };
   }
 
   unsupported(cap: Capability): string | null {
@@ -593,7 +629,7 @@ export class EngineClient implements TomadaClient {
   /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */
   private async result(p: Open, fpsBefore: number): Promise<EditResult> {
     const r: EditResult = { sequence: structuredClone(p.seq), ...p.history };
-    if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
+    if (p.seq.fps !== fpsBefore) r.media = await this.assets(p);
     return r;
   }
 
@@ -749,6 +785,7 @@ export class EngineClient implements TomadaClient {
    */
   async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<ProjectCopyResult> {
     const p = await this.require(projectId);
+    if (p.unlooked.size) throw EngineError.own("media", "The copy needs every file this project uses. Allow the ones outside its folder in Media first.");
     const output = `${EXPORTS_DIR}/${folderName}`;
     const args = { project: p.rel, output };
     // As slow as a USB stick's 5 MB/s; a timeout only guards against a stuck engine.
@@ -1010,6 +1047,7 @@ export class EngineClient implements TomadaClient {
       media: new Map(),
       storedSolo: new Set(),
       history: { canUndo: false, canRedo: false },
+      unlooked: this.open.get(rel)?.unlooked ?? new Set(),
       timeline,
       canvas: status.state.canvas,
       state: {},
@@ -1025,7 +1063,7 @@ export class EngineClient implements TomadaClient {
 
   private async projectOf(p: Open): Promise<Project> {
     const rel = p.rel;
-    const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
+    const media = await this.assets(p);
     return {
       id: rel,
       name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
@@ -1049,18 +1087,30 @@ export class EngineClient implements TomadaClient {
     return { rate: r.bins_per_second, peak, ...(r.source_start ? { start: toNumber(parseTime(r.source_start)) } : {}) };
   }
 
-  private async asset(m: EngineMedia, p: Open): Promise<MediaAsset> {
+  /** Every asset of `p`. The host is asked once about all the media outside the root. */
+  private async assets(p: Open): Promise<MediaAsset[]> {
+    const all = [...p.media.values()];
+    const outside = all.filter((m) => outsideWorkspace(this.root, m.path));
+    const paths = outside.map((m) => mediaPath(this.root, m.path));
+    const said = outside.length ? await this.options.outsideMedia?.(joinRoot(this.root, p.rel), paths).catch(() => undefined) : undefined;
+    const answers = new Map(outside.map((m, i) => [m.hash, said?.[i] ?? { state: "refused" as const, network: false }]));
+    p.unlooked = new Set([...answers].filter(([, a]) => a.state === "ask" || a.state === "refused").map(([hash]) => hash));
+    return Promise.all(all.map((m) => this.asset(m, p, answers.get(m.hash))));
+  }
+
+  private async asset(m: EngineMedia, p: Open, answer?: OutsideMedia): Promise<MediaAsset> {
     const fps = p.fps;
     let addedAt = this.addedAt.get(m.hash);
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const abs = mediaPath(this.root, m.path);
-    const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
-    const previewable = present !== false && !!this.options.allowMedia && outsideWorkspace(this.root, m.path) && (await this.options.allowMedia(abs));
+    const outside = outsideWorkspace(this.root, m.path);
+    const present = outside ? answer?.state !== "missing" : this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
     const asset = toMediaAsset(m, fps, {
       root: this.root,
       addedAt,
       ...(present === undefined ? {} : { present }),
-      ...(previewable ? { previewable } : {}),
+      // Without a host to ask, there is nobody to allow it either.
+      ...(outside && answer && this.options.outsideMedia ? { answer } : {}),
       ...(this.options.mediaUrl ? { mediaUrl: this.options.mediaUrl } : {}),
     });
     // The waveform reads its levels from the engine, at the file's full rate, instead of decoding the file in the UI.
