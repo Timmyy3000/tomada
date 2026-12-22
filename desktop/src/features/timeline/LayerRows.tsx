@@ -77,7 +77,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
       };
       let now: ReturnType<typeof plan> | null = null;
       let shown: Drag | null = null;
-      let fixed = grip === "move" ? carriedReason(bar) : null;
+      let fixed = grip === "move" ? carriedReason(bar, "shift") : null;
       const still = !!fixed;
       track(
         (ev) => {

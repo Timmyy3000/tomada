@@ -206,7 +206,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   }, [boxes, key, frame, seq.layers, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bar = path?.at(-1);
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !carriedReason(bar) && !api.getState().unsupported("layers");
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !carriedReason(bar, "move") && !api.getState().unsupported("layers");
   useEffect(() => {
     let live = true;
     setMids(null);

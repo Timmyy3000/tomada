@@ -38,6 +38,10 @@ The alpha installer isn't signed, so SmartScreen stops it the first time with "W
 
 Only do this for an installer you downloaded from the project's own Releases page.
 
+## "Smart App Control blocked an app that may be unsafe"
+
+On some Windows 11 PCs, Smart App Control blocks Tomada and offers no way to run it, because Tomada isn't signed yet. We're working on signing it. Until then, Tomada won't run on a PC where Smart App Control is on. You can see whether it's on in **Windows Security > App & browser control > Smart App Control**.
+
 ## Where things live
 
 | What | Where |

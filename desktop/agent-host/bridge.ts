@@ -24,7 +24,7 @@ const HIDDEN = new Set(["project_watch", "project_unwatch", "effect_allow"]);
 /** What a provider is told of the tools before it has seen any: the names of things people ask for, and what to ask them first. */
 const INSTRUCTIONS =
   "Tomada edits the video project open in the app. Read project_status with detail full before the first edit; every edit names the revision it was made on. " +
-  "Besides cutting video and sound you can: put text and vector graphics on the timeline with a start and duration, over the footage or behind it (add_text, add_vector, set_layer), and move, scale, turn and fade them with keyframes; " +
+  "Besides cutting video and sound you can: put text and vector graphics on the timeline with a start and duration, over the footage or behind it (add_text, add_vector, set_layer), and move, scale, turn and fade them with keyframes. For the font of a text use the user's, or the bundled one: asset_import with path \"DM Sans\" (or \"DM Sans 700\") and kind font. You can also " +
   "keep graphics that belong together in a group and animate them as one (group, set_group, move_group); show part of a clip through a shape or a matte (set_mask); " +
   "cut people out of a video, for words behind a person or a soft background (matte_make, then set_mask); it needs a download of about 140 MB the first time, so ask the user before you agree to it; " +
   "change colour with colour_adjust and add or write effects (effect_list, effect_create, add_effect), on clips and on text and graphics; hide and lock tracks and layers; and make captions. " +

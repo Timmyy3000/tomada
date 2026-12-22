@@ -101,11 +101,12 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number, set: unknown = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Group = { group: string; hidden?: boolean; locked?: boolean; keyframes?: { keys?: unknown[] }[] };
+  type Group = { group: string; hidden?: boolean; locked?: boolean; keyframes?: { property: string; keys?: unknown[] }[] };
   type Raw = { id: string; group?: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
   return (layers as Raw[]).map((l): Layer => {
     // "page/card" is in "page" too (docs/groups.md).
     const around = l.group && Array.isArray(set) ? (set as Group[]).filter((g) => `${l.group}/`.startsWith(`${g.group}/`)) : [];
+    const lanes = around.flatMap((g) => g.keyframes ?? []).filter((k) => k.keys?.length);
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
@@ -134,7 +135,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, set: unkno
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.hidden || around.some((g) => g.hidden) ? { hidden: true } : {}),
       ...(l.locked || around.some((g) => g.locked) ? { locked: true } : {}),
-      ...(around.some((g) => g.keyframes?.some((k) => k.keys?.length)) ? { carried: true as const } : {}),
+      ...(lanes.length ? { carried: lanes.some((k) => k.property !== "opacity") ? ("moves" as const) : ("fades" as const) } : {}),
       ...(l.tracking_px ? { tracking: l.tracking_px } : {}),
       ...(scale !== 1 ? { scale: scale * 100 } : {}),
       ...(placed !== 1 ? { placed } : {}),

@@ -151,7 +151,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
-  const noMove = carriedReason(bar);
+  const noMove = carriedReason(bar, "move");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");

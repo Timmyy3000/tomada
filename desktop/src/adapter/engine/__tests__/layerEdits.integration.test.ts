@@ -120,7 +120,7 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     const scale = (group: string, keys: object[]) => ({ op: "set_group", group, keyframes: [{ property: "scale", keys }] });
     // Twice as big: 100 px in the picture is 50 px of the word's own. "pages" only begins like "page".
     const carried = await agent(text("inside", "page/card"), text("beside", "pages"), text("alone"), scale("page", [{ at: "0", value: 2 }]));
-    expect(carried.map((l) => [l.id, l.carried])).toEqual([["inside", true], ["beside", undefined], ["alone", undefined]]);
+    expect(carried.map((l) => [l.id, l.carried])).toEqual([["inside", "moves"], ["beside", undefined], ["alone", undefined]]);
     const edit = (layer: string, act: LayerAct) => client.applyEdit(id, { type: "layers", ids: [layer], act });
     const placing: LayerAct[] = [{ do: "move", dx: 100, dy: 0 }, { do: "place", x: 5 }, { do: "size", size: 90 }, { do: "grow", by: 2, about: { x: 0, y: 0 } }, { do: "scale", to: 150 }, { do: "turn", by: 30 }, { do: "shift", by: 10 }];
     for (const act of placing) await expect(edit("inside", act), act.do).rejects.toThrow("It moves with its group. Ask the agent to change it.");
@@ -129,8 +129,14 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     const after = (await edit("inside", { do: "color", color: "#00ff00" })).sequence.layers!;
     expect(after.map((l) => [l.words, l.color, l.x])).toEqual([["said", "#00ff00", 100], ["beside", "#ffffff", 200], ["alone", "#ffffff", 100]]);
 
+    // One that only fades it leaves it where it is, but at its time.
+    const fade = [{ at: "1", value: 0 }, { at: "2", value: 1 }];
+    expect((await agent({ op: "set_group", group: "page", keyframes: [{ property: "scale", keys: [] }, { property: "opacity", keys: fade }] }))[0]!.carried).toBe("fades");
+    await edit("inside", { do: "move", dx: 10, dy: 0 });
+    await expect(edit("inside", { do: "shift", by: 10 })).rejects.toThrow("It fades with its group. Ask the agent to move it in time.");
+
     // At rest again it is where its own numbers say.
-    expect((await agent(scale("page", [])))[0]!.carried).toBeUndefined();
+    expect((await agent({ op: "set_group", group: "page", keyframes: [{ property: "opacity", keys: [] }] }))[0]!.carried).toBeUndefined();
     await edit("inside", { do: "move", dx: 10, dy: 0 });
 
     expect((await agent({ op: "set_group", group: "page", hidden: true })).map((l) => !!l.hidden)).toEqual([true, false, false]);
