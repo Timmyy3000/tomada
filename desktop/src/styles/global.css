@@ -83,6 +83,16 @@ button:disabled {
   outline-offset: var(--focus-ring-offset, var(--space-focus-offset));
 }
 
+/* Small lists scroll with a thin bar in the theme's colour; panels and long lists use OverlayScroll, which takes no room. */
+@media not (forced-colors: active) {
+  :root {
+    scrollbar-color: color-mix(in srgb, var(--color-text-muted) 45%, transparent) transparent;
+  }
+  * {
+    scrollbar-width: thin;
+  }
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }

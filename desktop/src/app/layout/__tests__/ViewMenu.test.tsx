@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -24,6 +24,7 @@ async function setup() {
 }
 
 const openView = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(within(screen.getByRole("menubar", { name: "Editor" })).getByRole("menuitem"));
   await user.click(screen.getByRole("menuitem", { name: "View" }));
   return screen.getByRole("menu", { name: "View" });
 };
@@ -64,7 +65,7 @@ describe("View menu", () => {
 
   it("brings Media back when another rail tool is selected", async () => {
     const { store, user } = await setup();
-    act(() => store.getState().setRailTool("audio"));
+    act(() => store.getState().setRailTool("effects"));
     await openView(user);
     expect(screen.getByRole("menuitemcheckbox", { name: "Media" })).toHaveAttribute("aria-checked", "false");
     await user.click(screen.getByRole("menuitemcheckbox", { name: "Media" }));
@@ -77,8 +78,10 @@ describe("View menu", () => {
       useLayout.getState().movePanel("properties", { kind: "split", side: "left", stackIndex: 0, edge: "bottom" });
       useLayout.getState().setCollapsed("right", true);
     });
-    screen.getByRole("menuitem", { name: "View" }).focus();
+    within(screen.getByRole("menubar", { name: "Editor" })).getByRole("menuitem").focus();
     await user.keyboard("{Enter}");
+    screen.getByRole("menuitem", { name: "View" }).focus();
+    await user.keyboard("{ArrowRight}");
     // Focus lands in the menu; End jumps to Reset layout.
     await user.keyboard("{End}");
     expect(screen.getByRole("menuitem", { name: "Reset layout" })).toHaveFocus();

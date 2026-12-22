@@ -36,11 +36,12 @@ describe("an agent turn in the panel", () => {
     expect(ask).toHaveTextContent("Allowed");
 
     expect(await screen.findByText("1 edit on the timeline")).toBeInTheDocument();
-    expect(screen.getByText("Moving the screen recording to 00:12. Moved the demo 4 seconds earlier. Captions and music are unchanged.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Read the timeline", "Edit the timeline"]);
     // Progress before a tool and the answer after it are separate paragraphs.
-    expect(screen.getByText(/Moving the screen recording/).textContent).toBe("Moving the screen recording to 00:12.\n\nMoved the demo 4 seconds earlier. Captions and music are unchanged.");
+    const first = screen.getByText("Moving the screen recording to 00:12.");
+    expect(first.tagName).toBe("P");
+    expect(first.nextElementSibling).toBe(screen.getByText("Moved the demo 4 seconds earlier. Captions and music are unchanged."));
   });
 
   it("answers only the running turn's question, though a new session's ids start again", async () => {
@@ -73,7 +74,7 @@ describe("an agent turn in the panel", () => {
     const { user } = await setup();
     const ask = await screen.findByRole("group", { name: "Read a file outside the workspace" });
     await user.click(screen.getByRole("button", { name: "Stop" }));
-    expect(await screen.findByText("Stopped")).toBeInTheDocument();
+    expect(await screen.findByText("You stopped it here.")).toBeInTheDocument();
     expect(ask).toHaveTextContent("Declined");
     expect(screen.queryByText("1 edit on the timeline")).not.toBeInTheDocument();
   });

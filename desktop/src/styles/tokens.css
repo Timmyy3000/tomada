@@ -59,11 +59,11 @@
   /* Windows' own red for closing a window. */
   --color-window-close: #c42b1c;
 
-  /* Editor geometry (11L at 1440 × 900). */
-  --toolbar-height: 56px;
-  --rail-width: 44px;
-  --media-width: 240px;
-  --dock-width: 320px;
+  /* Editor geometry at 1440 × 900. */
+  --toolbar-height: 48px;
+  --rail-width: 56px;
+  --media-width: 264px;
+  --dock-width: 428px;
   --timeline-min-height: 193px;
   --radius-small: 8px;
   --radius-tag: 6px;
@@ -122,6 +122,11 @@
   --color-warning: #8a5a00;
   --color-error: #b3261e;
   --color-error-bg: #fbe3e0;
+  /* A danger button pointed at and pressed, and its text then; what went well, as text. Every theme makes its own from these. */
+  --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+  --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+  --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+  --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #d4491f;
   --color-popover: #ffffff;
   --color-dialog: #fbfbfa;

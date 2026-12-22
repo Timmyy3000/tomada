@@ -30,6 +30,15 @@ beforeEach(async () => {
 
 const options = () => screen.getAllByRole("option");
 const row = (name: string) => screen.getByRole("option", { name: new RegExp(name.replace(".", "\\.")) });
+/** Opens the search from its button. */
+const openSearch = async (user: ReturnType<typeof userEvent.setup>) => (await user.click(screen.getByRole("button", { name: "Search media" })), screen.getByRole("searchbox", { name: "Search media" }));
+/** Picks from the one menu for size, names, type, folder and sort. */
+const choose = async (user: ReturnType<typeof userEvent.setup>, group: string, item: RegExp) => {
+  if (!screen.queryByRole("dialog", { name: "View options" })) await user.click(screen.getByRole("button", { name: /^View options/ }));
+  await user.click(within(screen.getByRole("group", { name: group })).getByRole("menuitemradio", { name: item }));
+};
+/** What the panel's foot says about a file, and the button it has for it. */
+const foot = () => document.querySelector<HTMLElement>("[data-media-detail]");
 
 describe("MediaPanel", () => {
   it("lists project media with durations", () => {
@@ -41,7 +50,9 @@ describe("MediaPanel", () => {
 
   it("search filters by name and Escape clears", async () => {
     const user = userEvent.setup();
-    const search = screen.getByRole("searchbox", { name: "Search media" });
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    const search = await openSearch(user);
+    expect(search).toHaveFocus();
     await user.type(search, "beach");
     expect(options()).toHaveLength(1);
     expect(row("beach-01.mov")).toBeInTheDocument();
@@ -50,6 +61,14 @@ describe("MediaPanel", () => {
     expect(search).toHaveValue("");
     expect(options()).toHaveLength(7);
     expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
+    // Empty, it closes, and the focus is back on its button. Closing it with words in it drops them.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Search media" })).toHaveFocus();
+    await user.type(await openSearch(user), "drone");
+    expect(screen.getByRole("heading", { name: "Nothing called drone" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close search" }));
+    expect(options()).toHaveLength(7);
   });
 
   it("clicking a row previews it in the viewer as Source", async () => {
@@ -65,7 +84,7 @@ describe("MediaPanel", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Show as list" }));
     await user.click(row("street.mov"));
-    await user.keyboard("{ArrowDown}");
+    await user.keyboard("{ArrowUp}");
     expect(store.getState().selectedAssetId).toBe("m-interview");
     expect(row("interview-b.mp4")).toHaveFocus();
     expect(row("interview-b.mp4")).toHaveAttribute("tabindex", "0");
@@ -88,26 +107,46 @@ describe("MediaPanel", () => {
 
   it("filters by folder and by type", async () => {
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Folder: All media" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Folder" })).getByRole("button", { name: /Sound/ }));
+    await choose(user, "Folder", /^Sound ?1$/);
     expect(options()).toHaveLength(1);
     expect(screen.getByRole("listbox")).toHaveAccessibleName("Sound");
-    await user.click(screen.getByRole("button", { name: "Folder: Sound" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Folder" })).getByRole("button", { name: /All media/ }));
-    await user.click(screen.getByRole("button", { name: "Type filter: All types" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Type filter" })).getByRole("button", { name: "Audio" }));
+    expect(screen.getByRole("button", { name: "View options, showing Sound" })).toBeInTheDocument();
+    await choose(user, "Folder", /^All folders$/);
+    await choose(user, "Type", /^Audio ?1$/);
     expect(options().map((o) => o.getAttribute("data-asset-id"))).toEqual(["m-music"]);
+    // Nothing of the kind in the folder: one press shows every file again.
+    await choose(user, "Folder", /^Sound/);
+    await choose(user, "Type", /^Images/);
+    await user.click(screen.getByRole("button", { name: "Show all files" }));
+    expect(options()).toHaveLength(7);
+  });
+
+  it("makes the grid's pictures larger or smaller, and shows their names always, remembered per user", async () => {
+    const user = userEvent.setup();
+    const columns = () => screen.getByRole("listbox").style.gridTemplateColumns;
+    expect(columns()).toContain("repeat(3,");
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Picture size" }), { target: { value: "2" } });
+    expect(columns()).toContain("repeat(2,");
+    fireEvent.change(screen.getByRole("slider", { name: "Picture size" }), { target: { value: "0" } });
+    expect(columns()).toContain("repeat(4,");
+    expect(screen.getByRole("listbox")).not.toHaveAttribute("data-names");
+    await user.click(screen.getByRole("switch", { name: "Names in the grid" }));
+    cleanup();
+    mount();
+    expect(columns()).toContain("repeat(4,");
+    expect(screen.getByRole("listbox")).toHaveAttribute("data-names");
   });
 
   it("shows a grid by default; the list choice is remembered per user", async () => {
     const user = userEvent.setup();
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
     await user.click(row("street.mov"));
-    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{ArrowLeft}");
     expect(store.getState().selectedAssetId).toBe("m-interview");
-    // Three columns before the panel is measured: Down moves a row.
-    await user.keyboard("{ArrowDown}");
-    expect(store.getState().selectedAssetId).toBe(options()[4]!.getAttribute("data-asset-id"));
+    // Three columns before the panel is measured: Up moves a row.
+    await user.keyboard("{ArrowUp}");
+    expect(store.getState().selectedAssetId).toBe(options()[2]!.getAttribute("data-asset-id"));
     await user.click(screen.getByRole("button", { name: "Show as list" }));
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "list");
     expect(localStorage.getItem(MEDIA_VIEW_KEY)).toBe("list");
@@ -193,11 +232,15 @@ describe("MediaPanel", () => {
     expect(mediaLayout(null, "grid")).toMatchObject({ view: "grid", columns: 3 });
   });
 
-  it("sorts by name", async () => {
+  it("sorts by name, and the newest and the longest first", async () => {
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Sort: Date added" }));
-    await user.click(within(screen.getByRole("dialog", { name: "Sort" })).getByRole("button", { name: "Name" }));
-    expect(options()[0]).toHaveAttribute("data-asset-id", "m-beach");
+    const ids = store.getState().project!.media.map((m) => m.id);
+    const shown = () => options().map((o) => o.getAttribute("data-asset-id"));
+    expect(shown()).toEqual([...ids].reverse());
+    await choose(user, "Sort", /^Name$/);
+    expect(shown()[0]).toBe("m-beach");
+    await choose(user, "Sort", /^Longest first$/);
+    expect(shown()[0]).toBe("m-interview");
   });
 
   it("shows why a file was rejected and offers Retry", async () => {
@@ -318,7 +361,7 @@ describe("MediaPanel: files dropped from the OS (desktop app)", () => {
 
     await fileDrag({ type: "enter", paths, x: 50, y: 50 }, () => row("product.mp4"));
     expect(panel()).toHaveAttribute("data-dropping");
-    expect(screen.getByText("Drop to import")).toBeInTheDocument();
+    expect(screen.getByText("Import 2 files")).toBeInTheDocument();
     await fileDrag({ type: "leave" });
     expect(panel()).not.toHaveAttribute("data-dropping");
 
@@ -339,7 +382,7 @@ describe("MediaPanel: files dropped from the OS (desktop app)", () => {
 });
 
 describe("ToolRail", () => {
-  it("toggles the selected tool; Media is a disclosure for its panel", async () => {
+  it("each tool of the library is a disclosure for its panel", async () => {
     const user = userEvent.setup();
     const media = screen.getByRole("button", { name: "Media" });
     expect(media).toHaveAttribute("aria-expanded", "true");
@@ -347,7 +390,7 @@ describe("ToolRail", () => {
     expect(media).not.toHaveAttribute("aria-pressed");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(store.getState().railTool).toBe("effects");
-    expect(screen.getByRole("button", { name: "Effects" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Effects" })).toHaveAttribute("aria-expanded", "true");
     expect(media).toHaveAttribute("aria-expanded", "false");
     await user.click(media);
     expect(store.getState().railTool).toBe("media");
@@ -433,14 +476,17 @@ describe("MediaPanel: add at the playhead", () => {
     expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
   });
 
-  it("offers Copy into workspace for outside media that previews, since export still can't read it", () => {
+  it("offers Copy into workspace for outside media that previews once it is picked, since export still can't read it", () => {
     Object.assign(client, { copyMediaIn: vi.fn() });
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "ready" as const, outside: true as const } : m)) } });
     });
-    expect(within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" })).toBeInTheDocument();
-    expect(within(row("beach-01.mov")).queryByRole("button", { name: "Copy into workspace" })).toBeNull();
+    const copy = () => screen.queryByRole("button", { name: "Copy into workspace" });
+    act(() => store.getState().selectAsset("m-harbor"));
+    expect(copy()).toBeInTheDocument();
+    act(() => store.getState().selectAsset("m-beach"));
+    expect(copy()).toBeNull();
   });
 
   it("offers Copy into workspace for media outside it and Locate for a missing file, and shows the relinked media", async () => {
@@ -453,38 +499,44 @@ describe("MediaPanel: add at the playhead", () => {
     set("m-harbor", { status: "noPreview", statusDetail: "outside" });
     set("m-beach", { status: "missing", statusDetail: "gone" });
     // A client that can't do either offers nothing.
-    expect(within(row("harbor.mp4")).queryByRole("button")).toBeNull();
+    const pick = (id: string) => act(() => store.getState().selectAsset(id));
+    pick("m-harbor");
+    expect(foot()).toHaveTextContent("harbor.mp4");
+    expect(within(foot()!).queryByRole("button")).toBeNull();
     const fixed = (id: string) => ({ ...store.getState().project!.media.find((m) => m.id === id)!, status: "ready" as const, statusDetail: undefined });
     const copyMediaIn = vi.fn(async (_p: string, id: string) => fixed(id));
     const locateMedia = vi.fn(async (_p: string, id: string) => fixed(id));
     Object.assign(client, { copyMediaIn, locateMedia });
     set("m-harbor", {}); // re-render with the new client abilities
     const selected = store.getState().selectedAssetId;
-    await user.click(within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Copy into workspace" }));
     expect(copyMediaIn).toHaveBeenCalledWith("p-walkthrough", "m-harbor");
     expect(store.getState().project!.media.find((m) => m.id === "m-harbor")!.status).toBe("ready");
     expect(store.getState().toast?.text).toBe("Copied harbor.mp4 into the workspace. It plays and exports from there.");
-    expect(store.getState().selectedAssetId).toBe(selected); // the button isn't a click on the row
-    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    expect(store.getState().selectedAssetId).toBe(selected);
+    // The next that needs help takes its place in the foot, though it isn't picked.
+    expect(foot()).toHaveTextContent("beach-01.mov");
+    pick("m-beach");
+    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
     expect(locateMedia).toHaveBeenCalledWith("p-walkthrough", "m-beach");
-    expect(within(row("beach-01.mov")).queryByRole("button")).toBeNull();
+    expect(foot()).toBeNull();
     // A file with other contents comes back as new media: it's added, and the missing one stays missing.
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
-    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
     expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
     expect(row("other-take.mp4")).toBeInTheDocument();
     // Picking it again: it's already there.
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
-    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 is already in Media.");
     expect(store.getState().project!.media.filter((m) => m.id === "m-other")).toHaveLength(1);
     // A refusal says why, in the app's words.
     locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 is outside the workspace."));
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await user.click(within(row("beach-01.mov")).getByRole("button", { name: "Locate…" }));
+    await user.click(within(foot()!).getByRole("button", { name: "Locate…" }));
     expect(store.getState().toast?.text).toBe("b.mp4 is outside the workspace.");
   });
 
@@ -496,75 +548,46 @@ describe("MediaPanel: add at the playhead", () => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "noPreview" as const, statusDetail: why } : m)) } });
     });
-    // A short status, the same in list and grid (UX); the whole sentence is its tooltip and the row's description.
+    // A short status, the same in list and grid (UX); the whole sentence is in the foot, and the item's description.
     expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
-    const status = within(row("harbor.mp4")).getByText("Outside workspace");
+    expect(within(row("harbor.mp4")).getByText("Outside workspace")).toBeInTheDocument();
     expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
     // Said once: the description isn't also part of the name.
     expect(row("harbor.mp4")).toHaveAccessibleName(expect.not.stringContaining("can't read files"));
-    // Never clamped: only an unclassified error is.
-    expect(status.className).not.toMatch(/tileProblem/);
-    // One floating tooltip, on hover and on keyboard focus, outside the panel; Escape hides it and keeps focus.
-    const tip = () => document.querySelector("[data-media-detail]");
-    expect(tip()).toBeNull();
-    fireEvent.pointerEnter(row("harbor.mp4"));
-    expect(tip()).toHaveTextContent(`harbor.mp4${why}`);
-    expect(row("harbor.mp4").contains(tip())).toBe(false);
-    fireEvent.pointerLeave(row("harbor.mp4"));
-    expect(tip()).toBeNull();
-    document.documentElement.dataset.input = "keyboard";
-    act(() => row("harbor.mp4").focus());
-    expect(tip()).toHaveTextContent(why);
-    // Tab on to its Copy into workspace: the reason stays up while the user reaches the action.
-    const copy = within(row("harbor.mp4")).getByRole("button", { name: "Copy into workspace" });
-    act(() => copy.focus());
-    expect(tip()).toHaveTextContent(why);
-    fireEvent.keyDown(copy, { key: "Escape" });
-    expect(tip()).toBeNull();
-    expect(document.activeElement).toBe(copy);
-    // Dismissed stays dismissed while focus moves within the item, and the next visit shows it again.
-    act(() => row("harbor.mp4").focus());
-    expect(tip()).toBeNull();
-    act(() => copy.focus());
-    act(() => screen.getByRole("searchbox").focus());
-    expect(tip()).toBeNull();
-    act(() => copy.focus());
-    expect(tip()).toHaveTextContent(why);
-    act(() => screen.getByRole("searchbox").focus());
-    expect(tip()).toBeNull();
-    act(() => copy.blur());
-    document.documentElement.dataset.input = "pointer";
-    act(() => row("harbor.mp4").focus()); // a click's focus: no tooltip
-    expect(tip()).toBeNull();
-    expect(row("harbor.mp4").querySelector('[data-state="failed"]')).toHaveTextContent("No preview");
+    // Explained in the one foot before it is picked, as the first that needs help; its button is a Tab away.
+    expect(foot()).toHaveTextContent(`harbor.mp4${why}`);
+    expect(within(foot()!).getByRole("button", { name: "Copy into workspace" })).toBeInTheDocument();
+    // Its name shows in the grid without pointing at it.
+    expect(row("harbor.mp4")).toHaveAttribute("data-problem");
+    expect(row("harbor.mp4").querySelector('[data-state="failed"]')).toHaveAttribute("title", "No preview");
     const gone = "Not found at D:\\Footage\\street.mov. Put it back, or choose Locate… to show where it is now.";
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.name === "street.mov" ? { ...m, status: "missing" as const, statusDetail: gone } : m)) } });
     });
-    expect(within(row("street.mov")).getByText("File not found")).toBeInTheDocument();
+    expect(within(row("street.mov")).getByText("Moved")).toBeInTheDocument();
     expect(row("street.mov")).toHaveAccessibleDescription(gone);
+    await user.click(row("street.mov"));
+    expect(foot()).toHaveTextContent(`street.mov${gone}`);
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBeGreaterThan(before);
   });
 
-  it("Escape in the search box still clears the query while a hover tooltip shows", async () => {
+  it("Escape in the search box still clears the query while a file that needs help is explained", async () => {
     const user = userEvent.setup();
     act(() => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, status: "missing" as const, statusDetail: "gone" } : m)) } });
     });
-    const search = screen.getByRole("searchbox", { name: "Search media" });
+    const search = await openSearch(user);
     await user.type(search, "harbor");
-    fireEvent.pointerEnter(row("harbor.mp4"));
-    expect(document.querySelector("[data-media-detail]")).not.toBeNull();
+    expect(foot()).not.toBeNull();
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveValue("");
-    expect(document.querySelector("[data-media-detail]")).toBeNull();
   });
 
-  it("below 220 px: an icon-only Import, one-line names that keep the extension, and no used check (said in the name)", () => {
+  it("below 220 px: a list whatever was chosen, with one-line names that keep the extension and what is on the timeline said in the name", () => {
     cleanup();
     const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(200);
     try {
@@ -577,10 +600,11 @@ describe("MediaPanel: add at the playhead", () => {
       const interview = row("street.mov");
       expect(within(interview).getByText(".mov")).toBeInTheDocument();
       expect(within(interview).getByText("street")).toBeInTheDocument();
-      // Used: no check mark, but the name and tooltip still say so; the thumbnail stays.
+      // Used: a dot on the picture, and the name and tooltip still say so; the thumbnail stays.
       expect(interview).toHaveAccessibleName(/On timeline/);
       expect(interview).toHaveAttribute("title", "street.mov, on the timeline");
-      expect(interview.querySelector("svg.lucide-check")).toBeNull();
+      expect(interview.querySelector("[class*=used]")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Show as list" })).toBeNull();
       expect(interview.querySelector("[aria-hidden][class*=thumb]")).not.toBeNull();
     } finally {
       width.mockRestore();

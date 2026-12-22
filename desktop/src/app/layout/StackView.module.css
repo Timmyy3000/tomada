@@ -7,53 +7,39 @@
   background: var(--color-panel);
 }
 
-.header {
-  display: flex;
-  align-items: center;
-  height: 44px;
-  padding: 0 var(--space-4) 0 var(--space-8);
-  border-bottom: 1px solid var(--color-rule);
-  flex: none;
-  min-width: 0;
-  container-type: inline-size;
-}
-.tabs { display: flex; gap: var(--space-4); height: 100%; min-width: 0; overflow: hidden; }
+.header { display: flex; align-items: center; flex: none; min-width: 0; height: 50px; padding: 0 var(--space-8) 0 var(--space-12); container-type: inline-size; }
+.tabs { display: flex; gap: 2px; min-width: 0; overflow: hidden; }
 .tab {
-  position: relative;
   flex: none;
-  height: 100%;
-  padding: 0 var(--space-8);
+  height: 28px;
+  padding: 0 20px;
   border: 0;
+  border-radius: var(--radius-small);
   background: transparent;
   color: var(--color-text-muted);
   font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: var(--weight-medium);
   cursor: grab;
   touch-action: none;
-  /* The stack clips its corners, so the keyboard focus ring sits inside the tab. */
-  border-radius: var(--radius-tag);
+  /* The strip clips, so the keyboard focus ring sits inside the tab. */
   --focus-ring-offset: calc(var(--stroke-focus) * -1);
 }
 .tab:hover { color: var(--color-text); }
-.tab[aria-selected="true"] { color: var(--color-text); font-weight: 600; }
-.tab[aria-selected="true"]::after {
-  content: "";
-  position: absolute;
-  left: var(--space-8);
-  right: var(--space-8);
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--color-accent);
-}
+.tab[aria-selected="true"] { background: var(--color-tab); color: var(--color-text); font-weight: var(--weight-semibold); }
+/* Alone it is the panel's name. */
+.tabs[data-single] .tab { padding: 0 var(--space-4); background: transparent; font-size: var(--type-reading-size); }
 .tab[data-dragging] { opacity: 0.5; }
 
 .actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }
 .slot { display: contents; }
-/* Narrow, with four buttons beside them, two tabs' names still show whole. */
-@container (max-width: 330px) {
-  .tabs, .actions { gap: 0; }
-  .tab { padding: 0 var(--space-4); }
-  .tab[aria-selected="true"]::after { left: var(--space-4); right: var(--space-4); }
+/* Narrow, with five buttons beside them, two tabs' names still show whole. */
+@container (max-width: 400px) {
+  .actions { gap: 0; }
+  .tab { padding: 0 10px; }
+}
+@container (max-width: 340px) {
+  .tab { padding: 0 6px; }
 }
 
 /* The body clips the panel to the card's corners; the stack itself does not clip, so header menus

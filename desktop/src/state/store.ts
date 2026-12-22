@@ -120,7 +120,7 @@ function savedPalette(): Palette {
 }
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
-export type RailTool = "media" | "audio" | "text" | "effects" | "more";
+export type RailTool = "media" | "captions" | "effects";
 
 
 export interface SourcePreview {

@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../../components/Button";
+import { DialogFrame } from "../../components/DialogFrame";
 import type { MediaAsset } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./AllowMedia.module.css";
@@ -42,8 +43,6 @@ export function AllowMedia() {
 
 function Question({ name, files }: { name: string; files: Asking[] }) {
   const api = useEditorApi();
-  const title = useId();
-  const box = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const network = files.filter((f) => f.asks.network);
   const local = files.filter((f) => !f.asks.network);
@@ -52,21 +51,6 @@ function Question({ name, files }: { name: string; files: Asking[] }) {
     setBusy(true);
     await api.getState().answerOutsideMedia(files.map((f) => f.id), allow);
     setBusy(false);
-  };
-
-  // On the answer that gives nothing away: Enter pressed for something else must not allow anything.
-  useEffect(() => box.current?.querySelector<HTMLElement>("[data-first]")?.focus(), []);
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    e.stopPropagation(); // the editor's own keys don't act behind it
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (!busy) void answer(false);
-    }
-    if (e.key !== "Tab") return;
-    const stops = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled), [tabindex='0']")];
-    const i = stops.indexOf(document.activeElement as HTMLElement);
-    e.preventDefault();
-    stops[(i + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
   };
 
   const list = (of: Asking[]) => (
@@ -79,39 +63,42 @@ function Question({ name, files }: { name: string; files: Asking[] }) {
     </ul>
   );
   return (
-    <div className={styles.scrim}>
-      <div ref={box} className={styles.box} role="dialog" aria-modal="true" aria-labelledby={title} onKeyDown={onKeyDown}>
-        <h2 id={title} className={styles.title}>
-          Allow these files?
-        </h2>
-        <p className={styles.text}>
-          {name} uses {files.length === 1 ? "a file" : `${files.length} files`} outside its own folder. Tomada hasn't opened {files.length === 1 ? "it" : "them"}. Allow {files.length === 1 ? "it" : "them"} if you trust where this project came from.
-        </p>
-        <div className={styles.files} tabIndex={0} role="group" aria-label="Files">
-          {network.length > 0 && (
-            <>
-              <p className={styles.network}>
-                <strong>On the network.</strong> Opening {network.length === 1 ? "this" : "these"} contacts {computers.length === 1 ? "another computer" : "other computers"}: {computers.join(", ")}
-              </p>
-              {list(network)}
-            </>
-          )}
-          {local.length > 0 && (
-            <>
-              {network.length > 0 && <p className={styles.group}>On this computer</p>}
-              {list(local)}
-            </>
-          )}
-        </div>
-        <div className={styles.actions}>
+    <DialogFrame
+      title="Allow these files?"
+      width={520}
+      outsideCloses={false}
+      onClose={() => !busy && void answer(false)}
+      actions={
+        <>
+          {/* Focus starts on the answer that gives nothing away: Enter pressed for something else must not allow anything. */}
           <Button disabled={busy} data-first onClick={() => void answer(false)}>
             Don't allow
           </Button>
           <Button variant="primary" disabled={busy} onClick={() => void answer(true)}>
             {files.length === 1 ? "Allow file" : `Allow ${files.length} files`}
           </Button>
-        </div>
+        </>
+      }
+    >
+      <p className={styles.text}>
+        {name} uses {files.length === 1 ? "a file" : `${files.length} files`} outside its own folder. Tomada hasn't opened {files.length === 1 ? "it" : "them"}. Allow {files.length === 1 ? "it" : "them"} if you trust where this project came from.
+      </p>
+      <div className={styles.files} tabIndex={0} role="group" aria-label="Files">
+        {network.length > 0 && (
+          <>
+            <p className={styles.network}>
+              <strong>On the network.</strong> Opening {network.length === 1 ? "this" : "these"} contacts {computers.length === 1 ? "another computer" : "other computers"}: {computers.join(", ")}
+            </p>
+            {list(network)}
+          </>
+        )}
+        {local.length > 0 && (
+          <>
+            {network.length > 0 && <p className={styles.group}>On this computer</p>}
+            {list(local)}
+          </>
+        )}
       </div>
-    </div>
+    </DialogFrame>
   );
 }
