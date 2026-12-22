@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { Menu, MenuHeading, MenuItem, MenuSeparator, menuSurface } from "../components/Menu";
+import { Menu, MenuItem, MenuSeparator, menuSurface } from "../components/Menu";
 import { devApp } from "../devApp";
 import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
 import { draftOf, newSettings } from "../features/home/projectSettings";
@@ -14,8 +14,11 @@ import { useSwitchTheme } from "./themeTransition";
 import styles from "./ProjectMenu.module.css";
 
 type Action = { label: string; keys?: string; checked?: boolean; radio?: boolean; danger?: boolean; disabled?: boolean; run: () => unknown };
-type Item = Action | "separator" | { heading: string } | { label: "Edit" | "View"; items: Item[] };
-type Sub = { label: "Edit" | "View"; top: number };
+/** One that opens a menu beside it. `detail` is what is chosen in there. */
+type More = { label: string; detail?: string | undefined; items: Item[] };
+type Item = Action | "separator" | More;
+/** An open menu beside the one before it, and how far under the project's name it begins. */
+type Sub = { label: string; top: number };
 
 const PANELS: [PanelId, string][] = [
   ["media", "Media"],
@@ -31,15 +34,15 @@ const ITEM = '[role^="menuitem"]:not(:disabled)';
 
 /**
  * The project's name, and under it the one menu of the editor: Home, projects, Export, Edit and View (each opening
- * beside it), shortcuts and Settings. Alt on its own opens it, and closes it again; arrows move through it, right opens
- * Edit or View and left closes it, Enter or Space runs an item, Escape closes one level, and focus goes back to where
+ * beside it, and Theme beside View), shortcuts and Settings. Alt on its own opens it, and closes it again; arrows move through it, right opens
+ * a menu beside it and left closes that, Enter or Space runs an item, Escape closes one level, and focus goes back to where
  * it was. Alt with another key or a click (nudges, Alt+drag) is left alone. Items run the same code as their keys.
  */
 export function ProjectMenu() {
   const api = useEditorApi();
   // Only what the menu shows: the whole store changes every frame while playing.
   const name = useEditor((st) => st.project?.name ?? "");
-  const path = useEditor((st) => st.project?.path);
+  const file = useEditor((st) => st.project?.path);
   const canUndo = useEditor((st) => st.canUndo);
   const canRedo = useEditor((st) => st.canRedo);
   const railTool = useEditor((st) => st.railTool);
@@ -50,7 +53,8 @@ export function ProjectMenu() {
   const layout = useLayout((l) => l.layout);
   const exportBlocked = useEditor((st) => st.unsupported("export"));
   const [open, setOpen] = useState(false);
-  const [sub, setSub] = useState<Sub | null>(null);
+  /** What is open beside the menu: Edit, or View, or View and then Theme. */
+  const [path, setPath] = useState<Sub[]>([]);
   const [newProject, setNewProject] = useState(false);
   const dialogReturn = useRef<Element | null>(null);
   const askNewProject = () => {
@@ -63,8 +67,8 @@ export function ProjectMenu() {
   };
   const rootRef = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const mainRef = useRef<HTMLDivElement>(null);
-  const subRef = useRef<HTMLDivElement>(null);
+  /** The open menus, the project's own first. */
+  const levels = useRef<(HTMLDivElement | null)[]>([]);
   const fromEnd = useRef(false);
   /** Where focus was before Alt opened the menu; it goes back there on Escape, Alt, or once an item runs. Only Alt sets it. */
   const returnTo = useRef<HTMLElement | null>(null);
@@ -114,9 +118,7 @@ export function ProjectMenu() {
         { label: "Fit timeline", keys: "\\", run: () => s.setZoom(1) },
         { label: "Expand viewer", keys: "F", run: () => s.setExpanded(true) },
         "separator",
-        { heading: "Theme" },
-        ...THEMES.map(([id, label]): Item => ({ label, radio: true, checked: theme === id, run: () => switchTheme(id) })),
-        "separator",
+        { label: "Theme", detail: THEMES.find(([id]) => id === theme)?.[1], items: THEMES.map(([id, label]) => ({ label, radio: true, checked: theme === id, run: () => switchTheme(id) })) },
         { label: "Reset layout", run: () => useLayout.getState().reset() },
       ],
     },
@@ -125,7 +127,11 @@ export function ProjectMenu() {
     { label: "Settings", keys: "Ctrl+,", run: () => s.openSettings() },
     ...(devApp ? (["separator", { label: `Engine ${devApp.engine}`, disabled: true, run: () => {} }] satisfies Item[]) : []),
   ];
-  const beside = items.find((i): i is Exclude<Item, Action | string | { heading: string }> => typeof i === "object" && "items" in i && i.label === sub?.label);
+  const beside: More[] = [];
+  for (const { label } of path) {
+    const next = (beside.at(-1)?.items ?? items).find((i): i is More => typeof i === "object" && "items" in i && i.label === label);
+    if (next) beside.push(next);
+  }
 
   const inside = (el: EventTarget | null) => el instanceof Node && !!rootRef.current?.contains(el);
   const restore = () => {
@@ -136,7 +142,7 @@ export function ProjectMenu() {
   };
   const close = () => {
     setOpen(false);
-    setSub(null);
+    setPath([]);
   };
   const show = (last = false) => {
     fromEnd.current = last;
@@ -144,7 +150,7 @@ export function ProjectMenu() {
   };
   // Menu puts the focus on its first item by itself.
   useLayoutEffect(() => {
-    if (open && fromEnd.current) [...mainRef.current!.querySelectorAll<HTMLElement>(ITEM)].at(-1)?.focus();
+    if (open && fromEnd.current) [...levels.current[0]!.querySelectorAll<HTMLElement>(ITEM)].at(-1)?.focus();
   }, [open]);
 
   const latest = useRef({ open, close, restore });
@@ -217,22 +223,24 @@ export function ProjectMenu() {
     close();
     void item.run();
   };
-  const openSub = (el: HTMLElement) => setSub({ label: el.dataset.sub as Sub["label"], top: el.offsetTop });
+  /** Opens what stands beside `el`, a line of the menu at `level`, its first line a little above that one. */
+  const openSub = (level: number, el: HTMLElement) => setPath([...path.slice(0, level), { label: el.dataset.sub!, top: (path[level - 1]?.top ?? 2) + el.offsetTop - 13 }]);
+  const lineOf = (level: number) => levels.current[level]?.querySelector<HTMLElement>(`[data-sub="${path[level]?.label}"]`);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // Keys pressed here are the menu's: the editor doesn't act on them behind it.
     e.stopPropagation();
     const at = document.activeElement as HTMLElement | null;
-    const inMain = !!mainRef.current?.contains(at);
-    if (sub && (e.key === "ArrowLeft" || e.key === "Escape")) {
+    const level = levels.current.findIndex((l) => l?.contains(at));
+    if (path.length && (e.key === "ArrowLeft" || e.key === "Escape")) {
       e.preventDefault();
-      mainRef.current?.querySelector<HTMLElement>(`[data-sub="${sub.label}"]`)?.focus();
-      setSub(null);
-    } else if (inMain && e.key === "ArrowRight" && at?.dataset.sub) {
+      lineOf(path.length - 1)?.focus();
+      setPath(path.slice(0, -1));
+    } else if (level >= 0 && e.key === "ArrowRight" && at?.dataset.sub) {
       e.preventDefault();
       // Pointed at, it is open already.
-      if (sub) subRef.current?.querySelector<HTMLElement>(ITEM)?.focus();
-      else openSub(at);
+      if (path[level]?.label === at.dataset.sub) levels.current[level + 1]?.querySelector<HTMLElement>(ITEM)?.focus();
+      else openSub(level, at);
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (open && !returnTo.current) trigger.current?.focus();
@@ -249,24 +257,37 @@ export function ProjectMenu() {
     }
   };
 
-  const list = (of: Item[]) =>
-    of.map((item, i) =>
+  const list = (of: Item[], level: number) => {
+    // Where some have a check, the others keep its place.
+    const checks = of.some((i) => i !== "separator" && "run" in i && i.checked !== undefined);
+    return of.map((item, i) =>
       item === "separator" ? (
         <MenuSeparator key={i} />
-      ) : "heading" in item ? (
-        <MenuHeading key={i}>{item.heading}</MenuHeading>
       ) : "items" in item ? (
-        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={sub?.label === item.label} detail={<ChevronRight size={14} aria-hidden className={styles.more} />} onClick={(e) => openSub(e.currentTarget)}>
+        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={path[level]?.label === item.label} icon={checks ? <></> : undefined} detail={<span className={styles.more}>{item.detail}<ChevronRight size={14} aria-hidden /></span>} onClick={(e) => openSub(level, e.currentTarget)}>
           {item.label}
         </MenuItem>
       ) : (
         <Fragment key={item.label}>
-          <MenuItem keys={item.keys} checked={item.checked} radio={!!item.radio} danger={!!item.danger} disabled={item.disabled} onClick={() => run(item)}>
+          <MenuItem icon={checks && item.checked === undefined ? <></> : undefined} keys={item.keys} checked={item.checked} radio={!!item.radio} danger={!!item.danger} disabled={item.disabled} onClick={() => run(item)}>
             {item.label}
           </MenuItem>
         </Fragment>
       ),
     );
+  };
+  /** Pointing at a line opens what stands beside it, and closes what stood beside another. */
+  const onPointerOver = (level: number) => (e: ReactPointerEvent) => {
+    const el = (e.target as Element).closest<HTMLElement>('[role^="menuitem"]');
+    if (!el) return;
+    if (el.dataset.sub) {
+      if (path[level]?.label !== el.dataset.sub) openSub(level, el);
+    } else if (path[level]) {
+      // What closes can hold the focus: it goes to what is pointed at, and stays in the menu.
+      (el.matches(ITEM) ? el : lineOf(level))?.focus();
+      setPath(path.slice(0, level));
+    }
+  };
 
   return (
     <>
@@ -282,35 +303,30 @@ export function ProjectMenu() {
       >
         <h1 className={styles.title}>
           <span role="menubar" aria-label="Editor" className={styles.bar}>
-            <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} title={path} className={styles.trigger} onClick={() => (open ? close() : show())}>
+            <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} title={file} className={styles.trigger} onClick={() => (open ? close() : show())}>
               <span className={styles.name}>{name}</span>
               <ChevronDown size={14} aria-hidden className={styles.chevron} />
             </button>
           </span>
         </h1>
         {open && (
-          <div
-            ref={mainRef}
-            className={`${menuSurface} ${styles.menu}`}
-            onPointerOver={(e: ReactPointerEvent) => {
-              const el = (e.target as Element).closest<HTMLElement>('[role^="menuitem"]');
-              if (el?.dataset.sub) sub?.label !== el.dataset.sub && openSub(el);
-              else if (el && sub) {
-                // What closes can hold the focus: it goes to what is pointed at, and stays in the menu.
-                const from = mainRef.current!.querySelector<HTMLElement>(`[data-sub="${sub.label}"]`);
-                (el.matches(ITEM) ? el : from)?.focus();
-                setSub(null);
-              }
-            }}
-          >
-            <Menu label="Project">{list(items)}</Menu>
+          <div ref={(el) => void (levels.current[0] = el)} className={`${menuSurface} ${styles.menu}`} onPointerOver={onPointerOver(0)}>
+            <Menu label="Project">{list(items, 0)}</Menu>
           </div>
         )}
-        {open && beside && (
-          <div key={beside.label} data-of={beside.label} ref={subRef} className={`${menuSurface} ${styles.sub}`} style={{ top: `calc(100% + ${sub!.top - 14}px)` }}>
-            <Menu label={beside.label}>{list(beside.items)}</Menu>
-          </div>
-        )}
+        {open &&
+          beside.map((menu, i) => (
+            <div
+              key={menu.label}
+              ref={(el) => void (levels.current[i + 1] = el)}
+              data-of={menu.label}
+              className={`${menuSurface} ${styles.sub}`}
+              style={{ top: `calc(100% + ${path[i]!.top}px)` }}
+              onPointerOver={onPointerOver(i + 1)}
+            >
+              <Menu label={menu.label}>{list(menu.items, i + 1)}</Menu>
+            </div>
+          ))}
       </div>
       {newProject && (
         <ProjectSettingsDialog

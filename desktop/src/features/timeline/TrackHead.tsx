@@ -4,22 +4,24 @@ import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { removeTrackBlocked, staleSolo } from "../../domain/edits";
 import type { Id, Track, TrackRole, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { TRACK_AREA_LEFT } from "./timelineMath";
 import { RoleIcon, TrackMenu } from "./TrackMenu";
 import { defaultRole, isAudioTrack, ROLE_LABEL } from "./trackStyle";
 import styles from "./Timeline.module.css";
+import { TrackStrip } from "../mixer/TrackStrip";
 import { KeyLanesToggle, lanesOf } from "../keyframes/KeyLanes";
 import type { TrackReorder } from "./useTrackReorder";
 
 /**
- * A track's head: the arrow of its keyframes, its kind, and its eye or speaker, or its lock while it is locked. All else
- * is in the menu of its kind. Drawn inside a Keep: what it shows must be in that Keep's deps.
+ * A track's head: the arrow of its keyframes, its kind, and its eye or speaker, or its lock while it is locked; with the
+ * mixer open, its level. All else is in the menu of its kind. Drawn inside a Keep: what it shows must be in that Keep's deps.
  */
 export function TrackHead({
   seq,
   track: t,
   top,
   height: h,
+  width,
+  mixer,
   on,
   picking,
   moving,
@@ -36,6 +38,9 @@ export function TrackHead({
   /** Its row's place among the rows, px. */
   top: number;
   height: number;
+  width: number;
+  /** Its level is here, in place of its speaker. */
+  mixer: boolean;
   /** Something selected is on it. */
   on: boolean;
   picking: boolean;
@@ -121,8 +126,8 @@ export function TrackHead({
   const State = t.locked ? Lock : audio ? (t.muted ? VolumeX : Volume2) : t.hidden ? EyeOff : Eye;
   const verb = t.locked ? "Unlock" : audio ? (t.muted ? "Unmute" : "Mute") : t.hidden ? "Show" : "Hide";
   return (
-    <div className={styles.header} style={{ height: h, width: TRACK_AREA_LEFT }} data-head data-on={on || undefined}>
-      <KeyLanesToggle seq={seq} track={t} />
+    <div className={styles.header} style={{ height: h, width }} data-head data-mixer={mixer || undefined} data-on={on || undefined}>
+      {!mixer && <KeyLanesToggle seq={seq} track={t} />}
       <button
         type="button"
         ref={(el) => {
@@ -158,7 +163,7 @@ export function TrackHead({
           <Link2 size={13} />
         </span>
       )}
-      <button
+      {mixer ? <TrackStrip seq={seq} track={t} /> : <button
         type="button"
         className={styles.state}
         data-slot="state"
@@ -169,7 +174,7 @@ export function TrackHead({
       >
         <State size={15} aria-hidden />
         {t.soloed && <span className={styles.soloDot} title={`${t.ref} is soloed`} aria-hidden />}
-      </button>
+      </button>}
       {menuOpen && !picking && (
         <TrackMenu
           track={t}

@@ -53,7 +53,7 @@ export function ColorField({ color, disabled, onCommit }: { color: string; disab
   return (
     <>
       <span className={css.color}>
-        <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
+        <input ref={swatch} type="color" className={css.swatch} style={{ background: color }} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
         <input
           type="text"
           aria-label="Colour"

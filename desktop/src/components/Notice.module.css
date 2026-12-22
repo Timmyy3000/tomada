@@ -1,5 +1,7 @@
 .notice {
   --control-fill: var(--color-control);
+  --control-hover: var(--color-pressed);
+  --control-hint: var(--color-text-muted);
   display: flex;
   align-items: center;
   gap: var(--space-12);

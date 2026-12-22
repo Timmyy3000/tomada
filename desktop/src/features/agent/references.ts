@@ -29,6 +29,9 @@ export function describeTarget(t: ReferenceTarget, fps: number): string {
   }
 }
 
+/** Shorter, on a chip in the composer: a clip by where it starts. */
+export const chipText = (t: ReferenceTarget, fps: number) => (t.kind === "clip" ? `${t.label}, ${formatCompact(t.start, fps)}` : describeTarget(t, fps));
+
 export function clipTarget(project: Project, clip: Clip): ReferenceTarget {
   const track = project.sequence.tracks.find((t) => t.id === clip.trackId);
   return { kind: "clip", clipId: clip.id, label: clipName(project.media, clip, "Clip"), trackRef: track?.ref ?? "", start: clip.start, end: clipEnd(clip) };

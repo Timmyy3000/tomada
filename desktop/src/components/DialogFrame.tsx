@@ -21,6 +21,7 @@ export function DialogFrame({
   height,
   actions,
   alert = false,
+  foot,
   bare = false,
   outsideCloses = true,
   children,
@@ -33,6 +34,8 @@ export function DialogFrame({
   actions?: ReactNode;
   /** A question to answer: no close button, and read out whole. */
   alert?: boolean;
+  /** Under the buttons, when it isn't the usual 20 px. */
+  foot?: number;
   /** Without title, close button or padding: the children draw them. */
   bare?: boolean;
   outsideCloses?: boolean;
@@ -119,7 +122,7 @@ export function DialogFrame({
             <OverlayScroll id={`${id}-body`} className={styles.body} wrapperClassName={styles.scroll}>
               {children}
             </OverlayScroll>
-            {actions && <div className={styles.actions}>{actions}</div>}
+            {actions && <div className={styles.actions} data-alert={alert || undefined} style={foot === undefined ? undefined : { paddingBottom: foot }}>{actions}</div>}
           </>
         )}
       </div>

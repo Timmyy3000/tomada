@@ -47,7 +47,7 @@ export function PropertiesPanel() {
 }
 
 /** What is open at first, for a kind that has little else to show. */
-const FIRST: Record<string, string> = { sound: "time", layers: "inside", caption: "style", several: "selected", media: "uses" };
+const FIRST: Record<string, string> = { layers: "inside", caption: "style", several: "selected", media: "uses" };
 
 /** The panel, with the section left open for this kind of selection. */
 function Panel({ kind, children }: { kind: string; children: ReactNode }) {

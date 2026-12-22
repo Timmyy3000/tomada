@@ -59,15 +59,31 @@ describe("Agent panel", () => {
     expect(screen.queryByRole("listbox", { name: "Chats in this project" })).not.toBeInTheDocument();
   });
 
-  it("renames the chat inline", async () => {
+  it("renames the open chat in the list, from its menu or the menu key", async () => {
     const { store, user } = await setup();
+    const name = () => selectActiveChat(store.getState())?.title;
+    await user.click(screen.getByRole("button", { name: "Previous chats" }));
     await user.click(screen.getByRole("button", { name: "Chat options" }));
     await user.click(screen.getByRole("menuitem", { name: "Rename" }));
     const input = screen.getByRole("textbox", { name: "Chat name" });
     await user.clear(input);
     await user.type(input, "Launch cut{Enter}");
-    expect(selectActiveChat(store.getState())?.title).toBe("Launch cut");
-    expect(screen.getByRole("heading", { name: "Launch cut" })).toBeInTheDocument();
+    expect(name()).toBe("Launch cut");
+    expect(screen.getByRole("option", { name: /Launch cut/ })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Search chats" })).toHaveFocus();
+
+    await user.keyboard("{ContextMenu}");
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.type(screen.getByRole("textbox", { name: "Chat name" }), "Never{Escape}");
+    expect(name()).toBe("Launch cut");
+    // Only the name's field closed; a press outside keeps what was typed.
+    await user.keyboard("{ContextMenu}{Enter}");
+    await user.clear(screen.getByRole("textbox", { name: "Chat name" }));
+    await user.type(screen.getByRole("textbox", { name: "Chat name" }), "Second cut");
+    await user.click(document.body);
+    expect(name()).toBe("Second cut");
+    expect(screen.queryByRole("combobox", { name: "Search chats" })).not.toBeInTheDocument();
   });
 
   it("shows an honest demo notice", async () => {
@@ -193,8 +209,8 @@ describe("Agent panel", () => {
   it("freezes references on send and shows the not-sent reason honestly", async () => {
     const { store, user, draft } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
-    await user.click(screen.getByRole("button", { name: "Add product.mp4, 0:12 to 0:20" }));
-    expect(screen.queryByRole("button", { name: "Add product.mp4, 0:12 to 0:20" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add product.mp4, 0:12" }));
+    expect(screen.queryByRole("button", { name: "Add product.mp4, 0:12" })).not.toBeInTheDocument();
     await user.type(draft(), "Fade this in{Enter}");
 
     await waitFor(() => expect(screen.getByText("Not sent")).toBeInTheDocument(), { timeout: 5000 });

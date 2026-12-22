@@ -103,8 +103,8 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(store.getState().selectedTransitionId).toBe("tr1");
     expect(store.getState().toast?.text).toBe("Added a dissolve at 0:06");
     expect(screen.getByRole("heading", { name: "Dissolve" })).toBeInTheDocument();
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.40 s");
-    expect(screen.getByTestId("transition-frames")).toHaveTextContent("12 frames");
+    expect(screen.getByTestId("transition-length")).toHaveTextContent("0.40 s");
+    expect(screen.getByTestId("transition-length")).toHaveAttribute("title", "12 frames");
     for (const side of ["Before cut", "After cut"]) expect(screen.getByText(side).nextElementSibling).toHaveTextContent("0.20 s");
     // Effects stays on the new dissolve, not back at "Point at a cut".
     expect(store.getState().railTool).toBe("transitions");
@@ -128,8 +128,8 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 9, after: 8 } }, "x"));
     act(() => store.getState().selectTransition("tr1"));
-    expect(screen.getByTestId("transition-frames")).toHaveTextContent("17 frames");
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.57 s");
+    expect(screen.getByTestId("transition-length")).toHaveAttribute("title", "17 frames");
+    expect(screen.getByTestId("transition-length")).toHaveTextContent("0.57 s");
     expect(screen.getByText("Before cut").nextElementSibling).toHaveTextContent("0.30 s");
     expect(screen.getByText("After cut").nextElementSibling).toHaveTextContent("0.27 s");
     await user.click(screen.getByRole("radio", { name: "Cut" }));

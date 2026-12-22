@@ -33,7 +33,8 @@ describe("Properties panel", () => {
     expect(within(screen.getByRole("list", { name: "Under the playhead" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["product.mp4Video", "interview-b.mp4Video", "warm-loop.m4aMusic"]);
     expect(screen.getByText("1920 × 1080")).toBeInTheDocument();
     expect(screen.getByText("30 fps")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Project settings" }));
+    await user.click(screen.getByRole("button", { name: "More for the film" }));
+    await user.click(screen.getByRole("menuitem", { name: "Project settings" }));
     expect(store.getState().settings).toBe("project");
     await user.click(screen.getByRole("button", { name: /^interview-b/ }));
     expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
@@ -77,18 +78,18 @@ describe("Properties panel", () => {
   it("summarises several clips and shows asset usage", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-street", "c-beach"]));
-    expect(screen.getByRole("heading", { name: "2 clips selected" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "2 clips" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Selected" })).getAllByRole("button")).toHaveLength(2);
     await open(user, "Time");
     expect(screen.getByText("0:32.00")).toBeInTheDocument();
-    expect(screen.getByText("32.00 s")).toBeInTheDocument();
+    expect(screen.getByText("Total span").nextElementSibling).toHaveTextContent("32.00 s");
 
     act(() => {
       store.getState().selectClips([]);
       store.getState().selectAsset("m-interview");
     });
     const uses = within(screen.getByRole("list", { name: "On the timeline" })).getAllByRole("button");
-    expect(uses.map((b) => b.textContent)).toEqual(["0:06.00V1"]);
+    expect(uses.map((b) => b.textContent)).toEqual(["V10:06.0"]);
     expect(screen.getByText("1280 × 720")).toBeInTheDocument();
   });
 
@@ -96,9 +97,9 @@ describe("Properties panel", () => {
     const { store } = await setup();
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
     expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
-    expect(screen.getByText("Video on V1, 0:06.0 to 0:24.0, with its sound")).toBeInTheDocument();
+    expect(screen.getByText("Video, 0:06.0 to 0:24.0")).toHaveAttribute("title", "Video on V1 and its sound on A1, 0:06.00 to 0:24.00");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.getByText(/^Music on A\d, /)).toBeInTheDocument();
+    expect(screen.getByText(/^Music, /)).toHaveAttribute("title", expect.stringMatching(/^Music on A\d, /));
   });
 
   it("trims a linked picture and sound together", async () => {

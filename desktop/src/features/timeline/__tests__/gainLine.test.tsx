@@ -34,8 +34,8 @@ describe("10D clip volume line", () => {
     const says = screen.getByRole("status");
     expect(says).toHaveTextContent(/^\+6 dB$/);
     const [left, top] = says.style.transform.match(/[\d.]+/g)!.map(Number);
-    expect(left).toBe(450 + 14);
-    expect(top).toBeCloseTo(y + 14, 3);
+    expect(left).toBe(450 + 18);
+    expect(top).toBeCloseTo(y + 18, 3);
     fireEvent.pointerUp(at("clip"), { clientX: 450, clientY: y, pointerId: 1 });
     expect(screen.queryByRole("status")).toBeNull();
   });

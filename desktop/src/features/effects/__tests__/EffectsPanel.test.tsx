@@ -237,9 +237,11 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("switch", { name: "Blur on product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]).not.toHaveProperty("bypass"));
     await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
-    await user.click(screen.getByRole("button", { name: "Reset Blur on product.mp4" }));
+    await user.click(screen.getByRole("button", { name: "More for Blur on product.mp4" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reset to 12 px" }));
     await waitFor(() => expect(radius(store)).toBe(12));
-    await user.click(screen.getByRole("button", { name: "Remove Blur from product.mp4" }));
+    await user.click(screen.getByRole("button", { name: "More for Blur on product.mp4" }));
+    await user.click(screen.getByRole("menuitem", { name: "Remove effect" }));
     await waitFor(() => expect(product(store).effects).toBeUndefined());
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("button", { name: "Effects None" })).toBeInTheDocument();

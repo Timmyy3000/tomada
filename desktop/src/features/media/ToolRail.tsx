@@ -58,7 +58,7 @@ export function ToolRail() {
   const noSplit = useEditor((s) => s.unsupported("split"));
   const visible = useLayout((s) => isVisible(s.layout, "media"));
   const mediaControls = useMediaControls();
-  const press = (id: RailTool) => {
+  const press = (id: RailTool, byKeyboard: boolean) => {
     const s = api.getState();
     if (s.railTool === id && isVisible(useLayout.getState().layout, "media")) {
       setMediaCollapsed(true);
@@ -69,7 +69,7 @@ export function ToolRail() {
       s.setRailTool(id);
       setMediaCollapsed(false);
     });
-    if (id === "media") (document.getElementById("tab-media") ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
+    if (id === "media" && byKeyboard) (document.getElementById("tab-media") ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
   };
   const toggleMixer = () => {
     api.getState().setMixerOpen(!mixerOpen);
@@ -85,13 +85,13 @@ export function ToolRail() {
       className={styles.rail}
       onClick={(e) => {
         // The timeline's keys (V, S, Q …) work while nothing in particular has the focus: a click leaves none behind.
-        // Reached by keyboard it stays, and Media says itself where the focus goes.
+        // Reached by keyboard it stays, or goes into Media with the panel it opens.
         const at = document.activeElement as HTMLElement | null;
-        if (e.detail > 0 && at?.id !== RAIL_MEDIA_ID && e.currentTarget.contains(at)) at!.blur();
+        if (e.detail > 0 && e.currentTarget.contains(at)) at!.blur();
       }}
     >
       {TOOLS.map(({ id, label, Icon }) => (
-        <IconButton key={id} {...(id === "media" ? { id: RAIL_MEDIA_ID } : {})} label={label} aria-expanded={railTool === id && visible} aria-controls={mediaControls} className={styles.tool} onClick={() => press(id)}>
+        <IconButton key={id} {...(id === "media" ? { id: RAIL_MEDIA_ID } : {})} label={label} aria-expanded={railTool === id && visible} aria-controls={mediaControls} className={styles.tool} onClick={(e) => press(id, e.detail === 0)}>
           <Icon size={19} strokeWidth={1.7} aria-hidden />
         </IconButton>
       ))}

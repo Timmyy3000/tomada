@@ -18,13 +18,14 @@
 .field input::-webkit-search-cancel-button { display: none; }
 .field:has(:disabled) { color: var(--color-text-off); cursor: default; }
 .field:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--color-error); }
-.field input::placeholder { color: var(--color-text-dim); }
-.unit { flex: none; color: var(--color-text-dim); }
-.icon { display: inline-flex; flex: none; color: var(--color-text-dim); }
+.field input::placeholder { color: var(--control-hint, var(--color-text-dim)); }
+.unit { flex: none; color: var(--control-hint, var(--color-text-dim)); }
+.icon { display: inline-flex; flex: none; color: var(--control-hint, var(--color-text-dim)); }
 .clear { width: 24px; height: 24px; margin-inline-end: -6px; }
 
-/* Room for four digits, a sign and the unit. */
-.number { flex: 1 1 64px; min-width: calc(5ch + 42px); max-width: 100px; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--radius-small); font-variant-numeric: tabular-nums; }
+/* Room for four digits, a sign and the unit, or for the whole of a longer number: in a narrow panel the next field then goes under it. */
+.number { flex: 1 1 64px; min-width: calc(max(5ch, var(--long, 5) * 0.8ch) + var(--beside, 42px)); max-width: 100px; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--radius-small); font-variant-numeric: tabular-nums; }
+.number:has(input:last-child) { --beside: 32px; }
 .number input { text-align: end; }
 /* Units share a column, so numbers under each other end at the same place, with a unit or without. */
 .number .unit:last-child { min-width: 15px; }

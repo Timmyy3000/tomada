@@ -1,4 +1,4 @@
-/* --control-fill: a popover or a notice sets it, so that what stands on it is told apart from it. */
+/* --control-fill, --control-hover: a popover or a notice sets them, so that what stands on it is told apart from it. */
 .button {
   display: inline-flex;
   align-items: center;
@@ -16,7 +16,7 @@
   background: var(--control-fill, var(--color-field));
   color: var(--color-text);
 }
-.button:hover:not(:disabled) { background: var(--color-hover); }
+.button:hover:not(:disabled) { background: var(--control-hover, var(--color-hover)); }
 .button:active:not(:disabled) { background: var(--color-pressed); }
 .button:disabled { color: var(--color-text-dim); background: var(--color-raised); }
 
