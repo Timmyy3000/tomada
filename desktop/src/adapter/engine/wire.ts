@@ -31,7 +31,7 @@ export interface EngineClip {
   keyframes?: EngineKeyLane[];
 }
 
-export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth";
+export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
 export type EngineKeyValue = number | { x: number; y: number };
 /** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
 export interface EngineLaneRef {

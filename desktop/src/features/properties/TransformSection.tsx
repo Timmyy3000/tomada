@@ -15,7 +15,7 @@ import styles from "./PropertiesPanel.module.css";
  * selected key (store.selectedKey). Every change is one undoable edit.
  */
 
-const EASES: { id: Ease; name: string }[] = [
+const EASES: { id: Extract<Ease, string>; name: string }[] = [
   { id: "linear", name: "Linear" },
   { id: "ease_in", name: "Ease in" },
   { id: "ease_out", name: "Ease out" },
