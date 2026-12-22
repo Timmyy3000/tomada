@@ -680,6 +680,44 @@ enum How {
     Reused,
 }
 
+/// While it lives this process, and the decoders and the encoder it starts,
+/// give way to every other program: a long export leaves the computer usable.
+/// Only on Windows, as elsewhere a process may not go back up by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct GivesWay;
+
+#[cfg(windows)]
+impl GivesWay {
+    /// None when it runs below normal already, or may not change that.
+    fn start() -> Option<GivesWay> {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+        // SAFETY: calls about this process alone.
+        let lowered = unsafe { GetPriorityClass(GetCurrentProcess()) == NORMAL_PRIORITY_CLASS && SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) != 0 };
+        // Made only then: dropping one puts the priority back up.
+        if lowered {
+            Some(GivesWay)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for GivesWay {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, NORMAL_PRIORITY_CLASS};
+        // SAFETY: as above.
+        unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) };
+    }
+}
+
+#[cfg(not(windows))]
+impl GivesWay {
+    fn start() -> Option<GivesWay> {
+        None
+    }
+}
+
 /// What rendering a run of frames did.
 struct Pass {
     /// The pictures each frame is made of, lowest first.
@@ -4040,6 +4078,8 @@ impl Workspace {
 
     #[allow(clippy::too_many_arguments)]
     fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+        // The whole film is an export. A part may be a preview somebody waits for.
+        let _gives_way = if start.is_none() && end.is_none() { GivesWay::start() } else { None };
         let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
         self.job.stage(0.0, 1.0);
         out
@@ -5202,5 +5242,26 @@ mod ahead_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod gives_way_tests {
+    use super::*;
+
+    #[test]
+    fn an_export_runs_below_normal_and_only_while_it_lasts() {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
+        let now = || unsafe { GetPriorityClass(GetCurrentProcess()) };
+        if now() != NORMAL_PRIORITY_CLASS {
+            // Whoever started the tests gave them another priority: it is left alone.
+            assert!(GivesWay::start().is_none());
+            return;
+        }
+        let export = GivesWay::start();
+        assert_eq!((export.is_some(), now()), (true, BELOW_NORMAL_PRIORITY_CLASS));
+        assert!(GivesWay::start().is_none(), "one inside another does not end the first");
+        drop(export);
+        assert_eq!(now(), NORMAL_PRIORITY_CLASS);
     }
 }
