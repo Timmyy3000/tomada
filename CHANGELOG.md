@@ -8,8 +8,9 @@
 - Effects on text and graphics are drawn only where they show, and one that stands still is drawn once and laid over each new frame. An effect file can say how far from the ink it draws with `reach`; `effect_test` warns when that is too little. One without it is drawn from the moment its layer is on screen, also before the first letter appears, so a plate behind words no longer pops in with them.
 - A render names an effect whose loop had to be stopped, in `warnings`.
 - History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
+- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
 - Bundled fonts are found however their name is written ("dm sans", "DMSans-700"), and a font that is not found is answered with the names of those there are.
-- Contract 0.46.0. A project with one of the new transitions answers `newer_format` in an older engine. Tomada 0.2.0 answers `invalid_effect` where a project uses `glow`, `soft_shadow` or another effect with `reach`; use this version or a newer one for it.
+- Contract 0.47.0. A project with one of the new transitions, or in which somebody went back to an earlier step, answers `newer_format` in an older engine. Tomada 0.2.0 answers `invalid_effect` where a project uses `glow`, `soft_shadow` or another effect with `reach`; use this version or a newer one for it.
 
 ## 0.2.0 (22 December 2026)
 

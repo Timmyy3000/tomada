@@ -16,7 +16,7 @@ const GAP: u32 = 16;
 const LABEL: u32 = 26;
 const HEADING: u32 = 34;
 const TOP: u32 = 76;
-const PAPER: [u8; 3] = [23, 24, 27];
+pub const PAPER: [u8; 3] = [23, 24, 27];
 /// Most pictures in one row.
 const COLUMNS: usize = 5;
 

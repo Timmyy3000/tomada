@@ -141,7 +141,7 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
     let listed = mcp.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names[..10], ["project_create", "project_status", "asset_import", "edit_apply", "edit_undo", "edit_redo", "history_list", "render_png", "layer_inspect", "project_replay"]);
+    assert_eq!(names[..11], ["project_create", "project_status", "asset_import", "edit_apply", "edit_undo", "edit_redo", "history_list", "render_png", "render_sheet", "layer_inspect", "project_replay"]);
     assert_eq!(names, tomada::TOOLS);
     for t in tools {
         assert!(t["description"].as_str().unwrap().len() > 20);

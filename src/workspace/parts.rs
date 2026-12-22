@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::{union, Assets, Drawn, Laid, Workspace};
 use crate::contract::*;
 use crate::image::{self, Rgba};
+use crate::picture::Look;
 use crate::{audio, order, pose, store, svg, timeline};
 
 /// Stands for a white still in a state made here. No asset has this hash.
@@ -217,6 +218,23 @@ impl Workspace {
         overwrite: bool,
         clean: bool,
     ) -> Result<Render> {
+        self.render_items(project, Some(output), None, revision, frame, items, overwrite, clean)
+    }
+
+    /// [`Workspace::render_only`] with a file written only when `output` names
+    /// one, and the picture in the reply when `look` says how large.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_items(
+        &mut self,
+        project: &str,
+        output: Option<&str>,
+        look: Option<&Look>,
+        revision: Option<i64>,
+        frame: Option<i64>,
+        items: &[DrawnItem],
+        overwrite: bool,
+        clean: bool,
+    ) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         known(&state, items)?;
@@ -257,17 +275,25 @@ impl Workspace {
             Some(r) => (r.x1 - r.x0, r.y1 - r.y0, cut(&rgba, canvas.width, r)),
             None => (1, 1, vec![0; 4]),
         };
-        let png = image::encode_rgba_png(width, height, &pixels)?;
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
+        let picture = look.map(|look| crate::picture::of(width, height, &pixels, look)).transpose()?;
+        let (path, file_sha256) = match output {
+            Some(output) => {
+                let png = image::encode_rgba_png(width, height, &pixels)?;
+                let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
+                (path.to_string_lossy().into_owned(), crate::state::sha256_hex(&png))
+            }
+            None => Default::default(),
+        };
         Ok(Render {
             warnings: self.turns_spent(),
-            path: path.to_string_lossy().into_owned(),
+            path,
             revision,
             state_hash,
             width,
             height,
             pixels_sha256: crate::state::sha256_hex(&pixels),
-            file_sha256: crate::state::sha256_hex(&png),
+            file_sha256,
+            picture,
             adapter: if drawn { Some(self.renderer()?.adapter().clone()) } else { None },
             frame,
             reuse,
@@ -317,41 +343,46 @@ impl Workspace {
             };
             let layer = layers[id.as_str()];
             let drawn = self.laid_layer(assets, layer, state, rate)?;
-            let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
-            if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
-                continue;
-            }
-            let through = keyed.map_or(svg::IDENTITY, |p| p.map());
-            let straight = through[1] == 0.0 && through[2] == 0.0;
-            // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
-            let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
-                match drawn.made(frame)? {
-                    // Letters that have not begun to appear are nowhere to be seen, though they have a place.
-                    Some(posed) if posed.clear() => None,
-                    Some(posed) => posed.bounds(),
-                    None => drawn.outline(),
-                }
-            } else {
-                drawn.outline().map(|r| pose::map_rect(through, r))
-            };
-            let Some(bounds) = bounds else { continue };
-            // Clusters set out in depth or by a camera are no longer in the line's box.
-            let spread = frame.is_some() && layer.motion().is_some_and(|m| m.depth.is_some() || m.camera.is_some() || m.tracking.is_some());
-            let (rest, through) = if spread { (bounds, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
-            let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
-                .map(|(x, y)| svg::point(through, x, y))
-                .map(|(x, y)| [x, y]);
-            let locked = crate::groups::locked(state, layer);
-            out.push(ItemBox {
-                kind: Some(layer.kind()),
-                group: crate::groups::of(layer).map(str::to_string),
-                bounds,
-                corners,
-                locked,
-                item,
-            });
+            out.extend(Self::box_of(&drawn, layer, state, frame)?);
         }
         Ok(out)
+    }
+
+    /// Where a layer lies at `frame`, or at rest, as [`Workspace::boxes`] says it. None: nowhere to be seen.
+    pub(super) fn box_of(drawn: &Drawn, layer: &Layer, state: &State, frame: Option<i64>) -> Result<Option<ItemBox>> {
+        let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
+        if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        let through = keyed.map_or(svg::IDENTITY, |p| p.map());
+        let straight = through[1] == 0.0 && through[2] == 0.0;
+        // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
+        let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
+            match drawn.made(frame)? {
+                // Letters that have not begun to appear are nowhere to be seen, though they have a place.
+                Some(posed) if posed.clear() => None,
+                Some(posed) => posed.bounds(),
+                None => drawn.outline(),
+            }
+        } else {
+            drawn.outline().map(|r| pose::map_rect(through, r))
+        };
+        let Some(bounds) = bounds else { return Ok(None) };
+        // Clusters set out in depth or by a camera are no longer in the line's box.
+        let spread = frame.is_some() && layer.motion().is_some_and(|m| m.depth.is_some() || m.camera.is_some() || m.tracking.is_some());
+        let (rest, through) = if spread { (bounds, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
+        let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
+            .map(|(x, y)| svg::point(through, x, y))
+            .map(|(x, y)| [x, y]);
+        let locked = crate::groups::locked(state, layer);
+        Ok(Some(ItemBox {
+            kind: Some(layer.kind()),
+            group: crate::groups::of(layer).map(str::to_string),
+            bounds,
+            corners,
+            locked,
+            item: DrawnItem::Layer(layer.id().to_string()),
+        }))
     }
 
     /// One embedded asset of the project with its bytes, by its hash.
