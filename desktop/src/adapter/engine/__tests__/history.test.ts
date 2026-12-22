@@ -98,7 +98,7 @@ describe("asset durations follow a frame-rate change", () => {
 
 describe("where Undo stops", () => {
   /** One project at a time at p.toma, with a revision for every edit. */
-  function engineAt(start: number) {
+  function engineAt(start: number, history?: (id: number) => unknown) {
     const t = new FakeTransport();
     let head = start;
     const status = (): EngineStatus => ({
@@ -115,11 +115,12 @@ describe("where Undo stops", () => {
       const name = msg.params?.name as string;
       if (name === "project_create") head = 0;
       if (name === "project_create" || name === "project_status") return toolResult(msg.id!, status());
+      if (name === "history_list" && history) return history(msg.id!);
       if (name !== "edit_apply" && name !== "edit_undo") return undefined;
       head++;
       return toolResult(msg.id!, { revision: head, parent: head - 1, undone_revision: head - 1, state_hash: `${start}-${head}`, retried: false });
     };
-    return new EngineClient(t, "/ws");
+    return Object.assign(new EngineClient(t, "/ws"), { elsewhere: (n: number) => (head += n) });
   }
   const mute = { type: "track", trackId: "A1", patch: { muted: true } } as const;
 
@@ -131,6 +132,19 @@ describe("where Undo stops", () => {
     await client.applyEdit("p.toma", mute);
     expect(await client.undo("p.toma")).not.toBeNull();
     expect(await client.undo("p.toma")).toBeNull();
+  });
+
+  it("doesn't fail with a history that can't be read", async () => {
+    const client = engineAt(5, (id) => toolResult(id, { error: { code: "io", message: "The disk didn't answer" } }, true));
+    await client.openProject("p.toma");
+    client.showing("p.toma");
+    expect(await client.readHistory("p.toma")).toMatchObject({ canUndo: true });
+    // At the opening it stops all the same.
+    expect(await client.undo("p.toma")).toBeNull();
+    // An agent's edit, of which nothing more is known than that it was made.
+    client.elsewhere(2);
+    await client.openProject("p.toma");
+    expect(await client.undo("p.toma")).toMatchObject({ undone: { agent: false } });
   });
 
   it("offers no undo of a setting only the app holds: there is no revision to take back", async () => {

@@ -733,7 +733,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = plainError(e);
         // An engine that stopped or took too long is another matter than a change in the way.
         if ((e as { code?: string }).code !== "invalid_op") await failed(p.id, e);
-        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
+        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
         return false;
       }
       if (!sameSession(mine, p.id)) return false;
@@ -843,6 +843,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       if (room) rooms.set(projectId, { ...room, chats: fn(room.chats) });
     };
 
+    /** What Undo and Redo can do is known fully only once the history is read: after the project shows, not before. */
+    const refreshHistory = () => {
+      const p = get().project;
+      const mine = session;
+      if (!p || !client.readHistory) return;
+      void client.readHistory(p.id).then(
+        (h) => sameSession(mine, p.id) && set({ canUndo: h.canUndo, canRedo: h.canRedo, undoLabel: h.undoLabel ?? null }),
+        () => {},
+      );
+    };
+
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
     const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
       const mine = ++session;
@@ -903,6 +914,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       showAgents(get().agentProviders, "any");
       loadModels();
       if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
+      refreshHistory();
     };
 
     return {
@@ -1211,6 +1223,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
               ? {}
               : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
           );
+          refreshHistory();
           return true;
         }),
       undo: () => serial(runUndo),

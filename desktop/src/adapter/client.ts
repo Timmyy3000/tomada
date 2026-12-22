@@ -190,6 +190,8 @@ export interface TomadaClient {
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;
   redo(projectId: Id): Promise<EditResult | null>;
+  /** historyState once the project's whole history has been read, in the background: more may be left to redo than was known. */
+  readHistory?(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
   bringBack?(projectId: Id): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
