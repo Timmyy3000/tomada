@@ -59,7 +59,7 @@ export function useTimelineCommands(
       if (!plan.ok) return s.notify(plan.reason);
       const names = who(namesOf(s.project, plan.ids));
       const [done, doing] =
-        kind === "start" ? [`Trimmed the start of ${names} to the playhead`, `Trim start of ${names}`] : kind === "end" ? [`Trimmed the end of ${names} to the playhead`, `Trim end of ${names}`] : [`Ripple deleted ${names}`, `Ripple delete ${names}`];
+        kind === "start" ? [`Trimmed the start of ${names} to the playhead`, `Trim start of ${names}`] : kind === "end" ? [`Trimmed the end of ${names} to the playhead`, `Trim end of ${names}`] : [`Deleted ${names} and closed the gap`, `Delete ${names}, close the gap`];
       rippling.current = true;
       try {
         if (!(await s.edit(plan.op, done, doing))) return;
@@ -172,11 +172,11 @@ export function useTimelineCommands(
   }, [api, split, splitAll, remove, nudge, ripple, range]);
 
   useEffect(() => {
-    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete") });
+    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete"), delete: remove });
     return () => {
       for (const k of Object.keys(timelineCommands)) delete timelineCommands[k as TimelineCommand];
     };
-  }, [split, splitAll, ripple]);
+  }, [split, splitAll, ripple, remove]);
 
   /** I / O on the timeline: set the marked range's start or end at the playhead, keeping the other end. */
   const mark = (edge: "in" | "out", at: Frames) =>
@@ -186,5 +186,5 @@ export function useTimelineCommands(
       return end > start ? { start, end } : edge === "in" ? { start, end: start + 1 } : null;
     });
 
-  return { split, ripple, remove, onGain };
+  return { onGain };
 }

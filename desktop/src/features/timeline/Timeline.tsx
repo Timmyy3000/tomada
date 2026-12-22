@@ -15,7 +15,7 @@ import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
 import { Keep } from "./Keep";
 import { EmptyBed } from "./EmptyBed";
 import { ClipView, TrimGhost, MIN_SOUND_BOX, NO_HANDLERS, NO_HANDLERS_REF, type ClipHandlers } from "./ClipView";
-import { TimelineToolbar, TOOLBAR_FULL, TOOLBAR_NO_SLIDER, TOOLBAR_ROWS, type Allowed } from "./TimelineToolbar";
+import { TimelineToolbar, type Allowed } from "./TimelineToolbar";
 import { Playhead, RulerBand } from "./Ruler";
 import { DragReadouts, DragMarks } from "./DragReadouts";
 import { TrackHead } from "./TrackHead";
@@ -29,8 +29,6 @@ import { useTrackReorder, ROW_GAP } from "./useTrackReorder";
 const CONTENT_BOTTOM = 12;
 /** Row heights from 10D: title 30, picture 44, sound 36. */
 const usualHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
-
-export { TOOLBAR_FULL, TOOLBAR_NO_SLIDER };
 
 export function Timeline() {
   const project = useEditor((s) => s.project);
@@ -66,11 +64,6 @@ function TimelineBody({ project }: { project: Project }) {
   const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
   const layerRow = tallRow(LAYER_ROW, rowScale);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
-  // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
-  // buttons move into More. The tools, Snap and the time always stay.
-  const noSlider = panelWidth < TOOLBAR_FULL;
-  const noRowSlider = panelWidth < TOOLBAR_ROWS;
-  const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
   const fit = zoom <= 1;
   const closest = zoom >= MAX_ZOOM;
@@ -178,7 +171,7 @@ function TimelineBody({ project }: { project: Project }) {
   /* Edits, keys and the pointer: each in its own file */
 
   const { range, setRange, pickDrag, setPickDrag, onRulerPointerDown, onPlayheadPointerDown } = useRulerDrag(api, fps, frameAtClient, setDrag);
-  const { split, ripple, remove, onGain } = useTimelineCommands(api, rootRef, ctx, range, setRange);
+  const { onGain } = useTimelineCommands(api, rootRef, ctx, range, setRange);
   const { pickClip, onClipPointerDown, onTrimPointerDown } = useClipDrag(api, { ctx, frameAtClient, scaleRef, setDrag });
   const { slot, rejectTrack, fileSlot, pending } = useTimelineDrop(api, { fps, frameAtClient, scaleRef, isGhost });
 
@@ -319,24 +312,21 @@ function TimelineBody({ project }: { project: Project }) {
   fitNow.current = fitRowsToView;
 
   // What the playhead allows: worked out on each tick, but the timeline renders only when one of them changes.
-  // It goes through every clip four times, so once per frame of the film, not once per render: a drag or a zoom has many.
+  // It goes through every clip twice, so once per frame of the film, not once per render: a drag or a zoom has many.
   const allowedAt = useMemo(() => {
     let frame = -1;
     let said = "";
     return (at: Frames) => {
       if (at === frame) return said;
       const split = splitPlan(seq, selected, at);
-      const plan = (kind: "start" | "end" | "delete") => {
-        const p = ripplePlan(seq, kind, at, selected, project.media);
-        return p.ok ? { ok: true } : { ok: false, reason: p.reason };
-      };
+      const gap = ripplePlan(seq, "delete", at, selected, project.media);
       frame = at;
-      return (said = JSON.stringify([{ n: split.ids.length, reason: split.reason }, plan("start"), plan("end"), plan("delete")]));
+      return (said = JSON.stringify([{ n: split.ids.length, reason: split.reason }, gap.ok ? { ok: true } : { ok: false, reason: gap.reason }]));
     };
   }, [seq, selected, project.media]);
   const atPlayhead = useEditor((s) => allowedAt(s.frame));
-  const [splitNow, trimStart, trimEnd, rippleDelete] = useMemo(
-    () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed, Allowed, Allowed],
+  const [splitNow, closeGap] = useMemo(
+    () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed],
     [atPlayhead],
   );
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
@@ -379,25 +369,8 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, fps, duration, compactTools, noSlider, noRowSlider, fit, closest, playing, picking, range]}>
-        {() => (
-          <TimelineToolbar
-            tool={tool}
-            allowed={{ splitNow, trimStart, trimEnd, rippleDelete }}
-            canDelete={canDelete}
-            fps={fps}
-            duration={duration}
-            compactTools={compactTools}
-            noSlider={noSlider}
-            noRowSlider={noRowSlider}
-            fit={fit}
-            closest={closest}
-            split={split}
-            ripple={ripple}
-            remove={remove}
-            onFitRows={() => fitNow.current()}
-          />
-        )}
+      <Keep deps={[seq, selected, closeGap, splitNow, canDelete, empty, fps, duration, fit, closest]}>
+        {() => <TimelineToolbar splitNow={splitNow} closeGap={closeGap} canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
       </Keep>
 
       <OverlayScroll
