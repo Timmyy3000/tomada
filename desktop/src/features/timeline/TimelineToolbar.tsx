@@ -51,6 +51,14 @@ export function TimelineToolbar({
     void timelineCommands[c]?.();
   };
   const zoomBy = (by: number) => () => api.getState().setZoom(api.getState().zoom * by);
+  // Empty: Import and dropping are the only actions (founder decision); there is nothing to add into, zoom or cut.
+  if (empty) {
+    return (
+      <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
+        <span className={styles.timecode}>{clock(0, fps)}</span>
+      </div>
+    );
+  }
   return (
     <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
       <span className={styles.timecode} aria-live="off">
@@ -58,8 +66,7 @@ export function TimelineToolbar({
       </span>
       {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
       <span className={styles.flex} />
-      {/* Empty: Import media and dropping are the only actions (founder decision); no tracks to add into. */}
-      {!empty && <AddTrack />}
+      <AddTrack />
       <RowHeight onFit={onFitRows} />
       <IconButton label="Fit to width" title="Fit whole cut  \" aria-keyshortcuts="\ Shift+Z" aria-pressed={fit} onClick={() => api.getState().setZoom(1)}>
         <FoldHorizontal size={17} />
@@ -112,7 +119,8 @@ export function TimelineToolbar({
 
 /** Proportional digits in a box sized by an invisible all-zero copy ("0" is DM Sans's widest digit), so the time runs without moving the total. */
 function PlayheadTimecode({ fps, duration }: { fps: number; duration: Frames }) {
-  const now = useEditor((s) => clock(s.frame, fps));
+  const frame = useEditor((s) => s.frame);
+  const now = clock(frame, fps);
   const total = clock(duration, fps);
   // As wide as the longest time it can come to.
   return (

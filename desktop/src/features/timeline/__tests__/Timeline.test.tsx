@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
@@ -369,7 +369,7 @@ describe("Timeline layout stability", () => {
     expect(head.style.left).toBe(before.left);
     expect(head.style.height).toBe(before.height);
     const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
-    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBeCloseTo(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf) - 1, 6);
+    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBeCloseTo(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf), 6);
   });
 
 });
@@ -749,10 +749,10 @@ describe("Timeline split", () => {
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
     expect(header).toMatch(/background:\s*var\(--color-panel\)/);
     expect(header).not.toMatch(/border-radius/);
-    // 10D beds: the clip bed, radius 8, no border.
+    // Beds: as round as the clips on them, no border.
     const lane = /^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]!;
     expect(lane).toMatch(/background:\s*var\(--clip-bed\)/);
-    expect(lane).toMatch(/border-radius:\s*var\(--radius-small\)/);
+    expect(lane).toMatch(/border-radius:\s*var\(--radius-clip\)/);
     expect(lane).not.toMatch(/border:/);
     expect(/^\.row\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
     const row = document.querySelector<HTMLElement>('[data-track-id="t-v1"]')!;
@@ -778,7 +778,7 @@ describe("Timeline split", () => {
     // Sound clips: the name on its own top line, the waveform across the clip below it (10D).
     const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
     expect(soundClip.querySelector(":scope > svg.wave + .name")).not.toBeNull();
-    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "36");
+    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "42");
   });
 
   it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
@@ -802,7 +802,7 @@ describe("Timeline split", () => {
       expect(row.querySelector(".header")).not.toBeNull();
       expect(row.querySelector(".lane")).not.toBeNull();
     }
-    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*26px;/);
+    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*28px;/);
     expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*0;/);
     // Both axes get overlay thumbs; the vertical one starts below the ruler.
     const wrap = scroller.parentElement!;
@@ -811,8 +811,8 @@ describe("Timeline split", () => {
   });
 
   it("lets the minimum timeline height show the toolbar, the ruler and one full track row", () => {
-    // Toolbar 37 + ruler + tallest row 44 + bottom padding 4.
-    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + RULER_HEIGHT + 44 + 4);
+    // Toolbar 42 + ruler + tallest row 52 + bottom padding 4.
+    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(42 + RULER_HEIGHT + 52 + 4);
   });
 
   it("runs the playhead shaft from under the ruler to the bottom of the panel, even when the tracks end early", async () => {
@@ -825,7 +825,7 @@ describe("Timeline split", () => {
     expect(band.contains(line)).toBe(false);
     expect(line.style.top).toBe(`${RULER_HEIGHT}px`);
     // Bottom-anchored in the content, which is at least the scroller's height.
-    expect(line.style.bottom).toBe("0px");
+    expect(line.style.bottom).toBe("8px");
     expect(line.parentElement).toBe(scroller.querySelector("[data-timeline-content]"));
     expect(/\.content\s*{([^}]*)}/.exec(timelineCss)![1]).toMatch(/min-height:\s*100%/);
     // No scroller padding, which would make a filled panel scroll by 4 px.
@@ -898,9 +898,9 @@ describe("10D approved changes", () => {
     expect(document.querySelector("[data-playhead-line]")).toBeNull();
     expect(document.querySelector("[data-playhead-head]")).toBeNull();
     const bed = screen.getByTestId("timeline-empty");
-    expect(bed).toHaveTextContent("Import mediaor drop files here");
-    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-    expect(screen.getByRole("menuitem", { name: "Delete selection" })).toHaveAttribute("aria-disabled", "true");
+    expect(bed).toHaveTextContent("Drop films, sounds or pictures hereImport");
+    // Nothing to zoom, cut or delete yet.
+    expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryAllByRole("button")).toEqual([]);
     // Zero time and the one-minute guide stay.
     expect(screen.getByText("1:00")).toBeInTheDocument();
   });
@@ -913,7 +913,7 @@ describe("10D approved changes", () => {
     expect(bed).toHaveTextContent("Drag media here to start the cut");
     // Empty: Import media and dropping are the only actions; no Tracks + to add rows that wouldn't show.
     expect(screen.queryByRole("button", { name: "Add track" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Import media/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Import/ })).toBeNull();
     pressItem(asset("m-beach"));
     moveTo(bed, 600);
     // The hover preview replaces the bed with the rows the drop will make: release over whatever is there now.

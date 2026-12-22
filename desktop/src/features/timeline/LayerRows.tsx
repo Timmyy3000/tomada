@@ -7,29 +7,77 @@ import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { LayerMenu, LayerSwitches } from "./LayerState";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
-import { snapThresholdFrames, timeToX, trimZoneWidth } from "./timelineMath";
+import { snapThresholdFrames, tallRow, timeToX, trimZoneWidth } from "./timelineMath";
 import { track } from "./track";
+import { ROW_GAP } from "./useTrackReorder";
 import { inView, type Viewport } from "./viewport";
 import styles from "./Timeline.module.css";
 import css from "./LayerRows.module.css";
 
-/** A title row's usual height (10D). */
-export const LAYER_ROW = 30;
+/** Usual heights: a row of text or of groups, one of single graphics, one inside an open group; and the gap under the last. */
+const TEXT_ROW = 30;
+const GRAPHIC_ROW = 26;
+const INSIDE_ROW = 24;
+const INSIDE_GAP = 3;
+/** An open group's room begins this far above its first row. */
+const INSIDE_PAD = 4;
+
+/** Where each row goes from the first one's top, the rooms of open groups behind them, and where the next thing begins. */
+export interface LayerPlaces {
+  rows: { top: number; height: number }[];
+  areas: { bar: LayerBar; top: number; height: number }[];
+  height: number;
+}
+export const usualRow = (row: LayerRow) => (row.inside ? INSIDE_ROW : row.bars.every((b) => !b.items && b.layers[0]!.kind === "vector") ? GRAPHIC_ROW : TEXT_ROW);
+export function placeRows(rows: readonly LayerRow[], scale: number, gap: number): LayerPlaces {
+  const at: LayerPlaces = { rows: [], areas: [], height: 0 };
+  // The open groups of the last row outside any: how many rows of theirs are still to come.
+  let rooms: { bar: LayerBar; rows: number }[] = [];
+  let left = 0;
+  for (const row of rows) {
+    if (row.depth === 0) rooms = (row.opened ?? []).slice();
+    else if (left === 0) {
+      const room = rooms.shift()!;
+      left = room.rows;
+      at.areas.push({ bar: room.bar, top: at.height, height: 0 });
+      at.height += INSIDE_PAD;
+    }
+    const height = tallRow(usualRow(row), scale);
+    at.rows.push({ top: at.height, height });
+    at.height += height + (row.depth === 0 ? gap : INSIDE_GAP);
+    if (row.depth > 0 && --left === 0) {
+      const area = at.areas.at(-1)!;
+      area.height = at.height - area.top;
+      at.height += gap;
+    }
+  }
+  return at;
+}
 
 /** Narrower than this a bar shows no name, and then no arrow and no count (px). */
 const NAME_MIN = 44;
 const ARROW_MIN = 34;
 const COUNT_MIN = 96;
 
+/** Some rows of layers and where each goes. */
+export interface PlacedRows {
+  rows: LayerRow[];
+  places: LayerPlaces;
+}
 /** The rows of layers over every clip, and of those put below a video track, by that track's number. */
-export function useLayerRows(seq: Sequence): { over: LayerRow[]; below: Map<number, LayerRow[]> } {
+export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<number, PlacedRows> } {
   const open = useEditor((s) => s.openLayerGroups);
+  const scale = useEditor((s) => s.rowScale);
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   return useMemo(() => {
     const at = (g: LayerBar) => g.layers[0]!.belowTrack;
+    const placed = (under: number | undefined): PlacedRows => {
+      const rows = rowsOf(groups.filter((g) => at(g) === under), open);
+      return { rows, places: placeRows(rows, scale, ROW_GAP) };
+    };
     const tracks = [...new Set(groups.map(at))].filter((t) => t !== undefined);
-    return { over: rowsOf(groups.filter((g) => at(g) === undefined), open), below: new Map(tracks.map((t) => [t, rowsOf(groups.filter((g) => at(g) === t), open)])) };
-  }, [groups, open]);
+    return { over: placed(undefined), below: new Map(tracks.map((t) => [t, placed(t)])) };
+  }, [groups, open, scale]);
 }
 
 /** A bar being moved or trimmed: its layers as they would be, and the edge it has snapped to. */
@@ -52,7 +100,7 @@ type Grip = "move" | "start" | "end";
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, width, headerWidth, fps, view }: { rows: LayerRow[]; top: number; height: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
+export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
@@ -113,22 +161,17 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
   // Drawn wherever it is: a bar that goes takes the keyboard's place on the page with it.
   const at = document.activeElement;
   const focused = at instanceof HTMLElement && root.current?.contains(at) ? at.dataset.layerBar : undefined;
-  const step = height + gap;
   return (
     <div ref={root} className={css.rows}>
-      {/* Behind an open group's contents, as wide as the group. */}
-      {rows.flatMap((row, i) => {
-        let from = i + 1;
-        return (row.opened ?? []).map(({ bar: still, rows: n }) => {
-          const bar = held(still, drag);
-          const y = top + from * step - gap;
-          from += n;
-          if (y > view.y1 || y + n * step < view.y0) return null;
-          return <div key={`area:${bar.key}`} className={css.area} style={{ top: y, height: n * step, left: headerWidth + timeToX(bar.start, ppf) - 2, width: timeToX(bar.end - bar.start, ppf) + 2 }} data-layer-area={bar.key} aria-hidden />;
-        });
+      {/* Behind an open group's contents, across the whole time. */}
+      {places.areas.map((area) => {
+        const y = top + area.top;
+        if (y > view.y1 || y + area.height < view.y0) return null;
+        return <div key={`area:${area.bar.key}`} className={css.area} style={{ top: y, height: area.height, left: headerWidth, width }} data-layer-area={area.bar.key} aria-hidden />;
       })}
       {rows.map((row, i) => {
-        const y = top + i * step;
+        const { top: down, height } = places.rows[i]!;
+        const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
         const kind = row.inside ? (row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
         const Icon = kind === "group" ? Layers : kind === "shape" ? Shapes : Type;
@@ -137,7 +180,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
             <div className={styles.header} style={{ height, width: headerWidth }}>
               {row.inside && <span className={css.stem} data-last={row.last || undefined} aria-hidden />}
               <span className={css.icon} data-inside={row.depth > 1 ? "deep" : row.depth ? "" : undefined} aria-hidden>
-                <Icon size={row.inside ? 14 : 17} />
+                <Icon size={row.inside ? 13 : 15} />
               </span>
               <LayerSwitches
                 name={row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`}
@@ -201,6 +244,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
+      data-tone={bar.layers.some((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
       data-open={open || undefined}
       data-hidden={hidden === true || undefined}
@@ -252,17 +296,17 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
           </button>
         )}
         {width > NAME_MIN && <span className={css.text}>{bar.label}</span>}
+        {many && width > COUNT_MIN && (
+          <span className={css.count} aria-hidden>
+            {bar.layers.length}
+          </span>
+        )}
       </span>
       {!picking && locked === false && zone > 0 && (
         <>
           <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />
           <span className={styles.handle} style={{ width: zone }} data-edge="end" aria-hidden />
         </>
-      )}
-      {many && width > COUNT_MIN && (
-        <span className={css.count} aria-hidden>
-          {bar.layers.length}
-        </span>
       )}
     </div>
   );

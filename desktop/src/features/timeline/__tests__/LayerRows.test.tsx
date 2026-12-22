@@ -300,7 +300,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     const area = document.querySelector<HTMLElement>("[data-layer-area]")!;
     const row = bar(/^We are,/).closest<HTMLElement>("[data-layer-row]")!;
-    expect(parseFloat(area.style.height)).toBe(2 * 36);
+    expect(parseFloat(area.style.height)).toBe(4 + 2 * (24 + 3));
     expect(parseFloat(area.style.top)).toBeGreaterThan(parseFloat(row.style.top));
   });
 

@@ -4,14 +4,13 @@ import { Button } from "../../components/Button";
 import { useItemDrag } from "../../app/dnd/itemDrag";
 import type { Id } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import { RULER_HEIGHT } from "./timelineMath";
 import styles from "./Timeline.module.css";
 
 /**
  * The empty timeline's one bed: Import media (no media yet) or a hint to drag some in. It sits inside the
  * timeline's drop zone, which takes Media items and OS files and places them at the start.
  */
-export function EmptyBed({ left, width, hasMedia }: { left: number; width: number; hasMedia: boolean }) {
+export function EmptyBed({ hasMedia }: { hasMedia: boolean }) {
   const api = useEditorApi();
   const input = useRef<HTMLInputElement>(null);
   const over = useItemDrag((d) => d.zone === "timeline" && d.verdict?.ok === true);
@@ -22,16 +21,16 @@ export function EmptyBed({ left, width, hasMedia }: { left: number; width: numbe
     void api.getState().pickAndImport().then(placeOne);
   };
   return (
-    <div className={styles.emptyBed} style={{ left, width, top: RULER_HEIGHT }} data-over={over || undefined} data-testid="timeline-empty">
+    <div className={styles.emptyBed} data-over={over || undefined} data-testid="timeline-empty">
       {hasMedia ? (
         <span className={styles.emptyHint}>Drag media here to start the cut</span>
       ) : (
         <>
-          <Button variant="primary" className={styles.importBtn} onClick={openPicker}>
-            <Plus size={16} aria-hidden />
-            Import media
+          <span className={styles.emptyHint}>Drop films, sounds or pictures here</span>
+          <Button variant="primary" onClick={openPicker}>
+            <Plus size={15} aria-hidden />
+            Import
           </Button>
-          <span className={styles.emptyHint}>or drop files here</span>
         </>
       )}
       <input

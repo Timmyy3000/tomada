@@ -9,8 +9,8 @@ import { timeToX } from "./timelineMath";
 import styles from "./Timeline.module.css";
 import cc from "./CaptionLane.module.css";
 
-/** The CC lane's height (18 desktop.md: 26 px, cue radius 6, selected outline 2). */
-export const CC_LANE = 26;
+/** The captions row's height. */
+export const CC_LANE = 24;
 
 type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames };
 
@@ -82,7 +82,7 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
           <Lock size={15} strokeWidth={track.locked ? 2.75 : 2} />
         </IconButton>
       </div>
-      <div className={`${styles.lane} ${cc.lane}`} style={{ left: headerWidth, width }} role="group" aria-label="Captions lane" data-hidden={track.hidden || undefined}>
+      <div className={styles.lane} style={{ left: headerWidth, width }} role="group" aria-label="Captions lane" data-dim={track.hidden || undefined}>
         {cues.map((c) => {
           const start = drag?.id === c.id && drag.edge === "start" ? drag.at : c.start;
           const end = drag?.id === c.id && drag.edge === "end" ? drag.at : c.end;

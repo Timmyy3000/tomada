@@ -106,13 +106,13 @@ describe("Track role and colour menu", () => {
     const a1 = trackOf(store, "t-a1");
     expect(a1.role).toBe("music");
     expect(isAudioTrack(a1)).toBe(true);
-    // Popover still lists audio roles and Solo, height stays 36, controls stay mute + lock.
+    // Popover still lists audio roles and Solo, height stays 42, controls stay mute + lock.
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Music" })).toHaveAttribute("aria-checked", "true");
     expect(within(screen.getByRole("menu")).queryByRole("menuitemradio", { name: "Video" })).toBeNull();
     const row = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
-    expect(row.style.height).toBe("36px");
+    expect(row.style.height).toBe("42px");
     expect(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lock A1" })).toBeInTheDocument();
     expect(clip(/^interview-b\.mp4, A1/)).toHaveAttribute("data-audio");

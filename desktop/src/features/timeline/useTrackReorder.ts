@@ -5,7 +5,7 @@ import type { EditorStore } from "../../state/store";
 import { isAudioTrack, ROLE_LABEL } from "./trackStyle";
 
 /** Between two rows (px). */
-export const ROW_GAP = 6;
+export const ROW_GAP = 4;
 export const trackName = (t: Track) => `${ROLE_LABEL[t.role]} track`;
 
 export type TrackReorder = ReturnType<typeof useTrackReorder>;
