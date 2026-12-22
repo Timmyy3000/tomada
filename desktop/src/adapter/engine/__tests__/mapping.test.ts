@@ -3,7 +3,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
-import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
+import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim, outsideWorkspace } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
@@ -467,6 +467,22 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     // A whole path is outside only when it isn't under the root (another server's extra root can be this one).
     expect(toMediaAsset({ ...m, path: "\\\\?\\C:\\Users\\me\\Tomada\\media\\b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
     expect(toMediaAsset({ ...m, path: "c:/users/me/tomada/media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
+  });
+});
+
+describe("what is inside the project's folder", () => {
+  it("is a plain relative path that stays there, or a plain path under it; any other spelling is asked about", () => {
+    const root = "C:\\Users\\me\\Tomada";
+    for (const p of ["media/a.mp4", "media\\a.mp4", "./media/a.mp4", "media/x/../a.mp4", "take 1. (2).mp4", "C:\\Users\\me\\Tomada\\a.mp4", "c:/users/ME/tomada/a.mp4", "\\\\?\\C:\\Users\\me\\Tomada\\a.mp4"]) expect([p, outsideWorkspace(root, p)]).toEqual([p, false]);
+    for (const p of [
+      "\\\\server\\share\\a.mp4", "//server/share/a.mp4", "\\\\?\\UNC\\server\\share\\a.mp4", "\\\\?\\unc\\server\\share\\a.mp4", "//?/UNC/server/share/a.mp4", "\\/server/share/a.mp4",
+      "\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\a.mp4", "\\\\.\\pipe\\a.mp4", "\\??\\UNC\\server\\share\\a.mp4", "\\\\?\\Volume{1}\\a.mp4",
+      "../a.mp4", "media/../../a.mp4", "media/.. /.. /a.mp4", "D:\\a.mp4", "C:a.mp4", "D:a.mp4", "\\a.mp4", "/a.mp4", "a.mp4:b.mp4", "C:\\Users\\me\\Tomada\\..\\x\\a.mp4", "C:\\Users\\me\\Tomada 2\\a.mp4",
+    ]) expect([p, outsideWorkspace(root, p)]).toEqual([p, true]);
+    expect(outsideWorkspace("/home/me/Tomada", "/home/me/Tomada/a.mp4")).toBe(false);
+    expect(outsideWorkspace("/home/me/Tomada", "//home/me/Tomada/a.mp4")).toBe(true);
+    expect(mediaPath(root, "../x.mp4")).toBe("C:\\Users\\me\\x.mp4");
+    expect(mediaPath(root, "\\\\?\\GLOBALROOT\\Device\\a.mp4")).toBe("\\\\?\\GLOBALROOT\\Device\\a.mp4");
   });
 });
 

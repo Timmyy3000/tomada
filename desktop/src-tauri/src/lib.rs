@@ -194,6 +194,7 @@ pub fn run() {
         // Captures the sidecars' environment now, at startup.
         .manage(sidecar::Sidecars::new())
         .manage(outside::Listed::default())
+        .manage(outside::Looks::default())
         .setup(|app| {
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
@@ -255,6 +256,8 @@ pub fn run() {
             projects::forget_project,
             projects::restore_project,
             projects::take_opened_project,
+            projects::project_rooted,
+            projects::root_project,
             projects::new_projects_folder,
             projects::pick_new_projects_folder,
             projects::reset_new_projects_folder,

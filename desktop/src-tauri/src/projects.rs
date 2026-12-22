@@ -18,7 +18,7 @@ use tauri_plugin_fs::FsExt;
 /// How many projects are remembered; the longest unopened goes first.
 const MOST: usize = 200;
 /// How long Home waits to hear whether projects are there: a network folder that is gone can take half a minute to say so.
-const LOOK: Duration = Duration::from_millis(1500);
+pub const LOOK: Duration = Duration::from_millis(1500);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Remembered {
@@ -37,6 +37,16 @@ struct Saved {
     /// The user's answers about media outside a project's folder (outside.rs), the newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     media: Vec<Answers>,
+    /// Projects below the workspace's top whose media is found from their own folder (true) or from the workspace's
+    /// (false). Kept when one is removed from Recent: its media doesn't move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roots: Vec<Rooted>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+struct Rooted {
+    project: PathBuf,
+    own: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
@@ -241,7 +251,7 @@ pub fn take_opened_project(state: State<'_, Projects>) -> Option<String> {
 pub async fn pick_project(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Open project").add_filter("Tomada project", &["toma"]);
-    if let Some(dir) = app.state::<Projects>().new_projects().filter(|d| d.is_dir()).or_else(|| crate::workspace(&app).ok()) {
+    if let Some(dir) = there(app.state::<Projects>().new_projects()).or_else(|| crate::workspace(&app).ok()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
@@ -302,6 +312,26 @@ pub fn restore_project(state: State<'_, Projects>, path: String) {
     state.restore(Path::new(&path));
 }
 
+/// Whether a project's media is found from its own folder; null when that was never noted.
+#[tauri::command]
+pub fn project_rooted(state: State<'_, Projects>, path: String) -> Option<bool> {
+    let saved = state.saved.lock().unwrap_or_else(|e| e.into_inner());
+    saved.roots.iter().find(|r| same(&r.project, Path::new(&path))).map(|r| r.own)
+}
+
+/// Note it, once: a project never changes from one to the other.
+#[tauri::command(async)]
+pub fn root_project(state: State<'_, Projects>, path: String, own: bool) {
+    if project_rooted(state.clone(), path.clone()).is_none() {
+        state.change(|s| s.roots.push(Rooted { project: path.into(), own }));
+    }
+}
+
+/// `dir` when it is there now. A dead network folder counts as away, soon.
+fn there(dir: Option<PathBuf>) -> Option<PathBuf> {
+    dir.filter(|d| answers_in_time(vec![d.clone()], |d| d.is_dir()) == [Some(true)])
+}
+
 /// Where new projects go: null for the workspace. Ready to use when it is there, so it is asked for at the start and again
 /// before each new project: its drive can have been plugged in since.
 #[tauri::command(async)]
@@ -318,7 +348,7 @@ pub fn new_projects_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Proje
 pub async fn pick_new_projects_folder(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Folder for new projects");
-    if let Some(dir) = app.state::<Projects>().new_projects().filter(|d| d.is_dir()).or_else(|| crate::workspace(&app).ok()) {
+    if let Some(dir) = there(app.state::<Projects>().new_projects()).or_else(|| crate::workspace(&app).ok()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
@@ -498,6 +528,29 @@ mod tests {
         std::fs::create_dir_all(dir.join("usb")).unwrap();
         ask();
         assert!(app.fs_scope().is_allowed(dir.join("usb/a.toma")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_projects_root_is_noted_once_and_outlasts_recent() {
+        let dir = temp("roots");
+        let app = |p: Projects| tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(p).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let path = dir.join("film/cut.toma").to_str().unwrap().to_owned();
+        let a = app(Projects::load(Some(dir.join("data"))));
+        assert_eq!(project_rooted(a.state(), path.clone()), None);
+        root_project(a.state(), path.clone(), true);
+        root_project(a.state(), path.clone(), false);
+        a.state::<Projects>().choose(Path::new(&path)).unwrap();
+        a.state::<Projects>().forget(Path::new(&path));
+        assert_eq!(project_rooted(app(Projects::load(Some(dir.join("data")))).state(), path), Some(true));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_is_away_is_not_where_a_picker_starts() {
+        let dir = temp("start");
+        assert_eq!(there(Some(dir.clone())), Some(dir.clone()));
+        assert_eq!(there(Some(dir.join("gone"))), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

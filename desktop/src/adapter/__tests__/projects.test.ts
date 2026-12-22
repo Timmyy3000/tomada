@@ -34,8 +34,10 @@ function fake(folder: string) {
   return { client: client as unknown as DesktopEngineClient, calls, exit: () => exits.forEach((cb) => cb()) };
 }
 
-function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null) {
+/** `roots`: what the native side has noted, which outlasts the app. */
+function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), mediaIn: boolean | null = null) {
   const base = fake(WORK);
+  Object.assign(base.client, { rootedInOwnFolder: vi.fn(async () => mediaIn) });
   const opened = new Map<string, ReturnType<typeof fake>>();
   const open = vi.fn(async (folder: string) => {
     const f = fake(folder);
@@ -47,6 +49,8 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     recentProjects: async () => [],
     forgetProject: vi.fn(async () => {}),
     restoreProject: vi.fn(async () => {}),
+    projectRooted: vi.fn(async (p: string) => roots.get(p) ?? null),
+    rootProject: vi.fn(async (p: string, own: boolean) => void roots.set(p, own)),
     newProjectsFolder: vi.fn(async () => null),
     pickNewProjectsFolder: async () => "E:\\films",
     resetNewProjectsFolder: async () => {},
@@ -142,22 +146,48 @@ describe("projects anywhere", () => {
     expect(base.calls.some((c) => c[0] === "restartEngine")).toBe(false);
   });
 
-  it("keeps a project made in a folder inside the workspace on Home, with the engine of that folder", async () => {
-    const clients = `${WORK}\\Clients`;
-    const one = `${clients}\\one.toma`;
-    const { client, base, opened, host } = setup({ recentProjects: async () => [{ path: one, opened: 9, present: true }, { path: `${WORK}\\here.toma`, opened: 8, present: true }] }, clients);
-    expect((await client.createProject({ name: "one", folder: client.defaultFolder })).id).toBe(one);
+  const CLIENTS = `${WORK}\\Clients`;
+  const ONE = `${CLIENTS}\\one.toma`;
+  const chosen = { recentProjects: async () => [{ path: ONE, opened: 9, present: true }, { path: `${WORK}\\here.toma`, opened: 8, present: true }] };
+
+  it("keeps a project made in a folder inside the workspace on Home, with the engine of that folder, also after a restart", async () => {
+    const roots = new Map<string, boolean>();
+    const first = setup(chosen, CLIENTS, roots);
+    expect((await first.client.createProject({ name: "one", folder: first.client.defaultFolder })).id).toBe(ONE);
     // Asked again first: the folder's drive can have come back.
-    expect(host.newProjectsFolder).toHaveBeenCalled();
-    expect((await client.listRecents()).map((r) => r.id)).toEqual([one, "here.toma"]);
-    expect(client.projectAt!(one)).toBe(one);
-    // Still so once new projects go elsewhere: its media is beside it.
-    await client.resetNewProjectsFolder!();
-    expect((await client.listRecents()).map((r) => r.id)).toEqual([one, "here.toma"]);
-    expect(client.projectAt!(one)).toBe(one);
-    await client.openProject(one);
-    expect(opened.get(clients)!.calls.at(-1)).toEqual(["openProject", "one.toma"]);
-    expect(base.calls).toEqual([]);
+    expect(first.host.newProjectsFolder).toHaveBeenCalled();
+    expect((await first.client.listRecents()).map((r) => r.id)).toEqual([ONE, "here.toma"]);
+    expect(first.base.calls).toEqual([]);
+    // The app starts again, and new projects go elsewhere by now: its media is still found from its folder.
+    const again = setup(chosen, null, roots);
+    expect((await again.client.listRecents()).map((r) => r.id)).toEqual([ONE, "here.toma"]);
+    for (const id of [ONE, "Clients/one.toma"]) expect((await again.client.openProject(id)).id).toBe(ONE);
+    expect(again.opened.get(CLIENTS)!.calls.filter((c) => c[0] === "openProject")).toHaveLength(2);
+    expect(again.base.calls).toEqual([]);
+  });
+
+  it("never changes where an existing project's media is found from, whatever folder new projects go to", async () => {
+    const roots = new Map<string, boolean>();
+    // Opened by the workspace's engine: nothing in it yet, so nothing is noted, and its imports go to the workspace.
+    const first = setup(chosen, null, roots);
+    expect((await first.client.openProject(first.client.projectAt!(ONE)!)).id).toBe("Clients/one.toma");
+    expect(roots.size).toBe(0);
+    // A restart, and its folder is where new projects go now. Its media says it is the workspace's: noted for good.
+    const again = setup(chosen, CLIENTS, roots, false);
+    for (const id of ["Clients/one.toma", ONE]) expect((await again.client.openProject(id)).id).toBe("Clients/one.toma");
+    expect(again.base.client.rootedInOwnFolder).toHaveBeenCalledTimes(1);
+    expect(roots.get(ONE)).toBe(false);
+    expect(again.open).not.toHaveBeenCalled();
+    // A project of that folder from before roots were noted is known by its media too.
+    const older = setup(chosen, null, new Map(), true);
+    expect((await older.client.openProject("Clients/one.toma")).id).toBe(ONE);
+  });
+
+  it("removes a project in a folder of the workspace from both lists, and puts it back in both", async () => {
+    const { client, base, host } = setup(chosen);
+    await client.removeRecent("Clients/one.toma");
+    expect(base.calls).toEqual([["removeRecent", "Clients/one.toma"]]);
+    expect(host.forgetProject).toHaveBeenCalledWith(ONE);
   });
 
   it("restarts the engine that stopped, not the one of the project shown", async () => {

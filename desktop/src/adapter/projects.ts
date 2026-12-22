@@ -7,11 +7,12 @@ import { joinNative } from "./host/paths";
 /*
  * Projects in any folder. The workspace has the client it always had, and its projects keep their ids (paths from the
  * workspace). A project anywhere else goes by its full path, and is opened by a client of its own, whose engine can
- * reach that project's folder and nothing else. Which files the app may open is the native side's to say
+ * reach that project's folder and nothing else. One in a folder inside the workspace can be either: its media is found
+ * from the folder its engine was started in, so it always gets the kind it was made with (`rooted`). Which files the app may open is the native side's to say
  * (src-tauri/src/projects.rs): here is only the routing.
  */
 
-export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
+export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
 
 /** Folder clients kept once nothing shows them, for their chats, unfinished work and a quick way back. */
 const KEPT = 3;
@@ -41,8 +42,6 @@ class Projects {
   private readonly exits = new Set<() => void>();
   /** Length and rate of projects opened in this run, for their cards. */
   private readonly seen = new Map<string, Pick<RecentProject, "duration" | "fps">>();
-  /** Projects inside the workspace that have an engine of their own folder all the same: made in the folder for new ones. */
-  private readonly apart = new Set<string>();
   /** Engines that stopped by themselves and are not started again yet. */
   private readonly dead = new Set<DesktopEngineClient>();
   private shown: Id | null = null;
@@ -105,26 +104,41 @@ class Projects {
     for (const [key] of idle.slice(KEPT)) this.drop(key);
   }
 
-  /** Whether the project at `path` is one made in the folder for new projects, its media beside it. */
-  private isApart(path: string): boolean {
-    const folder = keyOf(split(path)[0]);
-    return folder !== keyOf(this.workspace) && ((this.newFolder !== null && folder === keyOf(this.newFolder)) || this.apart.has(keyOf(path)));
-  }
-
   projectAt(path: string): Id | null {
-    if (isElsewhere(path) && this.isApart(path)) return path;
     return this.base.projectAt(path) ?? (isElsewhere(path) ? path : null);
   }
 
+  /** Whether the project at `path` is opened by an engine of its own folder. */
+  private async rooted(path: string): Promise<boolean> {
+    const rel = this.base.projectAt(path);
+    if (rel === null) return true;
+    if (!/[\\/]/.test(rel)) return false;
+    const noted = await this.host.projectRooted(path).catch(() => null);
+    if (noted !== null) return noted;
+    // From before that was noted: where its media is says it. Without any the workspace's opens it, as it always did,
+    // and nothing is noted until there is some.
+    const own = await this.base.rootedInOwnFolder(rel).catch(() => null);
+    if (own !== null) await this.host.rootProject(path, own).catch(() => {});
+    return own ?? false;
+  }
+
   async openProject(id: Id): Promise<Project> {
-    if (!isElsewhere(id)) return this.base.openProject(id);
     // Shown already: a refresh after an edit, not the user choosing it again.
-    const open = id === this.shown ? this.at(id) : null;
-    const path = open ? id : await this.host.openChosenProject(id);
-    const [folder, name] = split(path);
-    const f = open?.folder ?? (await this.folder(folder));
+    const open = id === this.shown && isElsewhere(id) ? this.at(id) : null;
+    if (open) return this.openIn(open.folder, id);
+    if (id === this.shown) return this.base.openProject(id);
+    const path = isElsewhere(id) ? id : joinNative(this.workspace, id);
+    const inside = this.base.projectAt(path);
+    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id);
+    // Inside the workspace the app has access already, whoever chose it; choosing puts it in Recent.
+    const chosen = this.host.openChosenProject(path);
+    const real = inside === null ? await chosen : await chosen.catch(() => path);
+    return this.openIn(await this.folder(split(real)[0]), real);
+  }
+
+  private async openIn(f: Folder, path: string): Promise<Project> {
     f.used = ++this.uses;
-    return this.named(await f.client.openProject(name), path);
+    return this.named(await f.client.openProject(split(path)[1]), path);
   }
 
   async createProject(input: NewProject): Promise<Project> {
@@ -134,7 +148,10 @@ class Projects {
     const f = await this.folder(input.folder);
     f.used = ++this.uses;
     const project = await f.client.createProject({ ...input, folder: "" });
-    return this.named(project, await this.host.openChosenProject(joinNative(input.folder, project.id)));
+    const path = await this.host.openChosenProject(joinNative(input.folder, project.id));
+    // Its media will be found from here, wherever new projects go later.
+    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true);
+    return this.named(project, path);
   }
 
   private named(project: Project, path: string): Project {
@@ -144,28 +161,28 @@ class Projects {
 
   async listRecents(): Promise<RecentProject[]> {
     const [here, chosen] = await Promise.all([this.base.listRecents(), this.host.recentProjects().catch(() => [])]);
-    // The workspace's own list has only what is at its top. A project further down that it lacks was chosen, or made in
-    // the folder for new ones.
-    const listed = new Set(here.map((r) => r.id));
+    // The workspace's own list has what is at its top, and what this run opened. A project further down that it lacks was
+    // chosen, or made in the folder for new ones.
+    const listed = new Set(here.map((r) => keyOf(r.path)));
     const elsewhere = chosen
       .filter((c) => {
         const id = this.base.projectAt(c.path);
-        if (id === null || this.isApart(c.path)) return true;
-        if (listed.has(id) || !/[\\/]/.test(id)) return false;
-        this.apart.add(keyOf(c.path));
-        return true;
+        return id === null || (/[\\/]/.test(id) && !listed.has(keyOf(c.path)));
       })
       .map((c): RecentProject => {
         const [folder, name] = split(c.path);
         return { id: c.path, name: name.replace(/\.toma$/i, ""), folder, path: c.path, modifiedAt: c.opened, openedAt: c.opened, duration: 0, fps: 0, ...this.seen.get(keyOf(c.path)), missing: !c.present };
       });
-    return [...here.filter((r) => !this.isApart(r.path)), ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
+    return [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
   }
-  removeRecent(id: Id): Promise<void> {
-    return isElsewhere(id) ? this.host.forgetProject(id) : this.base.removeRecent(id);
+  // One in a folder inside the workspace can be in both lists.
+  async removeRecent(id: Id): Promise<void> {
+    if (!isElsewhere(id)) await this.base.removeRecent(id);
+    if (isElsewhere(id) || /[\\/]/.test(id)) await this.host.forgetProject(isElsewhere(id) ? id : joinNative(this.workspace, id));
   }
-  restoreRecent(recent: RecentProject): Promise<void> {
-    return isElsewhere(recent.id) ? this.host.restoreProject(recent.id) : this.base.restoreRecent(recent);
+  async restoreRecent(recent: RecentProject): Promise<void> {
+    if (!isElsewhere(recent.id)) await this.base.restoreRecent(recent);
+    if (isElsewhere(recent.id) || /[\\/]/.test(recent.id)) await this.host.restoreProject(isElsewhere(recent.id) ? recent.id : joinNative(this.workspace, recent.id));
   }
 
   /** Each folder's client reports what it shows: the one that shows something last, so that is what stands. */

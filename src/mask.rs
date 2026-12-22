@@ -1,0 +1,608 @@
+//! Masks on video clips: which part of a clip's picture shows. The data, its
+//! rules, and what a mask is at one moment, as pixels of the framed picture.
+//! [`crate::mask_pass`] grows, softens and applies it on the graphics card.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::contract::{
+    Animated, AssetKind, Canvas, Clip, Code, EffectParam, Error, KeyValue, Keyframes, Op, Rect, Result, State, Stream, Time, Vector, VectorKind, MAX_OFFSET,
+    MAX_ROTATION, MAX_SCALE,
+};
+use crate::pose::Pose;
+use crate::state::AssetCheck;
+use crate::svg::{self, Doc, SvgPath};
+use crate::text::Shape;
+use crate::timeline::{value_at, Library};
+
+/// Which part of a clip's picture shows. It applies to the picture as its
+/// framing sizes it and after its effects, before the transform, so it scales,
+/// turns and moves with the clip. Give exactly one of `svg`, `path` and `matte`.
+///
+/// A shape is in canvas pixels as the clip lies without a transform: what is
+/// drawn over a frame of the untransformed clip fits it. What the shape paints
+/// is kept, by how opaque it is; its colours do not matter.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Mask {
+    /// An imported SVG asset, by hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// SVG path data, filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// An imported video whose brightness is the opacity: white shows, black
+    /// does not. It covers the clip's source picture edge to edge and is
+    /// locked to the clip's source time, whatever is trimmed, cut or moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<String>,
+    /// The time in the clip's source at which the matte's own time is 0, for a
+    /// matte made from part of the source.
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub matte_start: Time,
+    /// Where the corner of the SVG's viewBox, or the path's (0, 0), goes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub x: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub y: f64,
+    /// Canvas pixels per unit of the shape.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub scale: f64,
+    /// Show what the mask would hide, and hide what it would show.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert: bool,
+    /// How far the edge is softened, in canvas pixels: a Gaussian with
+    /// σ = feather / 3.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f64,
+    /// Canvas pixels the edge moves outward, or inward when negative, before
+    /// it is softened.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grow: f64,
+}
+
+fn zero() -> Time {
+    Time::ZERO
+}
+fn one() -> f64 {
+    1.0
+}
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+/// Most pixels an edge is softened or moved by.
+pub const MAX_EDGE: f64 = 100.0;
+/// Largest side of the picture a mask is worked out in.
+const MAX_SIDE: f64 = 8192.0;
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidOp, msg)
+}
+
+/// The parameters of a mask that keys can set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Param {
+    Position,
+    Scale,
+    Rotation,
+    Feather,
+    Grow,
+}
+
+fn param_of(p: EffectParam) -> Option<Param> {
+    Some(match p.as_str() {
+        "position" => Param::Position,
+        "scale" => Param::Scale,
+        "rotation" => Param::Rotation,
+        "feather" => Param::Feather,
+        "grow" => Param::Grow,
+        _ => return None,
+    })
+}
+
+/// A lane of a clip's mask, as a request names it.
+pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>) -> Result<EffectParam> {
+    let Some(param) = param.filter(|p| param_of(*p).is_some() && effect.is_none()) else {
+        return Err(invalid("a mask lane needs param: position, scale, rotation, feather or grow, and no effect"));
+    };
+    let Some(mask) = &c.mask else {
+        return Err(invalid(format!("clip {:?} has no mask to keyframe; give it one with set_mask", c.id)));
+    };
+    if mask.matte.is_some() && !matches!(param_of(param), Some(Param::Feather | Param::Grow)) {
+        return Err(invalid(format!(
+            "the matte of clip {:?} is locked to its picture; its keys set feather and grow, not {}",
+            c.id,
+            param.as_str()
+        )));
+    }
+    Ok(param)
+}
+
+/// A mask key's value as it may be stored, negative zero made zero.
+pub fn valid_value(param: EffectParam, value: KeyValue) -> Result<KeyValue> {
+    let Some(kind) = param_of(param) else {
+        return Err(invalid(format!("a mask has no {}", param.as_str())));
+    };
+    let within = |v: f64, lo: f64, hi: f64| {
+        if v.is_finite() && (lo..=hi).contains(&v) {
+            Ok(v + 0.0)
+        } else {
+            Err(invalid(format!("a mask {} key must be from {lo} to {hi}, not {v}", param.as_str())))
+        }
+    };
+    let (lo, hi) = match kind {
+        Param::Position => (-MAX_OFFSET, MAX_OFFSET),
+        Param::Scale => (0.0, MAX_SCALE),
+        Param::Rotation => (-MAX_ROTATION, MAX_ROTATION),
+        Param::Grow => (-MAX_EDGE, MAX_EDGE),
+        Param::Feather => (0.0, MAX_EDGE),
+    };
+    match (kind, value) {
+        (Param::Position, KeyValue::Number(_) | KeyValue::Color(_)) => Err(invalid(
+            "a mask position key is a point: { \"x\": .., \"y\": .. }, in the units of the mask's x and y",
+        )),
+        (Param::Position | Param::Scale, KeyValue::Point { x, y }) => Ok(KeyValue::Point {
+            x: within(x, lo, hi)?,
+            y: within(y, lo, hi)?,
+        }),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => Err(invalid(format!("a mask {} key is a number", param.as_str()))),
+        (_, KeyValue::Number(v)) => Ok(KeyValue::Number(within(v, lo, hi)?)),
+    }
+}
+
+/// The rules of a clip's mask that need no assets. Replay runs it too.
+fn check(c: &Clip) -> Result<()> {
+    let Some(m) = &c.mask else { return Ok(()) };
+    if c.stream != Stream::Video {
+        return Err(invalid(format!("clip {:?} is an audio clip; a mask needs a video clip", c.id)));
+    }
+    if [m.svg.is_some(), m.path.is_some(), m.matte.is_some()].iter().filter(|g| **g).count() != 1 {
+        return Err(invalid(
+            "a mask needs exactly one of svg (the hash of an imported SVG), path (SVG path data in canvas pixels) and matte (the hash of an imported video)",
+        ));
+    }
+    if m.matte.is_some() && (m.x, m.y, m.scale) != (0.0, 0.0, 1.0) {
+        return Err(invalid("a matte covers the clip's picture edge to edge; x, y and scale are for svg and path"));
+    }
+    if m.matte.is_none() && !m.matte_start.is_zero() {
+        return Err(invalid("matte_start goes with matte"));
+    }
+    let near = |v: f64| v.is_finite() && v.abs() <= MAX_OFFSET;
+    let sized = m.scale.is_finite() && m.scale > 0.0 && m.scale <= 1.0e4;
+    if !(near(m.x) && near(m.y) && sized) {
+        return Err(invalid(format!(
+            "a mask's x and y must be within ±{MAX_OFFSET} and its scale above 0 and at most 10000"
+        )));
+    }
+    if !(0.0..=MAX_EDGE).contains(&m.feather) || !(-MAX_EDGE..=MAX_EDGE).contains(&m.grow) {
+        return Err(invalid(format!(
+            "feather must be from 0 to {MAX_EDGE} pixels and grow from -{MAX_EDGE} to {MAX_EDGE}"
+        )));
+    }
+    if let Some(d) = &m.path {
+        if d.len() > svg::MAX_PATH_DATA {
+            return Err(invalid(format!(
+                "path data is {} bytes; the limit is {}. Import a larger shape as an SVG",
+                d.len(),
+                svg::MAX_PATH_DATA
+            )));
+        }
+        svg::parse_path(d).map_err(|e| invalid(e.message))?;
+    }
+    Ok(())
+}
+
+/// What a mask needs of the project's assets and media.
+fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
+    let Some(m) = &c.mask else { return Ok(()) };
+    // Farther than any source reaches, or finer than its clock, no frame could be found by it.
+    crate::state::valid_key_time(m.matte_start).map_err(|_| {
+        invalid(format!(
+            "matte_start must be within 1000000 s either way, as a fraction whose denominator is at most 1000000; {} s is not",
+            m.matte_start
+        ))
+    })?;
+    if let Some(hash) = &m.svg {
+        if check.kind(hash)? != Some(AssetKind::Svg) {
+            return Err(invalid(format!(
+                "svg {hash:?} is not an imported SVG asset; call asset_import with kind svg first"
+            )));
+        }
+        check.place_vector(&vector(m, hash)).map_err(|e| invalid(e.message))?;
+    }
+    if let Some(d) = &m.path {
+        svg::place(&path_doc(d), &vector(m, "")).map_err(|e| invalid(e.message))?;
+    }
+    if let Some(hash) = &m.matte {
+        match check.media(hash)? {
+            None => return Err(invalid(format!("matte {hash:?} is not imported; call media_import first"))),
+            Some(info) if info.video.is_none() => return Err(invalid(format!("{:?} has no picture to be a matte", info.name))),
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Apply `op` when it is `set_mask`.
+pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
+    let Op::SetMask { clip, mask, keyframes } = op else { return Ok(None) };
+    if assets.is_some() && !keyframes.is_empty() {
+        return Err(invalid(
+            "keyframes is set by the engine; add keys to a mask with set_keyframes and property mask",
+        ));
+    }
+    let tl = state
+        .timeline
+        .as_mut()
+        .ok_or_else(|| invalid("this project has no timeline; create a project with frame_rate to place clips"))?;
+    let i = tl
+        .clips
+        .iter()
+        .position(|c| c.id == *clip)
+        .ok_or_else(|| invalid(format!("no clip with id {clip:?}")))?;
+    let mut c = tl.clips[i].clone();
+    let is_lane = |l: &Keyframes| l.property == Animated::Mask;
+    let was: Vec<Keyframes> = c.keyframes.iter().filter(|l| is_lane(l)).cloned().collect();
+    let before = std::mem::replace(
+        &mut c.mask,
+        mask.clone().map(|m| Mask {
+            x: m.x + 0.0,
+            y: m.y + 0.0,
+            grow: m.grow + 0.0,
+            feather: m.feather + 0.0,
+            ..m
+        }),
+    );
+    // A new mask takes the keys of the one it replaces; without a mask they go.
+    let lanes = match (assets, mask) {
+        (None, _) => keyframes.clone(),
+        (Some(_), Some(_)) => was.clone(),
+        (Some(_), None) => Vec::new(),
+    };
+    if before == c.mask && lanes == was {
+        return Err(invalid("set_mask changes nothing"));
+    }
+    c.keyframes.retain(|l| !is_lane(l));
+    c.keyframes.extend(lanes.iter().cloned());
+    self::check(&c)?;
+    if let Some(assets) = assets {
+        check_assets(&c, assets)?;
+    }
+    for l in &lanes {
+        check_lane(&c, &l.effect, l.param)
+            .map_err(|e| invalid(format!("{}. Clear the keys the new mask cannot have first, with clear_keyframes", e.message)))?;
+    }
+    crate::state::settle_lanes(&mut c)?;
+    let stored = Op::SetMask {
+        clip: clip.clone(),
+        mask: c.mask.clone(),
+        keyframes: lanes,
+    };
+    tl.clips[i] = c;
+    Ok(Some((
+        stored,
+        Op::SetMask {
+            clip: clip.clone(),
+            mask: before,
+            keyframes: was,
+        },
+    )))
+}
+
+/// The check a clip that is put back whole goes through.
+pub(crate) fn check_clip(c: &Clip, assets: Option<&dyn AssetCheck>) -> Result<()> {
+    check(c)?;
+    assets.map_or(Ok(()), |a| check_assets(c, a))
+}
+
+// ------------------------------------------------------------------ at a moment
+
+/// What a mask's keys and values come to at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Values {
+    pub x: f64,
+    pub y: f64,
+    pub scale: (f64, f64),
+    pub rotation: f64,
+    pub feather: f64,
+    pub grow: f64,
+}
+
+impl Values {
+    pub fn bits(&self) -> Vec<u8> {
+        [self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.feather, self.grow]
+            .map(f64::to_le_bytes)
+            .concat()
+    }
+}
+
+/// `at` is seconds into the clip.
+pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
+    let Some(m) = &c.mask else { return Ok(None) };
+    let mut v = Values {
+        x: m.x,
+        y: m.y,
+        scale: (1.0, 1.0),
+        rotation: 0.0,
+        feather: m.feather,
+        grow: m.grow,
+    };
+    for lane in c.keyframes.iter().filter(|l| l.property == Animated::Mask) {
+        let size = |s: f64| s.clamp(0.0, MAX_SCALE);
+        match (lane.param.and_then(param_of), value_at(&lane.keys, at)?) {
+            (Some(Param::Position), KeyValue::Point { x, y }) => (v.x, v.y) = (x, y),
+            (Some(Param::Scale), KeyValue::Number(s)) => v.scale = (size(s), size(s)),
+            (Some(Param::Scale), KeyValue::Point { x, y }) => v.scale = (size(x), size(y)),
+            (Some(Param::Rotation), KeyValue::Number(d)) => v.rotation = d,
+            (Some(Param::Feather), KeyValue::Number(f)) => v.feather = f.clamp(0.0, MAX_EDGE),
+            (Some(Param::Grow), KeyValue::Number(g)) => v.grow = g.clamp(-MAX_EDGE, MAX_EDGE),
+            _ => return Err(Error::new(Code::Corrupt, format!("the mask of clip {:?} has a key of the wrong form", c.id))),
+        }
+    }
+    Ok(Some(v))
+}
+
+/// The matte's frame for source frame `frame` of the clip: the one nearest in
+/// time, so a matte whose file rounds its times differently stays in step.
+pub fn matte_frame(c: &Clip, library: &Library, frame: i64) -> Result<Option<(String, i64)>> {
+    let Some((hash, start)) = c.mask.as_ref().and_then(|m| Some((m.matte.as_ref()?, m.matte_start))) else {
+        return Ok(None);
+    };
+    let missing = |hash: &str| {
+        Error::new(
+            Code::NotFound,
+            format!("clip {:?} uses media {hash} which is not imported in this project", c.id),
+        )
+    };
+    let source = &library.get(&c.media).ok_or_else(|| missing(&c.media))?.index;
+    let matte = &library.get(hash).ok_or_else(|| missing(hash))?.index;
+    let time = source.time_of(frame)?.minus(start)?;
+    Ok(Some((hash.clone(), matte.frame_near(time)?)))
+}
+
+/// A mask as the graphics card takes it: opacity, one byte a pixel.
+#[derive(Clone)]
+pub struct Image {
+    pub alpha: Arc<Vec<u8>>,
+    pub width: u32,
+    pub height: u32,
+    pub fit: Fit,
+    pub invert: bool,
+}
+
+/// The grid a mask is worked out on: the framed picture in whole pixels, with
+/// a margin round it so what lies just outside still reaches in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub width: u32,
+    pub height: u32,
+    pub margin: u32,
+    /// Pixels of the grid.
+    pub sigma: f64,
+    pub grow: f64,
+}
+
+impl Fit {
+    pub fn new(width: f64, height: f64, v: &Values, shape: bool) -> Fit {
+        // A matte ends at the picture's edge, so there is nothing outside to keep.
+        let reach = if shape && (v.feather > 0.0 || v.grow != 0.0) {
+            v.feather.ceil() + v.grow.abs().ceil() + 2.0
+        } else {
+            0.0
+        };
+        let r = ((MAX_SIDE - 2.0 * reach) / width.max(height)).min(1.0);
+        let side = |s: f64| (s * r).round().max(1.0) as u32;
+        Fit {
+            width: side(width),
+            height: side(height),
+            margin: reach as u32,
+            sigma: v.feather / 3.0 * r,
+            grow: v.grow * r,
+        }
+    }
+}
+
+/// A shape mask laid out once.
+pub struct Laid {
+    paths: Vec<svg::Placed>,
+    rest: (f64, f64),
+    pivot: (f64, f64),
+}
+
+fn vector(m: &Mask, svg: &str) -> Vector {
+    Vector {
+        kind: VectorKind::Vector,
+        id: String::new(),
+        svg: svg.into(),
+        x: m.x,
+        y: m.y,
+        scale: m.scale,
+        opacity: 1.0,
+        paths: Vec::new(),
+        motion: None,
+        staging: Default::default(),
+    }
+}
+
+fn path_doc(d: &str) -> Doc {
+    Doc {
+        view: [0.0, 0.0, 1.0, 1.0],
+        paths: vec![SvgPath {
+            id: "path".into(),
+            d: d.into(),
+            transform: svg::IDENTITY,
+            fill: Some([255; 3]),
+            opacity: 1.0,
+            even_odd: false,
+            stroke: None,
+        }],
+    }
+}
+
+impl Laid {
+    /// `asset` reads an SVG by hash. `None` for a matte.
+    pub fn new(m: &Mask, asset: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Option<Laid>> {
+        let (doc, hash) = match (&m.svg, &m.path) {
+            (Some(hash), _) => (svg::parse(&asset(hash)?)?, hash.as_str()),
+            (_, Some(d)) => (path_doc(d), ""),
+            _ => return Ok(None),
+        };
+        let paths = svg::place(&doc, &vector(m, hash))?;
+        let around = if m.svg.is_some() {
+            svg::view_rect(&doc, m.x, m.y, m.scale)
+        } else {
+            paths[0].shape.bounds
+        };
+        let pivot = if around.x1 >= around.x0 { around.centre() } else { (m.x, m.y) };
+        Ok(Some(Laid {
+            paths,
+            rest: (m.x, m.y),
+            pivot,
+        }))
+    }
+
+    /// The shape at a moment, `fit` pixels of a picture framed `width` x `height` on `canvas`.
+    pub fn image(&self, v: &Values, fit: Fit, width: f64, height: f64, canvas: Canvas, invert: bool) -> Image {
+        let (w, h) = (fit.width + 2 * fit.margin, fit.height + 2 * fit.margin);
+        // From the canvas to the grid: the picture is centred on both.
+        let (sx, sy) = (fit.width as f64 / width, fit.height as f64 / height);
+        let (left, top) = ((canvas.width as f64 - width) / 2.0, (canvas.height as f64 - height) / 2.0);
+        let to = |x: f64, y: f64| ((x - left) * sx + fit.margin as f64, (y - top) * sy + fit.margin as f64);
+        let mut out = vec![0f32; w as usize * h as usize];
+        if v.scale.0 > 0.0 && v.scale.1 > 0.0 {
+            let pose = Pose::moved(self.rest, self.pivot, (v.x, v.y), v.scale, v.rotation);
+            for p in &self.paths {
+                if p.fill.is_some() {
+                    lay(&mut out, w, h, &p.fill_at(&pose), p.even_odd, p.opacity, to);
+                }
+                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0), &p.stroke) {
+                    lay(&mut out, w, h, &shape, false, s.opacity, to);
+                }
+            }
+        }
+        Image {
+            alpha: Arc::new(out.iter().map(|a| (a * 255.0).round() as u8).collect()),
+            width: w,
+            height: h,
+            fit,
+            invert,
+        }
+    }
+}
+
+/// The brightness of an RGB picture, as a matte reads it: Rec. 709 weights on
+/// the encoded values.
+pub fn brightness(rgb: &[u8]) -> Vec<u8> {
+    rgb.chunks_exact(3)
+        .map(|p| ((p[0] as u32 * 2126 + p[1] as u32 * 7152 + p[2] as u32 * 722 + 5000) / 10000) as u8)
+        .collect()
+}
+
+/// Mix the exact area coverage of `shape` into `out`, a `w` x `h` picture.
+///
+/// Each outline segment adds, in every row it crosses, its signed height to
+/// the pixels right of it and a share to the pixels it passes through; summed
+/// along the row that is the winding-weighted area each pixel holds.
+fn lay(out: &mut [f32], w: u32, h: u32, shape: &Shape, even_odd: bool, opacity: f64, to: impl Fn(f64, f64) -> (f64, f64)) {
+    if shape.is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let Rect { y0, y1, .. } = shape.bounds;
+    let row0 = to(0.0, y0).1.floor().clamp(0.0, h as f64) as usize;
+    let row1 = to(0.0, y1).1.ceil().clamp(0.0, h as f64) as usize;
+    let (cols, wide) = (w as usize, w as f64);
+    let mut sums = vec![0f64; (cols + 2) * (row1 - row0)];
+    for s in &shape.segs {
+        let (a, b) = (to(s[0], s[1]), to(s[2], s[3]));
+        let (dir, (xa, ya), (xb, yb)) = if a.1 < b.1 { (1.0, a, b) } else { (-1.0, b, a) };
+        let slope = (xb - xa) / (yb - ya);
+        let (from, until) = (ya.max(row0 as f64), yb.min(row1 as f64));
+        let mut row = from.floor() as usize;
+        while (row as f64) < until {
+            let (top, bottom) = (from.max(row as f64), until.min(row as f64 + 1.0));
+            let line = &mut sums[(row - row0) * (cols + 2)..][..cols + 2];
+            row += 1;
+            let height = (bottom - top) * dir;
+            let at = |y: f64| (xa + (y - ya) * slope).clamp(0.0, wide);
+            let (p, q) = (at(top), at(bottom));
+            let (x0, x1) = (p.min(q), p.max(q));
+            let first = x0.floor();
+            if x1 <= first + 1.0 {
+                // Within one column: what lies right of the middle of the piece.
+                let share = 0.5 * (x0 + x1) - first;
+                line[first as usize] += height * (1.0 - share);
+                line[first as usize + 1] += height * share;
+                continue;
+            }
+            // Across several: the running sum of the area right of the piece, column by column.
+            let per = height / (x1 - x0);
+            let mut held = 0.0;
+            let mut col = first;
+            while col < x1 {
+                let (l, r) = (x0.max(col), x1.min(col + 1.0));
+                // The part crossed in this column, and what earlier columns crossed.
+                let crossed = (r - l) * per;
+                let earlier = (l - x0) * per;
+                let area = earlier + crossed * (col + 1.0 - 0.5 * (l + r));
+                line[col as usize] += area - held;
+                held = area;
+                col += 1.0;
+            }
+            line[col as usize] += height - held;
+        }
+    }
+    for (row, line) in sums.chunks_exact(cols + 2).enumerate() {
+        let mut winding = 0.0;
+        for (o, add) in out[(row0 + row) * cols..][..cols].iter_mut().zip(line) {
+            winding += add;
+            let n = winding.abs();
+            let cover = if even_odd {
+                1.0 - (1.0 - (n - 2.0 * (n * 0.5).floor())).abs()
+            } else {
+                n.min(1.0)
+            };
+            let a = (cover * opacity) as f32;
+            *o += a * (1.0 - *o);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn covered(d: &str, w: u32, h: u32, even_odd: bool) -> Vec<f32> {
+        let shape = svg::shape(&svg::parse_path(d).unwrap(), svg::IDENTITY).unwrap();
+        let mut out = vec![0.0; (w * h) as usize];
+        lay(&mut out, w, h, &shape, even_odd, 1.0, |x, y| (x, y));
+        out
+    }
+
+    #[test]
+    fn coverage_is_the_exact_area() {
+        // A box off the grid: every edge covers its share.
+        let c = covered("M1.25 1.5H3.5V3H1.25Z", 5, 4, false);
+        let row = |y: usize| c[y * 5..][..5].to_vec();
+        assert_eq!(
+            (row(0), row(1), row(2), row(3)),
+            (vec![0.0; 5], vec![0.0, 0.375, 0.5, 0.25, 0.0], vec![0.0, 0.75, 1.0, 0.5, 0.0], vec![0.0; 5])
+        );
+        // A shallow triangle: the sum is its area and each column its own.
+        let c = covered("M0 0L8 2H0Z", 8, 2, false);
+        assert!((c.iter().sum::<f32>() - 8.0).abs() < 1.0e-5);
+        for x in 0..8 {
+            assert!((c[x] + c[8 + x] - (2.0 - (x as f32 + 0.5) / 4.0)).abs() < 1.0e-5, "column {x}");
+        }
+        // Parts outside the picture add nothing inside it but what they enclose.
+        assert_eq!(covered("M-9 -9H99V99H-9Z", 3, 3, false), vec![1.0; 9]);
+        assert_eq!(covered("M5 0H9V3H5Z", 3, 3, false), vec![0.0; 9]);
+        // Rings: a hole by parity, none by winding.
+        let ring = "M0 0H4V4H0ZM1 1H3V3H1Z";
+        assert_eq!((covered(ring, 4, 4, true)[5], covered(ring, 4, 4, false)[5]), (0.0, 1.0));
+    }
+}

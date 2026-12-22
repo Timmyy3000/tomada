@@ -4,6 +4,9 @@ import type { MediaAsset } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./AllowMedia.module.css";
 
+/** How long between two looks for a file whose disk hasn't answered. */
+const LOOK_AGAIN_MS = 2000;
+
 type Asking = MediaAsset & { asks: NonNullable<MediaAsset["asks"]> };
 
 /** "\\server\share\x.mp4" → "server"; a mapped drive has only its letter. */
@@ -15,7 +18,24 @@ const computerOf = (path: string) => /^[\\/]{2}([^\\/]+)/.exec(path)?.[1] ?? `dr
  * allowed later in Media.
  */
 export function AllowMedia() {
+  const api = useEditorApi();
   const project = useEditor((s) => s.project);
+  // Allowed files on a disk that is slow to answer: look again by itself until it has.
+  const media = project?.media;
+  useEffect(() => {
+    if (!media?.some((m) => m.looking)) return;
+    let live = true;
+    const again = () =>
+      setTimeout(async () => {
+        if (live) await api.getState().lookAgain();
+        if (live) timer = again();
+      }, LOOK_AGAIN_MS);
+    let timer = again();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [api, media]);
   const asking = (project?.media ?? []).filter((m): m is Asking => !!m.asks && !m.asks.refused);
   return project && asking.length ? <Question key={project.id} name={project.name} files={asking} /> : null;
 }

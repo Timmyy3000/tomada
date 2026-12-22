@@ -328,7 +328,7 @@ export interface MediaOptions {
   /** False when the host knows the file is gone. Undefined: not checked. */
   present?: boolean;
   /** The user's answer about a file outside the workspace. */
-  answer?: { state: "ask" | "refused" | "ready" | "missing"; network: boolean };
+  answer?: { state: "ask" | "refused" | "blocked" | "looking" | "ready" | "missing"; network: boolean };
   addedAt: number;
   root: string;
 }
@@ -349,10 +349,11 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
   // file outside it would be refused by the viewer while showing ready. Say so instead.
   const outside = outsideWorkspace(o.root, m.path);
   const opened = o.answer?.state === "ready";
-  const status = o.present === false ? "missing" : outside && !opened ? "noPreview" : "ready";
+  const looking = o.answer?.state === "looking";
+  const status = o.present === false ? "missing" : looking ? "analyzing" : outside && !opened ? "noPreview" : "ready";
   // Only a file the app may look at has a URL: asking for it is a look.
   const url = outside && !opened ? undefined : o.mediaUrl?.(abs);
-  const asks = status === "noPreview" && o.answer ? { path: abs, network: o.answer.network, refused: o.answer.state === "refused" } : undefined;
+  const asks = status === "noPreview" && o.answer && o.answer.state !== "blocked" ? { path: abs, network: o.answer.network, refused: o.answer.state === "refused" } : undefined;
   const statusDetail =
     status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
@@ -376,6 +377,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     ...(statusDetail ? { statusDetail } : {}),
     ...(outside ? { outside: true as const } : {}),
     ...(asks ? { asks } : {}),
+    ...(looking ? { looking: true as const } : {}),
     addedAt: o.addedAt,
   };
 }
@@ -422,10 +424,10 @@ const PERCENT = new Set(["scale", "opacity"]);
 const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
 const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
-/** A clip's key lanes as the app's tracks, empty ones left out, and those of an effect file's params (one can be called "radius" too): the agent's for now. */
+/** A clip's key lanes as the app's tracks, empty ones left out, and those the app has no controls for: an effect file's params (one can be called "radius" too) and a mask's. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
   const blur = (id: unknown) => c.effects?.some((e) => e.id === id && e.effect === "blur");
-  return (c.keyframes ?? []).filter((l) => l.keys.length && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
+  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),

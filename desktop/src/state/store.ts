@@ -315,6 +315,8 @@ export interface EditorActions {
   fixMedia(assetId: Id): Promise<boolean>;
   /** Answer "Allow these files?" for media outside the project's folder. False, with the reason said, when it failed. */
   answerOutsideMedia(assetIds: Id[], allow: boolean): Promise<boolean>;
+  /** See whether media whose disk was slow to answer has been found. */
+  lookAgain(): Promise<void>;
 
   /*
    * Edits, undo, redo and placements run one at a time in the order asked,
@@ -1116,6 +1118,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           get().notify(plainError(e).text);
           return false;
         }
+      },
+      lookAgain: async () => {
+        const p = get().project;
+        const media = p && (await client.lookAgain?.(p.id).catch(() => null));
+        // Not over media that changed meanwhile.
+        if (media) set((s) => (s.project?.id === p.id && s.project.media === p.media ? { project: { ...s.project, media } } : {}));
       },
       fixMedia: async (assetId) => {
         const p = get().project;

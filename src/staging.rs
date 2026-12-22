@@ -154,13 +154,13 @@ fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
         (Animated::Scale, KeyValue::Point { x, y }) => KeyValue::Point { x: scale(x)?, y: scale(y)? },
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
-        (Animated::Effect, _) => return Err(no_effects()),
+        (Animated::Effect | Animated::Mask, _) => return Err(no_effects()),
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
 }
 
 fn no_effects() -> Error {
-    invalid("a layer has no effects to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur")
+    invalid("a layer has no effects and no mask to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur")
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -229,7 +229,7 @@ struct Lane {
 }
 
 fn lane(id: &str, property: Animated, effect: &Option<String>, param: bool) -> Result<Lane> {
-    if property == Animated::Effect {
+    if matches!(property, Animated::Effect | Animated::Mask) {
         return Err(no_effects());
     }
     if effect.is_some() || param {

@@ -42,6 +42,8 @@ export interface MediaAsset {
   outside?: true;
   /** Outside the project's folder and not allowed by the user, so nothing has looked at it. `refused`: they said no. */
   asks?: { path: string; network: boolean; refused: boolean };
+  /** Allowed, and its disk or server hasn't said yet whether it is there. */
+  looking?: true;
   addedAt: number;
 }
 

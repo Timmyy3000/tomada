@@ -18,6 +18,7 @@ use crate::contract::{Code, Error, Result};
 use crate::effects::look::{Look, Step};
 use crate::effects::File;
 use crate::image::Rgba;
+use crate::mask::Image;
 use crate::text::Shape;
 
 /// What a renderer is given time for.
@@ -85,14 +86,16 @@ struct OwnGroup {
     over: usize,
 }
 
+/// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
+/// scale, rotation, opacity and blur.
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8]);
+
 /// A whole frame to draw, owned, so that a thread can be left behind with it.
 pub struct Frame {
     width: u32,
     height: u32,
     background: Option<Rgba>,
-    /// Each plate's picture and steps, and the rest of it: width, height, x,
-    /// y, scale, rotation, opacity and blur.
-    plates: Vec<(Rgba, Vec<Step>, [f64; 8])>,
+    plates: Vec<OwnPlate>,
     groups: Vec<OwnGroup>,
 }
 
@@ -108,6 +111,7 @@ impl Frame {
                     (
                         p.image.clone(),
                         p.steps.to_vec(),
+                        p.mask.cloned(),
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
                     )
                 })
@@ -131,7 +135,7 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, [width, height, x, y, scale, rotation, opacity, blur])| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur])| Plate {
                 image,
                 width: *width,
                 height: *height,
@@ -142,6 +146,7 @@ impl Frame {
                 opacity: *opacity,
                 blur: *blur,
                 steps,
+                mask: mask.as_ref(),
             })
             .collect();
         let groups: Vec<Group> = self

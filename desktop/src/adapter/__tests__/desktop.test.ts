@@ -20,6 +20,8 @@ function fakeHost(over: Partial<Host> = {}): Host {
     recentProjects: async () => [],
     forgetProject: async () => {},
     restoreProject: async () => {},
+    projectRooted: async () => null,
+    rootProject: async () => {},
     newProjectsFolder: async () => null,
     pickNewProjectsFolder: async () => null,
     resetNewProjectsFolder: async () => {},
@@ -383,6 +385,42 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(os.answerOutsideMedia).toHaveBeenLastCalledWith(`${ROOT}/Cut.toma`, [share], true);
     expect(allowed.media[0]).toMatchObject({ status: "ready", url: `asset://${share}` });
     expect(allowed.media[0]!.asks).toBeUndefined();
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
+  });
+
+  it("shows an allowed file on a slow disk as looked for, not missing, and has it once it is found", async () => {
+    let state: "looking" | "ready" = "looking";
+    const os = fakeHost({ outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state, network: false }))) });
+    const client = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os, async () => engine());
+    const p = await client.openProject("Cut.toma");
+    expect(p.media[0]).toMatchObject({ status: "analyzing", looking: true });
+    expect(p.media[0]!.url).toBeUndefined();
+    state = "ready";
+    expect((await client.lookAgain("Cut.toma"))[0]).toMatchObject({ status: "ready", url: "asset://D:/Footage/a.mp4" });
+  });
+
+  it("offers no Allow for a path that can't be allowed", async () => {
+    const os = fakeHost({ outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state: "blocked" as const, network: false }))) });
+    const p = await new DesktopEngineClient(withProject("\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\a.mp4"), ROOT, os).openProject("Cut.toma");
+    expect(os.outsideMedia).toHaveBeenCalledTimes(1);
+    expect(p.media[0]!.status).toBe("noPreview");
+    expect(p.media[0]!.asks).toBeUndefined();
+  });
+
+  it("holds a timeline with new outside media before the host has answered about it", async () => {
+    const t = withProject(`${ROOT}/media/a.mp4`);
+    let answer = (_: { state: "ready"; network: boolean }[]) => {};
+    const os = fakeHost({ outsideMedia: vi.fn(() => new Promise<{ state: "ready"; network: boolean }[]>((r) => (answer = r))) });
+    const client = new DesktopEngineClient(t, ROOT, os, async () => engine());
+    await client.openProject("Cut.toma");
+    expect(client.previewAudio("Cut.toma")).not.toBeNull();
+    // The next read of the project finds the clip's file outside.
+    t.responder = withProject("D:/Footage/a.mp4").responder!;
+    const again = client.openProject("Cut.toma");
+    await vi.waitFor(() => expect(os.outsideMedia).toHaveBeenCalled());
+    expect(client.previewAudio("Cut.toma")).toBeNull();
+    answer([{ state: "ready", network: false }]);
+    await again;
     expect(client.previewAudio("Cut.toma")).not.toBeNull();
   });
 

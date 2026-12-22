@@ -125,6 +125,8 @@ pub struct Placed {
     /// in canvas pixels: every blur of the clip's stack that is not
     /// bypassed, as one. Zero for none, and when `looks`.
     pub blur: f64,
+    /// What the clip's mask comes to then, when it has one.
+    pub mask: Option<crate::mask::Values>,
     /// An effect file draws on the picture: its whole stack, blurs included,
     /// is drawn in order. See [`crate::effects::look`].
     pub looks: bool,
@@ -134,13 +136,13 @@ impl Placed {
     /// True when the picture is the canvas exactly, opaque: what a clip
     /// with no framing and no transform is.
     pub fn plain(&self, canvas: Canvas) -> bool {
-        self.transform == Transform::NONE && self.blur == 0.0 && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+        self.transform == Transform::NONE && self.blur == 0.0 && self.mask.is_none() && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
 
     /// True when nothing below the picture can show. An effect file can
     /// make any part of it see-through.
     pub fn covers(&self, canvas: Canvas) -> bool {
-        self.transform == Transform::NONE && !self.looks && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
+        self.transform == Transform::NONE && self.mask.is_none() && !self.looks && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
     }
 }
 
@@ -153,7 +155,7 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     let mut transform = c.transform.unwrap_or(Transform::NONE);
     let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius.unwrap_or(0.0)).collect();
     // An easing that runs past its key stays inside what the property can be.
-    for lane in &c.keyframes {
+    for lane in c.keyframes.iter().filter(|l| l.property != Animated::Mask) {
         let value = value_at(&lane.keys, at)?;
         match (lane.property, value) {
             (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
@@ -171,7 +173,7 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     // Gaussians in a row are one Gaussian: their variances add.
     let looks = crate::effects::look::has_looks(c);
     let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
-    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks })
+    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks, mask: crate::mask::values(c, at)? })
 }
 
 /// The value of a lane `at` seconds into its clip: held before the first
@@ -547,7 +549,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![] }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None }
     }
 
     fn state(tl: &Timeline) -> State {

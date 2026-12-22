@@ -605,7 +605,7 @@ function MediaRow({
   const meta = problem
     ? (short ?? detail!)
     : asset.status === "analyzing"
-      ? "Analyzing…"
+      ? asset.looking ? "Still looking…" : "Analyzing…"
       : formatRuler(asset.duration, fps);
   return (
     <div
