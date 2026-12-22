@@ -1,4 +1,2 @@
 /* 17B: at the end of the name's row, in the name's colour. */
-.marks { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 16px; margin-left: auto; }
-.mark { display: inline-flex; align-items: center; }
-.key { width: 6px; height: 6px; transform: rotate(45deg); border-radius: 1px; background: currentColor; }
+.mark { flex: none; display: inline-flex; align-items: center; height: 16px; margin-left: auto; }

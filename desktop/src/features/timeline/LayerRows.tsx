@@ -192,7 +192,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const { top: down, height } = places.rows[i]!;
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
-        const Icon = row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? Type : Shapes;
+        const Icon = row.layers.every((l) => l.kind === "text") ? Type : Shapes;
         const name = row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`;
         // Its arrow opens every group on it, and closes them once all are open.
         const groups = row.bars.filter((b) => b.items);
@@ -229,6 +229,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
               className={styles.lane}
               style={{ left: headerWidth, width }}
               data-inside={row.inside ? "" : undefined}
+              data-dim={stateOf(row.layers, "hidden") === true || undefined}
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget && e.button === 0 && !picking) api.getState().selectClips([]);
               }}
@@ -284,7 +285,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
-      data-tone={bar.layers.some((l) => l.kind === "text") ? "text" : undefined}
+      data-tone={bar.layers.every((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
       data-open={open || undefined}
       data-hidden={hidden === true || undefined}

@@ -160,7 +160,7 @@ describe("timeline matches its design", () => {
   it("puts the playhead at 16 s, its shaft from y 46 to 8 px above the bottom of the panel", () => {
     setup();
     const line = document.querySelector<HTMLElement>("[data-playhead-line]")!;
-    expect(line.style.transform).toBe(`translateX(${TRACK_AREA_LEFT + 16 * PPS}px)`);
+    expect(line.style.transform).toBe(`translateX(${Math.round(TRACK_AREA_LEFT + 16 * PPS)}px)`);
     // Anchored to the bottom of the content, which is at least the scroller's height.
     expect(line.style.bottom).toBe("8px");
     expect(line.style.height).toBe("");

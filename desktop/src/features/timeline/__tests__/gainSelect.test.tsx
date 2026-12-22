@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
@@ -41,6 +41,18 @@ describe("the volume line", () => {
     expect(clip("c-interview-a").querySelector('[data-gain="clip"]')).not.toBeNull();
     expect(lines()).toBe(1);
   });
+});
+
+it("a selected sound says beside each level change what it does", async () => {
+  const { store } = await setup();
+  const p = store.getState().project!;
+  const levels = { gainDb: -3, fadeIn: 0, fadeOut: 0, gains: [{ id: "g", offset: 5, duration: 10, gainDb: -6, ramp: 0.5 }, { id: "short", offset: 20, duration: 1, gainDb: 4, ramp: 0.5 }] };
+  act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => (c.id === "c-music" ? { ...c, levels } : c)) } } }));
+  expect(screen.queryByText("\u22126 dB")).toBeNull();
+  act(() => store.getState().selectClips(["c-music"]));
+  expect(screen.getByText("\u22126 dB")).toBeInTheDocument();
+  // No room for one on a change of a second.
+  expect(screen.queryByText("+4 dB")).toBeNull();
 });
 
 describe("a click on the volume line selects like the clip body", () => {

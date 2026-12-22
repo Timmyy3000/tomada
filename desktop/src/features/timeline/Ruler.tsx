@@ -37,10 +37,11 @@ export function Playhead({
     ),
     () => scroller.current?.scrollLeft ?? 0,
   );
+  // On whole pixels: between two its line looks soft.
   const view = scroller.current?.clientWidth;
   const outside = x < left + heads || (view !== undefined && view > 0 && x > left + view);
   return (
-    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
+    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${Math.round(x)}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
       {children}
     </div>
   );

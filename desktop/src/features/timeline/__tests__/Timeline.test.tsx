@@ -59,10 +59,10 @@ describe("Timeline", () => {
     expect(clip(/^product\.mp4, V2, 0:12 to 0:20/)).toBeInTheDocument();
     const timecode = document.querySelector('[aria-live="off"]')!;
     const sizer = timecode.querySelector(".sizer")!;
-    expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("0:00.00 0:32.00");
+    expect(sizer.nextElementSibling!.textContent).toBe("0:00.00 0:32.00");
     // An invisible all-zero copy holds the width, so the toolbar doesn't shift as the time runs.
     expect(sizer).toHaveAttribute("aria-hidden");
-    expect(sizer.textContent).toBe("0:00.00");
+    expect(sizer.textContent).toBe("0:00.00 0:00.00");
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -234,8 +234,7 @@ describe("Timeline", () => {
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
     press(clip(/^product\.mp4/));
     expect(clip(/^product\.mp4/)).toHaveAttribute("data-locked");
-    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
   });
 
@@ -332,23 +331,16 @@ describe("Timeline layout stability", () => {
   });
 
   it("keeps what the toolbar has no button for in its menu", async () => {
-    const store = await setup();
+    await setup();
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
     // The tools, the trims and the Mixer are in the rail.
     expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label"))).toEqual(["Add track", "Row height", "Fit to width", "Zoom", "More timeline options"]);
     expect(tools).toHaveTextContent("0:00.00");
     fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-    // It can't be used with nothing selected, and says why.
-    const remove = screen.getByRole("menuitem", { name: "Delete selection" });
-    expect(remove).toHaveAttribute("aria-disabled", "true");
-    expect(remove).toHaveAttribute("title", "Nothing is selected on an unlocked track.");
-    act(() => store.getState().selectClips(["c-beach"]));
-    expect(screen.getAllByRole("menuitem").map((el) => el.querySelector(".text")!.textContent)).toEqual(["Split every track", "Zoom in", "Zoom out", "Fit timeline", "Delete selection"]);
+    expect(screen.getAllByRole("menuitem").map((el) => el.querySelector(".text")!.textContent)).toEqual(["Split every track", "Zoom in", "Zoom out", "Fit timeline"]);
     expect(screen.getByRole("menuitem", { name: "Zoom in" })).toBeEnabled();
     expect(screen.getByRole("menuitem", { name: "Zoom out" })).toBeDisabled();
     expect(screen.getByRole("menuitemcheckbox", { name: "Snapping" })).toHaveAttribute("aria-checked", "true");
-    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
-    await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
   });
 
   it("changes the rows' height from its own popover", async () => {
@@ -400,7 +392,7 @@ describe("Timeline layout stability", () => {
     expect(head.style.left).toBe(before.left);
     expect(head.style.height).toBe(before.height);
     const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
-    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBeCloseTo(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf), 6);
+    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBe(Math.round(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf))); // on a whole pixel
   });
 
 });

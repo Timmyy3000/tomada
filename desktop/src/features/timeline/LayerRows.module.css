@@ -1,4 +1,4 @@
-/* Text and graphics layers: graphics are neutral, text and groups with text in it have the text's tint. */
+/* Text and graphics layers: text and groups of nothing else have the text's tint, all else is neutral. */
 .bar {
   position: absolute;
   z-index: 2; /* over the room of an open group */
@@ -20,6 +20,8 @@
 .bar[data-tone="text"] { background: var(--clip-text); }
 .bar[data-selected] { background: var(--clip-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--clip-selected-ink); }
 .bar[data-hidden] { opacity: 0.38; }
+/* All of the row is hidden: it steps back as one. */
+[data-dim] > .bar[data-hidden] { opacity: 1; }
 .name { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 var(--space-8); }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count { flex: none; color: var(--color-text-dim); font-variant-numeric: tabular-nums; }

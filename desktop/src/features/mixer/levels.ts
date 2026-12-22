@@ -11,6 +11,8 @@ export const FADER_MAX = 12;
  * that 0 dB and 0 dBFS are the same place.
  */
 export const scaleAt = (db: number) => Math.min(1, Math.max(0, (db - FADER_MIN) / (FADER_MAX - FADER_MIN)));
+/** As many sound tracks as are shown at their usual height; more are slim. */
+export const FEW_SOUNDS = 5;
 export const clampDb = (v: number) => Math.min(FADER_MAX, Math.max(FADER_MIN, Math.round(v * 2) / 2));
 /** In what an edit is called: "+3", "-6.5". */
 export const formatDb = (v: number) => (v > 0 ? `+${v}` : String(v === 0 ? 0 : v));

@@ -40,7 +40,7 @@
   touch-action: none;
 }
 .key[data-end="first"] { left: 3px; }
-.key[data-end="last"] { left: -13px; }
+.key[data-end="last"] { left: -12px; }
 /* A 20 px hit area around the 9 px diamond. */
 .key::before { content: ""; position: absolute; inset: -5.5px; }
 .key[data-selected] { background: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 25%, transparent); }

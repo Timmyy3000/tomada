@@ -228,7 +228,7 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
             key={`band${a}`}
             type="button"
             className={styles.band}
-            style={{ left: (clip.start + from) * ppf, width: Math.max(CROWDED, (to - from) * ppf) }}
+            style={{ left: (clip.start + from) * ppf, width: Math.max(CROWDED, (to - from) * ppf - 2) }}
             aria-label={label}
             title={`${label}.`}
             onClick={(e) => {

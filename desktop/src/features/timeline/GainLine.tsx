@@ -30,7 +30,8 @@ interface Drag {
   moved?: boolean;
 }
 
-const fmt = (db: number) => {
+/** "+3 dB", "−6.5 dB". */
+export const fmt = (db: number) => {
   const v = Math.round(db * 10) / 10;
   return `${v > 0 ? "+" : v < 0 ? "\u2212" : ""}${Math.abs(v)} dB`;
 };

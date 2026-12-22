@@ -12,6 +12,7 @@ import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
+import { FEW_SOUNDS } from "../mixer/levels";
 import { MasterStrip, MixerBar, type Loud } from "../mixer/Mixer";
 import { PICTURE_FOLD, PICTURE_FOLD_GAP, PictureFold } from "../mixer/PictureFold";
 import mixerStyles from "../mixer/Mixer.module.css";
@@ -67,10 +68,14 @@ function TimelineBody({ project }: { project: Project }) {
   const duration = sequenceDuration(seq);
   const layerRows = useLayerRows(seq);
   const rowScale = useEditor((s) => s.rowScale);
-  const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
+  // With the mixer open and more sound tracks than fit, slim rows: every level stays in view a while longer.
+  const manySounds = useEditor((s) => s.mixerOpen) && seq.tracks.filter(isAudioTrack).length > FEW_SOUNDS;
+  const usual = (t: Track) => (manySounds && isAudioTrack(t) ? 30 : usualHeight(t));
+  const rowHeight = (t: Track) => tallRow(usual(t), rowScale);
   // The mixer is the timeline with wider heads: each level beside its own sound, the pictures folded into one row.
   const mixer = useEditor((s) => s.mixerOpen);
   const [picturesOpen, setPicturesOpen] = useState(false);
+  const pictures = seq.tracks.some((t) => !isAudioTrack(t));
   const [loud, setLoud] = useState<Loud | null>(null);
   const heads = mixer ? mixerHeads(panelWidth) : TRACK_AREA_LEFT;
   const headsRef = useRef(heads);
@@ -238,9 +243,9 @@ function TimelineBody({ project }: { project: Project }) {
   const ccLane = !!seq.captions?.cues.length && seq.clips.length > 0;
   // A picture being dropped in needs its rows to land on.
   const folded = mixer && !picturesOpen && !slot?.placement.rows.picture;
-  const gap = mixer ? MIXER_GAP : ROW_GAP;
+  const gap = mixer && !manySounds ? MIXER_GAP : ROW_GAP;
   const foldTop = RULER_HEIGHT;
-  let y = RULER_HEIGHT + (mixer ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
+  let y = RULER_HEIGHT + (mixer && pictures ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
   const ccTop = y;
   if (ccLane && !folded) y += CC_LANE + ROW_GAP;
   // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
@@ -326,16 +331,12 @@ function TimelineBody({ project }: { project: Project }) {
   }, [rowScale, contentHeight]);
   /** All rows in view at once, as tall as that allows. */
   const fitRowsToView = () => {
-    const usual = folded ? tracks.filter(isAudioTrack).map(usualHeight) : [...tracks.map(usualHeight), ...[layerRows.over, ...layerRows.below.values()].flatMap((l) => l.rows.map(usualRow))];
-    const now = usual.reduce((sum, h) => sum + tallRow(h, rowScale), 0);
-    api.getState().setRowScale(fitRows(usual, (scrollerRef.current?.clientHeight ?? 0) - (contentHeight - now)));
+    const heights = folded ? tracks.filter(isAudioTrack).map(usual) : [...tracks.map(usual), ...[layerRows.over, ...layerRows.below.values()].flatMap((l) => l.rows.map(usualRow))];
+    const now = heights.reduce((sum, h) => sum + tallRow(h, rowScale), 0);
+    api.getState().setRowScale(fitRows(heights, (scrollerRef.current?.clientHeight ?? 0) - (contentHeight - now)));
   };
   fitNow.current = fitRowsToView;
 
-  // Delete needs an editable selection: something selected on an unlocked track (decision 15).
-  const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
-  const layerPicked = useEditor((s) => s.selectedLayerIds.length > 0 && !!s.project?.sequence.layers?.some((l) => !l.locked && s.selectedLayerIds.includes(l.id)));
-  const canDelete = layerPicked || (editable && api.getState().unsupported("delete") === null);
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
@@ -366,8 +367,8 @@ function TimelineBody({ project }: { project: Project }) {
   return (
     <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool}>
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[!!picking, mixer, mixer && seq, loud, canDelete, empty, fps, duration, fit, closest]}>
-        {() => mixer && !picking ? <MixerBar seq={seq} loud={loud} setLoud={setLoud} /> : <TimelineToolbar picking={!!picking} canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
+      <Keep deps={[!!picking, mixer, mixer && seq, loud, empty, fps, duration, fit, closest]}>
+        {() => mixer && !picking ? <MixerBar seq={seq} loud={loud} setLoud={setLoud} /> : <TimelineToolbar picking={!!picking} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
       </Keep>
 
       <OverlayScroll
@@ -412,7 +413,7 @@ function TimelineBody({ project }: { project: Project }) {
           {empty && (
             <EmptyBed hasMedia={project.media.length > 0} />
           )}
-          {mixer && !empty && <PictureFold seq={seq} top={foldTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} view={view} open={picturesOpen} onToggle={() => setPicturesOpen((o) => !o)} />}
+          {mixer && pictures && !empty && <PictureFold seq={seq} top={foldTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} view={view} open={picturesOpen} onToggle={() => setPicturesOpen((o) => !o)} />}
           {mixer && loud && (
             <span className={mixerStyles.loudAt} style={{ left: heads + timeToX(loud.at, ppf), width: Math.max(4, timeToX(fps / 3, ppf)) }} aria-hidden />
           )}

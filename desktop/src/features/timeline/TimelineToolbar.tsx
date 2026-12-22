@@ -18,7 +18,6 @@ import styles from "./Timeline.module.css";
  */
 export function TimelineToolbar({
   picking,
-  canDelete,
   empty,
   fps,
   duration,
@@ -28,7 +27,6 @@ export function TimelineToolbar({
 }: {
   /** Something on the timeline is being picked for the Agent: the bar says what to do. */
   picking: boolean;
-  canDelete: boolean;
   empty: boolean;
   fps: number;
   duration: Frames;
@@ -92,7 +90,7 @@ export function TimelineToolbar({
           </IconButton>
         }
       >
-        {/* The other splits and deletes are in the project menu's Edit. An empty icon keeps the words in line with Snapping's. */}
+        {/* The other splits, and deleting, are in the project menu's Edit. An empty icon keeps the words in line with Snapping's. */}
         <Menu label="Timeline options" className={styles.optionsMenu}>
           <MenuItem icon={<></>} keys="Ctrl+Shift+K" reason={api.getState().unsupported("split")} onClick={run("splitAll")}>
             Split every track
@@ -111,32 +109,29 @@ export function TimelineToolbar({
           <MenuItem keys="S" checked={snapping} onClick={() => api.getState().toggleSnapping()}>
             Snapping
           </MenuItem>
-          <MenuSeparator />
-          <MenuItem icon={<></>} keys="Delete" danger reason={api.getState().unsupported("delete") ?? (canDelete ? null : "Nothing is selected on an unlocked track.")} onClick={run("delete")}>
-            Delete selection
-          </MenuItem>
         </Menu>
       </Popover>
     </div>
   );
 }
 
-/** Proportional digits in a box sized by an invisible all-zero copy ("0" is DM Sans's widest digit), so the time runs without moving the total. */
+/** Proportional digits as designed, in a box sized by an invisible all-zero copy ("0" is the widest digit): what follows never moves as the time runs. */
 function PlayheadTimecode({ fps, duration }: { fps: number; duration: Frames }) {
   const frame = useEditor((s) => s.frame);
   const now = clock(frame, fps);
   const total = clock(duration, fps);
-  // As wide as the longest time it can come to.
-  return (
+  const pair = (a: string, b: string) => (
     <>
-      <span className={styles.steady}>
-        <span aria-hidden className={styles.sizer}>
-          {(now.length > total.length ? now : total).replace(/\d/g, "0")}
-        </span>
-        <span>{now}</span>
-      </span>{" "}
-      <span className={styles.total}>{total}</span>
+      {a} <span className={styles.total}>{b}</span>
     </>
+  );
+  return (
+    <span className={styles.steady}>
+      <span aria-hidden className={styles.sizer}>
+        {pair(...([now.length > total.length ? now : total, total].map((t) => t.replace(/\d/g, "0")) as [string, string]))}
+      </span>
+      <span>{pair(now, total)}</span>
+    </span>
   );
 }
 
