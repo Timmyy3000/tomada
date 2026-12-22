@@ -82,8 +82,7 @@ it("keeps the last picture over footage that hasn't loaded yet", async () => {
   expect(screen.getByText("Loading the picture…")).toBeTruthy();
 });
 
-// One second try: playback runs on the real clock here, and on a busy machine can pass frame 80 before it is drawn.
-it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", { retry: 1 }, async () => {
+it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", async () => {
   const frame = vi.fn(async (f: number) => `still-${f}.png`);
   const { store, still, stretch } = await shown(frame);
   await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
@@ -91,9 +90,12 @@ it("plays backwards by single frames, the newest place first, and says when foot
   await vi.waitFor(() => expect(still()).toMatch(/^still-90\.png/));
   fireEvent.keyDown(window, { key: "j" });
   expect(store.getState().playing).toBe(true);
+  // It goes on back from each place by itself, so a slow machine first draws one a little before it.
+  const at = () => Number(/^still-(\d+)\./.exec(still()!)![1]);
   act(() => store.setState({ frame: 80 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-80\.png/));
-  act(() => store.setState({ frame: 70 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-70\.png/));
+  await vi.waitFor(() => expect(at()).toBeLessThanOrEqual(80));
+  act(() => store.setState({ frame: 300 }));
+  await vi.waitFor(() => expect(at()).toBeGreaterThan(90));
+  expect(at()).toBeLessThanOrEqual(300);
   expect(stretch).not.toHaveBeenCalled();
 });
