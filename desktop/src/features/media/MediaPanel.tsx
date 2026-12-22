@@ -280,6 +280,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       open={options}
       onClose={closeOptions}
       placement="below"
+      offset={-76}
       label="View options"
       trigger={
         <IconButton
@@ -295,7 +296,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       }
     >
       {/* Only while it is open: it counts every file, and the panel is drawn again on every scroll. */}
-      {options && <div className={`${styles.options} ${shared.thin}`}>
+      {options && <div className={styles.options}>
         {view === "grid" && (
           <>
             <div className={styles.option}>
@@ -350,7 +351,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
                   All folders
                 </MenuItem>
                 {folders.map((f) => (
-                  <MenuItem key={f.id} radio checked={f.id === folderId} detail={count((m) => m.folderId === f.id)} onClick={() => setFolderId(f.id)}>
+                  <MenuItem key={f.id} radio checked={f.id === folderId} detail={`${count((m) => m.folderId === f.id)}`} onClick={() => setFolderId(f.id)}>
                     {f.name}
                   </MenuItem>
                 ))}
@@ -466,7 +467,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   return (
     <div
       ref={panelRef}
-      className={`${styles.panel} ${shared.thin}`}
+      className={styles.panel}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
       onDrop={onPanelDrop}
@@ -509,7 +510,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             icon={<Search size={15} />}
             autoFocus={searching}
             value={query}
-            onChange={(e) => setQuery(e.currentTarget.value)}
+            onChange={(e) => {
+              setQuery(e.currentTarget.value);
+              // Typed while narrow, it stays when the panel is wider: what filters the list is always in sight.
+              setSearching(true);
+            }}
             onClear={() => setQuery("")}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
@@ -759,9 +764,10 @@ function MediaRow({
       {grid ? <span className={styles.tileName}>{asset.name}</span> : compact ? <OneLineName name={asset.name} /> : <span className={styles.name}>{asset.name}</span>}
       <span className={grid ? "visually-hidden" : styles.meta}>
         {meta}
-        {!unseen && <UnplayableMark asset={asset} className={styles.unplayable} />}
+        {!unseen && !grid && <UnplayableMark asset={asset} className={styles.unplayable} />}
         {inSource && <span className="visually-hidden">, in the viewer</span>}
       </span>
+      {!unseen && grid && <UnplayableMark asset={asset} className={styles.tileMark} />}
       {used && <span className="visually-hidden">On timeline</span>}
       {problem && (
         // Only the item's description (aria-describedby reads hidden text): aria-hidden keeps it out of the item's

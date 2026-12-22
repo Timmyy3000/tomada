@@ -5,6 +5,7 @@ import { TextField } from "../../components/TextField";
 import { DEFAULT_BLUR_RADIUS, effectName, effectProblem, effectsOf, FILTERS, newEffectId } from "../../domain/effects";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Foot, HeadActions } from "../media/library";
+import { showInProperties } from "../properties/parts";
 import styles from "./EffectsPanel.module.css";
 import { ApplyOrCancel, filterTarget, NotAPicture, OnClip, Poster, Tile, Tool, useDropPreviews, useTarget } from "./parts";
 
@@ -42,7 +43,7 @@ export function EffectsTool() {
     if (!picked)
       return (
         on.length > 0 && (
-          <Foot title={`${names.join(", ")} ${names.length === 1 ? "is" : "are"} on`} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Settings</Button>}>
+          <Foot title={`${names.join(", ")} ${names.length === 1 ? "is" : "are"} on`} actions={<Button onClick={() => showInProperties("effects")}>Settings</Button>}>
             <p>Turn it off or change it in Properties.</p>
           </Foot>
         )

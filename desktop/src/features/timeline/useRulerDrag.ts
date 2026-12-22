@@ -4,7 +4,7 @@ import type { Frames } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
 import { rulerPickRange } from "./trackStyle";
 import { track } from "./track";
-import type { Drag } from "./useClipDrag";
+import type { At, Drag } from "./useClipDrag";
 
 export interface Span {
   start: Frames;
@@ -14,7 +14,7 @@ export interface Span {
 /** The pointer on the ruler and the playhead: seek, mark a range (Shift), or pick one for the Agent. */
 export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtClient: (clientX: number) => Frames, setDrag: (drag: Drag | null) => void) {
   const [range, setRange] = useState<Span | null>(null);
-  const [pickDrag, setPickDrag] = useState<Span | null>(null);
+  const [pickDrag, setPickDrag] = useState<(Span & At) | null>(null);
 
   const seekTimeline = (f: Frames) => {
     const s = api.getState();
@@ -35,7 +35,7 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
         (ev) => {
           end = frameAtClient(ev.clientX);
           px = Math.abs(ev.clientX - startX);
-          setPickDrag(px >= 3 ? { start: at, end } : null);
+          setPickDrag(px >= 3 ? { start: at, end, x: ev.clientX, y: ev.clientY } : null);
         },
         () => {
           setPickDrag(null);
@@ -49,12 +49,12 @@ export function useRulerDrag(api: StoreApi<EditorStore>, fps: number, frameAtCli
     if (e.shiftKey) {
       // Shift-drag marks a range that can be dragged to the Agent composer.
       setRange(null);
-      setDrag({ kind: "range", start: at, end: at });
+      setDrag({ kind: "range", start: at, end: at, x: e.clientX, y: e.clientY });
       let end = at;
       track(
         (ev) => {
           end = frameAtClient(ev.clientX);
-          setDrag({ kind: "range", start: at, end });
+          setDrag({ kind: "range", start: at, end, x: ev.clientX, y: ev.clientY });
         },
         () => {
           setDrag(null);

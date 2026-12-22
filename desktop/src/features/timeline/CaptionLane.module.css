@@ -29,19 +29,5 @@
 }
 .edge[data-edge="start"] { left: -2px; }
 .edge[data-edge="end"] { right: -2px; }
-.readout {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  z-index: 6;
-  padding: 2px var(--space-8);
-  transform: translateX(-50%);
-  border-radius: var(--radius-tag);
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
+/* The edge in hand, across the rows below. */
+.line { position: absolute; z-index: 2; top: -4px; height: 100vh; width: 1px; background: var(--color-accent); pointer-events: none; }

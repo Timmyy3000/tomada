@@ -9,7 +9,6 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { SEP } from "../../domain/time";
 import { isAudioTrack, ROLE_LABEL } from "../timeline/trackStyle";
 import { Blank, Foot } from "../media/library";
-import shared from "../media/library.module.css";
 import { Transcript } from "./Transcript";
 import styles from "./CaptionsPanel.module.css";
 
@@ -142,7 +141,7 @@ export function CaptionsPanel() {
   const corrected = cues.filter((c) => c.heard !== undefined && c.heard !== c.text).length;
 
   return (
-    <div className={`${styles.panel} ${shared.thin}`}>
+    <div className={styles.panel}>
       <input
         ref={file}
         type="file"
@@ -194,10 +193,10 @@ export function CaptionsPanel() {
             </>
           }
         >
-          <p className={styles.question}>
+          <div className={styles.question}>
             New captions take the place of {cues.length === 1 ? "the one line" : `all ${cues.length} lines`}
             {corrected > 0 && `, with the ${corrected} you corrected`}. Undo brings them back.
-          </p>
+          </div>
         </DialogFrame>
       )}
     </div>

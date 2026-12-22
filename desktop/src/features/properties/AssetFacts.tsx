@@ -1,4 +1,4 @@
-import { formatDuration } from "../../domain/time";
+import { formatRuler } from "../../domain/time";
 import type { MediaAsset } from "../../domain/types";
 import { Fact } from "./parts";
 
@@ -6,10 +6,13 @@ import { Fact } from "./parts";
 export function AssetFacts({ asset, fps }: { asset: MediaAsset; fps: number }) {
   return (
     <>
-      <Fact label="Length">{formatDuration(asset.duration, fps)}</Fact>
+      <Fact label="Length">{formatRuler(asset.duration, fps)}</Fact>
       {asset.width && asset.height ? <Fact label="Size">{`${asset.width} × ${asset.height}`}</Fact> : null}
-      <Fact label="Sound">{asset.hasAudio ? "Yes" : "No sound"}</Fact>
+      <Fact label="Sound">{asset.hasAudio ? "Yes" : "No"}</Fact>
       {asset.status !== "ready" && <Fact label="Status">{asset.statusDetail ?? asset.status}</Fact>}
     </>
   );
 }
+
+/** The same in one line of text, for a tooltip. */
+export const factsOf = (asset: MediaAsset, fps: number) => [formatRuler(asset.duration, fps), asset.width && asset.height && `${asset.width} × ${asset.height}`, asset.hasAudio ? "with sound" : "no sound"].filter(Boolean).join(", ");

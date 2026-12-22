@@ -156,62 +156,16 @@
 /* Where it would go: a line across every lane. */
 .reorderRule { position: absolute; left: 14px; z-index: 4; height: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; }
 
-/* Pick on timeline */
-.pickHint {
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  z-index: 6;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-  height: 28px;
-  padding: 0 var(--space-4) 0 var(--space-12);
-  border-radius: 14px;
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.pickCancel {
-  height: 22px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: 11px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  opacity: 0.75;
-  cursor: pointer;
-}
-.pickCancel:hover { opacity: 1; text-decoration: underline; }
-.pickCancel { --focus-ring-color: var(--color-canvas); --focus-ring-offset: 1px; }
-.pickCancel:focus-visible { opacity: 1; }
+/* Pick on the timeline: the toolbar says what to do. */
+.toolbar[data-pick] { gap: 10px; }
+.toolbar[data-pick] > svg { flex: none; color: var(--color-accent); }
+.pickHint { flex: 1; min-width: 0; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .root[data-picking] .clip { cursor: default; }
-.root[data-picking] .clip:hover { box-shadow: inset 0 0 0 2px var(--color-accent); }
+/* What a press would take: with the razor, or picking. */
+.root:is([data-picking], [data-tool="razor"]) .clip:not([data-selected]):hover::after { content: ""; position: absolute; inset: 0; border: 1.5px solid var(--color-accent); border-radius: inherit; pointer-events: none; }
 .root[data-picking] .ruler, .root[data-picking] .lane { cursor: default; }
-.pickFill { position: absolute; top: 0; z-index: 2; background: var(--color-accent); opacity: 0.16; pointer-events: none; }
-.pickEdge { position: absolute; top: 0; z-index: 2; width: 2px; background: var(--color-accent); pointer-events: none; }
-.pickReadout {
-  position: absolute;
-  top: 1px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
+.pickFill { position: absolute; top: 28px; bottom: 8px; z-index: 2; background: var(--color-accent); opacity: 0.13; pointer-events: none; }
+.pickEdge { position: absolute; top: 28px; bottom: 8px; z-index: 2; width: 1px; background: var(--color-accent); pointer-events: none; }
 
 /* The bed: clips sit flush with its height. A hidden or silent track's steps back as one, not clip by clip. */
 .lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-bed); }
@@ -302,27 +256,19 @@
 .handle[data-edge="start"] { left: 0; }
 .handle[data-edge="end"] { right: 0; }
 
-.slot {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-radius: var(--radius-clip);
-  background: var(--color-selected);
-  outline: 1.5px solid var(--color-accent);
-  outline-offset: -1.5px;
-  pointer-events: none;
-}
-.ghost {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  border: 1.5px dashed var(--color-control-border);
-  border-radius: var(--radius-small);
-  pointer-events: none;
-}
+/* Where something lands. */
+.slot { position: absolute; top: 0; bottom: 0; padding: 6px 9px; overflow: hidden; color: var(--color-text); font-size: var(--type-small-size); line-height: var(--type-small-leading); white-space: nowrap; border: 1.5px solid var(--color-accent); border-radius: var(--radius-clip); background: var(--color-selected); pointer-events: none; }
+/* What is left of the file outside the clip being trimmed. */
+.ghost { position: absolute; top: 0; bottom: 0; border: 1px dashed var(--color-text-dim); border-radius: var(--radius-clip); pointer-events: none; }
+/* Where a clip was, and what a trim takes away. */
+.was { position: absolute; border: 1px dashed var(--color-text-dim); border-radius: var(--radius-clip); pointer-events: none; }
+.gone { position: absolute; z-index: 1; border: 1.5px dashed var(--color-text-muted); border-radius: var(--radius-clip); background: color-mix(in srgb, var(--color-panel) 74%, transparent); pointer-events: none; }
+.clip[data-lifted] { z-index: 2; box-shadow: var(--shadow-lift); }
+/* The razor's cut, over the window: it follows the pointer, not the rows. */
+.cutLine { position: fixed; z-index: 5; width: 0; border-left: 1.5px dashed var(--color-primary); pointer-events: none; }
 
 /* Overlays */
-.snapLine, .guide { position: absolute; width: 1px; background: var(--color-accent); pointer-events: none; z-index: 2; }
+.snapLine { position: absolute; width: 1px; background: var(--color-accent); pointer-events: none; z-index: 2; }
 .playhead {
   position: absolute;
   left: 0;
@@ -346,24 +292,8 @@
   pointer-events: auto;
   touch-action: none;
 }
-.readout, .dropReadout {
-  position: absolute;
-  top: 0;
-  z-index: 5;
-  transform: translateX(-50%);
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: var(--type-meta-size);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.readout { display: inline-flex; align-items: center; height: 28px; }
-.dropReadout { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: var(--space-4) var(--space-12); transform: none; }
-.dropReadout[data-blocked] { background: var(--color-error); }
+/* Files on their way in, as the readouts look. */
+.pending { position: absolute; top: 1px; z-index: 5; padding: 4px 9px; border: 1px solid var(--color-control-border); border-radius: var(--radius-small); background: var(--color-hover); box-shadow: var(--shadow-lift); font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); white-space: nowrap; pointer-events: none; }
 /* Where dropped files land: while hovering, then while they import. */
 .dropMarker { position: absolute; width: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; z-index: 4; }
 .dropMarker[data-pending] { opacity: 0.7; }

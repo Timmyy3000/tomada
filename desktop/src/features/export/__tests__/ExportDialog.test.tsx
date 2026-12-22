@@ -10,6 +10,8 @@ import { ExportHost } from "../ExportDialog";
 import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
+/** A job runs on a timer: on a busy PC it takes more than the second a find waits by itself. */
+const SLOW = { timeout: 5000 };
 
 /** The engine's refusals, on the demo client: settings can't change there yet. */
 class EngineLike extends FixtureClient {
@@ -191,7 +193,7 @@ describe("Export: the card", () => {
   it("Export pressed on a finished card puts the result away and opens the form", async () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("button", { name: "Export video" }));
-    await screen.findByRole("heading", { name: "Exported" });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
     act(() => store.getState().openExport());
     expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
     expect(store.getState().lastExport).toBeNull();
@@ -201,14 +203,14 @@ describe("Export: the card", () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("button", { name: "Export video" }));
     expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
-    await screen.findByRole("heading", { name: "Exported" });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
     expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
 
     act(() => store.getState().openExport());
     await user.click(screen.getByRole("button", { name: "Export video" }));
     // At work on the timeline, whose keys come from the page itself: Space must not press anything in the card.
     act(() => (document.activeElement as HTMLElement).blur());
-    await screen.findByRole("heading", { name: "Exported" });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
     expect(document.body).toHaveFocus();
   });
 
@@ -227,7 +229,7 @@ describe("Export: the card", () => {
     other.setAttribute("aria-modal", "true");
     const field = other.appendChild(document.createElement("input"));
     act(() => field.focus());
-    await screen.findByRole("heading", { name: "Exported" }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
     expect(field).toHaveFocus();
     other.remove();
   });
@@ -253,7 +255,7 @@ describe("Export: the card", () => {
     await user.click(screen.getByRole("button", { name: "Create copy" }));
     const other = elsewhere();
     act(() => other.focus());
-    await screen.findByRole("heading", { name: "Couldn’t make the copy" });
+    await screen.findByRole("heading", { name: "Couldn’t make the copy" }, SLOW);
     expect(screen.getByRole("dialog", { name: "Export" })).not.toHaveAttribute("aria-modal");
     expect(other).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Show details" }));
@@ -276,7 +278,7 @@ describe("Export: an editable project (20)", () => {
     await user.type(screen.getByLabelText("Folder name"), "Hand off");
     await user.click(screen.getByRole("button", { name: "Create copy" }));
     expect(screen.getByRole("progressbar", { name: "Creating the editable copy" })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Editable copy made" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
     expect(screen.getByTitle("~/Documents/Tomada/Hand off")).toHaveTextContent(/^Hand off, \d/);
   });
 
@@ -351,7 +353,7 @@ describe("Export: an editable project (20)", () => {
     await openCopy(user);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There's already something called First walkthrough there. Choose another folder name.");
     await user.click(screen.getByRole("button", { name: "Create copy" }));
-    expect(await screen.findByRole("heading", { name: "Editable copy made" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
   });
 
   const lacks = (changed: boolean, assetId = "m-product") => Object.assign(new EngineError("not_found", "…"), { originals: [{ assetId, changed }] });
@@ -378,7 +380,7 @@ describe("Export: an editable project (20)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Original media changed");
     expect(dialog()).toHaveTextContent("The file has changed since it was imported, and a copy needs the original. Put the original back, then try again.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { name: "Editable copy made" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
   });
 
   it("opens on the missing original when the copy was refused while the dialog was closed", async () => {

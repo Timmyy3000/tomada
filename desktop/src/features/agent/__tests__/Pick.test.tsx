@@ -78,7 +78,7 @@ describe("Pick on timeline (composer)", () => {
 
     const refs = selectActiveChat(store.getState())!.draftReferences;
     expect(refs.map((r) => r.target)).toEqual([productClip]);
-    expect(within(screen.getByRole("list", { name: "References" })).getByText("product.mp4, 0:12 to 0:20")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "References" })).getByText("product.mp4, 0:12")).toBeInTheDocument();
     expect(draft().value).toBe("Match the pace of ");
     expect(draft()).toHaveFocus();
     expect(draft().selectionStart).toBe("Match the pace of ".length);

@@ -79,12 +79,12 @@ export function MenuItem({
     >
       {(icon || checked !== undefined) && (
         <span className={styles.icon} aria-hidden>
-          {icon ?? (checked && <Check size={16} />)}
+          {icon ?? (checked && <Check size={15} />)}
         </span>
       )}
       <span className={styles.text}>{children}</span>
-      {icon && checked && <Check size={16} aria-hidden className={styles.icon} />}
-      {detail && <span className={styles.end}>{detail}</span>}
+      {icon && checked && <Check size={15} aria-hidden className={styles.icon} />}
+      {detail !== undefined && <span className={styles.end}>{detail}</span>}
       {keys && (
         <span className={styles.end} aria-hidden>
           {keys}

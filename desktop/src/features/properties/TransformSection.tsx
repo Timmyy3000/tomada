@@ -6,7 +6,6 @@ import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Diamond, KeyCard, type Animated } from "./Keys";
 import { Why } from "./parts";
-import styles from "./parts.module.css";
 
 /*
  * A clip's transform with keyframes (17F). Each property has a diamond: it adds a key at the playhead, or removes the
@@ -52,9 +51,9 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
       onCommit={(v, began) => set(f, v, label, unit === "px" ? " px" : unit, began)}
     />
   );
-  const row = (a: Animated, children: React.ReactNode) => (
+  const row = (a: Animated, children: React.ReactNode, title?: string) => (
     <>
-      <PropertyRow label={a.label} keys={<Diamond clip={clip} animated={a} disabled={blocked} />}>
+      <PropertyRow label={a.label} title={title} keys={<Diamond clip={clip} animated={a} disabled={blocked} />}>
         {children}
       </PropertyRow>
       <KeyCard clip={clip} animated={a} fps={project.sequence.fps} disabled={blocked} />
@@ -65,12 +64,8 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
     <>
       {row(
         { target: SCALE, label: "Scale" },
-        <>
-          <span className={`${styles.dim} ${styles.derived}`} data-testid="scale-pixels">
-            {Math.round((box.width * scale) / 100)} × {Math.round((box.height * scale) / 100)} px
-          </span>
-          {field(SCALE, "Scale", "%")}
-        </>,
+        field(SCALE, "Scale", "%"),
+        `${Math.round((box.width * scale) / 100)} × ${Math.round((box.height * scale) / 100)} px`,
       )}
       {row(
         { target: POSITION, label: "Position" },

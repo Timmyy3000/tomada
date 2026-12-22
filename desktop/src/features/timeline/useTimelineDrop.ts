@@ -18,8 +18,11 @@ export interface Slot {
   target: Id | "new" | undefined;
   start: Frames;
   duration: Frames;
+  name: string;
   label: string;
   consequence: string | null;
+  /** What it has snapped to. */
+  snap: string | null;
   placement: Extract<Placement, { ok: true }>;
 }
 
@@ -28,6 +31,8 @@ export interface FileSlot {
   start: Frames;
   rowId: Id | null;
   label: string;
+  /** The row's track, by its name. */
+  on?: string | undefined;
 }
 
 /** Dropped files being imported, shown where they will land. */
@@ -103,7 +108,7 @@ export function useTimelineDrop(
     const pictureRow = placement.rows.picture;
     const consequence = pictureRow ? placementConsequence({ ...p.sequence, tracks: placement.tracks }, p.media, pictureRow, start, start + dur) : null;
     const key = (x: Slot | null) => (x ? `${x.target}|${x.start}|${x.label}|${x.placement.tracks.length}` : "");
-    const next: Slot = { target, start, duration: dur, label, consequence, placement };
+    const next: Slot = { target, start, duration: dur, name: asset.name, label, consequence, snap: snap?.label ?? null, placement };
     setSlot((cur) => (key(cur) === key(next) ? cur : next));
     return { ok: true };
   };
@@ -120,7 +125,7 @@ export function useTimelineDrop(
     setRejectTrack(null);
     const what = paths.length === 1 ? (paths[0]!.split(/[\\/]/).pop() ?? "1 file") : paths.length ? `${paths.length} files` : "the files";
     const label = `Imports ${what} and places ${paths.length > 1 ? "them" : "it"} at ${formatShort(pt.start, fps)}${row ? ` on ${row.ref}` : ""}`;
-    setFileSlot((cur) => (cur && cur.start === pt.start && cur.rowId === (row?.id ?? null) && cur.label === label ? cur : { start: pt.start, rowId: row?.id ?? null, label }));
+    setFileSlot((cur) => (cur && cur.start === pt.start && cur.rowId === (row?.id ?? null) && cur.label === label ? cur : { start: pt.start, rowId: row?.id ?? null, label, on: row?.ref }));
     return { ok: true };
   };
 

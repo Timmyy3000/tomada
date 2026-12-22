@@ -9,11 +9,19 @@ import { moveDelta, moveLabel, planMove, rowKind, splitPlan, trimDelta, trimLabe
 import { track } from "./track";
 import { namesOf, who } from "./names";
 
-export type Drag =
-  /** `plan` is where everything lands (rows to create included); nothing is committed until the drop. */
-  | { kind: "move"; ids: Id[]; draggedId: Id; delta: Frames; snap: SnapTarget | null; plan: MovePlan | null }
-  | { kind: "trim"; clipId: Id; partners: Id[]; edge: "start" | "end"; delta: Frames; snap: SnapTarget | null }
-  | { kind: "range"; start: Frames; end: Frames };
+/** Where the pointer is, for the readout beside it (client px). */
+export interface At {
+  x: number;
+  y: number;
+}
+
+export type Drag = At &
+  (
+    /** `plan` is where everything lands (rows to create included); nothing is committed until the drop. */
+    | { kind: "move"; ids: Id[]; draggedId: Id; delta: Frames; snap: SnapTarget | null; plan: MovePlan | null }
+    | { kind: "trim"; clipId: Id; partners: Id[]; edge: "start" | "end"; delta: Frames; snap: SnapTarget | null }
+    | { kind: "range"; start: Frames; end: Frames }
+  );
 
 /** Row under the pointer: a track id, "new" for a ghost row of `kind`, or undefined. */
 function rowAtPoint(x: number, y: number, kind: RowKind): Id | "new" | undefined {
@@ -85,7 +93,7 @@ export function useClipDrag(
     const startX = e.clientX;
     const startY = e.clientY;
     let moved = false;
-    let current: Extract<Drag, { kind: "move" }> = { kind: "move", ids, draggedId: clip.id, delta: 0, snap: null, plan: null };
+    let current: Extract<Drag, { kind: "move" }> = { kind: "move", ids, draggedId: clip.id, delta: 0, snap: null, plan: null, x: startX, y: startY };
     track(
       (ev) => {
         if (!moved && Math.abs(ev.clientX - startX) < 3 && Math.abs(ev.clientY - startY) < 3) return;
@@ -95,7 +103,7 @@ export function useClipDrag(
         // Picture goes to the hovered video row, sound to the hovered audio row; the partner keeps sync.
         const target = canChangeTrack ? rowAtPoint(ev.clientX, ev.clientY, kind) : undefined;
         const plan = planMove(api.getState().project!.sequence, ids, delta, { clipId: clip.id, target }, p.media);
-        current = { kind: "move", ids, draggedId: clip.id, delta, snap, plan };
+        current = { kind: "move", ids, draggedId: clip.id, delta, snap, plan, x: ev.clientX, y: ev.clientY };
         setDrag(current);
       },
       () => {
@@ -132,13 +140,13 @@ export function useClipDrag(
     // Linked picture and sound trim together unless Alt is held.
     const partners = e.altKey ? [] : withLinked(p.sequence, [clip.id]).filter((id) => id !== clip.id);
     const startX = e.clientX;
-    let current: Extract<Drag, { kind: "trim" }> = { kind: "trim", clipId: clip.id, partners, edge, delta: 0, snap: null };
+    let current: Extract<Drag, { kind: "trim" }> = { kind: "trim", clipId: clip.id, partners, edge, delta: 0, snap: null, x: startX, y: e.clientY };
     setDrag(current);
     track(
       (ev) => {
         const raw = Math.round((ev.clientX - startX) / scaleRef.current.pxPerFrame);
         const { delta, snap } = trimDelta(ctx(), clip, edge, raw, assetDur);
-        current = { ...current, delta, snap };
+        current = { ...current, delta, snap, x: ev.clientX, y: ev.clientY };
         setDrag(current);
       },
       () => {

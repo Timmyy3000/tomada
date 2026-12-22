@@ -8,13 +8,13 @@ import { formatCompact } from "../../domain/time";
 import type { Clip, Ease, KeyTarget } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./parts.module.css";
-import { seconds } from "./parts";
+import { seconds, Seconds } from "./parts";
 
 const EASES: { id: Extract<Ease, string>; name: string }[] = [
   { id: "linear", name: "Linear" },
-  { id: "ease_in", name: "Ease in" },
-  { id: "ease_out", name: "Ease out" },
   { id: "smooth", name: "Smooth" },
+  { id: "ease_out", name: "Ease out" },
+  { id: "ease_in", name: "Ease in" },
 ];
 
 /** One that only the agent sets, by its name: Back, Spring, or Custom for a curve of its own. */
@@ -95,8 +95,9 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
     <div className={styles.keys} role="group" aria-label={`${label} keyframe at ${when}`}>
       <div className={styles.lane}>
         <div className={styles.strip}>
-          {/* Filled from the first key to the selected one. */}
-          <span className={styles.keyFill} style={{ left: pos(keys[0]!.at), width: `calc(${pos(key.at)} - ${pos(keys[0]!.at)})` }} aria-hidden />
+          {/* From the first key to the last; in accent the way to the selected one, which the easing below shapes. */}
+          <span className={styles.keySpan} style={{ left: pos(keys[0]!.at), width: `calc(${pos(keys.at(-1)!.at)} - ${pos(keys[0]!.at)})` }} aria-hidden />
+          {i > 0 && <span className={styles.keyFill} style={{ left: pos(keys[i - 1]!.at), width: `calc(${pos(key.at)} - ${pos(keys[i - 1]!.at)})` }} aria-hidden />}
           {playhead >= lo && playhead <= hi && <span className={styles.keyPlayhead} style={{ left: pos(playhead) }} aria-hidden />}
           {keys.map((k, j) => (
             <button
@@ -123,7 +124,7 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
         <span className={styles.keyCount}>
           Key {i + 1} of {keys.length}
         </span>
-        <span className={styles.time}>{seconds(key.at, fps)}</span>
+        <Seconds frames={key.at} fps={fps} />
         <IconButton
           label="Remove"
           title="Remove this key"

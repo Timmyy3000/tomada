@@ -1,5 +1,5 @@
 import { Fragment, useMemo } from "react";
-import { Layers, RotateCcw, Shapes, Trash2, Type } from "lucide-react";
+import { Eye, EyeOff, Layers, Lock, LockOpen, RotateCcw, Shapes, Trash2, Type } from "lucide-react";
 import { Button } from "../../components/Button";
 import { KeyDiamond } from "../../components/KeyDiamond";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
@@ -7,14 +7,13 @@ import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
 import { Slider } from "../../components/Slider";
 import type { Began } from "../../components/useDraft";
-import { formatTenths } from "../../domain/captions";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
-import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
+import { barsFor, groupsOf, type Layer, type LayerBar } from "../../domain/layers";
 import type { Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { LayerSwitches, useLayerState } from "../timeline/LayerState";
+import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
-import { clock, Fold, Head, Item, Items, Main, More, seconds, Times, Why } from "./parts";
+import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Why } from "./parts";
 import { ColorField, WordsField } from "./TextFields";
 
 const COLOURS: [name: string, r: number, g: number, b: number][] = [
@@ -47,6 +46,7 @@ function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position
 }
 
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
+const isWords = (bar: LayerBar) => bar.layers.every((l) => l.kind === "text");
 const iconOf = (bar: LayerBar, size: number) => {
   const Icon = isText(bar) ? Type : Shapes;
   return <Icon size={size} aria-hidden />;
@@ -63,13 +63,24 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
     const name = `${layers.length} layers selected`;
     if (!layers.length) return null;
     return (
-      <Head picture={<Layers size={18} />} name={name} detail={`${formatTenths(Math.min(...layers.map((l) => l.start)), seq.fps)} to ${formatTenths(Math.max(...layers.map((l) => l.end)), seq.fps)}`}>
-        <LayerSwitches name={name} layers={layers} />
+      <Head picture={<Layers size={18} />} name={name} detail={`${tenths(Math.min(...layers.map((l) => l.start)), seq.fps)} to ${tenths(Math.max(...layers.map((l) => l.end)), seq.fps)}`}>
+        <Switches name={name} layers={layers} />
       </Head>
     );
   }
   // A word and its group can begin with the same layer, but their keys differ: what is typed for one is that one's.
   return <BarProperties key={bar.key} seq={seq} bar={bar} parent={path!.at(-2)} />;
+}
+
+/** The eye and lock of these layers. */
+function Switches({ name, layers, group }: { name: string; layers: readonly Layer[]; group?: LayerBar | undefined }) {
+  const { blocked, hidden, locked } = useLayerState(name, layers, group);
+  return (
+    <>
+      <HeadSwitch of="eye" on={hidden.now} label={hidden.label} title={hidden.title} disabled={!!blocked} onClick={hidden.toggle} />
+      <HeadSwitch of="lock" on={locked.now} label={locked.label} title={locked.title} disabled={!!blocked} onClick={locked.toggle} />
+    </>
+  );
 }
 
 /** One bar's. A group's change is one to everything in it, as one undo. */
@@ -87,7 +98,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const state = useLayerState(name, bar.layers, parent);
-  const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
+  const blocked = api.getState().unsupported("layers") ?? (locked ? "Locked, so nothing here can change." : null);
   const noMove = carriedReason(bar, "move");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
@@ -106,12 +117,16 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
     <NumberField {...(axis ? { axis } : {})} label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={axis ? "" : unit} disabled={!!(blocked ?? off)} {...(range ? { least: range[0], most: range[1] ?? Infinity } : {})} onCommit={set} />
   );
   const animation = one ? animationOf(bar) : [];
-  const time = (f: number) => formatTenths(f, seq.fps);
   const text = one && last.kind === "text";
   const turn = said(last.turn ?? 0);
-  const kind = bar.items ? `${bar.layers.length} layers` : text ? "Text" : "Graphic";
+  // A line of words: what it says comes first, as for a word. Anything else is a drawing, or has one in it.
+  const line = !!bar.items?.every(isWords);
+  const wordy = text || line;
+  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : text ? "Text" : "Graphic";
+  /** In a line, the word that came on last. */
+  const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
-  const reasons = (...of: (string | null)[]) => !blocked && [...new Set(of)].map((why) => why && <Why key={why}>{why}</Why>);
+  const reasons = (...of: (string | false | null)[]) => !blocked && [...new Set(of)].map((why) => why && <Why key={why}>{why}</Why>);
 
   const positionRow = (
     <PropertyRow label="Position" title={noMove ?? undefined} keys={<KeysMark bar={bar} property="position" label="Position" />}>
@@ -146,12 +161,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
       {field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}
     </PropertyRow>
   );
-  const changed = [scale !== 100 && `scale ${scale}%`, turn && `turned ${minus(turn)}°`, opacity !== 100 && `opacity ${opacity}%`].filter(Boolean).join(", ");
+  // Only of what is in there: a drawing's scale and opacity are on top.
+  const changed = [wordy && scale !== 100 && `scale ${scale}%`, one && turn && `turned ${minus(turn)}°`, wordy && opacity !== 100 && `opacity ${opacity}%`].filter(Boolean).join(", ");
 
   return (
     <>
-      <Head picture={bar.items ? <Layers size={18} /> : iconOf(bar, 18)} name={name} detail={`${kind}, ${time(bar.start)} to ${time(bar.end)}`}>
-        <LayerSwitches name={name} layers={bar.layers} group={parent} />
+      <Head picture={line || !bar.items ? iconOf(bar, 18) : <Layers size={18} />} name={name} detail={`${kind}, ${tenths(bar.start, seq.fps)} to ${tenths(bar.end, seq.fps)}`}>
+        <Switches name={name} layers={bar.layers} group={parent} />
         <More name={name}>
           <MenuItem
             icon={<RotateCcw size={16} />}
@@ -162,6 +178,12 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             Reset transform
           </MenuItem>
           <MenuSeparator />
+          {([["hidden", state.hidden.now === true ? Eye : EyeOff], ["locked", state.locked.now === true ? LockOpen : Lock]] as const).map(([key, Icon]) => (
+            <MenuItem key={key} icon={<Icon size={16} />} reason={state.blocked} onClick={state[key].toggle}>
+              {state[key].verb}
+            </MenuItem>
+          ))}
+          <MenuSeparator />
           <MenuItem icon={<Trash2 size={16} />} danger keys="Del" reason={blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids }, `Deleted ${name}`, `Delete ${name}`)}>
             Delete {bar.items ? "group" : text ? "text" : "graphic"}
           </MenuItem>
@@ -169,75 +191,70 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
       </Head>
       <Main>
         <Why onUnlock={locked && !state.blocked ? state.locked.toggle : undefined}>{blocked}</Why>
-        {text ? (
-          <>
-            {words !== undefined ? (
+        <Held by={locked}>
+          {text &&
+            (words !== undefined ? (
               <WordsField words={words} disabled={!!blocked} onCommit={(v, began) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`, began)} />
             ) : (
               <>
                 <p className={`${css.words} selectable`}>{last.words}</p>
                 <Why>These words come in step by step. Ask the agent to change them.</Why>
               </>
-            )}
-            {last.size !== undefined && (
-              <PropertyRow label="Size" title={noMove ?? undefined}>
-                {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
-              </PropertyRow>
-            )}
-            {last.color && (
-              <PropertyRow label="Colour">
-                <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
-              </PropertyRow>
-            )}
-            {positionRow}
-            {reasons(noMove)}
-          </>
-        ) : (
-          <>
-            {opacityRow}
-            {scaleRow}
-            {positionRow}
-            {rotationRow}
-            {reasons(noOpacity, noScale, noMove, one ? noTurn : null)}
-          </>
-        )}
-        {parent && (
-          <PropertyRow label="Group">
-            <Button variant="quiet" className={css.parent} title={`Select the group ${parent.label}`} onClick={() => select(parent)}>
-              <span>{parent.label}</span>
-            </Button>
-          </PropertyRow>
-        )}
+            ))}
+          {text && last.size !== undefined && (
+            <PropertyRow label="Size" title={noMove ?? undefined}>
+              {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
+            </PropertyRow>
+          )}
+          {text && last.color && (
+            <PropertyRow label="Colour">
+              <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
+            </PropertyRow>
+          )}
+          {!wordy && opacityRow}
+          {!wordy && scaleRow}
+          {positionRow}
+          {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
+          {parent && (
+            <PropertyRow label="Group">
+              <Button variant="quiet" className={css.parent} title={`Select the group ${parent.label}`} onClick={() => select(parent)}>
+                <span>{parent.label}</span>
+              </Button>
+            </PropertyRow>
+          )}
+        </Held>
       </Main>
-      {bar.items && (
-        <Fold id="inside" title="In this group" state={`${bar.items.length}`}>
-          <Items label="In this group">
-            {[...bar.items].reverse().map((b) => (
-              <Item key={b.key} icon={iconOf(b, 15)} name={b.label} detail={clock(b.start, seq.fps)} onClick={() => select(b)} />
-            ))}
-          </Items>
+      <Held by={locked}>
+        {bar.items && (
+          <Fold id="inside" title={line ? "Words" : "In this group"} state={`${bar.items.length}`}>
+            <Items label={line ? "Words" : "In this group"}>
+              {[...bar.items].reverse().map((b) => (
+                <Item key={b.key} icon={line ? undefined : iconOf(b, 15)} name={b.label} detail={clock(b.start, seq.fps)} now={b.key === on} onClick={() => select(b)} />
+              ))}
+            </Items>
+          </Fold>
+        )}
+        {animation.length > 0 && (
+          <Fold id="animation" title="Animation" state={animation.length === 1 ? "1 move" : `${animation.length} moves`}>
+            <Items label="Animation">
+              {animation.map((a, i) => (
+                <Item key={i} name={a.what} detail={clock(a.at, seq.fps)} />
+              ))}
+            </Items>
+          </Fold>
+        )}
+        {(wordy || one) && (
+          <Fold id="transform" title="Transform" state={changed ? changed[0]!.toUpperCase() + changed.slice(1) : "Unchanged"}>
+            {wordy && scaleRow}
+            {rotationRow}
+            {wordy && opacityRow}
+            {reasons(...[wordy && noScale, one && noTurn, wordy && noOpacity].filter((why) => why && why !== noMove && (wordy || why !== noScale)))}
+          </Fold>
+        )}
+        <Fold id="time" title="Time" state={seconds(bar.end - bar.start, seq.fps)}>
+          <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim} />
         </Fold>
-      )}
-      {animation.length > 0 && (
-        <Fold id="animation" title="Animation" state={animation.length === 1 ? "1 move" : `${animation.length} moves`}>
-          <Items label="Animation">
-            {animation.map((a, i) => (
-              <Item key={i} name={a.what} detail={clock(a.at, seq.fps)} />
-            ))}
-          </Items>
-        </Fold>
-      )}
-      {text && (
-        <Fold id="transform" title="Transform" state={changed ? changed[0]!.toUpperCase() + changed.slice(1) : "Unchanged"}>
-          {scaleRow}
-          {rotationRow}
-          {opacityRow}
-          {reasons(...[noScale, noTurn, noOpacity].filter((why) => why !== noMove))}
-        </Fold>
-      )}
-      <Fold id="time" title="Time" state={seconds(bar.end - bar.start, seq.fps)}>
-        <Times start={bar.start} end={bar.end} fps={seq.fps} disabled={!!blocked} onTrim={trim} />
-      </Fold>
+      </Held>
     </>
   );
 }

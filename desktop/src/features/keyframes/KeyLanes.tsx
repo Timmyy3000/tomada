@@ -1,9 +1,12 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { keyframesOf, retimeRange, sameTarget, targetKey } from "../../domain/properties";
+import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Id, Keyframe, KeyTarget, KeyValue, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { clock } from "../timeline/names";
+import { MAX_ZOOM } from "../timeline/timelineMath";
 import timeline from "../timeline/Timeline.module.css";
 import styles from "./KeyLanes.module.css";
 
@@ -13,12 +16,19 @@ import styles from "./KeyLanes.module.css";
  * retimes the key and keeps its value, one edit per drag. Nothing here reads the playhead.
  */
 
-export const LANE_HEIGHT = 36;
+/** A lane, and the gap over it. */
+export const LANE_HEIGHT = 28;
+
+/** Keys nearer to each other than this (px) can't be told apart: this many in a row or more show as one band. */
+const CROWDED = 10;
+const BAND = 4;
 
 /** A lane: one animated property, in the contract's tagged form. */
 interface Lane {
   target: KeyTarget;
   label: string;
+  /** On its head, where that is shorter. */
+  short?: string;
   unit: string;
 }
 
@@ -36,7 +46,7 @@ export function lanesOf(seq: Sequence, track: Track): Lane[] {
   const clips = onTrack(seq, track);
   const keyed = (t: KeyTarget) => clips.some((c) => keyframesOf(c, t).length > 0);
   const radii = new Map(clips.flatMap((c) => (c.keyframes ?? []).filter((k) => k.property === "effect" && k.keys.length).map((k) => [targetKey(k), k] as const)));
-  return [...ORDER.filter((l) => keyed(l.target)), ...[...radii.values()].map((k) => ({ target: k, label: "Blur · Radius", unit: " px" }))];
+  return [...ORDER.filter((l) => keyed(l.target)), ...[...radii.values()].map((k) => ({ target: k, label: "Blur · Radius", short: "Blur", unit: " px" }))];
 }
 
 /** Room the open lanes take under a track, for Timeline's row layout; 0 when closed or not animated. */
@@ -92,8 +102,8 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
         const picked = !!selected && sameTarget(lane.target, selected.target);
         return (
           <div key={targetKey(lane.target)} className={styles.lane} data-picked={picked || undefined}>
-            <span className={styles.label} style={{ width: headerWidth }}>
-              {lane.label}
+            <span className={styles.label} style={{ width: headerWidth }} title={lane.short && lane.label}>
+              {lane.short ?? lane.label}
             </span>
             <div className={styles.track} style={{ left: headerWidth, width }}>
               {clips.map((c) => (
@@ -110,8 +120,10 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
 function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; lane: Lane; ppf: number; fps: number; locked: boolean; selectedAt: number | null }) {
   const keys = keyframesOf(clip, lane.target);
   // The key being dragged and where it is now; saved once, on release.
-  const [drag, setDrag] = useState<{ from: number; at: number; x: number; moved: boolean } | null>(null);
+  const [drag, setDrag] = useState<{ from: number; at: number; x: number; moved: boolean; px: number; py: number } | null>(null);
   const api = useEditorApi();
+  // As close as it goes: the keys are drawn one by one however near they are, or nothing would reach them.
+  const closest = useEditor((s) => s.zoom >= MAX_ZOOM);
   // Diamonds are keyed by place in time order. A drag that reorders keys leaves focus on the diamond now holding
   // another key, so focus follows the moved key to its new place once the edit lands.
   const els = useRef(new Map<number, HTMLElement>());
@@ -123,9 +135,8 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
   }, [follow, clip]);
   // Filled again by the diamonds' refs on every commit: their callbacks are new each render.
   els.current.clear();
-  if (!keys.length) return <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf }} aria-hidden />;
+  if (!keys.length) return null;
   const where = (k: Keyframe<KeyValue>) => (drag?.from === k.at ? drag.at : k.at);
-  const ats = keys.map(where);
   const when = (at: number) => formatCompact(clip.start + at, fps);
   const valueText = ({ value }: Keyframe<KeyValue>) => (typeof value === "number" ? `${Math.round(value)}${lane.unit}` : `${Math.round(value.x)}, ${Math.round(value.y)}${lane.unit}`);
   const select = (at: number) => {
@@ -154,12 +165,12 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     select(k.at);
     if (locked) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setDrag({ from: k.at, at: k.at, x: e.clientX, moved: false });
+    setDrag({ from: k.at, at: k.at, x: e.clientX, moved: false, px: e.clientX, py: e.clientY });
   };
   const moveTo = (e: PointerEvent<HTMLElement>) => {
     if (!drag) return;
     const next = dragTo(e, drag);
-    if (next.at !== drag.at || next.moved !== drag.moved) setDrag({ ...drag, ...next });
+    if (next.moved) setDrag({ ...drag, ...next, px: e.clientX, py: e.clientY });
   };
   const up = (e: PointerEvent<HTMLElement>) => {
     if (!drag) return;
@@ -203,31 +214,56 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
     void move(k.at, clampAt(k.at, k.at + (e.key === "ArrowLeft" ? -1 : 1)));
   };
 
-  // The line between keys stays on the clip; a key outside it (kept after a trim) shows dimmed where it is.
-  const first = Math.max(0, Math.min(...ats));
-  const last = Math.min(clip.duration - 1, Math.max(...ats));
+  const bands = closest ? [] : crowds(keys.map((k) => k.at), ppf);
+  const banded = (i: number) => bands.some(([a, b]) => i >= a && i <= b);
+  const held = drag?.moved ? keys.find((k) => k.at === drag.from) : undefined;
   return (
     <>
-      <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf }} aria-hidden />
-      {last > first && <span className={styles.span} style={{ left: (clip.start + first) * ppf, width: (last - first) * ppf }} aria-hidden />}
+      <span className={styles.base} style={{ left: clip.start * ppf, width: clip.duration * ppf - 2 }} aria-hidden />
+      {bands.map(([a, b]) => {
+        const [from, to] = [keys[a]!.at, keys[b]!.at];
+        const label = `${b - a + 1} ${lane.label} keyframes from ${when(from)} to ${when(to)}. Zoom in to see each one`;
+        return (
+          <button
+            key={`band${a}`}
+            type="button"
+            className={styles.band}
+            style={{ left: (clip.start + from) * ppf, width: Math.max(CROWDED, (to - from) * ppf) }}
+            aria-label={label}
+            title={`${label}.`}
+            onClick={(e) => {
+              // The zoom keeps the playhead in place: at the key that was pointed at, so that one is in view after it.
+              const x = e.detail ? (e.clientX - e.currentTarget.getBoundingClientRect().left) / ppf + from : from;
+              const near = keys.slice(a, b + 1).reduce((n, k) => (Math.abs(k.at - x) < Math.abs(n - x) ? k.at : n), from);
+              const s = api.getState();
+              s.seek(clip.start + near);
+              s.setZoom((s.zoom * 2 * CROWDED * (b - a)) / Math.max(1e-6, (to - from) * ppf));
+            }}
+          />
+        );
+      })}
+      {held && drag && (
+        <PointerReadout x={drag.px} y={drag.py} detail={valueText(held)}>
+          {clock(clip.start + drag.at, fps)}
+        </PointerReadout>
+      )}
       {keys.map((k, i) => {
         const at = where(k);
         const on = drag?.from === k.at || selectedAt === k.at;
+        // The one in hand stays, over its band.
+        if (!on && banded(i)) return null;
         // Keyed by place in time order, not by time, so an arrow-key retime keeps the same element and its focus: a step
         // of one frame can't pass a neighbour (landing on one is refused). A drag may reorder; the pointer doesn't care.
         return (
           <span key={i} className={styles.keyWrap} style={{ left: (clip.start + at) * ppf }}>
-            {on && (
-              <span className={styles.tip} aria-hidden>
-                {when(at)} · {valueText(k)}
-              </span>
-            )}
             <span
               ref={(el) => void (el && els.current.set(k.at, el))}
               role="slider"
               tabIndex={0}
               className={styles.key}
               data-selected={on || undefined}
+              // At the clip's very ends it stays inside.
+              data-end={at === 0 ? "first" : at === clip.duration - 1 ? "last" : undefined}
               data-outside={at < 0 || at >= clip.duration || undefined}
               aria-label={`${lane.label} keyframe at ${when(k.at)}`}
               aria-valuemin={0}
@@ -247,4 +283,16 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
       })}
     </>
   );
+}
+
+/** The runs of keys too near to each other to tell apart, as [first, last]. */
+export function crowds(ats: readonly number[], ppf: number): [number, number][] {
+  const runs: [number, number][] = [];
+  let from = 0;
+  for (let i = 1; i <= ats.length; i++) {
+    if (i < ats.length && (ats[i]! - ats[i - 1]!) * ppf < CROWDED) continue;
+    if (i - from >= BAND) runs.push([from, i - 1]);
+    from = i;
+  }
+  return runs;
 }

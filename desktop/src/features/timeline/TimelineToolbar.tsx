@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Ellipsis, Film, FoldHorizontal, FoldVertical, Music, Plus, Rows3 } from "lucide-react";
-import { IconButton } from "../../components/Button";
+import { Ellipsis, Film, FoldHorizontal, FoldVertical, MousePointerClick, Music, Plus, Rows3 } from "lucide-react";
+import { Button, IconButton } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { Slider } from "../../components/Slider";
@@ -17,6 +17,7 @@ import styles from "./Timeline.module.css";
  * Drawn inside a Keep: what it shows is in its props or read here.
  */
 export function TimelineToolbar({
+  picking,
   canDelete,
   empty,
   fps,
@@ -25,6 +26,8 @@ export function TimelineToolbar({
   closest,
   onFitRows,
 }: {
+  /** Something on the timeline is being picked for the Agent: the bar says what to do. */
+  picking: boolean;
   canDelete: boolean;
   empty: boolean;
   fps: number;
@@ -43,6 +46,19 @@ export function TimelineToolbar({
     void timelineCommands[c]?.();
   };
   const zoomBy = (by: number) => () => api.getState().setZoom(api.getState().zoom * by);
+  if (picking) {
+    return (
+      <div className={styles.toolbar} data-pick>
+        <MousePointerClick size={16} aria-hidden />
+        <span className={styles.pickHint} role="status">
+          Pick a clip, or drag a range
+        </span>
+        <Button variant="quiet" title="Cancel  Esc" onClick={() => api.getState().cancelPick()}>
+          Cancel
+        </Button>
+      </div>
+    );
+  }
   // Empty: Import and dropping are the only actions (founder decision); there is nothing to add into, zoom or cut.
   if (empty) {
     return (

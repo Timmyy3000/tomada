@@ -24,7 +24,7 @@
 .splitTimeline { grid-area: tsplit; }
 
 .top { grid-area: top; display: flex; align-items: center; gap: 6px; margin-right: calc(var(--space-8) * -1); min-width: 0; }
-.save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--type-meta-size); font-weight: 500; white-space: nowrap; }
+.save { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
 .save[data-kind="failed"] { color: var(--color-error); }
 .save { margin-left: var(--space-8); }
 .spacer { flex: 1; }

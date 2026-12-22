@@ -115,9 +115,9 @@ afterEach(() => {
 });
 
 const openButton = () => screen.getByRole("button", { name: "Open project" });
-const filesButton = () => screen.getByRole("button", { name: "Choose files…" });
+const filesButton = () => screen.getByRole("button", { name: "Choose files" });
 
-describe("Choose files… in the desktop app", () => {
+describe("Choose files in the desktop app", () => {
   it("asks natively, copies in what is outside, and starts a project with it, as a drop does", async () => {
     const { s, os, engine, user, input } = await home();
     os.pickMedia.mockResolvedValue(["D:\\Camera\\beach.mov"]);
