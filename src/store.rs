@@ -10,8 +10,10 @@
 //! the history, and a file without the table, or with a bad one, opens the
 //! same way, only slower. See [`replay`].
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
@@ -282,7 +284,7 @@ fn initial(conn: &Connection) -> Result<State> {
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
-    let mut out = stored(conn)?.0;
+    let mut out: Vec<Revision> = stored(conn)?.0.into_iter().map(Arc::unwrap_or_clone).collect();
     for (revision, author) in authors(conn) {
         if let Some(r) = out.get_mut(revision as usize) {
             r.author = Some(author);
@@ -340,26 +342,87 @@ fn link(sum: [u8; 32], mark: [u8; 32]) -> [u8; 32] {
     Sha256::new().chain_update(sum).chain_update(mark).finalize().into()
 }
 
+/// A revision as its row holds it, with what was made of the row.
+struct Row {
+    id: i64,
+    parent: Option<i64>,
+    kind: String,
+    undoes: Option<i64>,
+    batch_id: Option<String>,
+    label: Option<String>,
+    ops: String,
+    state_hash: String,
+    revision: Arc<Revision>,
+    mark: [u8; 32],
+}
+
+impl Row {
+    /// Whether the row read now holds what this one was made of, byte for byte.
+    fn is(&self, r: &rusqlite::Row) -> rusqlite::Result<bool> {
+        let text = |i: usize, was: Option<&str>| -> rusqlite::Result<bool> {
+            Ok(match r.get_ref(i)? {
+                rusqlite::types::ValueRef::Null => was.is_none(),
+                rusqlite::types::ValueRef::Text(now) => was.map(str::as_bytes) == Some(now),
+                _ => false,
+            })
+        };
+        Ok(r.get::<_, i64>(0)? == self.id
+            && r.get::<_, Option<i64>>(1)? == self.parent
+            && text(2, Some(&self.kind))?
+            && r.get::<_, Option<i64>>(3)? == self.undoes
+            && text(4, self.batch_id.as_deref())?
+            && text(5, self.label.as_deref())?
+            && text(6, Some(&self.ops))?
+            && text(7, Some(&self.state_hash))?)
+    }
+
+    fn read(r: &rusqlite::Row, conn: &Connection) -> Result<Row> {
+        let read = || -> rusqlite::Result<_> { Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?)) };
+        let (id, parent, kind, undoes, batch_id, label, ops, state_hash): (i64, Option<i64>, String, Option<i64>, Option<String>, Option<String>, String, String) = read().map_err(db)?;
+        let named = kind_named(id, &kind, conn)?;
+        // One column names the revision an undo or a redo answers.
+        let (undone, redone) = if named == RevisionKind::Redo { (None, undoes) } else { (undoes, None) };
+        let parsed = serde_json::from_str(&ops).map_err(|e| newer(conn, format!("the operations of revision {id} are unreadable: {e}")))?;
+        let revision = Arc::new(Revision { revision: id, parent, kind: named, undoes: undone, redoes: redone, batch_id: batch_id.clone(), label: label.clone(), ops: parsed, state_hash: state_hash.clone(), author: None });
+        let mark = mark(id, parent, &ops, &state_hash);
+        Ok(Row { id, parent, kind, undoes, batch_id, label, ops, state_hash, revision, mark })
+    }
+}
+
+/// The rows of the histories read last, by project file, newest first. Every
+/// read still reads every row of the file; only a row that is not the one
+/// held here is parsed and hashed.
+static ROWS: std::sync::Mutex<Vec<(String, Vec<Arc<Row>>)>> = std::sync::Mutex::new(Vec::new());
+/// How many projects' rows are kept.
+const PROJECTS: usize = 2;
+
 /// Every revision, and beside each a hash of what decides its state as it
 /// is stored: its number, its parent, its operations and its state hash.
-fn stored(conn: &Connection) -> Result<(Vec<Revision>, Vec<[u8; 32]>)> {
+fn stored(conn: &Connection) -> Result<(Vec<Arc<Revision>>, Vec<[u8; 32]>)> {
+    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let held = |rows: &std::sync::Mutex<Vec<(String, Vec<Arc<Row>>)>>| rows.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| Some(of) == file.as_ref()).map(|(_, rows)| rows.clone());
+    let before = held(&ROWS).unwrap_or_default();
     let mut q = conn.prepare("SELECT id, parent, kind, undoes, batch_id, label, ops, state_hash FROM revisions ORDER BY id").map_err(db)?;
-    let rows = q
-        .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get::<_, String>(6)?, r.get(7)?))
-        })
-        .map_err(db)?;
-    let (mut out, mut marks) = (Vec::new(), Vec::new());
-    for row in rows {
-        let (revision, parent, kind, undoes, batch_id, label, ops, state_hash): (i64, Option<i64>, String, _, _, _, String, String) = row.map_err(db)?;
-        marks.push(mark(revision, parent, &ops, &state_hash));
-        let kind = kind_named(revision, &kind, conn)?;
-        // One column names the revision an undo or a redo answers.
-        let (undoes, redoes): (Option<i64>, Option<i64>) = if kind == RevisionKind::Redo { (None, undoes) } else { (undoes, None) };
-        let ops = serde_json::from_str(&ops).map_err(|e| newer(conn, format!("the operations of revision {revision} are unreadable: {e}")))?;
-        out.push(Revision { revision, parent, kind, undoes, redoes, batch_id, label, ops, state_hash, author: None });
+    let mut rows = q.query([]).map_err(db)?;
+    let mut now: Vec<Arc<Row>> = Vec::with_capacity(before.len() + 1);
+    while let Some(r) = rows.next().map_err(db)? {
+        let same = match before.get(now.len()) {
+            Some(was) if was.is(r).map_err(db)? => Some(was.clone()),
+            _ => None,
+        };
+        now.push(match same {
+            Some(was) => was,
+            None => Arc::new(Row::read(r, conn)?),
+        });
     }
-    Ok((out, marks))
+    let out = now.iter().map(|row| (row.revision.clone(), row.mark)).unzip();
+    if let Some(file) = file {
+        let mut kept = ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(of, _)| *of != file);
+        kept.insert(0, (file, now));
+        kept.truncate(PROJECTS);
+    }
+    Ok(out)
 }
 
 /// States this process has already rebuilt and checked: the project file, a
@@ -398,8 +461,8 @@ fn step(state: &mut State, rev: &Revision) -> Result<()> {
 }
 
 /// Revision ids count up from 0 and every parent is an earlier revision.
-fn well_formed(all: &[Revision]) -> Result<()> {
-    for (i, rev) in all.iter().enumerate() {
+fn well_formed<R: Borrow<Revision>>(all: &[R]) -> Result<()> {
+    for (i, rev) in all.iter().map(Borrow::borrow).enumerate() {
         let parent_ok = if i == 0 { rev.parent.is_none() } else { rev.parent.is_some_and(|p| (0..i as i64).contains(&p)) };
         if rev.revision != i as i64 || !parent_ok {
             return Err(corrupt(format!("history is broken at revision {}", rev.revision)));
@@ -496,6 +559,8 @@ pub fn replay_full(conn: &Connection, revision: Option<i64>) -> Result<(i64, Sta
 /// For tests and measurements.
 pub fn forget() {
     CHECKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ROWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    MEDIA.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<Rebuilt> {
@@ -507,7 +572,7 @@ fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<
 /// One consistent view for multi-part reads. Never reused across requests.
 pub(crate) struct HistoryRead<'a> {
     pub tx: rusqlite::Transaction<'a>,
-    all: Vec<Revision>,
+    all: Vec<Arc<Revision>>,
     marks: Vec<[u8; 32]>,
 }
 
@@ -542,7 +607,7 @@ impl<'a> HistoryRead<'a> {
     }
 }
 
-fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: &[Revision], marks: &[[u8; 32]]) -> Result<Rebuilt> {
+fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: &[Arc<Revision>], marks: &[[u8; 32]]) -> Result<Rebuilt> {
     let target = match revision {
         Some(r) => r,
         None => head(conn)?,
@@ -603,9 +668,9 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
 }
 
 /// `target` and its ancestors, oldest first.
-fn ancestry(all: &[Revision], target: i64) -> Vec<i64> {
+fn ancestry<R: Borrow<Revision>>(all: &[R], target: i64) -> Vec<i64> {
     let mut chain = vec![target];
-    while let Some(parent) = all[*chain.last().unwrap() as usize].parent {
+    while let Some(parent) = all[*chain.last().unwrap() as usize].borrow().parent {
         chain.push(parent);
     }
     chain.reverse();
@@ -978,14 +1043,41 @@ pub fn move_media(conn: &mut Connection, paths: &HashMap<String, String>) -> Res
     Ok(())
 }
 
+/// A media row as the file holds it, and what was made of it.
+struct MediaRow {
+    hash: String,
+    info: String,
+    index: String,
+    media: Arc<Media>,
+}
+
+/// The media rows of the projects read last, newest first. As with [`ROWS`],
+/// each read reads them all and parses only those that are not as held.
+static MEDIA: std::sync::Mutex<Vec<(String, Vec<Arc<MediaRow>>)>> = std::sync::Mutex::new(Vec::new());
+
 /// Every linked media file with its index, by hash.
 pub fn media_library(conn: &Connection) -> Result<Library> {
+    let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
+    let before = MEDIA.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| Some(of) == file.as_ref()).map(|(_, rows)| rows.clone()).unwrap_or_default();
     let mut q = conn.prepare("SELECT hash, info, video_index FROM media ORDER BY hash").map_err(db)?;
-    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(db)?;
-    let mut out = Library::new();
-    for row in rows {
-        let (hash, info, index) = row.map_err(db)?;
-        out.insert(hash, media_row(info, index)?);
+    let mut rows = q.query([]).map_err(db)?;
+    let (mut now, mut held) = (Vec::with_capacity(before.len()), before.iter().peekable());
+    while let Some(r) = rows.next().map_err(db)? {
+        let text = |i: usize| r.get_ref(i).map_err(db)?.as_str().map_err(|e| corrupt(format!("a media record is unreadable: {e}")));
+        let (hash, info, index) = (text(0)?, text(1)?, text(2)?);
+        // Both lists are in the order of their hashes.
+        while held.next_if(|was| was.hash.as_str() < hash).is_some() {}
+        now.push(match held.next_if(|was| was.hash == hash) {
+            Some(was) if was.info == info && was.index == index => was.clone(),
+            _ => Arc::new(MediaRow { hash: hash.into(), info: info.into(), index: index.into(), media: Arc::new(media_row(info.into(), index.into())?) }),
+        });
+    }
+    let out = now.iter().map(|row| (row.hash.clone(), row.media.clone())).collect();
+    if let Some(file) = file {
+        let mut kept = MEDIA.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(of, _)| *of != file);
+        kept.insert(0, (file, now));
+        kept.truncate(PROJECTS);
     }
     Ok(out)
 }

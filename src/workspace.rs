@@ -2009,7 +2009,7 @@ impl Workspace {
     /// A project's media, with their stamps ready for [`Workspace::locate`].
     fn library(&mut self, conn: &Connection) -> Result<Library> {
         let mut library = store::media_library(conn)?;
-        library.values_mut().for_each(|m| self.place(conn, &mut m.info));
+        library.values_mut().filter(|m| m.info.path.starts_with("./")).for_each(|m| self.place(conn, &mut Arc::make_mut(m).info));
         self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
         Ok(library)
     }
@@ -2533,8 +2533,8 @@ impl Workspace {
         if decodes {
             let shown = stacks.iter().zip(&expected).filter(|(_, expected)| !**expected).flat_map(|(stack, _)| stack.iter().map(|(clip, _)| *clip));
             let clips: HashSet<usize> = shown.collect();
-            let pictures = clips.iter().map(|clip| (&library[&tl.clips[*clip].media], &files[clip].0));
-            let matte = |clip: &usize| Some((library.get(tl.clips[*clip].mask.as_ref()?.matte.as_ref()?)?, &mattes.get(clip)?.0));
+            let pictures = clips.iter().map(|clip| (&*library[&tl.clips[*clip].media], &files[clip].0));
+            let matte = |clip: &usize| Some((&**library.get(tl.clips[*clip].mask.as_ref()?.matte.as_ref()?)?, &mattes.get(clip)?.0));
             self.ask_matrices(pictures.chain(clips.iter().filter_map(matte)))?;
         }
         timing::add("prepare: ask files about their colours", clock);
@@ -3198,9 +3198,14 @@ impl Workspace {
     /// output would replace something, in one order so that two lists compare.
     /// Read from the project at each call: anyone may have linked a file since the last.
     fn kept(&self, conn: &Connection, project: &str) -> Result<Vec<Kept>> {
-        let mut infos = store::media_infos(conn)?;
-        infos.iter_mut().for_each(|m| self.place(conn, m));
-        let sources = infos.iter().map(|m| Kept { file: PathBuf::from(&m.path), what: format!("{:?}, a source file this project links", m.name) });
+        let library = store::media_library(conn)?;
+        let sources = library.values().map(|m| {
+            let mut info = std::borrow::Cow::Borrowed(&m.info);
+            if info.path.starts_with("./") {
+                self.place(conn, info.to_mut());
+            }
+            Kept { file: PathBuf::from(&info.path), what: format!("{:?}, a source file this project links", info.name) }
+        });
         let mut kept: Vec<Kept> = std::iter::once(Kept { file: PathBuf::from(project), what: "the project file".into() }).chain(sources).collect();
         kept[1..].sort_by(|a, b| (&a.file, &a.what).cmp(&(&b.file, &b.what)));
         Ok(kept)
