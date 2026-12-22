@@ -188,6 +188,7 @@ describe("keeping panels mounted", () => {
     const props = scrolled("properties");
     await menuMove(user, "Agent", "Move to left");
     expect(agent.scrollTop).toBe(80);
+    await user.click(within(screen.getByRole("menubar", { name: "Editor" })).getByRole("menuitem"));
     await user.click(screen.getByRole("menuitem", { name: "View" }));
     await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
     expect(agent.scrollTop).toBe(0);
@@ -205,6 +206,7 @@ describe("keeping panels mounted", () => {
     Object.defineProperty(thread, "scrollHeight", { configurable: true, value: 900 });
     thread.scrollTop = 40;
     fireEvent.scroll(thread);
+    await user.click(within(screen.getByRole("menubar", { name: "Editor" })).getByRole("menuitem"));
     await user.click(screen.getByRole("menuitem", { name: "View" }));
     await user.click(screen.getByRole("menuitem", { name: "Reset layout" }));
     expect(thread.scrollTop).toBe(900);
@@ -324,7 +326,7 @@ describe("collapse controls follow the docked panels", () => {
   it("a collapsed left column holding Media reopens from the rail's Media button, which gets focus", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Collapse left panel" }));
-    expect(screen.queryByRole("button", { name: "Open left panel" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open left panel" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("button", { name: "Media" })).toHaveFocus();
   });
 });
@@ -397,7 +399,7 @@ describe("names and references that follow the layout", () => {
   });
 
   it("points the rail's Media button at the stack holding Media", async () => {
-    const { user, store } = await setup();
+    const { user } = await setup();
     const rail = screen.getByRole("button", { name: "Media" });
     const controlled = () => document.getElementById(rail.getAttribute("aria-controls")!);
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
@@ -407,7 +409,7 @@ describe("names and references that follow the layout", () => {
     expect(rail).toHaveAttribute("aria-controls", "stack-right-1");
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     // Not on screen: the column it is docked in.
-    act(() => store.getState().setRailTool("more"));
+    act(() => useLayout.getState().setCollapsed("right", true));
     expect(rail).toHaveAttribute("aria-controls", "right-panels");
     expect(controlled()).not.toBeNull();
   });

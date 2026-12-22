@@ -11,7 +11,7 @@ vi.setConfig({ testTimeout: 20_000 });
 async function setup(client = new FixtureClient({ transcribeTick: 5, modelInstalled: true })) {
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
-  act(() => store.getState().setRailTool("text"));
+  act(() => store.getState().setRailTool("captions"));
   const view = render(
     <StoreContext.Provider value={store}>
       <TextPanel />
@@ -32,11 +32,9 @@ const generate = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("button", { name: "Generate captions" }));
 };
 
-describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
-  it("starts empty with Auto captions and Import SRT, Captions selected beside Titles", async () => {
+describe("Captions: from nothing to captions (18G, 18B, 18H)", () => {
+  it("starts empty with Auto captions and Import SRT", async () => {
     await setup();
-    expect(screen.getByRole("tab", { name: "Captions" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Titles" })).toHaveAttribute("aria-selected", "false");
     expect(screen.getByRole("heading", { name: "No transcript yet" })).toBeInTheDocument();
     expect(screen.getByText("Generate captions on this device or import an SRT file.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Auto captions/ })).toBeEnabled();
@@ -149,7 +147,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
   });
 });
 
-describe("Text → Captions: when it doesn't work (18I, failure, replace)", () => {
+describe("Captions: when it doesn't work (18I, failure, replace)", () => {
   it("says no speech was detected, and offers another audio source or an SRT", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Auto captions/ }));
@@ -199,7 +197,7 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
   });
 });
 
-describe("Text → Captions: SRT import (18, core 3)", () => {
+describe("Captions: SRT import (18, core 3)", () => {
   const upload = (text: string, name = "interview.srt") => {
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     const file = new File([text], name, { type: "application/x-subrip" });
@@ -231,7 +229,7 @@ describe("Text → Captions: SRT import (18, core 3)", () => {
   });
 });
 
-describe("Text → Captions: the transcript (18C, 18D)", () => {
+describe("Captions: the transcript (18C, 18D)", () => {
   const withCaptions = async () => {
     const s = await setup();
     await act(() =>

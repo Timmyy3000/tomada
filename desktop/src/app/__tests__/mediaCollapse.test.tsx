@@ -76,8 +76,8 @@ describe("collapsing the Media panel", () => {
   it("keeps the panel's state behind another rail tool too", async () => {
     const user = userEvent.setup();
     await user.type(search(), "street");
-    await user.click(screen.getByRole("button", { name: "More" }));
-    expect(panel()).not.toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Captions" }));
+    expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
     await user.click(railMedia());
     expect(panel()).toBeVisible();
     expect(search()).toHaveValue("street");
@@ -96,12 +96,11 @@ describe("collapsing the Media panel", () => {
     expect(search()).toHaveValue("street");
   });
 
-  it("shows Text in Media's place from the T, and Media comes back as it was (18A)", async () => {
+  it("shows Captions in Media's place from the rail, and Media comes back as it was (18A)", async () => {
     const user = userEvent.setup();
     await user.type(search(), "street");
-    await user.click(screen.getByRole("button", { name: "Text" }));
-    expect(screen.getByRole("tab", { name: "Text" })).toBeVisible();
-    expect(screen.getByRole("tab", { name: "Captions" })).toHaveAttribute("aria-selected", "true");
+    await user.click(screen.getByRole("button", { name: "Captions" }));
+    expect(screen.getByRole("tab", { name: "Captions" })).toBeVisible();
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
     await user.click(railMedia());
     expect(screen.getByRole("tab", { name: "Media" })).toBeVisible();

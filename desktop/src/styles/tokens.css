@@ -59,11 +59,11 @@
   /* Windows' own red for closing a window. */
   --color-window-close: #c42b1c;
 
-  /* Editor geometry (11L at 1440 × 900). */
-  --toolbar-height: 56px;
-  --rail-width: 44px;
-  --media-width: 240px;
-  --dock-width: 320px;
+  /* Editor geometry at 1440 × 900. */
+  --toolbar-height: 48px;
+  --rail-width: 56px;
+  --media-width: 264px;
+  --dock-width: 428px;
   --timeline-min-height: 193px;
   --radius-small: 8px;
   --radius-tag: 6px;
