@@ -2284,6 +2284,12 @@ pub enum Request {
         /// and one frame every so many seconds. Default 12 frames, evenly spread.
         #[serde(default)]
         every: Option<Time>,
+        /// Or the frames of the range at which something happens.
+        #[serde(default)]
+        moments: Option<MomentsOf>,
+        /// Only those of this layer, clip or group; alone, all of its moments.
+        #[serde(default)]
+        of: Option<String>,
         /// Only this part of the canvas of each.
         #[serde(default)]
         region: Option<PixelRect>,
@@ -2986,6 +2992,10 @@ pub struct FrameSheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<PixelRect>,
     pub frames: Vec<SheetFrame>,
+    /// With `moments`: more were found than a sheet has. Give this as `start`
+    /// for those that follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     pub reuse: SheetReuse,
@@ -2996,6 +3006,22 @@ pub struct SheetFrame {
     pub frame: i64,
     /// In seconds of the timeline.
     pub time: Time,
+    /// With `moments`: what happens there, such as `first of b`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
+}
+
+/// Which moments of a timeline a sheet shows.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentsOf {
+    /// The last frame before and the first after each edge of a video clip;
+    /// of a transition the frame before it, its middle and the frame after it.
+    Cuts,
+    /// The first and last frame of what has keys or a motion, and each key
+    /// and each start and end of a motion's tracks.
+    Keys,
+    All,
 }
 
 /// How the frames of a sheet were obtained, counted as in [`Reuse`].

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
-- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
+- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time, and can choose the ones around cuts, transitions and keys; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
 - `add_vector` takes a `path` and a `fill` for a shape of your own, so a bar or a circle needs no SVG file.
 - A video with transparency says at import that it is not drawn, and how to keep the cutout with a matte.
 - The server's instructions fit in the 4,096 characters some clients read, and an argument that does not fit is refused by name.

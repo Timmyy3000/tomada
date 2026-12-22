@@ -5223,9 +5223,9 @@ impl Workspace {
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
             Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
-            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, region, overwrite, clean } => {
+            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, moments, of, region, overwrite, clean } => {
                 let look = picture.unwrap_or(output.is_none());
-                out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every }, region, overwrite, clean)?)
+                out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every, of_kind: moments, of }, region, overwrite, clean)?)
             }
             Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
             Request::RenderPng { project, output, picture, region, scale, revision, overwrite, frame, only, without, clean } => {

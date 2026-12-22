@@ -8,7 +8,7 @@ use crate::contract::*;
 use crate::effects::strip::{Sheet, PAPER};
 use crate::image::{self, Rgba};
 use crate::state::sha256_hex;
-use crate::{picture, store, timeline};
+use crate::{groups, order, picture, pose, store, timeline};
 
 /// Most frames on one sheet: more would be too small to see anything in.
 const MOST: usize = 60;
@@ -35,10 +35,84 @@ pub struct Moments {
     pub end: Option<Time>,
     /// one every so many seconds. Default 12 frames, evenly spread.
     pub every: Option<Time>,
+    /// Or those of the range at which something of this kind happens,
+    pub of_kind: Option<MomentsOf>,
+    /// to this layer, clip or group.
+    pub of: Option<String>,
+}
+
+/// The frames to show, why each, and where the rest begins.
+#[derive(Default)]
+struct Chosen {
+    frames: Vec<i64>,
+    why: BTreeMap<i64, Vec<String>>,
+    next: Option<i64>,
+}
+
+/// What happens at which frames, inside a range of them.
+struct Happens {
+    first: i64,
+    end: i64,
+    at: BTreeMap<i64, Vec<String>>,
+}
+
+impl Happens {
+    fn note(&mut self, frame: i64, why: String) {
+        if (self.first..self.end).contains(&frame) {
+            let all = self.at.entry(frame).or_default();
+            if !all.contains(&why) {
+                all.push(why);
+            }
+        }
+    }
+}
+
+/// The times at which a motion's tracks begin and end, on its own clock. The
+/// last of `parts` letters or paths ends last.
+fn turns(m: &Motion, parts: usize) -> Result<Vec<Time>> {
+    let camera = m.camera.as_ref().map(|c| &c.scale);
+    let channels = [&m.depth, &m.opacity, &m.squash, &m.tracking, &m.trim, &m.blur].into_iter().flatten().chain(camera);
+    let mut out = Vec::new();
+    for t in channels.flat_map(|c| &c.tracks) {
+        let late = t.stagger.times(Time::int(parts.saturating_sub(1) as i64))?;
+        let (one, other) = (t.start, t.start.plus(late)?);
+        out.extend([one.min(other), one.max(other).plus(t.duration)?]);
+    }
+    Ok(out)
 }
 
 impl Moments {
-    fn of(&self, state: &State) -> Result<Vec<i64>> {
+    fn chosen(&self, state: &State) -> Result<Chosen> {
+        if self.of_kind.is_none() && self.of.is_none() {
+            return Ok(Chosen { frames: self.listed(state)?, ..Default::default() });
+        }
+        if self.frames.is_some() || self.every.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "moments chooses the frames itself: give it start and end, and neither frames nor every"));
+        }
+        let (first, end) = timeline::frame_range(state, self.start, self.end)?;
+        let mut happens = Happens { first, end, at: BTreeMap::new() };
+        let kind = self.of_kind.unwrap_or(MomentsOf::All);
+        if kind != MomentsOf::Keys {
+            cuts(state, self.of.as_deref(), &mut happens)?;
+        }
+        if kind != MomentsOf::Cuts {
+            keys(state, self.of.as_deref(), &mut happens)?;
+        }
+        if happens.at.is_empty() {
+            let of = self.of.as_ref().map(|of| format!(" to {of:?}")).unwrap_or_default();
+            let known = |of: &String| state.layers.iter().any(|l| l.id() == of) || timeline::of(state).is_ok_and(|tl| tl.clips.iter().any(|c| c.id == *of)) || groups::all(state).contains(of);
+            if let Some(of) = self.of.as_ref().filter(|of| !known(of)) {
+                return Err(Error::new(Code::NotFound, format!("no layer, clip or group {of:?}")));
+            }
+            return Err(Error::new(Code::InvalidRequest, format!("nothing of that kind happens{of} in this range; give every, or no choice at all for 12 frames spread over it")));
+        }
+        let mut frames: Vec<i64> = happens.at.keys().copied().collect();
+        let next = frames.get(MOST).copied();
+        frames.truncate(MOST);
+        Ok(Chosen { frames, why: happens.at, next })
+    }
+
+    fn listed(&self, state: &State) -> Result<Vec<i64>> {
         let invalid = |m: String| Error::new(Code::InvalidRequest, m);
         if let Some(frames) = &self.frames {
             if self.start.is_some() || self.end.is_some() || self.every.is_some() {
@@ -71,6 +145,100 @@ impl Moments {
         }
         Ok(out)
     }
+}
+
+/// The edges of the video clips that show, and their transitions.
+fn cuts(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
+    let tl = timeline::of(state)?;
+    let ours = |id: &str| of.is_none_or(|of| of == id);
+    let hidden = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
+    let clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track)).collect();
+    let mut dissolved = HashSet::new();
+    for t in &tl.transitions {
+        let Some(from) = clips.iter().find(|c| c.id == t.from) else { continue };
+        let cut = from.start.plus(from.duration)?;
+        let (a, b) = (timeline::frame_at_or_after(tl, cut.minus(t.before)?)?, timeline::frame_at_or_after(tl, cut.plus(t.after)?)?);
+        dissolved.extend([(t.from.as_str(), false), (t.to.as_str(), true)]);
+        if ours(&t.id) || ours(&t.from) || ours(&t.to) {
+            out.note(a - 1, format!("before {}", t.id));
+            out.note((a + b) / 2, format!("middle of {}", t.id));
+            out.note(b, format!("after {}", t.id));
+        }
+    }
+    for c in clips.iter().filter(|c| ours(&c.id)) {
+        let (first, end) = (timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)?);
+        if !dissolved.contains(&(c.id.as_str(), true)) {
+            out.note(first - 1, format!("before {}", c.id));
+            out.note(first, format!("first of {}", c.id));
+        }
+        if !dissolved.contains(&(c.id.as_str(), false)) {
+            out.note(end - 1, format!("last of {}", c.id));
+            out.note(end, format!("after {}", c.id));
+        }
+    }
+    Ok(())
+}
+
+/// Where what moves appears, turns and goes.
+fn keys(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
+    let tl = timeline::of(state)?;
+    let frame = |t: Time| timeline::frame_at_or_after(tl, t);
+    let named = |k: &Keyframes| serde_json::to_value(k.property).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let lanes = |id: &str, from: Time, lanes: &[Keyframes], out: &mut Happens| -> Result<()> {
+        for lane in lanes {
+            for key in &lane.keys {
+                out.note(frame(from.plus(key.at)?)?, format!("{} key of {id}", named(lane)));
+            }
+        }
+        Ok(())
+    };
+    let moving: Vec<&LayerGroup> = state.layer_groups.iter().filter(|g| !g.keyframes.is_empty() && !g.hidden).collect();
+    let in_group = |path: Option<&str>, group: &str| path.is_some_and(|p| p == group || p.strip_prefix(group).is_some_and(|rest| rest.starts_with('/')));
+    for l in state.layers.iter().filter(|l| !order::hidden(state, l)) {
+        // A group stands for all in it, and a layer moves with the groups it is in.
+        if !of.is_none_or(|of| of == l.id() || in_group(groups::of(l), of)) {
+            continue;
+        }
+        let staged = l.staging().map(|s| &s.keyframes[..]).unwrap_or_default();
+        if of.is_none() && staged.is_empty() && l.motion().is_none() {
+            continue;
+        }
+        let Some(span) = pose::span(l, tl.frame_rate)? else { continue };
+        let last = span.end.unwrap_or(timeline::frames(state)?) - 1;
+        // Beyond its own time on screen nothing of it is to be seen.
+        let mut own = Happens { first: out.first.max(span.first), end: out.end.min(last + 1), at: BTreeMap::new() };
+        own.note(span.first, format!("first of {}", l.id()));
+        own.note(last, format!("last of {}", l.id()));
+        let start = l.time().map_or(Time::ZERO, |t| t.0);
+        lanes(l.id(), start, staged, &mut own)?;
+        if let Some(m) = l.motion() {
+            let parts = match l {
+                Layer::Text(t) => t.text.chars().filter(|c| !c.is_whitespace()).count(),
+                _ => 1,
+            };
+            for t in turns(m, parts)? {
+                own.note(frame(start.plus(t)?)?, format!("motion of {}", l.id()));
+            }
+        }
+        for (k, why) in own.at {
+            why.into_iter().for_each(|w| out.note(k, w));
+        }
+    }
+    for g in moving {
+        let around = |of: &str| in_group(Some(&g.group), of) || in_group(Some(of), &g.group) || state.layers.iter().any(|l| l.id() == of && in_group(groups::of(l), &g.group));
+        if of.is_none_or(around) {
+            lanes(&g.group, Time::ZERO, &g.keyframes, out)?;
+        }
+    }
+    let hidden = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track) && of.is_none_or(|of| of == c.id)) {
+        let mut own = Happens { first: out.first.max(frame(c.start)?), end: out.end.min(frame(c.start.plus(c.duration)?)?), at: BTreeMap::new() };
+        lanes(&c.id, c.start, &c.keyframes, &mut own)?;
+        for (k, why) in own.at {
+            why.into_iter().for_each(|w| out.note(k, w));
+        }
+    }
+    Ok(())
 }
 
 /// How many columns, and the size of a picture on the sheet: as large as fits.
@@ -130,7 +298,7 @@ impl Workspace {
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let rate = timeline::of(&state)?.frame_rate;
         let library = self.library(&conn)?;
-        let frames = moments.of(&state)?;
+        let Chosen { frames, why, next } = moments.chosen(&state)?;
         let Canvas { width, height } = state.canvas;
         let part = Look { region, scale: None }.part(width, height)?;
         let (columns, cw, ch) = laid(frames.len() as u32, part.x1 - part.x0, part.y1 - part.y0);
@@ -197,7 +365,7 @@ impl Workspace {
                 opacity: 1.0,
                 tracking_px: 0.0,
             });
-            shown.push(SheetFrame { frame: *k, time });
+            shown.push(SheetFrame { frame: *k, time, why: why.get(k).cloned().unwrap_or_default() });
         }
         let rgb = self.printed(&Sheet { paper, words })?;
         let seen = Look { region: None, scale: Some(1.0) };
@@ -222,6 +390,7 @@ impl Workspace {
             scale: cw as f64 / (part.x1 - part.x0) as f64,
             region: region.map(|_| part),
             frames: shown,
+            next_start: next.map(|k| Time::int(k).over(rate)).transpose()?,
             picture,
             reuse,
         })

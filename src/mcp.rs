@@ -14,7 +14,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// 4,096 characters, so what matters most comes first, and what a tool or an
 /// operation says of itself is not said here.
 const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. \
-Only converting a file to another format needs no project.\n\
+Only converting a file, or reading its details, needs no project: ffmpeg is fine for that.\n\
 Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video and sound files, asset_import fonts, SVGs and a background PNG. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. \
@@ -28,7 +28,7 @@ TEXT: add_text needs a font: with none given, asset_import path \"DM Sans\", kin
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
-GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer); set_group moves, scales, fades, hides or locks them as one. A camera over a page is scale and position keys on its group.\n\
+GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
 EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), or one from effect_list; its numbers take keys. For a new look, effect_read template, then effect_create and effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and render_audio with loudness_target sets it.\n\
@@ -539,9 +539,10 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "without": { "type": "array", "items": drawn_item, "description": "Everything but these" },
                     "clean": clean }),
             &["project"]),
-        tool("render_sheet", "See many frames in one call: small pictures on one sheet, each with its time and frame number, in the reply as in render_png. Use it to look over a cut or an animation, and render_png for one frame larger. Give frames, or start, end and every in seconds; without any, 12 frames spread over the timeline. At most 60.",
+        tool("render_sheet", "See many frames in one call: small pictures on one sheet, each with its time and frame number, in the reply as in render_png. Use it to look over a cut or an animation, and render_png for one frame larger. Give frames, or start, end and every in seconds, or moments for the frames that matter, each with why; without any, 12 frames spread over the timeline. At most 60.",
             json!({ "project": project, "frames": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Output frames, in the order to show" },
-                    "start": time("From"), "end": time("To"), "every": time("One frame every so many"), "region": region, "revision": revision,
+                    "start": time("From"), "end": time("To"), "every": time("One frame every so many"),
+                    "moments": { "enum": ["cuts", "keys", "all"], "description": "cuts: the frames on both sides of each cut and the middle of each transition. keys: where keys and motions begin and end" }, "of": { "type": "string", "description": "Only the moments of this layer, clip or group" }, "region": region, "revision": revision,
                     "output": { "type": "string", "description": "Only to keep a file, as in render_png" }, "picture": { "type": "boolean" }, "overwrite": { "type": "boolean" }, "clean": clean }),
             &["project"]),
         tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box round its ink (drawn alone at full opacity, x1 and y1 exclusive), with outline bounds, line box and whether the canvas cuts it. To centre visible ink, shift x and y by how far the middle of these bounds is off. A text layer also returns its clusters and named ranges with their boxes; a vector layer its paths with id, path data, fill, stroke and ink. With frame, it is measured as its motion, keyframes and groups have it then: pose gives position, scale, rotation, opacity and anchor, motion every channel's value, and order everything drawn, lowest first.",
@@ -1110,6 +1111,7 @@ mod tests {
                 let value = match (kind.as_str(), key.as_str()) {
                     (_, "kind") => json!("image"),
                     (_, "detail") => json!("full"),
+                    (_, "moments") => json!("cuts"),
                     (_, "region") => json!({ "x0": 0, "y0": 0, "x1": 1, "y1": 1 }),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
