@@ -968,6 +968,10 @@ struct Aside {
     note: Arc<crate::stall::Decoder>,
 }
 
+/// The output of a decoder that was started aside, and the first byte of its first
+/// frame. None: it ended without one.
+type Started = (ChildStdout, Option<u8>);
+
 /// The process of a decoder. None while it is being started, and after it ended.
 type Slot = Arc<Mutex<Option<Child>>>;
 
@@ -978,7 +982,9 @@ pub struct FrameReader {
     ended: Arc<AtomicBool>,
     stdout: Option<ChildStdout>,
     /// Where its output comes from once it is started, for one that is started aside.
-    coming: Option<Receiver<Result<ChildStdout>>>,
+    coming: Option<Receiver<Result<Started>>>,
+    /// The first byte of the next frame, read already by the thread that started it.
+    early: Option<u8>,
     run: Run,
     /// Index of the frame held in `frame`; one before the run's first before any read.
     at: i64,
@@ -990,8 +996,9 @@ pub struct FrameReader {
     aside: Option<Aside>,
 }
 
-/// Start a decoder on a thread of its own, which then listens to what it says.
-fn start_aside(mut command: Command, child: Slot, ended: Arc<AtomicBool>, note: Arc<crate::stall::Decoder>) -> Receiver<Result<ChildStdout>> {
+/// Start a decoder on a thread of its own, which also waits for its first frame to begin.
+/// Another listens to what it says.
+fn start_aside(mut command: Command, child: Slot, ended: Arc<AtomicBool>, note: Arc<crate::stall::Decoder>) -> Receiver<Result<Started>> {
     let (give, coming) = channel();
     // Without a thread nothing is given, which the reader takes for a failure.
     let _ = std::thread::Builder::new().name("tomada-decoder".into()).spawn(move || {
@@ -1003,7 +1010,7 @@ fn start_aside(mut command: Command, child: Slot, ended: Arc<AtomicBool>, note: 
                 return;
             }
         };
-        let (stdout, stderr) = (new.stdout.take().unwrap(), new.stderr.take());
+        let (mut stdout, stderr) = (new.stdout.take().unwrap(), new.stderr.take());
         {
             let mut slot = held(&child);
             // Let go of while it was started: whoever did found nothing to end.
@@ -1013,10 +1020,13 @@ fn start_aside(mut command: Command, child: Slot, ended: Arc<AtomicBool>, note: 
             }
             *slot = Some(new);
         }
-        let _ = give.send(Ok(stdout));
         if let Some(stderr) = stderr {
-            note.listen(stderr);
+            // Without a thread nobody listens: it is closed, and what is said goes nowhere.
+            let _ = std::thread::Builder::new().name("tomada-decoder-says".into()).spawn(move || note.listen(stderr));
         }
+        let mut first = [0];
+        let first = stdout.read_exact(&mut first).is_ok().then_some(first[0]);
+        let _ = give.send(Ok((stdout, first)));
     });
     coming
 }
@@ -1066,7 +1076,7 @@ impl FrameReader {
         let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: Some(threads) };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
-        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
+        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
     }
 
     /// [`FrameReader::open`] for a part of a picture of `lines`: left, top,
@@ -1081,7 +1091,7 @@ impl FrameReader {
     fn start(run: Run, (width, height): (u32, u32), seek: Option<&Seek>) -> Result<FrameReader> {
         let mut child = spawn(run.command(seek))?;
         let stdout = child.stdout.take();
-        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, at: run.first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: seek.is_some(), aside: None })
+        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: seek.is_some(), aside: None })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -1144,9 +1154,14 @@ impl FrameReader {
         }
         while self.at < index {
             if let Some(coming) = self.coming.take() {
-                self.stdout = Some(coming.recv().unwrap_or_else(|_| Err(err("a decoder could not be started")))?);
+                self.started(coming.recv().unwrap_or_else(|_| Err(err("a decoder could not be started"))))?;
             }
-            if !self.stdout.as_mut().is_some_and(|from| from.read_exact(&mut self.frame).is_ok()) {
+            // What is there of it already, and the rest.
+            let there = self.early.take().map_or(0, |byte| {
+                self.frame[0] = byte;
+                1
+            });
+            if !self.stdout.as_mut().is_some_and(|from| from.read_exact(&mut self.frame[there..]).is_ok()) {
                 match self.aside.is_some() {
                     true => self.again_live(index)?,
                     false => self.again(index)?,
@@ -1159,6 +1174,26 @@ impl FrameReader {
             }
         }
         Ok(&self.frame)
+    }
+
+    fn started(&mut self, started: Result<Started>) -> Result<()> {
+        let (stdout, first) = started?;
+        (self.stdout, self.early) = (Some(stdout), first);
+        Ok(())
+    }
+
+    /// Whether its first frame has begun to come, or it failed: reading does not wait for its start.
+    pub fn there(&mut self) -> bool {
+        match self.coming.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => true,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => false,
+            Some(Ok(started)) => {
+                // One that could not be started is told by the read, which finds nothing to read from.
+                self.coming = None;
+                let _ = self.started(started);
+                true
+            }
+        }
     }
 
     /// A seek that did not arrive passes no frame at all. Count from the start instead.

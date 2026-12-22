@@ -189,6 +189,13 @@ impl Workspace {
         Ok(true)
     }
 
+    /// Whether the decoders [`Workspace::live_leap`] opened for `frame` have their first picture ready.
+    pub fn live_there(&mut self, film: &Film, frame: i64) -> bool {
+        let Ok(shown) = self.live_shown(film, frame, frame + 1) else { return true };
+        let wants: Vec<Want> = shown.iter().map(|(of, source, _)| Want { of, frame: *source, within: READY }).collect();
+        self.warm.there(&wants)
+    }
+
     /// Open the clips that come in within two seconds after `frame`, so that
     /// playing on does not wait for them. Stops when `stop` says so. A clip
     /// that cannot be opened is left for the frame that needs it to report.

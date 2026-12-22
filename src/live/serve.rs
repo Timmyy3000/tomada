@@ -30,7 +30,7 @@ const ASKING: usize = 16;
 const BACK: i32 = 8;
 /// While the clock is ahead of the picture, the most frames that are left out between two
 /// that are drawn, so that the picture moves while it catches up. More when drawing alone takes longer.
-const STRIDE: i32 = 8;
+const STRIDE: i32 = 4;
 /// How long the picture may stay more than half a second behind before the
 /// clips are opened anew further on, for the clock to come to.
 const BEHIND: Duration = Duration::from_millis(300);
@@ -604,7 +604,10 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             behind = None;
         }
         if let Some(place) = leap.filter(|place| at >= *place || k >= *place) {
-            (k, leap, looked, behind) = (k.max(place), None, None, None);
+            // Those behind go on until the others have a picture, but not for ever.
+            if k >= place || at > place + 2 * second || ws.live_there(&to.film, i64::from(place)) {
+                (k, leap, looked, behind) = (k.max(place), None, None, None);
+            }
         }
         if i64::from(k) >= to.film.frames {
             return Ok(true);
@@ -675,7 +678,7 @@ mod tests {
 
     #[test]
     fn a_late_picture_moves_while_it_catches_up() {
-        assert_eq!([stride(3, 1), stride(24, 1), stride(24, 12), stride(5, 40)], [3, 8, 12, 5]);
+        assert_eq!([stride(3, 1), stride(24, 1), stride(24, 12), stride(5, 40)], [3, 4, 12, 5]);
         // Drawing takes half a frame's time: from two seconds behind it is there within one.
         let (mut k, mut at, mut drawn) = (0, 60, 0);
         while k < at {
@@ -683,7 +686,7 @@ mod tests {
             drawn += 1;
             at += drawn % 2;
         }
-        assert!(drawn < 15, "{drawn} frames");
+        assert!(drawn < 20, "{drawn} frames");
     }
 
     /// Memory that belongs to the test, and so is not given back here.

@@ -264,6 +264,15 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// Whether the decoders kept for these frames can be read without waiting for them to start.
+    fn there(&self, wanted: &[Want]) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        assign(&kept, wanted).into_iter().flatten().all(|i| match &mut kept[i].0 {
+            Waiting::Frames(_, r) => r.there(),
+            Waiting::Sound(..) => true,
+        })
+    }
+
     /// How far a kept decoder of `key` is read on to a frame that is needed now.
     fn reach(&self, key: &Source) -> i64 {
         if self.reads_on() { PLAY_REACH } else { media::reach(key.pixels() as usize) }
