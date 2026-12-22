@@ -289,6 +289,8 @@ export interface EditorActions {
   loadHome(): Promise<void>;
   goHome(intent?: "open"): void;
   openProject(id: Id): Promise<void>;
+  /** The open project again from the start, as when it is opened. On Home, with the reason, if it can't be. */
+  reopen(): Promise<void>;
   createProject(name: string, folder: string, settings?: NewProject["settings"]): Promise<void>;
   /** Project settings (group 23) as one undoable step. Throws the plain-language reason, for the dialog to show. */
   saveSettings(patch: SettingsPatch): Promise<void>;
@@ -1018,6 +1020,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
+        }
+      },
+      reopen: async () => {
+        const p = get().project;
+        if (!p) return;
+        try {
+          await enterProject(await client.openProject(p.id, { quick: true }));
+          void get().lookAgain();
+        } catch (e) {
+          get().goHome();
+          set({ homeError: `${p.name} didn't open again. ${plainError(e).text}` });
         }
       },
       createProject: async (name, folder, settings) => {

@@ -28,10 +28,10 @@ it("opens the project the app was started with, and one handed over later, thoug
       <App client={client} />
     </StrictMode>,
   );
-  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("p-walkthrough"));
+  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("p-walkthrough", { quick: true }));
   await vi.waitFor(() => expect(system.listeners.size).toBe(1));
   system.waiting = "D:\\films\\other.toma";
   system.listeners.forEach((f) => f());
-  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("p-missing"));
+  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("p-missing", { quick: true }));
   expect(open).toHaveBeenCalledTimes(2);
 });

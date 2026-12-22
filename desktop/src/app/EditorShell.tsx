@@ -1,4 +1,5 @@
 import { AllowMedia } from "../features/media/AllowMedia";
+import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
@@ -286,7 +287,9 @@ export function EditorShell() {
           />
         )}
         <section className={styles.viewer} aria-label="Viewer">
-          <Viewer />
+          <PanelBoundary name="The viewer" dark>
+            <Viewer />
+          </PanelBoundary>
         </section>
         <Splitter
           className={styles.splitTimeline}
@@ -301,7 +304,9 @@ export function EditorShell() {
           onToggle={() => resize("timeline", null)}
         />
         <section ref={timelineRef} className={styles.timeline} aria-label="Timeline" data-sized>
-          <Timeline />
+          <PanelBoundary name="The timeline">
+            <Timeline />
+          </PanelBoundary>
         </section>
 
         {dockOpen && (

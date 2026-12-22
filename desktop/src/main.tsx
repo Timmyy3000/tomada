@@ -9,6 +9,7 @@ import "./styles/global.css";
 import { App } from "./app/App";
 import { createClient, startClient, type TomadaClient } from "./adapter";
 import { EngineStartError } from "./app/EngineStartError";
+import { AppBoundary } from "./app/Failure";
 import { installViewCommands } from "./app/layout/commands";
 import { installInputModality } from "./app/inputModality";
 
@@ -61,7 +62,11 @@ function Boot() {
       />
     );
   }
-  return <App client={state.client} />;
+  return (
+    <AppBoundary>
+      <App client={state.client} />
+    </AppBoundary>
+  );
 }
 
 function close(client: TomadaClient) {
