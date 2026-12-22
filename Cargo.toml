@@ -25,6 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.17"
+# Reads the small copies of footage a live preview shows first.
+zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std", "x86", "neon"] }
 sha2 = "0.10"
 notify = "=8.2.0"
 # Person cutouts: ONNX Runtime is loaded at run time from the models folder,
@@ -36,7 +38,7 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Threading"] }
 # Finding the graphics card to run models on; the version wgpu uses.
 windows = { version = "0.58", features = ["Win32_Graphics_Dxgi"] }
 

@@ -20,13 +20,17 @@ use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
+use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
+mod live;
 mod parts;
+
+pub use live::Film;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -126,6 +130,11 @@ impl Taken {
 
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
+/// The same while a live preview is watched, which opens clips ahead.
+const LIVE_DECODERS: usize = 8;
+/// And together no larger than this, in pixels of their pictures, once there are
+/// [`WARM_DECODERS`]: one of 1080p takes FFmpeg some 300 MB.
+const LIVE_PIXELS: u64 = 4 * 1920 * 1080;
 /// Sound decoders kept waiting between requests: one for each source a
 /// passage of a few tracks plays from.
 const WARM_SOUNDS: usize = 8;
@@ -159,18 +168,126 @@ enum Waiting {
     Sound(String, SoundReader),
 }
 
+impl Source {
+    fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+impl Waiting {
+    /// How large the pictures of a picture decoder are. None for a sound decoder.
+    fn pixels(&self) -> Option<u64> {
+        match self {
+            Waiting::Frames(of, _) => Some(of.pixels()),
+            Waiting::Sound(..) => None,
+        }
+    }
+
+    /// Whether this is a decoder of `key` with a frame or two left before `frame`.
+    fn ready(&self, key: &Source, frame: i64) -> bool {
+        matches!(self, Waiting::Frames(of, r) if of == key && r.away(frame).is_some_and(|n| n <= 4))
+    }
+}
+
 /// The decoders kept between requests. A thread started with the first one
 /// lets go of any that has waited [`WARM`], and ends with the workspace.
 #[derive(Default)]
 struct Warm {
     kept: std::sync::Arc<std::sync::Mutex<Vec<(Waiting, std::time::Instant)>>>,
     watched: bool,
+    /// Kept until told otherwise: a live preview is being watched.
+    live: bool,
+    /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
+    idle: Vec<(Source, FrameReader)>,
 }
 
 impl Warm {
+    /// Whether a kept decoder of `key` gives `frame` next, or nearly.
+    fn ready(&self, key: &Source, frame: i64) -> bool {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| k.ready(key, frame))
+    }
+
+    /// Let go of the decoders that neither read on to a frame of `now` nor are ready for
+    /// one of `soon`. One of a clip that has ended was opened past its end, so it does not
+    /// finish by itself.
+    fn only(&mut self, now: &[(Source, i64)], soon: &[(Source, i64)]) {
+        let serves = |k: &Waiting| match k {
+            Waiting::Frames(of, r) => now.iter().any(|(w, frame)| w == of && r.serves(*frame, *frame)) || soon.iter().any(|(w, frame)| k.ready(w, *frame)),
+            Waiting::Sound(..) => true,
+        };
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (stay, unwanted): (Vec<_>, Vec<_>) = std::mem::take(&mut *kept).into_iter().partition(|(k, _)| serves(k));
+        *kept = stay;
+        drop(kept);
+        let mut gone = Vec::new();
+        for (k, since) in unwanted {
+            match k {
+                Waiting::Frames(of, r) if self.live && r.moves() => self.idle.push((of, r)),
+                k => gone.push((k, since)),
+            }
+        }
+        self.let_go(gone);
+        self.make_room();
+    }
+
+    /// Let go of the idle decoders that are too many beside those kept for a place, the one unused longest first.
+    fn make_room(&mut self) {
+        let (count, pixels) = {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(k, _)| k.pixels()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
+        };
+        let mut gone = Vec::new();
+        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), pixels + self.idle.iter().map(|(of, _)| of.pixels()).sum::<u64>()) {
+            let (of, r) = self.idle.remove(0);
+            gone.push((Waiting::Frames(of, r), std::time::Instant::now()));
+        }
+        self.let_go(gone);
+    }
+
+    /// An idle decoder of `key`, to be taken to another place.
+    fn take_idle(&mut self, key: &Source) -> Option<FrameReader> {
+        let i = self.idle.iter().rposition(|(of, _)| of == key)?;
+        Some(self.idle.remove(i).1)
+    }
+
+    fn clear(&mut self) {
+        let mut gone = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        gone.extend(self.idle.drain(..).map(|(of, r)| (Waiting::Frames(of, r), std::time::Instant::now())));
+        self.let_go(gone);
+    }
+
+    /// Ending a decoder of large frames takes some 30 ms. While a live preview is watched
+    /// nobody waits for that.
+    fn let_go(&self, gone: Vec<(Waiting, std::time::Instant)>) {
+        if self.live && !gone.is_empty() {
+            // Dropped here if no thread can be had.
+            let _ = std::thread::Builder::new().name("tomada-decoders-end".into()).spawn(move || drop(gone));
+        }
+    }
+
+    /// Whether so many picture decoders, with so many pixels together, are too many to keep.
+    fn too_many(&self, count: usize, pixels: u64) -> bool {
+        match self.live {
+            true => count > LIVE_DECODERS || count > WARM_DECODERS && pixels > LIVE_PIXELS,
+            false => count > WARM_DECODERS,
+        }
+    }
+
+    /// Whether one more, of `key`, would be let go of at once or in place of another.
+    fn full(&self, key: &Source) -> bool {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let frames = || kept.iter().filter_map(|(k, _)| k.pixels());
+        self.too_many(frames().count() + 1, frames().sum::<u64>() + key.pixels())
+    }
+
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let i = kept.iter().position(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(first, last)))?;
+        // The nearest: clips from several places of one file each have a decoder of their own.
+        let away = |k: &Waiting| match k {
+            Waiting::Frames(k, r) if k == key && r.serves(first, last) => r.away(first),
+            _ => None,
+        };
+        let i = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min()?.1;
         match kept.remove(i).0 {
             Waiting::Frames(_, reader) => Some(reader),
             Waiting::Sound(..) => None,
@@ -205,18 +322,24 @@ impl Warm {
     }
 
     fn put(&mut self, new: Waiting) {
+        let mut gone = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            let sound = matches!(new, Waiting::Sound(..));
+            let sound = new.pixels().is_none();
             kept.push((new, std::time::Instant::now()));
             // Let go of the oldest of the same kind beyond its limit.
-            let limit = if sound { WARM_SOUNDS } else { WARM_DECODERS };
-            let same: Vec<usize> = kept.iter().enumerate().filter(|(_, (k, _))| matches!(k, Waiting::Sound(..)) == sound).map(|(i, _)| i).collect();
-            for i in same[..same.len().saturating_sub(limit)].iter().rev() {
-                kept.remove(*i);
+            loop {
+                let same: Vec<(usize, u64)> = kept.iter().enumerate().filter(|(_, (k, _))| k.pixels().is_none() == sound).map(|(i, (k, _))| (i, k.pixels().unwrap_or(0))).collect();
+                let over = if sound { same.len() > WARM_SOUNDS } else { self.too_many(same.len(), same.iter().map(|(_, n)| n).sum()) };
+                if !over {
+                    break;
+                }
+                gone.push(kept.remove(same[0].0));
             }
         }
-        if !self.watched {
+        self.let_go(gone);
+        self.make_room();
+        if !self.watched && !self.live {
             let kept = std::sync::Arc::downgrade(&self.kept);
             // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
             self.watched = std::thread::Builder::new()
@@ -619,6 +742,8 @@ pub struct Workspace {
     warm: Warm,
     /// Sound decoders started, for tests.
     sound_starts: u64,
+    /// Picture decoders started, for tests.
+    frame_starts: u64,
     /// Set while mixing for a player, which may start deep sound from a seek.
     seeking: bool,
     /// A player's play runs started from a seek, one per source.
@@ -654,6 +779,14 @@ pub struct Workspace {
     sources: Frames,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
+    /// Set while a frame of a live preview is drawn: how large it is to come back.
+    view: Option<(u32, u32)>,
+    /// Small copies of footage, for the first look at a new place of a live preview.
+    small: Small,
+    /// Which of them the film needs and at which of its frames: by project and revision.
+    small_plan: Option<(String, i64, live::Plan)>,
+    /// Set for one frame of a live preview: the source frames to draw it from.
+    soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -1435,7 +1568,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1908,6 +2041,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn sound_decoders_started(&self) -> u64 {
         self.sound_starts
+    }
+
+    /// How many picture decoders were started for one clip each. For tests.
+    #[doc(hidden)]
+    pub fn frame_decoders_started(&self) -> u64 {
+        self.frame_starts
     }
 
     /// Start the GPU now on another thread, so the first frame that needs it
@@ -2515,7 +2654,9 @@ impl Workspace {
             }
             None => None,
         };
+        let view = self.view;
         let renderer = self.renderer()?;
+        renderer.view = view;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -2912,6 +3053,8 @@ impl Workspace {
                 _ => false,
             })
             .collect();
+        // What a live preview shows comes back from the card, in the viewer's size.
+        let direct = if self.view.is_some() { vec![false; direct.len()] } else { direct };
 
         // A frame that needs compositing is kept in the cache. So is a source
         // frame asked for on its own, which is a preview: it needs no
@@ -3070,7 +3213,10 @@ impl Workspace {
                         wanted.push((&mattes[clip], frame));
                     }
                 }
-                held = self.held(&wanted, library, remember)?;
+                held = match self.soft.take() {
+                    Some(small) => small,
+                    None => self.held(&wanted, library, remember)?,
+                };
             }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -3200,9 +3346,13 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
+                                let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
                                     (Some(ahead), _) => ahead.frame(frame)?,
-                                    (None, Some(matte)) => Arc::new(mask::brightness(&matte.data, 4)),
+                                    (None, Some(matte)) => {
+                                        size = (matte.width, matte.height);
+                                        Arc::new(mask::brightness(&matte.data, 4))
+                                    }
                                     (None, None) => {
                                         let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
                                         if remember {
@@ -3212,7 +3362,7 @@ impl Workspace {
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
                             }
                         })
                     }
@@ -3337,12 +3487,26 @@ impl Workspace {
         if let Some(reader) = self.warm.take(of, first, last) {
             return Ok(reader);
         }
+        self.new_reader(of, media, first, last, preview)
+    }
+
+    /// [`Workspace::reader`], never one that is kept for another clip.
+    fn new_reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
         let matrix = self.matrix(media)?;
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
+        let seek = index.seek(first, last);
+        // One that is open already is there sooner. If it fails, or cannot, a new one is opened.
+        if let Some(mut idle) = self.warm.take_idle(of) {
+            if matches!(idle.goto(first, last, seek.as_ref()), Ok(true)) {
+                timing::add("decode: move a decoder", clock);
+                return Ok(idle);
+            }
+        }
+        self.frame_starts += 1;
+        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }

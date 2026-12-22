@@ -100,15 +100,23 @@ fn ffmpeg() -> Command {
     c
 }
 
-fn spawn(mut c: Command) -> Result<Child> {
+fn spawn(c: Command) -> Result<Child> {
+    spawn_at(c, false)
+}
+
+/// [`spawn`], below normal priority with `aside`: for work nobody waits for.
+fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
     // A desktop app has no console. Without this, Windows opens a console
     // window for every decoder the engine starts.
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        c.creation_flags(CREATE_NO_WINDOW);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+        c.creation_flags(CREATE_NO_WINDOW | if aside { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
+    #[cfg(not(windows))]
+    let _ = aside;
     let name = c.get_program().to_string_lossy().into_owned();
     c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE")))
 }
@@ -864,6 +872,12 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
 /// How far ahead of its position a kept decoder is read forward rather than
 /// replaced by a new one that seeks, in frames.
 pub const WARM_REACH: i64 = 90;
+/// And in bytes of frames read on the way, which for large ones comes sooner:
+/// 17 frames of 1080p, about what finding the place anew takes.
+const WARM_BYTES: i64 = 110_000_000;
+/// Threads of a decoder that starts part-way into a file. Each holds back a
+/// frame before the first comes out, and more than this do not read faster.
+const SEEK_THREADS: &str = "8";
 /// How many frames past a single preview frame a decoder is opened for, so
 /// that the frames after it are already on their way.
 pub const LOOK_AHEAD: i64 = 240;
@@ -924,6 +938,9 @@ impl FrameReader {
 
     fn start(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
         let mut c = ffmpeg();
+        if seek.is_some() {
+            c.args(["-threads", SEEK_THREADS]);
+        }
         let pick = pick(&mut c, file, first, last, seek);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
@@ -945,7 +962,25 @@ impl FrameReader {
     /// `index ..= last` sooner than a new one would: the run lies ahead of
     /// it, within [`WARM_REACH`] frames.
     pub fn serves(&self, index: i64, last: i64) -> bool {
-        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH
+        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH.min(WARM_BYTES / (self.frame.len() as i64).max(1))
+    }
+
+    /// How many frames it reads to get to `index`, when it can.
+    pub fn away(&self, index: i64) -> Option<i64> {
+        self.reaches(index).then_some(index - self.at)
+    }
+
+    /// Whether [`FrameReader::goto`] can take it to another place at all, so
+    /// that it is worth keeping when its place is no longer wanted.
+    pub fn moves(&self) -> bool {
+        false
+    }
+
+    /// Read frames `first ..= last` of the same file from now on, with the
+    /// colours and the part of the picture it was opened with. False when it
+    /// cannot: open a new one. After an error it is of no more use.
+    pub fn goto(&mut self, _first: i64, _last: i64, _seek: Option<&Seek>) -> Result<bool> {
+        Ok(false)
     }
 
     /// True while frames it was opened for are still unread.
@@ -989,6 +1024,53 @@ impl Drop for FrameReader {
 
 fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Decodes a run of source video frames in order as small JPEGs, in RGB's own
+/// range and BT.601, which every reader of JPEGs takes them for.
+pub struct Jpegs {
+    child: Child,
+    stdout: std::io::BufReader<ChildStdout>,
+}
+
+impl Jpegs {
+    /// Frames `first ..= last` of a picture `lines` high, made `width` x
+    /// `height`: the very frames [`FrameReader::open`] gives.
+    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<Jpegs> {
+        let mut c = ffmpeg();
+        c.args(["-threads", "2"]);
+        let pick = pick(&mut c, file, first, last, seek);
+        let read_as = read_as(lines, matrix).map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
+        c.args(["-frames:v", &(last - first + 1).max(1).to_string(), "-c:v", "mjpeg", "-q:v", "4", "-huffman", "default", "-f", "image2pipe", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn_at(c, true)?;
+        let stdout = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
+        Ok(Jpegs { child, stdout })
+    }
+}
+
+impl Iterator for Jpegs {
+    type Item = Vec<u8>;
+
+    /// The next JPEG. Its end mark stands nowhere else in it: inside the data a byte of 255 is followed by a zero.
+    fn next(&mut self) -> Option<Vec<u8>> {
+        use std::io::BufRead;
+        let mut jpeg = Vec::new();
+        while !jpeg.ends_with(&[0xff, 0xd9]) {
+            if self.stdout.read_until(0xd9, &mut jpeg).ok()? == 0 {
+                return None;
+            }
+        }
+        Some(jpeg)
+    }
+}
+
+impl Drop for Jpegs {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Reads the frames of a run on a thread of its own, ahead of the frame being
