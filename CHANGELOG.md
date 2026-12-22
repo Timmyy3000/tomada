@@ -2,7 +2,7 @@
 
 ## 0.3.0 (23 December 2026)
 
-Tomada has a new look, from the icon on your desktop to the clips on the timeline. Your 0.2.0 projects open as before.
+Tomada has a new look, from the icon on your desktop to the clips on the timeline. Your 0.2.0 projects open as before. While Tomada is in alpha, what we release is called Nightly.
 
 - Home shows your last project large, with the other recent projects underneath.
 - Slim track heads leave more room for clips. Use the eye to hide a picture track or the speaker to mute a sound track.
