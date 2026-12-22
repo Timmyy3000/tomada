@@ -60,6 +60,11 @@ fn explain(what: &str, file: Option<&Path>, stderr: &[u8]) -> Error {
     err(format!("{what}{of} failed: {}", words.trim()))
 }
 
+/// The filter that cuts a part out of the picture, before its colours are converted.
+fn crop(part: Option<(u32, u32, u32, u32)>) -> String {
+    part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default()
+}
+
 /// Colour conversion to RGB8 is part of the rendering profile.
 fn to_rgb(matrix: Option<&str>) -> String {
     let read_as = matrix.map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
@@ -882,8 +887,147 @@ const SEEK_THREADS: &str = "8";
 /// that the frames after it are already on their way.
 pub const LOOK_AHEAD: i64 = 240;
 
+/// The helper that keeps a decoder open (`trials/decode`), when there is one:
+/// a trial, for Windows. Without it, and wherever it fails, the ffmpeg program reads.
+fn helper() -> Option<String> {
+    std::env::var("TOMADA_DECODER").ok().filter(|v| cfg!(windows) && !v.is_empty())
+}
+
+/// Memory shared with a helper, for the frame it gives.
+#[cfg(windows)]
+struct Shared {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    view: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+    bytes: usize,
+}
+
+// SAFETY: a mapping belongs to the process, not to a thread.
+#[cfg(windows)]
+unsafe impl Send for Shared {}
+
+#[cfg(windows)]
+impl Shared {
+    /// The memory and its name. `None` when the system gives none.
+    fn new(bytes: usize) -> Option<(Shared, String)> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READWRITE};
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let name = format!("Local\\tomada-frames-{}-{}-{now}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` ends with a zero; what was made is let go in `drop`.
+        unsafe {
+            let handle = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, (bytes as u64 >> 32) as u32, bytes as u32, wide.as_ptr());
+            if handle.is_null() {
+                return None;
+            }
+            let ours = GetLastError() != ERROR_ALREADY_EXISTS;
+            let shared = Shared { handle, view: MapViewOfFile(handle, FILE_MAP_READ, 0, 0, bytes), bytes };
+            (ours && !shared.view.Value.is_null()).then_some((shared, name))
+        }
+    }
+
+    /// Copied out, since whoever decodes a hostile file could go on writing.
+    fn copy(&self, into: &mut [u8]) {
+        assert!(into.len() <= self.bytes);
+        // SAFETY: the view is `bytes` long and stands until `drop`; any bytes are pixels.
+        unsafe { std::ptr::copy_nonoverlapping(self.view.Value as *const u8, into.as_mut_ptr(), into.len()) }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: both were made in `new`; a null view is refused, not followed.
+        unsafe {
+            windows_sys::Win32::System::Memory::UnmapViewOfFile(self.view);
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+enum Shared {}
+
+#[cfg(not(windows))]
+impl Shared {
+    fn new(_: usize) -> Option<(Shared, String)> {
+        None
+    }
+
+    fn copy(&self, _: &mut [u8]) {
+        match *self {}
+    }
+}
+
+/// The engine's end of a helper: one line to it for each thing asked, one line back.
+struct Open {
+    stdin: ChildStdin,
+    shared: Shared,
+    size: (u32, u32),
+    /// The frame under way: always one ahead of the frame last given, until the run ends.
+    asked: Option<i64>,
+    /// Answers still to come that nobody wants any more.
+    stale: u32,
+}
+
+impl Open {
+    fn say(&mut self, line: String) -> bool {
+        self.stdin.write_all(line.as_bytes()).is_ok()
+    }
+
+    /// Ask for the first frame of a run.
+    fn go(&mut self, first: i64, seek: Option<&Seek>) -> bool {
+        self.stale += self.asked.replace(first).is_some() as u32;
+        self.say(format!("f 1 {} {first}\n", seek.map_or("-".into(), |s| s.first_pts.to_string())))
+    }
+
+    /// Whether the next answer is a frame of the right size.
+    fn answer(&self, stdout: &mut ChildStdout) -> Option<bool> {
+        let (mut line, mut byte) = (Vec::new(), [0]);
+        while byte[0] != b'\n' && line.len() < 100 {
+            stdout.read_exact(&mut byte).ok()?;
+            line.push(byte[0]);
+        }
+        let said: Vec<i64> = std::str::from_utf8(&line).ok()?.split_whitespace().map_while(|n| n.parse().ok()).collect();
+        Some(matches!(said[..], [0, w, h, _] if (w, h) == (self.size.0 as i64, self.size.1 as i64)))
+    }
+
+    /// Read on to frame `index` of a run that ends with `last`. False when it can't.
+    fn to(&mut self, stdout: &mut ChildStdout, index: i64, last: i64, into: &mut [u8]) -> bool {
+        while let Some(at) = self.asked {
+            while self.stale > 0 {
+                if self.answer(stdout).is_none() {
+                    return false;
+                }
+                self.stale -= 1;
+            }
+            if self.answer(stdout) != Some(true) || at > index {
+                return false;
+            }
+            let next = if at == index { index + 1 } else { index };
+            if at == index {
+                self.shared.copy(into);
+            }
+            self.asked = (next <= last).then_some(next);
+            // The next frame is made while this one is drawn.
+            let said = self.asked.is_none() || self.say(format!("n 1 {}\n", next - at));
+            if at == index {
+                return true;
+            }
+            if !said {
+                return false;
+            }
+        }
+        false
+    }
+}
+
 /// Decodes a run of source video frames in order as packed RGB8.
 pub struct FrameReader {
+    /// The helper that reads, when one does.
+    open: Option<Open>,
+    seek: Option<Seek>,
     child: Arc<Mutex<Child>>,
     /// Set when nobody wants more of it, from whichever thread.
     ended: Arc<AtomicBool>,
@@ -937,6 +1081,28 @@ impl FrameReader {
     }
 
     fn start(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
+        match FrameReader::by_helper(file, (width, height), part, first, last, seek, matrix) {
+            Some(reader) => Ok(reader),
+            None => FrameReader::by_program(file, (width, height), part, first, last, seek, matrix),
+        }
+    }
+
+    /// Without waiting for it: what it can't do shows at the first frame, and then the program reads.
+    fn by_helper(file: &Path, size: (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Option<FrameReader> {
+        let (program, path) = (helper()?, file.to_str().filter(|p| !p.contains(['\n', '\r']))?);
+        let bytes = size.0 as usize * size.1 as usize * 3;
+        let (shared, name) = Shared::new(bytes.max(1))?;
+        let mut c = Command::new(program);
+        c.args([&name, &bytes.max(1).to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c).ok()?;
+        let (stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
+        let mut open = Open { stdin, shared, size, asked: None, stale: 1 };
+        // An end that comes at once is met at the first frame too.
+        let _ = open.say(format!("o 1 {SEEK_THREADS}\n{path}\n{}{}\n{FORMATS}\n", crop(part), to_rgb(matrix))) && open.go(first, seek);
+        Some(FrameReader { open: Some(open), seek: seek.cloned(), child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; bytes], file: file.to_path_buf(), sought: false, part, matrix })
+    }
+
+    fn by_program(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
         let mut c = ffmpeg();
         if seek.is_some() {
             c.args(["-threads", SEEK_THREADS]);
@@ -945,12 +1111,11 @@ impl FrameReader {
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        let crop = part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}{}", crop(part), to_rgb(matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
+        Ok(FrameReader { open: None, seek: seek.cloned(), child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -973,14 +1138,16 @@ impl FrameReader {
     /// Whether [`FrameReader::goto`] can take it to another place at all, so
     /// that it is worth keeping when its place is no longer wanted.
     pub fn moves(&self) -> bool {
-        false
+        self.open.is_some()
     }
 
     /// Read frames `first ..= last` of the same file from now on, with the
     /// colours and the part of the picture it was opened with. False when it
     /// cannot: open a new one. After an error it is of no more use.
-    pub fn goto(&mut self, _first: i64, _last: i64, _seek: Option<&Seek>) -> Result<bool> {
-        Ok(false)
+    pub fn goto(&mut self, first: i64, last: i64, seek: Option<&Seek>) -> Result<bool> {
+        let Some(open) = &mut self.open else { return Ok(false) };
+        (self.first, self.at, self.last, self.seek) = (first, first - 1, last, seek.cloned());
+        Ok(open.go(first, seek))
     }
 
     /// True while frames it was opened for are still unread.
@@ -990,27 +1157,41 @@ impl FrameReader {
 
     pub fn frame(&mut self, index: i64) -> Result<&[u8]> {
         while self.at < index {
+            if let Some(open) = &mut self.open {
+                if open.to(&mut self.stdout, index, self.last, &mut self.frame) {
+                    self.at = index;
+                } else {
+                    self.again(self.seek.clone())?;
+                }
+                continue;
+            }
             if self.stdout.read_exact(&mut self.frame).is_err() {
                 // A seek that did not arrive passes no frame at all. Count from the start instead.
                 if !(std::mem::take(&mut self.sought) && self.at == self.first - 1) {
                     return Err(stopped(&self.file, index));
                 }
-                let file = self.file.clone();
-                // The buffer keeps its size; only the process is new. The old one ends with `new`.
-                let mut new = FrameReader::start(&file, (0, 0), self.part, self.first, self.last, None, self.matrix)?;
-                {
-                    let mut child = held(&self.child);
-                    if self.ended.load(Ordering::SeqCst) {
-                        return Err(err("reading the source frames was ended"));
-                    }
-                    std::mem::swap(&mut *child, &mut *held(&new.child));
-                }
-                std::mem::swap(&mut self.stdout, &mut new.stdout);
+                self.again(None)?;
                 continue;
             }
             self.at += 1;
         }
         Ok(&self.frame)
+    }
+
+    /// Start the run again, with a new ffmpeg program.
+    fn again(&mut self, seek: Option<Seek>) -> Result<()> {
+        // The buffer keeps its size; only the process is new. The old one ends with `new`.
+        let mut new = FrameReader::by_program(&self.file, (0, 0), self.part, self.first, self.last, seek.as_ref(), self.matrix)?;
+        {
+            let mut child = held(&self.child);
+            if self.ended.load(Ordering::SeqCst) {
+                return Err(err("reading the source frames was ended"));
+            }
+            std::mem::swap(&mut *child, &mut *held(&new.child));
+        }
+        std::mem::swap(&mut self.stdout, &mut new.stdout);
+        (self.open, self.at, self.sought) = (None, self.first - 1, seek.is_some());
+        Ok(())
     }
 }
 
@@ -1425,7 +1606,49 @@ mod probe_tests {
         assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
         assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);
         assert_eq!(media[encoder..].matches("\"-f\", \"rawvideo\"").count() + media[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
-        assert_eq!(media.matches("Command::new(").count(), 3, "ffmpeg, ffprobe and the decoder's version");
+        assert_eq!(media.matches("Command::new(").count(), 4, "ffmpeg, ffprobe, the decoder's version and the open decoder, which gets `FORMATS` too");
+    }
+
+    /// With `TOMADA_DECODER` alone: the trial's own check on GitHub sets it.
+    #[test]
+    fn an_open_decoder_gives_what_the_program_does() {
+        if helper().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tomada-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("film.mp4");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=6", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "2"]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let (_, index) = probe(&file, "", "", "", 0).unwrap();
+        let mut whole = FrameReader::by_program(&file, (160, 90), None, 0, 179, None, Some("bt601")).unwrap();
+        let all: Vec<Vec<u8>> = (0..180).map(|i| whole.frame(i).unwrap().to_vec()).collect();
+        let mut open = FrameReader::open(&file, 160, 90, 0, 179, None, Some("smpte170m")).unwrap();
+        for i in [0, 1, 2, 2, 7, 40, 41] {
+            assert!(open.frame(i).unwrap() == all[i as usize], "reading on to {i}");
+        }
+        for (first, last, then) in [(100, 179, vec![100, 101, 110]), (20, 22, vec![20, 21, 22]), (170, 179, vec![175, 179]), (0, 5, vec![0, 5]), (60, 60, vec![60])] {
+            assert!(open.moves() && open.goto(first, last, index.seek(first, last).as_ref()).unwrap());
+            for i in then {
+                assert!(open.frame(i).unwrap() == all[i as usize], "{first} to {last}: {i}");
+            }
+        }
+        // Moved again before anything was read, which leaves answers nobody wants.
+        assert!(open.goto(30, 90, index.seek(30, 90).as_ref()).unwrap() && open.goto(120, 150, index.seek(120, 150).as_ref()).unwrap());
+        assert!(open.frame(121).unwrap() == all[121] && open.open.is_some());
+        // It dies: the program goes on, from the same place.
+        held(&open.child).kill().unwrap();
+        assert!(open.frame(130).unwrap() == all[130] && open.frame(131).unwrap() == all[131] && !open.moves());
+        // A part of the picture, and a file it can't read.
+        let part = (20, 10, 60, 40);
+        let mut by = [FrameReader::by_program(&file, (60, 40), Some(part), 50, 52, index.seek(50, 52).as_ref(), Some("bt601")).unwrap(), FrameReader::open_part(&file, part, 90, 50, 52, index.seek(50, 52).as_ref(), Some("smpte170m")).unwrap()];
+        assert!(by[1].frame(51).unwrap() == by[0].frame(51).unwrap() && by[1].moves());
+        let list = dir.join("list.mp4");
+        std::fs::write(&list, "ffconcat version 1.0\nfile film.mp4\n").unwrap();
+        let mut refused = FrameReader::open(&list, 160, 90, 0, 1, None, None).unwrap();
+        assert!(refused.frame(0).is_err_and(|e| e.message.contains("is not a video or sound file the engine reads")));
+        drop((whole, open, by, refused));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

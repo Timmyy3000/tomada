@@ -172,8 +172,17 @@ have:
     return convert(d, to, room, w, h);
 }
 
+/* The `k`th frame after the last one, in display order. */
+__declspec(dllexport) int dec_next(Dec *d, int k, uint8_t *to, int64_t room, int *w, int *h, int *decoded) {
+    for (d->decoded = 0; k > 0; k--)
+        if (!next(d)) return AVERROR_EOF;
+    *decoded = d->decoded;
+    return convert(d, to, room, w, h);
+}
+
 #ifdef HELPER
-/* o <id> <threads> <n> then 3 lines: path, filter, formats | f <id> <pts or -> <nth> | c <id>. One line back for each. */
+/* o <id> <threads> then 3 lines: path, filter, formats | f <id> <pts or -> <nth> | n <id> <k> | c <id>.
+ * One line back for each: 0 or FFmpeg's error, width, height, frames decoded. */
 static char *line(char *b, int n) {
     if (!fgets(b, n, stdin)) exit(0); /* the engine is gone */
     b[strcspn(b, "\r\n")] = 0;
@@ -198,6 +207,8 @@ int main(int argc, char **argv) {
             if (id < 256) dec_close(of[id]), of[id] = dec_open(p, f, w, threads, &r);
         } else if (sscanf(b, "f %u %31s %lld", &id, pts, &nth) == 3 && id < 256 && of[id]) {
             r = dec_frame(of[id], *pts == '-' && !pts[1] ? NONE : _atoi64(pts), nth, to, room, &wd, &ht, &n);
+        } else if (sscanf(b, "n %u %d", &id, &threads) == 2 && id < 256 && of[id] && of[id]->fr->buf[0]) {
+            r = dec_next(of[id], threads, to, room, &wd, &ht, &n);
         } else if (sscanf(b, "c %u", &id) == 1 && id < 256) dec_close(of[id]), of[id] = NULL, r = 0;
         printf("%d %d %d %d\n", r, wd, ht, n);
         fflush(stdout);

@@ -3,7 +3,7 @@ name: Decode trial
 on:
   push:
     branches: [loop/decode-trial]
-    paths: ["trials/decode/**", ".github/workflows/decode-trial.yml"]
+    paths: ["trials/decode/**", "src/media.rs", ".github/workflows/decode-trial.yml"]
 permissions:
   contents: read
 concurrency:
@@ -17,7 +17,7 @@ env:
 jobs:
   decode:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -46,3 +46,16 @@ jobs:
       - name: Refusals, and a helper that dies
         if: always()
         run: python check.py safe films
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: decode-trial-${{ hashFiles('Cargo.lock') }}
+      - name: The engine's own media tests, first with the program and then with the helper
+        if: always()
+        working-directory: .
+        run: |
+          export TOMADA_FFMPEG="$SHIPPED" TOMADA_FFPROBE="${SHIPPED/ffmpeg.exe/ffprobe.exe}" PATH="$PATH:$(cygpath "$FF")/bin"
+          cargo test --lib --locked media:: 2>&1 | tail -40
+          TOMADA_DECODER="$(cygpath -m trials/decode/dec.exe)" cargo test --lib --locked media:: 2>&1 | tail -40
