@@ -62,7 +62,10 @@ impl Desk {
     fn spent(&self) -> String {
         let mut spent: Vec<_> = self.spent.iter().filter(|(_, took)| took.as_millis() > 0).collect();
         spent.sort_by_key(|(_, took)| std::cmp::Reverse(*took));
-        spent.iter().map(|(stage, took)| format!("{stage} {} ms", took.as_millis())).collect::<Vec<_>>().join(", ")
+        match spent.is_empty() {
+            true => "nothing".to_string(),
+            false => spent.iter().map(|(stage, took)| format!("{stage} {} ms", took.as_millis())).collect::<Vec<_>>().join(", "),
+        }
     }
 
     /// The line that is due, if one is: after half a second, and again after four times as long.

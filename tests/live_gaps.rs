@@ -294,7 +294,9 @@ fn a_stop_is_written_down() {
     assert!(handed > 1000.0, "the gap this looks for: {handed:.0} ms");
     root.starts_in("0");
     std::fs::write(root.0.join("broken"), "").unwrap();
-    live.play("a decoder that fails once", 4, 60, 100, head, steady(60));
+    // Resting lets go of the frames that are in memory, which would need no decoder.
+    live.say(json!({ "do": "rest", "id": 4 }));
+    live.play("a decoder that fails once", 5, 60, 100, head, steady(60));
     let log = live.end();
     let line = log.lines().find(|line| line.contains("no frame for")).unwrap_or_else(|| panic!("{log}"));
     assert!(line.contains("request 3") && line.contains("the first frame of a decoder") && line.contains("no frame yet"), "{line}");
