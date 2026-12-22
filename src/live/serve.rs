@@ -317,7 +317,9 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
         match ask {
             Ask::Open { id, project, width, height, shared } => {
                 // What was open is let go of first: its memory may be the app's to free.
-                opened = None;
+                if opened.take().is_some_and(|before| before.project != project) {
+                    ws.live_closed();
+                }
                 match open(ws, &desk, project, (width, height), shared) {
                     Ok((now, said, film)) => {
                         opened = Some(now);

@@ -35,9 +35,18 @@ impl Workspace {
     }
 
     /// Whether the film plays from now on. Then the decoders read on further before
-    /// others are started, and every clip gets one that stays.
+    /// others are started, every clip gets one that stays, and no small copies are made.
     pub fn live_playing(&mut self, playing: bool) {
         self.warm.playing = playing;
+        if playing {
+            self.small.halt();
+        }
+    }
+
+    /// The project that was watched is closed: let go of the small copies of its footage.
+    pub fn live_closed(&mut self) {
+        self.small.clear();
+        self.small_plan = None;
     }
 
     /// Read a revision of a project, the head without one.
@@ -201,7 +210,8 @@ impl Workspace {
         }
         let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan).expect("made above");
         let away = |(first, last): &(i64, i64)| (first - frame).max(frame - last).max(0);
-        let mut next: Vec<(i64, (String, i64))> = plan.iter().filter(|((media, first), _)| !self.small.begun(media, *first)).map(|(key, shown)| (away(shown), key.clone())).collect();
+        let near: HashMap<(String, i64), i64> = plan.iter().map(|(key, shown)| (key.clone(), away(shown))).collect();
+        let mut next: Vec<(i64, (String, i64))> = near.iter().filter(|((media, first), _)| !self.small.begun(media, *first)).map(|(key, away)| (*away, key.clone())).collect();
         next.sort();
         let (mut pieces, mut folders) = (Vec::new(), HashMap::new());
         for (_, (hash, first)) in next {
@@ -215,7 +225,7 @@ impl Workspace {
             let (seek, matrix) = (media.index.seek(first, last), self.matrix(media)?);
             pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix });
         }
-        self.small.want(pieces);
+        self.small.want(pieces, near);
         Ok(())
     }
 
