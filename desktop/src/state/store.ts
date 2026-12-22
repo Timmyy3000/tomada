@@ -792,8 +792,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ canRedo: false });
         return false;
       }
-      // "Took back …" with its Redo is over: pressed again, it would make one more step than it says.
-      applyResult(r, get().toast?.offer === "redo" ? { toast: null } : {});
+      // "Took back …" with its Redo is over, and so is an edit's with its Undo: either would now do another step than it says.
+      const { toast } = get();
+      applyResult(r, toast?.offer || toast?.undoable ? { toast: null } : {});
       return true;
     };
     const runBringBack = async (): Promise<boolean> => {
@@ -813,7 +814,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
-      else applyResult(r, { toast: { id: ++toastId, text: "Brought back what you undid", undoable: true, projectId: p.id } });
+      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
       return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
