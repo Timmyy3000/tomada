@@ -884,7 +884,8 @@ export class EngineClient implements TomadaClient {
     return () => {
       if (!mine()) return;
       this.watches.delete(projectId);
-      void started.then((ok) => (ok ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
+      // The engine keeps one watch per project: one started again meanwhile must not be ended by this late unwatch.
+      void started.then((ok) => (ok && !this.watches.has(projectId) ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
     };
   }
 
