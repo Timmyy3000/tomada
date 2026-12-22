@@ -100,8 +100,11 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 
 /** What the state has on groups of layers. */
 export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, fps: Rational): LayerGroup[] {
+  // Not on whole frames: what a hand moves is turned back through what the group does between two of them.
+  const exact = (t: Time) => Math.round(toNumber(parseTime(t)) * toNumber(fps) * 1e6) / 1e6;
+  const percent = (property: string, v: EngineKeyValue): KeyValue => (property === "scale" && typeof v !== "number" ? { x: v.x * 100, y: v.y * 100 } : fromEngineValue(property, v));
   return (groups ?? []).map((g): LayerGroup => {
-    const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
+    const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: exact(k.at), value: percent(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
     return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(keyframes.length ? { keyframes } : {}) };
   });
 }

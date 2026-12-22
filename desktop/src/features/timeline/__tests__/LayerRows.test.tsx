@@ -419,21 +419,26 @@ describe("text and graphics on the timeline", () => {
     expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
   });
 
-  it("leaves what an animated group carries where it is, by any way, and says why; its words and colour can change", async () => {
+  it("moves what an animated group carries by hand in the picture, and says why it can't by number or in time", async () => {
     const { store } = await setup(null, RAW.map((l) => ({ ...l, group: "page/line" })), [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }]);
     const why = "It moves with its group. Ask the agent to change it.";
     const layers = () => JSON.stringify(store.getState().project!.sequence.layers);
-    const before = layers();
+    let before = layers();
     const pull = async (press: () => void) => {
       press();
       fireEvent.pointerMove(window, { clientX: 600, clientY: 150 });
       await act(async () => void fireEvent.pointerUp(window, { clientX: 600, clientY: 150 }));
     };
-    // In the picture it is only selected: no corners, and a pull does nothing.
+    // In the picture: at twice the size, half as far by the word's own numbers.
     click(500, 150);
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    store.setState({ snapping: false });
+    await vi.waitFor(() => expect(document.querySelector("[data-corner]")).toBeTruthy());
+    const x = () => store.getState().project!.sequence.layers!.find((l) => l.id === "line-are-3")!.x;
+    const was = x();
     await pull(() => click(500, 150));
-    expect(document.querySelector("[data-corner]")).toBeNull();
+    await vi.waitFor(() => expect(x()).toBeCloseTo(was + 50, 5));
+    before = layers();
     for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
     expect(screen.getByLabelText("Words")).toBeEnabled();
     expect(screen.getByLabelText("Colour")).toBeEnabled();

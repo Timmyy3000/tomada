@@ -16,7 +16,7 @@ const barOf = (of: Layer[]): LayerBar => groupsOf(of, 30)[0]!;
 const group = barOf(layers);
 const wordIn = (of: Layer[], label: string) => barOf(of).items!.find((b) => b.label === label)!;
 const we = wordIn(layers, "We");
-const after = (bar: LayerBar, act: LayerAct, of = layers) => layersAfter({ layers: of, fps: 30 }, bar.layers.map((l) => l.id), act);
+const after = (bar: LayerBar, act: LayerAct, of = layers) => layersAfter({ layers: of, fps: 30, frame: { width: 1920, height: 1080, backdrop: "#000000" } }, bar.layers.map((l) => l.id), act);
 const pick = <K extends keyof Layer>(l: readonly Layer[], ...k: K[]) => l.map((x) => k.map((key) => x[key]));
 
 describe("changing text and graphics by hand", () => {

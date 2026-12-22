@@ -1,4 +1,5 @@
 import { barOfGroup, barsFor, groupsOf, within, type Layer, type LayerBar, type LayerGroup } from "./layers";
+import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
 
 /*
@@ -21,11 +22,12 @@ export type LayerAct =
   | { do: "color"; color: string }
   /** Its place, as Properties shows it. */
   | { do: "place"; x?: number; y?: number }
-  | { do: "move"; dx: number; dy: number }
+  /** `at`: as a hand did it in the picture at that frame, which a group that moves shows otherwise than the layer's own numbers. */
+  | { do: "move"; dx: number; dy: number; at?: Frames }
   /** Bigger or smaller about a point given from its place. */
-  | { do: "grow"; by: number; about: Point }
+  | { do: "grow"; by: number; about: Point; at?: Frames }
   /** Degrees clockwise. A group turns about `about`, given from its place; `mids` is each layer's middle from the layer's own. */
-  | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point> }
+  | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point>; at?: Frames }
   /** To an angle, as it is typed. */
   | { do: "turn"; to: number }
   /** Per cent. A group's is of the size it has now. */
@@ -257,7 +259,7 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
 const PLACING: LayerAct["do"][] = ["size", "place", "move", "grow", "turn", "scale"];
 /** What the project does to a group as one, its own keys and anchor with it (docs/groups.md). */
 const WHOLE: LayerAct["do"][] = ["place", "move", "shift", "trim"];
-// ponytail: refused, not converted through the groups' keys; convert when it is to be done by hand.
+// ponytail: numbers typed in Properties are refused; what a hand does in the picture says at which frame, and is turned back through the groups (groupMotion.ts).
 export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: LayerAct["do"]): string | null {
   if (does !== "shift" && !PLACING.includes(does)) return null;
   // A group moved as a whole takes its own keys along.
@@ -279,16 +281,19 @@ export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]
 }
 
 /** `act` on the layers `ids` as they are in `seq`. Throws when none of them is there any more. */
-export function changesIn(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct, group?: string): LayerChange[] {
+type Film = Pick<Sequence, "layers" | "fps" | "layerGroups" | "frame">;
+
+export function changesIn(seq: Film, ids: readonly Id[], act: LayerAct, group?: string): LayerChange[] {
   const bar = group === undefined ? barNow(seq, ids) : barOfGroup(groupsOf(seq.layers ?? [], seq.fps), group);
   if (!bar) throw new Error("It isn't in the project any more.");
-  const why = carriedReason(bar, act.do);
+  const seen = "at" in act && act.at !== undefined;
+  const why = seen ? null : carriedReason(bar, act.do);
   if (why) throw new Error(why);
-  return changesTo(bar, act);
+  return changesTo(bar, seen ? throughGroups(seq, bar, act, group !== undefined && WHOLE.includes(act.do)) : act);
 }
 
 /** The layers of `seq` after `act`. */
-export function layersAfter(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct, group?: string): Layer[] {
+export function layersAfter(seq: Film, ids: readonly Id[], act: LayerAct, group?: string): Layer[] {
   const patches = new Map(changesIn(seq, ids, act, group).map((c) => [c.id, c.patch]));
   return seq.layers!.map((l) => (patches.has(l.id) ? patched(l, patches.get(l.id)!) : l));
 }
@@ -297,12 +302,14 @@ export function layersAfter(seq: Pick<Sequence, "layers" | "fps">, ids: readonly
 export type GroupChange = { dx: number; dy: number } | { by: Frames } | { edge: "start" | "end"; to: Frames };
 
 /** `act` as one change to the whole of `group`. Null when it is one to each layer in it; "nothing" when it changes nothing. */
-export function groupChange(seq: Pick<Sequence, "layers" | "fps">, group: string, act: LayerAct): GroupChange | "nothing" | null {
-  if (!WHOLE.includes(act.do)) return null;
+export function groupChange(seq: Film, group: string, wish: LayerAct): GroupChange | "nothing" | null {
+  if (!WHOLE.includes(wish.do)) return null;
   const bar = barOfGroup(groupsOf(seq.layers ?? [], seq.fps), group);
   if (!bar) throw new Error("It isn't in the project any more.");
-  const why = carriedReason(bar, act.do);
+  const seen = "at" in wish && wish.at !== undefined;
+  const why = seen ? null : carriedReason(bar, wish.do);
   if (why) throw new Error(why);
+  const act = seen ? throughGroups(seq, bar, wish, true) : wish;
   if (act.do === "shift") {
     const by = shiftBy(bar, act.by);
     return by ? { by } : "nothing";
