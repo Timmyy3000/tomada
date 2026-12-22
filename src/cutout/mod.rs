@@ -25,7 +25,7 @@ pub use sheet::Sheet;
 
 /// Goes into the key a finished matte is found by. Change it when the same
 /// request gives a different matte.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Most frames one matte covers: two minutes at 30 frames a second.
 pub const MAX_FRAMES: i64 = 3600;
 /// Share of a person that points against something may take before it is said.
@@ -108,14 +108,45 @@ impl Touch {
     }
 }
 
-/// What of `agreed` is surely the person when `touch` is against something:
-/// not a piece that stands apart, under the point.
-fn surely(agreed: &[f32], touch: &Touch) -> Vec<f32> {
-    let mut out = agreed.to_vec();
-    let all = pieces(|i| agreed[i] > 0.05);
-    let largest = all.iter().map(Vec::len).max().unwrap_or(0);
-    for piece in all.iter().filter(|p| p.len() < largest && p.iter().any(|i| touch.covers(*i))) {
-        piece.iter().for_each(|i| out[*i] = 0.0);
+/// Cells from the edge a point against something may reach into what is
+/// surely the person.
+const BOTH: usize = 3;
+
+/// The cells of someone's body: the largest piece of them, without what
+/// hangs on it by a neck of a few cells.
+fn body(on: &[f32]) -> Vec<bool> {
+    let largest = |v: &[f32]| pieces(|i| v[i] > 0.5).into_iter().max_by_key(Vec::len);
+    let mut out = vec![false; CELLS];
+    largest(&erode(on, BOTH))
+        .or_else(|| largest(on))
+        .into_iter()
+        .flatten()
+        .for_each(|i| out[i] = true);
+    out
+}
+
+/// The piece of `on` that `touch` is on, when it is no part of the bodies:
+/// it stands apart from them, or hangs on them by a neck. 1 in each of its cells.
+fn foreign(on: &[f32], bodies: &[bool], touch: &Touch) -> Vec<f32> {
+    let mut out = vec![0f32; CELLS];
+    // Between a key frame with it and one without, it is there in part.
+    let there = on[touch.cell()];
+    if there <= 0.05 || !bodies.contains(&true) {
+        return out;
+    }
+    let apart = |piece: &Vec<usize>| !piece.iter().any(|i| bodies[*i]);
+    if let Some(piece) = pieces(|i| on[i] > 0.05).into_iter().filter(apart).find(|p| p.contains(&touch.cell())) {
+        piece.iter().for_each(|i| out[*i] = 1.0);
+        return out;
+    }
+    let inner = erode(on, BOTH);
+    for piece in pieces(|i| inner[i] > 0.5 * there).into_iter().filter(apart) {
+        let mut core = vec![0f32; CELLS];
+        piece.iter().for_each(|i| core[*i] = 1.0);
+        let whole = dilate(&core, BOTH);
+        if whole[touch.cell()] > 0.5 {
+            return whole;
+        }
     }
     out
 }
@@ -125,8 +156,6 @@ fn surely(agreed: &[f32], touch: &Touch) -> Vec<f32> {
 struct Unlike {
     touch: Touch,
     colour: [f32; 3],
-    /// Both models took what the point is on for the person.
-    inside: bool,
 }
 
 impl Unlike {
@@ -146,11 +175,7 @@ impl Unlike {
             near.sort_unstable();
             near[near.len() / 2] as f32
         });
-        Unlike {
-            touch,
-            colour,
-            inside: false,
-        }
+        Unlike { touch, colour }
     }
 
     fn off(&self, c: [f32; 3]) -> f32 {
@@ -367,8 +392,6 @@ struct Tracker<'a> {
     seen: Vec<Vec<u8>>,
     /// Points that were against a whole person: there is nothing else to take away.
     against: Vec<Touch>,
-    /// Points against something that both models took for a person until then.
-    inside: Vec<Touch>,
 }
 
 /// Points kept up over the next key frames: whose, where, and for how long.
@@ -470,12 +493,9 @@ impl Tracker<'_> {
                     now.resize(self.chosen.len(), None);
                     *now.last_mut().expect("just added") = Some(m);
                 }
+                // On someone who is left out already: it says no more than that.
+                None if !t.belongs && was.iter().flatten().any(|m| m[t.cell()] > 0) => self.against.push(*t),
                 None => {}
-            }
-        }
-        for t in touches.iter().filter(|t| !t.belongs && fg[t.cell()] > 0.5) {
-            if was.iter().flatten().any(|m| m[t.cell()] > 0) {
-                self.inside.push(*t);
             }
         }
         // A point holds while the person stays on it, or off it.
@@ -496,7 +516,9 @@ impl Tracker<'_> {
             let ask = ask_for(p, was, &mine, lately);
             // A point corrects a person; it does not make a scrap of them. When
             // the model has nothing else to offer, they stay as they were.
-            let against = self.one && mine.iter().any(|t| !t.belongs);
+            // Unless there is nobody where they stood: then they have left.
+            let there = old.is_some_and(|o| (0..CELLS).filter(|i| o[*i] > 0).map(|i| fg[i]).sum::<f32>() > 0.3 * area(o) as f32);
+            let against = self.one && there && mine.iter().any(|t| !t.belongs);
             let scrap = |c: &Candidate| old.is_some_and(|o| (c.mask.iter().filter(|v| **v > 0.0).count() as f32) < 0.3 * area(o) as f32);
             let fit = |c: &Candidate| {
                 c.score + old.map_or(0.0, |o| 2.0 * overlap(&c.mask, o)) + mine.iter().filter(|t| (c.mask[t.cell()] > 0.0) == t.belongs).count() as f32 * 4.0
@@ -525,15 +547,18 @@ impl Tracker<'_> {
         }
         held.retain(|h| !dropped.contains(&h.0));
         // A point the model would not follow is followed here: against
-        // something, for what looks like it.
+        // something, for what looks like it. Not where the edge model sees
+        // the person too: what may go there is decided on every frame.
         let alike = |t: &Touch, i: usize| key.unlike.iter().any(|u| u.touch.x == t.x && u.touch.y == t.y && u.off(key.small[i]) < 45.0);
         for (p, t, _) in fresh.iter().filter(|f| !dropped.contains(&f.0)) {
             let Some(m) = now[*p].as_mut().filter(|m| (m[t.cell()] > 0.0) != t.belongs) else {
                 continue;
             };
+            let on: Vec<f32> = m.iter().map(|v| (*v > 0.0) as u8 as f32).collect();
+            let other = foreign(&on, &body(&on), t);
             m.iter_mut()
                 .enumerate()
-                .filter(|(i, _)| t.covers(*i) && (t.belongs || alike(t, *i)))
+                .filter(|(i, _)| t.covers(*i) && (t.belongs || alike(t, *i) && (fg[*i] < 0.5 || other[*i] > 0.5)))
                 .for_each(|(_, v)| *v = if t.belongs { 4.0 } else { -4.0 });
         }
 
@@ -815,6 +840,9 @@ struct Plan<'a> {
     part: Rect,
     net: (usize, usize),
     unlike: Vec<Unlike>,
+    /// The bodies of those in the matte on each key frame, when there are
+    /// points against something.
+    bodies: Vec<Vec<bool>>,
 }
 
 /// One frame's matte, and how doubtful it is.
@@ -830,15 +858,22 @@ const BITTEN: &str = "a point against something took part of the person with it"
 
 /// What the next frame's matte is steadied against.
 struct Last {
+    /// From before points took anything away, so that what they take is
+    /// counted in full on every frame.
     alpha: Vec<f32>,
     small: Vec<[f32; 3]>,
     cells: Vec<f32>,
 }
 
 impl Plan<'_> {
-    fn known(&self, frame: i64, small: &[[f32; 3]]) -> Known {
+    /// The key frames before and after a frame.
+    fn beside(&self, frame: i64) -> (usize, usize) {
         let a = self.keys.partition_point(|k| *k <= frame).max(1) - 1;
-        let b = (a + 1).min(self.keys.len() - 1);
+        (a, (a + 1).min(self.keys.len() - 1))
+    }
+
+    fn known(&self, frame: i64, small: &[[f32; 3]]) -> Known {
+        let (a, b) = self.beside(frame);
         let t = if a == b {
             0.0
         } else {
@@ -913,23 +948,19 @@ impl Plan<'_> {
         }
     }
 
-    /// Where points against something take nothing: well inside the person,
-    /// just inside what both models call the person, and round every point
-    /// that belongs. The first is without the second of these.
+    /// Where points against something take nothing: well inside the person
+    /// and round every point that belongs; and just inside what both models
+    /// call the person, unless the point is on something else.
     fn protected(&self, t: &Together) -> (Vec<f32>, Vec<f32>) {
-        /// Cells from the edge a point may reach into what one model calls
-        /// the person, and into what both do.
+        /// Cells from the edge a point may reach into what one model calls the person.
         const ONE: usize = 9;
-        const BOTH: usize = 3;
         // The picture's border is an edge here: a thing may come in from it.
         let inside = |i: usize| i % G > 0 && i % G < G - 1 && i / G > 0 && i / G < G - 1;
         let any: Vec<f32> = (0..CELLS).map(|i| if inside(i) { t.cells[i] } else { 0.0 }).collect();
         let (one, both) = (blur(&erode(&any, ONE), 1.5), blur(&erode(&t.agreed, BOTH), 1.0));
         let asked: Vec<&Touch> = self.order.touches.iter().chain(&self.order.person).filter(|t| t.belongs).collect();
         let round = blur(&(0..CELLS).map(|i| asked.iter().any(|t| t.covers(i)) as u8 as f32).collect::<Vec<_>>(), 0.8);
-        let wide: Vec<f32> = one.iter().zip(&round).map(|(a, b)| a.max(*b)).collect();
-        let narrow = wide.iter().zip(&both).map(|(a, b)| a.max(*b)).collect();
-        (wide, narrow)
+        (one.iter().zip(&round).map(|(a, b)| a.max(*b)).collect(), both)
     }
 
     /// What both models say of a frame, brought together on the grid.
@@ -1108,16 +1139,25 @@ impl Plan<'_> {
 
         // What someone said does not belong, for as long as it is there: its
         // place looks as it did, or the person is in front of it.
+        let whole = (!self.unlike.is_empty()).then(|| alpha.clone());
         let mut keep = None;
         let mut taken = 0.0;
         for u in &self.unlike {
             let i = u.touch.cell();
             if u.off(small[i]) < 45.0 || mid[i] > 0.5 {
-                let (wide, narrow) = keep.get_or_insert_with(|| self.protected(t));
-                // A point on what both models took for the person says that they are wrong there.
-                let keep = if u.inside { wide } else { narrow };
-                let size = (self.order.width, self.order.height);
-                taken += u.erase(&mut alpha, rgb, self.part, size, keep, &surely(&t.agreed, &u.touch));
+                let (always, both, bodies) = keep.get_or_insert_with(|| {
+                    let (always, both) = self.protected(t);
+                    let (a, b) = self.beside(f.at);
+                    let bodies: Vec<bool> = self.bodies[a].iter().zip(&self.bodies[b]).map(|(a, b)| *a || *b).collect();
+                    (always, both, bodies)
+                });
+                // Where both models still take what the point is on for the
+                // person, it says that they are wrong: about that thing, not
+                // about the body beside it.
+                let other = foreign(&t.agreed, bodies, &u.touch);
+                let keep: Vec<f32> = (0..CELLS).map(|i| always[i].max(both[i] * (1.0 - other[i]))).collect();
+                let person: Vec<f32> = t.agreed.iter().zip(&other).map(|(a, o)| a * (1.0 - o)).collect();
+                taken += u.erase(&mut alpha, rgb, self.part, (self.order.width, self.order.height), &keep, &person);
             }
         }
         let taken = taken / t.size;
@@ -1140,7 +1180,7 @@ impl Plan<'_> {
             taken,
         };
         *last = Some(Last {
-            alpha,
+            alpha: whole.unwrap_or(alpha),
             small: small.clone(),
             cells: cells.clone(),
         });
@@ -1354,7 +1394,6 @@ pub fn make(
         masks: vec![Vec::new(); keys.len()],
         seen: vec![Vec::new(); keys.len()],
         against: Vec::new(),
-        inside: Vec::new(),
     };
     std::thread::scope(|scope| -> Result<()> {
         // Several, so that they are ready while the models are still being loaded.
@@ -1429,11 +1468,9 @@ pub fn make(
         masks,
         seen,
         against,
-        inside,
         ..
     } = track;
     let same = |t: &Touch, u: &Unlike| (t.frame, t.x, t.y) == (u.touch.frame, u.touch.x, u.touch.y);
-    unlike.iter_mut().for_each(|u| u.inside = inside.iter().any(|t| same(t, u)));
     unlike.retain(|u| !against.iter().any(|t| same(t, u)));
     let clock = crate::timing::add("cutout: people", clock);
 
@@ -1474,6 +1511,18 @@ pub fn make(
     };
     let mut mine: Vec<Mask> = masks.iter().map(|m| union(m, true)).collect();
     let mut rest: Option<Vec<Mask>> = chosen.contains(&false).then(|| masks.iter().map(|m| union(m, false)).collect());
+    let bodies: Vec<Vec<bool>> = if unlike.is_empty() {
+        Vec::new()
+    } else {
+        let of = |m: &Vec<Option<Mask>>| {
+            let mut all = vec![false; CELLS];
+            for m in m.iter().zip(&chosen).filter(|(_, c)| **c).filter_map(|(m, _)| m.as_ref()) {
+                all.iter_mut().zip(body(&solid(m))).for_each(|(a, b)| *a |= b);
+            }
+            all
+        };
+        masks.iter().map(of).collect()
+    };
     drop(masks);
     // What the edge model saw nobody in for a while on either side is not
     // filled on the other's word alone, unless someone said it belongs.
@@ -1555,6 +1604,7 @@ pub fn make(
         part,
         net,
         unlike,
+        bodies,
     };
     let clock = crate::timing::add("cutout: plan", clock);
 
