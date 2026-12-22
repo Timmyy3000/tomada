@@ -1085,7 +1085,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }
       },
       mediaFix: (asset) =>
-        (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
+        !asset.blocked && (asset.status === "noPreview" || (asset.outside && asset.status === "ready")) && client.copyMediaIn ? "copy" : asset.status === "missing" && client.locateMedia ? "locate" : null,
       fixMedia: async (assetId) => {
         const p = get().project;
         const asset = p?.media.find((m) => m.id === assetId);

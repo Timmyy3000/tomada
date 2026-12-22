@@ -575,7 +575,7 @@ function MediaRow({
   const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
   const detail = problem ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read.")) : undefined;
   // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
-  const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
+  const short = asset.status === "missing" ? "File not found" : asset.blocked ? "Not available" : asset.status === "noPreview" ? "Outside workspace" : undefined;
   const detailId = `media-detail-${asset.id}`;
   const item = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);

@@ -11,6 +11,7 @@
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
+mod place;
 mod reveal;
 mod session;
 mod sidecar;
@@ -66,8 +67,11 @@ fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
 /// Let the viewer read one media file a project uses outside the workspace: that file only, never its folder.
 /// ponytail: the webview names the file, so any media file on disk can be opened; check it against the open
 /// project's media list here if the webview ever loads content that isn't the app's own.
-#[tauri::command]
+#[tauri::command(async)]
 fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    if place::of(&path, &workspace(&app)?) != place::Place::Here {
+        return Err("not on this computer's own disks".into());
+    }
     let file = media_file(&path)?;
     let scope = app.asset_protocol_scope();
     scope.allow_file(&file).map_err(|e| e.to_string())?;
@@ -76,6 +80,22 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
         scope.allow_file(&path).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Whether a project's media file is there: "ready", "missing", or "blocked" for one that is never looked at, because
+/// looking could contact another computer (place.rs).
+#[tauri::command(async)]
+fn media_state(app: tauri::AppHandle, path: String) -> Result<&'static str, String> {
+    Ok(state_of(&path, &workspace(&app)?))
+}
+
+fn state_of(path: &str, workspace: &Path) -> &'static str {
+    match place::of(path, workspace) {
+        place::Place::Away => "blocked",
+        place::Place::Gone => "missing",
+        // One that can't be looked at counts as there: never a false "missing".
+        place::Place::Here => if Path::new(path).try_exists().unwrap_or(true) { "ready" } else { "missing" },
+    }
 }
 
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
@@ -192,6 +212,7 @@ pub fn run() {
             session_projects,
             session_roots,
             allow_media,
+            media_state,
             pick_project,
             show_workspace,
             reveal::reveal_path,
@@ -214,7 +235,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::media_file;
+    use super::{media_file, state_of};
+
+    #[test]
+    fn says_what_is_there_and_never_looks_at_another_computer() {
+        let dir = std::env::temp_dir().join(format!("tomada-media-state-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
+        let state = |name: &str| state_of(dir.join(name).to_str().unwrap(), std::path::Path::new("/nowhere"));
+        assert_eq!((state("clip.mp4"), state("gone.mp4")), ("ready", "missing"));
+        #[cfg(windows)]
+        assert_eq!(state_of(r"\\localhost\none\clip.mp4", &dir), "blocked");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn allows_only_existing_media_files() {

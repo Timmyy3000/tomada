@@ -39,6 +39,8 @@ export interface MediaAsset {
   statusDetail?: string;
   /** Outside the workspace folder: it may preview (the host allowed the file), but export can't read it yet. */
   outside?: true;
+  /** On another computer or a device: never looked at, so there is nothing to play or copy from here. */
+  blocked?: true;
   addedAt: number;
 }
 

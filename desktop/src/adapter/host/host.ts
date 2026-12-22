@@ -159,10 +159,15 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
   for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
 }
 
-/** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
-export async function fileExists(absPath: string): Promise<boolean> {
+/**
+ * Whether a project's media file is still on disk; "blocked" when it is on another computer or a device, which the host
+ * never looks at (src-tauri place.rs). Never through the fs plugin: its scope check looks a path up before refusing it.
+ * A path the host can't tell about counts as present: never a false "missing".
+ */
+export async function mediaState(absPath: string): Promise<boolean | "blocked"> {
   try {
-    return await exists(stripVerbatimPrefix(absPath));
+    const state = await invoke<string>("media_state", { path: stripVerbatimPrefix(absPath) });
+    return state === "blocked" ? state : state !== "missing";
   } catch {
     return true;
   }
@@ -276,7 +281,7 @@ export interface Host {
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
-  fileExists(absPath: string): Promise<boolean>;
+  mediaState(absPath: string): Promise<boolean | "blocked">;
   allowMedia(absPath: string): Promise<boolean>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
@@ -300,7 +305,7 @@ export const host: Host = {
   ensureInWorkspace,
   prepareExport,
   removeExportScraps,
-  fileExists,
+  mediaState,
   allowMedia,
   resolveInWorkspace,
   fileUrl,

@@ -23,7 +23,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     ensureInWorkspace: async (_root, abs) => `media/${abs.split("/").pop()}`,
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     removeExportScraps: vi.fn(async () => {}),
-    fileExists: vi.fn(async () => true),
+    mediaState: vi.fn(async () => true),
     allowMedia: vi.fn(async () => true),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,
     fileUrl: (abs) => `asset://${abs}`,
@@ -364,6 +364,19 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect(inside.allowMedia).not.toHaveBeenCalled();
   });
 
+  it.each(["\\\\server\\share\\a.mp4", "Z:/Films/a.mp4"])("never opens, copies or gives an address for media the host won't look at (%s)", async (path) => {
+    const os = fakeHost({ mediaState: vi.fn(async () => "blocked" as const), ensureInWorkspace: vi.fn(async () => "media/a.mp4") });
+    const client = new DesktopEngineClient(withProject(path), ROOT, os, vi.fn());
+    const media = (await client.openProject("Cut.toma")).media[0]!;
+    expect(media).toMatchObject({ status: "noPreview", blocked: true });
+    expect(media.statusDetail).toContain(`Not available: ${path} isn't on this computer's own disks.`);
+    expect(media).not.toHaveProperty("url");
+    await expect(client.copyMediaIn("Cut.toma", media.id)).rejects.toThrow("Not available");
+    await expect(client.exportVideo("Cut.toma")).rejects.toThrow("a.mp4 can't be exported. Not available");
+    expect(os.allowMedia).not.toHaveBeenCalled();
+    expect(os.ensureInWorkspace).not.toHaveBeenCalled();
+  });
+
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
     const exportEngine = vi.fn(async (): Promise<FakeTransport> => {
       throw new Error("export engine started");
@@ -437,13 +450,13 @@ describe("DesktopEngineClient.exportVideo", () => {
       return responder(m);
     };
     // The original was moved after the project was opened.
-    const os = fakeHost({ fileExists: vi.fn(async () => true) });
+    const os = fakeHost({ mediaState: vi.fn(async () => true) });
     const exportEngine = vi.fn(async () => engine());
     const client = new DesktopEngineClient(t, ROOT, os, exportEngine);
     await client.openProject("Cut.toma");
-    vi.mocked(os.fileExists).mockResolvedValue(false);
+    vi.mocked(os.mediaState).mockResolvedValue(false);
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
-    expect(os.fileExists).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
+    expect(os.mediaState).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
     expect(exportEngine).not.toHaveBeenCalled();
   });
 

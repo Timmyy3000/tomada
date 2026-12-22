@@ -278,8 +278,8 @@ export function mediaFrames(m: EngineMedia, fps: Rational): number {
 export interface MediaOptions {
   /** Playable URL for an absolute path, from the host. */
   mediaUrl?: (absolutePath: string) => string | undefined;
-  /** False when the host knows the file is gone. Undefined: not checked. */
-  present?: boolean;
+  /** False when the host knows the file is gone; "blocked" when it won't look. Undefined: not checked. */
+  present?: boolean | "blocked";
   /** The host opened this file outside the workspace to the viewer (allow_media), so it previews. */
   previewable?: boolean;
   addedAt: number;
@@ -296,18 +296,24 @@ export const exportOutsideRoot = (root: string) => `Export in this app can't rea
 
 export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
 
+/** Media on a share, a network drive or a device: a project can come from somebody else, so nothing here looks at it. */
+export const notLooked = (path: string) =>
+  `Not available: ${stripVerbatim(path)} isn't on this computer's own disks. Tomada hasn't looked at it, because a project from someone else could use it to reach your network. If the file is yours, copy it into the workspace folder yourself and import it from there.`;
+
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
-  const url = o.mediaUrl?.(abs);
+  const blocked = o.present === "blocked";
+  // No address either: loading it would look the file up.
+  const url = blocked ? undefined : o.mediaUrl?.(abs);
   // The engine reads files in any of its roots; preview reads only the workspace folder (the asset scope), so a
   // file outside it would be refused by the viewer while showing ready. Say so instead.
   const outside = outsideWorkspace(o.root, m.path);
-  const status = o.present === false ? "missing" : outside && !o.previewable ? "noPreview" : "ready";
+  const status = o.present === false ? "missing" : blocked || (outside && !o.previewable) ? "noPreview" : "ready";
   const statusDetail =
     status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
       : status === "noPreview"
-        ? outsideRoot(stripVerbatim(o.root))
+        ? blocked ? notLooked(m.path) : outsideRoot(stripVerbatim(o.root))
         : undefined;
   return {
     id: m.hash,
@@ -323,6 +329,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     status,
     ...(statusDetail ? { statusDetail } : {}),
     ...(outside ? { outside: true as const } : {}),
+    ...(blocked ? { blocked: true as const } : {}),
     addedAt: o.addedAt,
   };
 }

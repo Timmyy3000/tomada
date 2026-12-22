@@ -4,7 +4,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, notLooked, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational } from "./time";
@@ -61,7 +61,7 @@ export interface EngineClientOptions {
   /** Unique ids for edit batch_ids. */
   newId?: () => string;
   /** Host check that a linked media file is still on disk (absolute path). Without it, media isn't checked. */
-  mediaPresent?: (absolutePath: string) => Promise<boolean>;
+  mediaPresent?: (absolutePath: string) => Promise<boolean | "blocked">;
   /** Open one media file outside the workspace to the viewer. Resolves false when the host can't. */
   allowMedia?: (absolutePath: string) => Promise<boolean>;
   /** Host mapping from an absolute media path to a URL the webview can play. */
@@ -621,6 +621,7 @@ export class EngineClient implements TomadaClient {
     for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
       const m = p.media.get(hash);
       if (!m) continue;
+      if (outsideWorkspace(this.root, m.path) && (await this.options.mediaPresent?.(mediaPath(this.root, m.path))) === "blocked") throw EngineError.own("media", `${m.name} can't be exported. ${notLooked(mediaPath(this.root, m.path))}`);
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
       if (outsideWorkspace(this.root, m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${exportOutsideRoot(stripVerbatim(this.root))}`);
       if (!this.options.mediaPresent) continue;
@@ -967,7 +968,7 @@ export class EngineClient implements TomadaClient {
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const abs = mediaPath(this.root, m.path);
     const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
-    const previewable = present !== false && !!this.options.allowMedia && outsideWorkspace(this.root, m.path) && (await this.options.allowMedia(abs));
+    const previewable = present !== false && present !== "blocked" && !!this.options.allowMedia && outsideWorkspace(this.root, m.path) && (await this.options.allowMedia(abs));
     const asset = toMediaAsset(m, fps, {
       root: this.root,
       addedAt,

@@ -2,6 +2,7 @@ import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProjec
 import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
+import { notLooked } from "./engine/mapping";
 import { EngineError } from "./engine/mcp";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
@@ -34,7 +35,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "mediaState" | "allowMedia"> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -43,7 +44,7 @@ export class DesktopEngineClient extends EngineClient {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
       // A moved or deleted original shows missing in Media, and Export names it before starting anything.
-      mediaPresent: (abs) => os.fileExists(abs),
+      mediaPresent: (abs) => os.mediaState(abs),
       // Outside the workspace: preview gets that one file (export still can't read it, and says so).
       allowMedia: (abs) => os.allowMedia(abs),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
@@ -207,6 +208,7 @@ export class DesktopEngineClient extends EngineClient {
   async copyMediaIn(projectId: string, assetId: string): Promise<MediaAsset> {
     const from = await this.mediaFile(projectId, assetId);
     if (!from) throw new EngineError("not_found", "That media isn't in this project any more.");
+    if ((await this.os.mediaState(from)) === "blocked") throw EngineError.own("media", notLooked(from));
     const rel = await this.os.ensureInWorkspace(this.workspace, from);
     return this.relinkMedia(projectId, assetId, this.os.resolveInWorkspace(this.workspace, rel));
   }
