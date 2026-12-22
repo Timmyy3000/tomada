@@ -23,12 +23,17 @@ pub fn start() -> Option<Instant> {
 pub fn add(stage: &'static str, since: Option<Instant>) -> Option<Instant> {
     let since = since?;
     let now = Instant::now();
+    put(stage, (now - since).as_secs_f64());
+    Some(now)
+}
+
+/// Add seconds measured elsewhere, such as on the graphics card, to `stage`.
+pub fn put(stage: &'static str, seconds: f64) {
     let mut totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner());
     match totals.iter_mut().find(|t| t.0 == stage) {
-        Some(t) => (t.1, t.2) = (t.1 + (now - since).as_secs_f64(), t.2 + 1),
-        None => totals.push((stage, (now - since).as_secs_f64(), 1)),
+        Some(t) => (t.1, t.2) = (t.1 + seconds, t.2 + 1),
+        None => totals.push((stage, seconds, 1)),
     }
-    Some(now)
 }
 
 /// Print what has been added up since the last report, and start again.

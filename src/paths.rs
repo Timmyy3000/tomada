@@ -85,6 +85,7 @@ pub struct Root {
     app: Option<PathBuf>,
     /// What the call being served may reach. See [`Root::allowed`].
     now: Mutex<Option<Arc<Allowed>>>,
+    cleared: Arc<Mutex<Cleared>>,
 }
 
 /// What may be reached at one moment: folders, and single files for reading.
@@ -110,6 +111,66 @@ impl Allowed {
             Some((file.parent()?.to_path_buf(), vec![file.file_name()?.to_string_lossy().into_owned()]))
         })
     }
+
+    /// Follow `names` down from the allowed folder `from`. A link on the way
+    /// is read, not followed: where it leads is judged as text like any path,
+    /// so none makes the system look anywhere that is not allowed.
+    fn follow_links(&self, from: PathBuf, names: Vec<String>, path: &str, reading: bool) -> Result<PathBuf> {
+        let outside = || refuse(format!("{path:?} points outside the workspace root"));
+        let (mut at, mut left, mut links) = (from, VecDeque::from(names), 0);
+        while let Some(name) = left.pop_front() {
+            let next = at.join(&name);
+            if !fs::symlink_metadata(&next).is_ok_and(|m| m.is_symlink()) {
+                at = next;
+                continue;
+            }
+            links += 1;
+            let target = fs::read_link(&next).ok().filter(|_| links <= MAX_LINKS).ok_or_else(outside)?;
+            let target = spelling::read(&target.to_string_lossy()).map_err(|_| outside())?;
+            let whole = if target.base == Base::Here { spelling::read(&at.to_string_lossy()).ok().and_then(|here| target.onto(&here)) } else { Some(target) };
+            let (folder, inner) = whole.and_then(|w| self.placed(&w, reading)).ok_or_else(outside)?;
+            at = folder;
+            inner.into_iter().rev().for_each(|n| left.push_front(n));
+        }
+        Ok(at)
+    }
+}
+
+/// Outputs this process wrote and had checked against the files no output may
+/// replace, so that writing one again, as a preview does over and over, need
+/// not look at every source file again.
+#[derive(Default)]
+struct Cleared {
+    /// The files they were checked against.
+    kept: Vec<Kept>,
+    /// Each output as it was left, by its path.
+    outputs: HashMap<PathBuf, Identity>,
+}
+
+/// Outputs remembered as cleared: more than the frames of a long sequence of
+/// stills written over and over, in a few megabytes.
+const MOST_CLEARED: usize = 16_384;
+
+impl Cleared {
+    /// Whether `target` is still the very file this process wrote there, under
+    /// no other name, and the files to keep are those it was checked against.
+    fn holds(&self, target: &Path, now: &Identity, kept: &[Kept]) -> bool {
+        now.links == 1 && self.outputs.get(target) == Some(now) && self.kept == kept
+    }
+
+    fn remember(&mut self, target: &Path, kept: &[Kept]) {
+        if self.kept != kept {
+            self.outputs.clear();
+            self.kept = kept.to_vec();
+        }
+        if self.outputs.len() >= MOST_CLEARED {
+            self.outputs.clear();
+        }
+        match Identity::of(target) {
+            Some(now) if now.links == 1 => self.outputs.insert(target.to_path_buf(), now),
+            _ => self.outputs.remove(target),
+        };
+    }
 }
 
 fn real_dir(dir: &Path) -> Result<PathBuf> {
@@ -123,7 +184,7 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
         let main = real_dir(dir)?;
-        Ok(Root { folders: vec![Folder::given(main.clone(), dir)?], main, files: Vec::new(), list: None, app: None, now: Mutex::new(None) })
+        Ok(Root { folders: vec![Folder::given(main.clone(), dir)?], main, files: Vec::new(), list: None, app: None, now: Mutex::new(None), cleared: Arc::default() })
     }
 
     pub fn path(&self) -> &Path {
@@ -234,7 +295,7 @@ impl Root {
     /// either. A file that is gone is judged by its path as written.
     pub fn may_read(&self, path: &str) -> bool {
         let allowed = self.allowed();
-        let led = self.judge(&allowed, path, true).and_then(|(from, names)| self.follow_links(&allowed, from, names, path, true));
+        let led = self.judge(&allowed, path, true).and_then(|(from, names)| allowed.follow_links(from, names, path, true));
         led.is_ok_and(|at| {
             let real = fs::canonicalize(&at).unwrap_or(at);
             allowed.holds(&real) || allowed.files.contains(&real)
@@ -275,34 +336,11 @@ impl Root {
         }
     }
 
-    /// Follow `names` down from the allowed folder `from`. A link on the way
-    /// is read, not followed: where it leads is judged as text like any path,
-    /// so none makes the system look anywhere that is not allowed.
-    fn follow_links(&self, allowed: &Allowed, from: PathBuf, names: Vec<String>, path: &str, reading: bool) -> Result<PathBuf> {
-        let outside = || refuse(format!("{path:?} points outside the workspace root"));
-        let (mut at, mut left, mut links) = (from, VecDeque::from(names), 0);
-        while let Some(name) = left.pop_front() {
-            let next = at.join(&name);
-            if !fs::symlink_metadata(&next).is_ok_and(|m| m.is_symlink()) {
-                at = next;
-                continue;
-            }
-            links += 1;
-            let target = fs::read_link(&next).ok().filter(|_| links <= MAX_LINKS).ok_or_else(outside)?;
-            let target = spelling::read(&target.to_string_lossy()).map_err(|_| outside())?;
-            let whole = if target.base == Base::Here { spelling::read(&at.to_string_lossy()).ok().and_then(|here| target.onto(&here)) } else { Some(target) };
-            let (folder, inner) = whole.and_then(|w| allowed.placed(&w, reading)).ok_or_else(outside)?;
-            at = folder;
-            inner.into_iter().rev().for_each(|n| left.push_front(n));
-        }
-        Ok(at)
-    }
-
     /// Whether `name` in the first root is there and stays in the roots, a
     /// link judged by where it leads. For folders the engine opens by itself.
     pub fn folder(&self, name: &str) -> Option<PathBuf> {
         let allowed = self.look();
-        let at = self.follow_links(&allowed, self.main.clone(), vec![name.to_string()], name, false).ok()?;
+        let at = allowed.follow_links(self.main.clone(), vec![name.to_string()], name, false).ok()?;
         fs::canonicalize(at).ok().filter(|real| real.is_dir() && allowed.holds(real))
     }
 
@@ -329,7 +367,7 @@ impl Root {
         let (from, mut names) = self.judge(allowed, path, false)?;
         let last = path.chars().next_back().is_some_and(|c| c == '/' || (cfg!(windows) && c == '\\'));
         let name = names.pop().filter(|_| !last && !path.ends_with("/.") && !path.ends_with("/..")).ok_or_else(|| refuse(format!("{path:?} does not name a file")))?;
-        let parent = self.follow_links(allowed, from, names, path, false)?;
+        let parent = allowed.follow_links(from, names, path, false)?;
         let dir = fs::canonicalize(parent).map_err(|_| refuse(format!("the directory of {path:?} does not exist")))?;
         if !allowed.holds(&dir) {
             return Err(refuse(format!("{path:?} is outside the workspace root")));
@@ -346,7 +384,7 @@ impl Root {
         let located = self.locate_in(allowed, path, extension)?;
         // The file itself may be a link: judged as those on the way were.
         let (dir, name) = (located.parent().unwrap_or(&self.main).to_path_buf(), located.file_name().unwrap_or_default().to_string_lossy().into_owned());
-        let led = self.follow_links(allowed, dir, vec![name], path, false)?;
+        let led = allowed.follow_links(dir, vec![name], path, false)?;
         let real = fs::canonicalize(&led).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
         if !allowed.holds(&real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
@@ -366,7 +404,7 @@ impl Root {
         if !Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
             return inside;
         }
-        let led = self.judge(&allowed, path, true).and_then(|(from, names)| self.follow_links(&allowed, from, names, path, true));
+        let led = self.judge(&allowed, path, true).and_then(|(from, names)| allowed.follow_links(from, names, path, true));
         // `canonicalize` gives the one real path of a file; the allowed ones are kept by theirs.
         match led.ok().and_then(|at| fs::canonicalize(at).ok()) {
             Some(real) if real.is_file() && allowed.files.contains(&real) => Ok(real),
@@ -420,7 +458,7 @@ impl Root {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
         f.write_all(bytes).map_err(io)?;
         f.sync_all().map_err(io)?;
-        pending.commit()
+        pending.commit(kept)
     }
 
     /// Start an output file without ever opening or truncating an existing
@@ -437,7 +475,8 @@ impl Root {
             return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
         }
         let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: kept.to_vec() };
+        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone() };
+        pending.kept = kept.to_vec();
         pending.check()?;
         Ok(pending)
     }
@@ -457,12 +496,57 @@ fn looks_like(extension: &str, head: &[u8]) -> bool {
     }
 }
 
-/// A file no output may replace, whatever the caller asks: where it is and
-/// what to call it in the refusal.
-#[derive(Clone, Debug)]
+/// A file no output may replace, whatever the caller asks: where it is, from
+/// the first root or in full, and what to call it in the refusal.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     pub file: PathBuf,
     pub what: String,
+}
+
+/// What the system says a file is, links followed. Two names of one file have
+/// one identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Identity {
+    volume: u64,
+    /// The file's number on its volume. Zero: the volume gives none.
+    number: u64,
+    size: u64,
+    links: u64,
+}
+
+impl Identity {
+    #[cfg(unix)]
+    fn of(path: &Path) -> Option<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| Identity { volume: m.dev(), number: m.ino(), size: m.len(), links: m.nlink() })
+    }
+
+    #[cfg(windows)]
+    fn of(path: &Path) -> Option<Identity> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        // No access asked for: enough to be told about the file, and no program that has it open minds.
+        let file = fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return None;
+        }
+        let whole = |high: u32, low: u32| (high as u64) << 32 | low as u64;
+        Some(Identity { volume: info.dwVolumeSerialNumber as u64, number: whole(info.nFileIndexHigh, info.nFileIndexLow), size: whole(info.nFileSizeHigh, info.nFileSizeLow), links: info.nNumberOfLinks as u64 })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn of(_: &Path) -> Option<Identity> {
+        None
+    }
+
+    /// Whether both are one file, where that is certain: a volume that
+    /// numbers its files gives each a number of its own. Size says nothing: a
+    /// file that is being written has another one a moment later.
+    fn same(&self, other: &Identity) -> Option<bool> {
+        (self.volume == other.volume && self.number != 0 && other.number != 0).then_some(self.number == other.number)
+    }
 }
 
 /// True when two paths reach the same file: the same path once links are
@@ -493,9 +577,29 @@ pub struct Pending {
     extension: String,
     overwrite: bool,
     kept: Vec<Kept>,
+    /// Where paths of kept files start.
+    main: PathBuf,
+    allowed: Arc<Allowed>,
+    cleared: Arc<Mutex<Cleared>>,
 }
 
 impl Pending {
+    /// Where a kept file is, when its path may be looked at: a project from
+    /// somebody else can link a file on any server. One that may not cannot be
+    /// where an output goes either. `folders` holds what is known of each folder.
+    fn reach(&self, kept: &Kept, folders: &mut HashMap<Vec<String>, Option<PathBuf>>) -> Option<PathBuf> {
+        let spelled = spelling::read(&kept.file.to_string_lossy()).ok()?;
+        let (from, mut names) = match spelled.base {
+            Base::Here if spelled.up == 0 => (self.main.clone(), spelled.parts),
+            Base::Here => return None,
+            _ => self.allowed.placed(&spelled, true)?,
+        };
+        let name = names.pop()?;
+        let whole = std::iter::once(from.to_string_lossy().into_owned()).chain(names.iter().cloned()).collect();
+        let folder = folders.entry(whole).or_insert_with(|| self.allowed.follow_links(from, names, "", true).ok()).clone()?;
+        self.allowed.follow_links(folder, vec![name], "", true).ok()
+    }
+
     /// Where to write the output. Does not exist yet.
     pub fn tmp(&self) -> &Path {
         &self.tmp
@@ -510,7 +614,7 @@ impl Pending {
         let (path, kind) = (&self.path, self.extension.to_ascii_uppercase());
         let Ok(meta) = fs::symlink_metadata(&self.target) else { return Ok(()) };
         // Before anything else, and whatever `overwrite` says. A link to a kept file counts.
-        if let Some(kept) = self.kept.iter().find(|kept| same_file(&self.target, &kept.file)) {
+        if let Some(kept) = self.replaces() {
             return Err(refuse(format!("{path:?} is {}; an output never replaces it. Choose another name", kept.what)));
         }
         if !meta.is_file() {
@@ -530,10 +634,31 @@ impl Pending {
         Ok(())
     }
 
-    /// Rename the finished temporary file onto the target.
-    pub fn commit(self) -> Result<PathBuf> {
+    /// The kept file that is there under the target's name, if one is.
+    fn replaces(&self) -> Option<&Kept> {
+        let now = Identity::of(&self.target);
+        if now.is_some_and(|now| self.cleared.lock().unwrap_or_else(|e| e.into_inner()).holds(&self.target, &now, &self.kept)) {
+            return None;
+        }
+        let mut folders = HashMap::new();
+        self.kept.iter().find(|kept| {
+            let Some(file) = self.reach(kept, &mut folders) else { return false };
+            let certain = now.zip(Identity::of(&file)).and_then(|(target, kept)| target.same(&kept));
+            self.target == file || certain.unwrap_or_else(|| same_file(&self.target, &file))
+        })
+    }
+
+    /// Rename the finished temporary file onto the target. `kept` is read
+    /// again for this: a render takes a while, and what is there by now may
+    /// have become a source meanwhile.
+    pub fn commit(mut self, kept: &[Kept]) -> Result<PathBuf> {
+        self.kept = kept.to_vec();
         self.check()?;
+        let checked = self.overwrite && fs::symlink_metadata(&self.target).is_ok();
         fs::rename(&self.tmp, &self.target).map_err(|e| Error::new(Code::Io, format!("writing {:?}: {e}", self.path)))?;
+        if checked {
+            self.cleared.lock().unwrap_or_else(|e| e.into_inner()).remember(&self.target, &self.kept);
+        }
         Ok(self.target.clone())
     }
 }
@@ -751,6 +876,141 @@ fn hard_links(_: &fs::Metadata) -> u64 {
 }
 
 #[cfg(test)]
+mod kept_files {
+    use super::*;
+
+    struct Dir(PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder with two sources of one size, `a.png` and `b.png`.
+    fn folder(name: &str) -> (Dir, Root) {
+        let dir = Dir(std::env::temp_dir().join(format!("tomada-paths-{name}-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&dir.0);
+        fs::create_dir_all(dir.0.join("sub")).unwrap();
+        for file in ["a.png", "b.png"] {
+            fs::write(dir.0.join(file), png(file.as_bytes()[0])).unwrap();
+        }
+        let root = Root::new(&dir.0).unwrap();
+        (dir, root)
+    }
+
+    fn png(fill: u8) -> Vec<u8> {
+        [PNG_SIGNATURE, &[fill; 24]].concat()
+    }
+
+    fn kept(files: &[&str]) -> Vec<Kept> {
+        files.iter().map(|f| Kept { file: f.into(), what: format!("{f:?}, a source") }).collect()
+    }
+
+    fn refused(root: &Root, path: &str, kept: &[Kept]) -> bool {
+        match root.write_png(path, &png(0), true, kept) {
+            Ok(_) => false,
+            Err(e) => {
+                assert!(e.code == Code::UnsafePath && e.message.contains("never replaces it"), "{path}: {e:?}");
+                true
+            }
+        }
+    }
+
+    #[test]
+    fn no_name_of_a_source_is_written_over() {
+        let (dir, root) = folder("names");
+        let list = kept(&["a.png", "b.png", "gone.png"]);
+        fs::hard_link(dir.0.join("b.png"), dir.0.join("sub/other.png")).unwrap();
+        for name in ["a.png", "sub/../b.png", "sub/other.png"] {
+            assert!(refused(&root, name, &list), "{name}");
+            assert!(refused(&root, name, &list), "{name}, asked again");
+        }
+        assert!(fs::read(dir.0.join("a.png")).unwrap() == png(b'a') && fs::read(dir.0.join("b.png")).unwrap() == png(b'b'));
+    }
+
+    #[test]
+    fn an_output_written_again_and_again_is_still_checked_when_something_changed() {
+        let (dir, root) = folder("again");
+        let list = kept(&["a.png", "b.png"]);
+        let at = |name: &str| dir.0.join(name);
+        for _ in 0..3 {
+            assert!(!refused(&root, "out.png", &list));
+        }
+        let known = |root: &Root| root.cleared.lock().unwrap().outputs.len();
+        assert_eq!(known(&root), 1, "remembered after it was checked and replaced");
+        // It becomes a source itself.
+        assert!(refused(&root, "out.png", &kept(&["a.png", "b.png", "out.png"])));
+        assert!(!refused(&root, "out.png", &list));
+        // It gets a second name, which a source then goes by.
+        fs::hard_link(at("out.png"), at("c.png")).unwrap();
+        assert!(refused(&root, "out.png", &kept(&["a.png", "b.png", "c.png"])));
+        fs::remove_file(at("c.png")).unwrap();
+        // Something else is put in its place: a second name of a source.
+        assert!(!refused(&root, "out.png", &list));
+        fs::remove_file(at("out.png")).unwrap();
+        fs::hard_link(at("a.png"), at("out.png")).unwrap();
+        assert!(refused(&root, "out.png", &list));
+        assert!(fs::read(at("a.png")).unwrap() == png(b'a'));
+    }
+
+    #[test]
+    fn a_source_put_where_an_output_was_begun_is_not_replaced() {
+        let (dir, root) = folder("meanwhile");
+        let list = kept(&["a.png", "b.png"]);
+        let pending = root.begin("out.png", "png", true, &list).unwrap();
+        fs::write(pending.tmp(), png(0)).unwrap();
+        fs::hard_link(dir.0.join("b.png"), dir.0.join("out.png")).unwrap();
+        assert_eq!(pending.commit(&list).unwrap_err().code, Code::UnsafePath);
+        assert!(fs::read(dir.0.join("b.png")).unwrap() == png(b'b'));
+    }
+
+    #[test]
+    fn an_output_that_became_a_source_while_it_was_made_again_is_not_replaced() {
+        let (dir, root) = folder("became");
+        fs::write(dir.0.join("out.png"), png(b'o')).unwrap();
+        let pending = root.begin("out.png", "png", true, &kept(&["a.png"])).unwrap();
+        fs::write(pending.tmp(), png(0)).unwrap();
+        assert_eq!(pending.commit(&kept(&["a.png", "out.png"])).unwrap_err().code, Code::UnsafePath);
+        assert!(fs::read(dir.0.join("out.png")).unwrap() == png(b'o'));
+    }
+
+    #[test]
+    fn a_source_of_another_size_a_moment_later_is_the_same_source() {
+        let (dir, _root) = folder("sizes");
+        let was = Identity::of(&dir.0.join("a.png")).unwrap();
+        fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap().write_all(b"more").unwrap();
+        let now = Identity::of(&dir.0.join("a.png")).unwrap();
+        assert!(was.size != now.size && was.same(&now) == Some(true), "{was:?} {now:?}");
+        assert_eq!(was.same(&Identity::of(&dir.0.join("b.png")).unwrap()), Some(false));
+        // Without numbers, or on two volumes, nothing is certain and the files themselves decide.
+        assert_eq!(was.same(&Identity { number: 0, ..now }), None);
+        assert_eq!(was.same(&Identity { volume: now.volume ^ 1, ..now }), None);
+    }
+
+    /// A recorder, a copy or another export may be writing a source all the while.
+    #[test]
+    fn a_source_that_is_being_written_is_never_replaced() {
+        let (dir, root) = folder("growing");
+        fs::hard_link(dir.0.join("a.png"), dir.0.join("other.png")).unwrap();
+        let list = kept(&["a.png", "b.png"]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut file = fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap();
+                while !done.load(Ordering::Relaxed) {
+                    file.write_all(&[7; 512]).unwrap();
+                }
+            });
+            let safe = (0..300).all(|_| refused(&root, "a.png", &list) && refused(&root, "sub/../a.png", &list) && refused(&root, "other.png", &list));
+            done.store(true, Ordering::Relaxed);
+            assert!(safe);
+        });
+        assert!(fs::read(dir.0.join("a.png")).unwrap().starts_with(&png(b'a')));
+    }
+}
+
+#[cfg(test)]
 mod judging {
     use super::*;
 
@@ -769,6 +1029,30 @@ mod judging {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The sources an output may not replace come from the project: one is looked at only where its path
+    /// may be, as when it is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_elsewhere_is_not_looked_at() {
+        let (dir, far) = (Dir::new("kept"), Dir::new("kept-far"));
+        for file in [dir.0.join("in/a.png"), far.0.join("a.png")] {
+            fs::write(file, "x").unwrap();
+        }
+        std::os::unix::fs::symlink(&far.0, dir.0.join("door")).unwrap();
+        std::os::unix::fs::symlink("a.png", dir.0.join("in/b.png")).unwrap();
+        let mut root = Root::new(&dir.0).unwrap();
+        let reach = |root: &Root, file: &str| root.begin("out.png", "png", true, &[]).unwrap().reach(&Kept { file: file.into(), what: String::new() }, &mut HashMap::new());
+        let outside = far.0.join("a.png").to_string_lossy().into_owned();
+        for file in [outside.as_str(), "door/a.png", "../x.png", ""] {
+            assert_eq!(reach(&root, file), None, "{file}");
+        }
+        for file in ["in/a.png", "in/b.png", dir.0.join("in/a.png").to_str().unwrap()] {
+            assert_eq!(reach(&root, file), Some(dir.0.join("in/a.png")), "{file}");
+        }
+        root.add_file(&far.0.join("a.png")).unwrap();
+        assert_eq!(reach(&root, &outside), Some(far.0.join("a.png")));
     }
 
     /// Judged by text, a path outside is refused in the same words whether
@@ -818,7 +1102,7 @@ mod judging {
     /// The refusal of a path on another computer says which, that it was not contacted, and what to do.
     #[test]
     fn a_network_path_is_refused_by_name() {
-        let root = Root { main: PathBuf::from("/films"), folders: Vec::new(), files: Vec::new(), list: None, app: None, now: Mutex::new(None) };
+        let root = Root { main: PathBuf::from("/films"), folders: Vec::new(), files: Vec::new(), list: None, app: None, now: Mutex::new(None), cleared: Arc::default() };
         for path in ["\\\\nas\\films\\x.mp4", "//nas/films/x.mp4", "\\\\?\\unc\\nas\\films\\x.mp4", "\\\\?\\GLOBALROOT\\Device\\Mup\\nas\\films\\x.mp4"] {
             let why = match spelling::read_as(path, true) {
                 Ok(Spelled { base: Base::Share(server, _), .. }) => Refused { server: Some(server) },

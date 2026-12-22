@@ -554,7 +554,7 @@ fn what_makes_no_sense_is_refused_and_says_why() {
     s.refused(key("rotation", json!(0), json!({ "x": 1, "y": 1 })), "a rotation key is a number");
     s.refused(
         json!({ "op": "set_keyframe", "layer": "v", "property": "effect", "effect": "b", "param": "radius", "at": 0, "value": 3 }),
-        "a layer has no effects",
+        "has no effect \"b\"",
     );
     s.refused(
         json!({ "op": "set_keyframe", "layer": "old", "property": "opacity", "at": 0, "value": 0 }),

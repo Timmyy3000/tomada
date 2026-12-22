@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { unplayableOf, useUnplayableVersion } from "../../adapter/playability";
 import { sequenceDuration } from "../../domain/edits";
 import type { Clip, Frames, MediaAsset, Project, Sequence, Track } from "../../domain/types";
 import { useEditor } from "../../state/store";
 import { planOf } from "./picturePlan";
-import { PictureQueue, type Stretch } from "./pictureQueue";
+import { PictureQueue, type Failure, type Stretch } from "./pictureQueue";
 
 /** How long a prepared stretch is (seconds): what one edit costs to draw again, against how often playback changes file. */
 export const STRETCH_S = 2;
@@ -73,7 +73,9 @@ export interface ShownPicture {
   /** The picture on screen is the engine's, captions and all. */
   whole: boolean;
   /** Something here isn't drawn yet: "preparing", held until an export ends, or why it couldn't be. */
-  missing: "preparing" | "exporting" | { failed: string } | null;
+  missing: "preparing" | "exporting" | Failure | null;
+  /** Try again what failed. */
+  retry: () => void;
 }
 
 /**
@@ -119,7 +121,8 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   }, [queue, playing]);
 
   const picture = useMemo(() => (active ? withPrepared(seq, project.media, active.stretches, queue.ready) : { seq, media: project.media }), [active, seq, project.media, queue, drawn]);
-  if (!active || frame >= total) return { ...picture, still: null, whole: false, missing: null };
+  const retry = useCallback(() => queue.retry(), [queue]);
+  if (!active || frame >= total) return { ...picture, still: null, whole: false, missing: null, retry };
 
   const here = active.plan.engineOnly(frame, frame + 1) ? active.stretches.find((s) => s.from <= frame && frame < s.to) : undefined;
   const prepared = !!active.stretches.find((s) => s.from <= frame && frame < s.to && queue.ready.has(s.key));
@@ -127,5 +130,5 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
   const still = exact ?? (!playing && here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
-  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? { failed } : exporting && playing ? "exporting" : "preparing" };
+  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : "preparing", retry };
 }

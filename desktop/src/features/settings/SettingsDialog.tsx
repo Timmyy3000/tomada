@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { CircleCheck, Keyboard, Palette as PaletteIcon, Plug, Search, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
@@ -185,6 +185,48 @@ function General() {
             );
           })}
         </div>
+      </section>
+      <NewProjectsFolder />
+    </>
+  );
+}
+
+/** Where New project puts its file, on any drive. Desktop app only. */
+function NewProjectsFolder() {
+  const api = useEditorApi();
+  const { client } = api.getState();
+  const [, changed] = useReducer((n: number) => n + 1, 0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const id = useId();
+  if (!client.pickNewProjectsFolder) return null;
+  const run = async (what: () => Promise<void>) => {
+    setProblem(null);
+    try {
+      await what();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+    changed();
+  };
+  return (
+    <>
+      <hr className={styles.rule} />
+      <section className={styles.section} aria-labelledby={id}>
+        <h3 id={id} className={styles.sectionTitle}>
+          New projects
+        </h3>
+        <p className={styles.folder}>{client.defaultFolder}</p>
+        <div className={styles.folderButtons}>
+          <Button compact onClick={() => void run(() => client.pickNewProjectsFolder!())}>
+            Choose folder…
+          </Button>
+          {client.newProjectsElsewhere && (
+            <Button compact variant="quiet" onClick={() => void run(() => client.resetNewProjectsFolder!())}>
+              Use the Tomada folder
+            </Button>
+          )}
+        </div>
+        {problem && <p role="alert">{problem}</p>}
       </section>
     </>
   );

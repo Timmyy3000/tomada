@@ -3,6 +3,8 @@ import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarge
 import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
+import type { Layer } from "../../domain/layers";
+import { animationOf, type RawLane, type RawMotion } from "./layerMotion";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
@@ -94,6 +96,36 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
   }, 0);
 }
 
+/** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
+export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
+  if (!Array.isArray(layers)) return [];
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  return (layers as Raw[]).map((l): Layer => {
+    const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
+    const start = parseTime(own.start ?? 0);
+    const from = frameAt(start, fps);
+    const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
+    const scale = typeof l.scale === "object" ? l.scale?.x : l.scale;
+    return {
+      id: l.id,
+      kind: l.kind === "vector" ? "vector" : "text",
+      start: from,
+      end: own.duration != null ? from + spanFrames(start, parseTime(own.duration), fps).duration : Math.max(from + 1, end),
+      x: l.x ?? 0,
+      y: l.y ?? 0,
+      opacity: (l.opacity ?? 1) * 100,
+      ...(l.text !== undefined ? { words: l.text } : {}),
+      ...(l.size_px !== undefined ? { size: l.size_px } : {}),
+      ...(l.color !== undefined ? { color: l.color } : {}),
+      ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
+      ...(l.hidden ? { hidden: true } : {}),
+      ...(l.locked ? { locked: true } : {}),
+      ...(scale != null && scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(animation.length ? { animation } : {}),
+    };
+  });
+}
+
 export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
   let maxVideo = 0;
   let maxAudio = 0;
@@ -129,7 +161,9 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
       ...placement(c),
-      ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
+      // A mask, or an effect file, can leave parts of the picture see-through.
+      ...(c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
+      ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
@@ -293,8 +327,10 @@ export interface MediaOptions {
   mediaUrl?: (absolutePath: string) => string | undefined;
   /** False when the host knows the file is gone. Undefined: not checked. */
   present?: boolean;
-  /** The host opened this file outside the workspace to the viewer (allow_media), so it previews. */
-  previewable?: boolean;
+  /** A file is there under its name, but not this one. */
+  other?: true;
+  /** The user's answer about a file outside the workspace. */
+  answer?: { state: "ask" | "refused" | "blocked" | "looking" | "ready" | "missing"; network: boolean };
   addedAt: number;
   root: string;
 }
@@ -311,15 +347,23 @@ export const outsideRoot = (root: string) => `Preview and export in this app can
 
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
-  const url = o.mediaUrl?.(abs);
   // The engine reads files in any of its roots; preview reads only the workspace folder (the asset scope), so a
   // file outside it would be refused by the viewer while showing ready. Say so instead.
   const outside = outsideWorkspace(o.root, m.path);
-  const status = o.present === false ? "missing" : outside && !o.previewable ? "noPreview" : "ready";
+  const opened = o.answer?.state === "ready";
+  const looking = o.answer?.state === "looking";
+  const status = o.present === false ? "missing" : looking ? "analyzing" : outside && !opened ? "noPreview" : "ready";
+  // Only a file the app may look at has a URL: asking for it is a look.
+  const url = outside && !opened ? undefined : o.mediaUrl?.(abs);
+  const asks = status === "noPreview" && o.answer && o.answer.state !== "blocked" ? { path: abs, network: o.answer.network, refused: o.answer.state === "refused" } : undefined;
   const statusDetail =
-    status === "missing"
+    status === "missing" && o.other
+      ? `The file at ${stripVerbatim(m.path)} is another one with the same name. Put this one back, or choose Locate… to show where it is now.`
+      : status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
-      : status === "noPreview"
+      : asks
+        ? `It's outside this project's folder${asks.network ? ", on another computer" : ""}, at ${abs}. Choose Allow in Media to use it.`
+        : status === "noPreview"
         ? outsideRoot(stripVerbatim(o.root))
         : undefined;
   return {
@@ -336,6 +380,8 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
     status,
     ...(statusDetail ? { statusDetail } : {}),
     ...(outside ? { outside: true as const } : {}),
+    ...(asks ? { asks } : {}),
+    ...(looking ? { looking: true as const } : {}),
     addedAt: o.addedAt,
   };
 }
@@ -382,9 +428,10 @@ const PERCENT = new Set(["scale", "opacity"]);
 const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
 const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
-/** A clip's key lanes as the app's tracks, empty ones left out, and a mask's, which the app has no controls for. */
+/** A clip's key lanes as the app's tracks, empty ones left out, and those the app has no controls for: an effect file's params (one can be called "radius" too) and a mask's. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
-  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask").map(({ property, effect, param, keys }) => ({
+  const blur = (id: unknown) => c.effects?.some((e) => e.id === id && e.effect === "blur");
+  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
@@ -455,6 +502,7 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
+  layerState: "Hiding and locking text and graphics isn't available yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -775,7 +823,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "removeEffect":
     {
       // Bypass is counted in the cap, so it plays no part here.
-      const why = effectProblem((clipOf(ctx, op.clipId).effects ?? []).map(({ bypass: _b, ...e }) => e), op);
+      const why = effectProblem((clipOf(ctx, op.clipId).effects ?? []).map((e) => ({ id: e.id, effect: e.effect, radius: e.radius ?? 0 })), op);
       if (why) throw invalid(why);
       return [effectOp(op)];
     }
@@ -838,6 +886,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "captionTrack":
       return [{ op: "set_caption_track", ...op.patch }];
 
+    case "layerState":
     case "props":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");

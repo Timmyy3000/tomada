@@ -18,7 +18,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
+use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
@@ -556,6 +556,8 @@ pub struct Workspace {
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
+    /// What files say of their colours, for media whose index does not hold it.
+    matrices: HashMap<String, String>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -693,6 +695,11 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
+        if let Some(looks) = layer.looks(Some(frame), &scene.files)? {
+            for step in &looks.steps {
+                field(&mut h, "layer effect", &step.identity());
+            }
+        }
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
         field(&mut h, "caption", &cue.stored);
@@ -722,6 +729,8 @@ struct Scene {
     background: Option<image::Rgba>,
     /// The asset hash of `background`.
     still: Option<String>,
+    /// The effect files its layers draw with.
+    files: look::Files,
     /// The shape masks of the clips a range of frames shows, laid out, by clip.
     masks: HashMap<usize, mask::Laid>,
 }
@@ -750,12 +759,12 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over });
+            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
         }
-        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over });
+        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over, looks: None });
         out
     }
 }
@@ -778,9 +787,21 @@ struct Drawn {
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
     poser: Option<Poser>,
+    /// Its effects, when any is drawn.
+    stack: Option<LayerStack>,
     /// The layer as the project stores it: its canonical JSON. With the
     /// assets it names by hash, this is all that decides how it is drawn.
     stored: Vec<u8>,
+}
+
+/// The effects of a layer and what they are drawn with.
+struct LayerStack {
+    effects: Vec<Effect>,
+    lanes: Vec<Keyframes>,
+    /// The layer's box at rest, which is the picture the effects see.
+    bounds: Rect,
+    /// The layer's own opacity. It comes after the effects.
+    opacity: f32,
 }
 
 enum Rig {
@@ -830,6 +851,24 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
     }
 
+    /// What the layer's effects do at an output frame, or at rest. `None`: it
+    /// has none, or is not on screen.
+    fn looks(&self, frame: Option<i64>, files: &look::Files) -> Result<Option<Looks>> {
+        let Some(stack) = &self.stack else { return Ok(None) };
+        let (at, pose) = match (frame, &self.poser) {
+            (Some(frame), _) if !self.covers(frame) => return Ok(None),
+            (Some(frame), Some(poser)) => (Some(poser.seconds(frame)?), self.pose(frame)?),
+            _ => (None, None),
+        };
+        if pose.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        // Seconds since the layer appeared: moving it in time changes no picture.
+        let steps = look::stack(&stack.effects, &stack.lanes, at, at.map_or(0.0, |t| t.as_f64()), files)?;
+        let place = look::Place::layer(stack.bounds, pose.map_or(svg::IDENTITY, |p| p.map()));
+        Ok(Some(Looks { steps, place, fade: pose.map_or(stack.opacity, |p| p.opacity as f32) }))
+    }
+
     /// The layer as it appears in a frame.
     fn paints(&self) -> Vec<Paint<'_>> {
         match &self.laid {
@@ -862,7 +901,8 @@ impl Drawn {
         if keyed.is_some_and(|p| p.flat()) {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
         }
-        let alpha = keyed.map_or(self.color[3], |p| p.opacity as f32) as f64;
+        // With effects, the opacity comes after them.
+        let alpha = keyed.filter(|_| self.stack.is_none()).map_or(self.color[3], |p| p.opacity as f32) as f64;
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
         let [r, g, b, _] = self.color;
@@ -939,7 +979,7 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
+        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -947,19 +987,25 @@ impl Scene {
         self.layers.iter().map(|l| l.made(frame)).collect()
     }
 
+    /// Per layer, what its effects do at `frame`. See [`Drawn::looks`].
+    fn looks(&self, frame: Option<i64>) -> Result<Vec<Option<Looks>>> {
+        self.layers.iter().map(|l| l.looks(frame, &self.files)).collect()
+    }
+
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is behind a clip.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], seats: &[Option<usize>]) -> Vec<Group<'a>> {
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
             .iter()
             .zip(made)
+            .zip(looks)
             .zip(seats)
-            .filter_map(|((layer, posed), seat)| {
+            .filter_map(|(((layer, posed), looks), seat)| {
                 let over = (*seat)?;
                 Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over },
+                    None => Group { paints: layer.paints(), blur: 0.0, over, looks },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks },
                 })
             })
             .collect();
@@ -1186,7 +1232,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2243,8 +2289,9 @@ impl Workspace {
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
-        if plates.iter().any(|p| !p.steps.is_empty()) {
-            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), plates);
+        let files = crate::render::files(crate::render::steps_of(plates, groups));
+        if !files.is_empty() {
+            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files);
         }
         let out = renderer.render(width, height, background, plates, groups);
         out.map_err(|e| self.let_go(e, &[]))
@@ -2271,7 +2318,7 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&asset(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&asset(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset(hash)).collect::<Result<Vec<_>>>()?;
                 let fonts: Vec<&[u8]> = fonts.iter().map(|f| f.as_slice()).collect();
@@ -2280,7 +2327,7 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&asset(&v.svg)?)?;
@@ -2289,10 +2336,15 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stack: None, stored: json }
             }
         };
-        drawn.poser = rate.map(|rate| Poser::new(layer, drawn.line_box(layer), rate).grouped(state, layer));
+        let bounds = drawn.line_box(layer);
+        drawn.poser = rate.map(|rate| Poser::new(layer, bounds, rate).grouped(state, layer));
+        if let Some(s) = layer.staging().filter(|s| s.effects.iter().any(|e| !e.bypass)) {
+            let opacity = std::mem::replace(&mut drawn.color[3], 1.0);
+            drawn.stack = Some(LayerStack { effects: s.effects.clone(), lanes: s.keyframes.clone(), bounds, opacity });
+        }
         Ok(drawn)
     }
 
@@ -2306,7 +2358,7 @@ impl Workspace {
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let layers = state.layers.iter().map(|l| Self::lay(conn, l, state, rate)).collect::<Result<Vec<_>>>()?;
-        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), masks: HashMap::new() })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), files: Default::default(), masks: HashMap::new() })
     }
 
     /// The cues that show on output frames `first .. end`, laid out, unless
@@ -2344,8 +2396,10 @@ impl Workspace {
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
+        let clock = timing::start();
         let made = scene.made(frame)?;
-        let mut groups = scene.groups(&made, seats);
+        let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
+        timing::add("cpu: pose the layers", clock);
         if let Some(frame) = frame {
             groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
         }
@@ -2358,8 +2412,9 @@ impl Workspace {
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let state = &*order::shown(state);
-        let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, &[], &vec![Some(0); state.layers.len()], None)
+        let mut scene = self.scene(conn, state)?;
+        scene.files = self.effect_files(conn, state, &[], None)?;
+        self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
@@ -2393,7 +2448,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0 }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -2436,10 +2491,13 @@ impl Workspace {
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
         // Hidden layers are not even laid out.
         let state = &*order::shown(state);
+        let clock = timing::start();
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
+        let clock = timing::add("prepare: lay out every layer", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = state.layers.is_empty();
         // With a motion or captions in the scene every frame is its own picture.
@@ -2459,7 +2517,9 @@ impl Workspace {
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
-        let effect_files = self.effect_files(conn, tl, &stacks)?;
+        let clock = timing::add("prepare: check the media files", clock);
+        let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)))?;
+        scene.files = effect_files.clone();
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
         for clip in files.keys().copied().collect::<Vec<_>>() {
@@ -2560,6 +2620,7 @@ impl Workspace {
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
 
+        timing::add("prepare: place the clips and make the keys", clock);
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
@@ -2613,7 +2674,9 @@ impl Workspace {
                     still = Some(self.composite(&scene, None, &[], &seats[offset], at(k))?);
                 }
                 let rgb = still.as_ref().unwrap();
+                let clock = timing::start();
                 sink(k, rgb)?;
+                timing::add("encode: hand the frame on", clock);
                 (composited, _) = (true, how.push(How::Rendered));
                 if let Some(key) = key {
                     self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
@@ -2630,13 +2693,13 @@ impl Workspace {
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
                 if !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
-                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media].index, source, last, preview)?);
+                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
                     if !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
                         let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
-                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash].index, first, last, preview)?);
+                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview)?);
                     }
                 }
             }
@@ -2701,6 +2764,7 @@ impl Workspace {
             }
         }
         timing::report("frames", end - first);
+        let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.
         for (clip, reader) in readers {
             if reader.unfinished() {
@@ -2712,18 +2776,42 @@ impl Workspace {
                 self.warm.keep(mattes[&clip].clone(), reader);
             }
         }
+        timing::add("decode: stop the decoders", clock);
         Ok(Pass { stacks, composited, how, keys })
+    }
+
+    /// What a file says its colours were made with, where that decides how it
+    /// is read: from its index, or asked of the file once and then kept.
+    fn matrix(&mut self, file: &Path, height: u32, media: &timeline::Media) -> Result<Option<String>> {
+        if height < media::HD || media.index.matrix.is_some() {
+            return Ok(media.index.matrix.clone());
+        }
+        if let Some(said) = self.matrices.get(&media.info.hash) {
+            return Ok(Some(said.clone()));
+        }
+        let said = media::matrix(file)?;
+        // A project that cannot be written to is asked about again by the next process.
+        if let Some(Ok(conn)) = self.stamps.0.as_ref().map(|p| store::open(p)) {
+            let _ = store::set_media_matrix(&conn, &media.info.hash, &said);
+        }
+        self.matrices.insert(media.info.hash.clone(), said.clone());
+        Ok(Some(said))
     }
 
     /// A decoder of `file` (with its picture size) from frame `first` to
     /// `last`: one the last request left just behind, or a new one.
-    fn reader(&mut self, file: &(PathBuf, u32, u32), index: &media::Index, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
+    fn reader(&mut self, file: &(PathBuf, u32, u32), media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         if let Some(reader) = self.warm.take(file, first, last) {
             return Ok(reader);
         }
+        let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
+        let index = &media.index;
+        let matrix = self.matrix(&file.0, file.2, media)?;
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref())
+        let reader = FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
+        timing::add("decode: start a decoder", clock);
+        reader
     }
 
     /// The key of one piece of a media file's decoded sound: this build, the
@@ -3110,18 +3198,16 @@ impl Workspace {
     }
 
     /// The files no output of a project may replace: the project itself and
-    /// every source file it links, wherever each is now.
-    fn kept(&self, project: &str, library: &Library) -> Vec<Kept> {
-        let mut kept = Vec::new();
-        if let Ok(file) = self.root.existing(project, "toma") {
-            kept.push(Kept { file, what: "the project file".into() });
-        }
-        for media in library.values() {
-            if let Ok(file) = self.media_file(&media.info) {
-                kept.push(Kept { file, what: format!("{:?}, a source file this project links", media.info.name) });
-            }
-        }
-        kept
+    /// every source file it links. Where each is now is looked up only when an
+    /// output would replace something, in one order so that two lists compare.
+    /// Read from the project at each call: anyone may have linked a file since the last.
+    fn kept(&self, conn: &Connection, project: &str) -> Result<Vec<Kept>> {
+        let mut infos = store::media_infos(conn)?;
+        infos.iter_mut().for_each(|m| self.place(conn, m));
+        let sources = infos.iter().map(|m| Kept { file: PathBuf::from(&m.path), what: format!("{:?}, a source file this project links", m.name) });
+        let mut kept: Vec<Kept> = std::iter::once(Kept { file: PathBuf::from(project), what: "the project file".into() }).chain(sources).collect();
+        kept[1..].sort_by(|a, b| (&a.file, &a.what).cmp(&(&b.file, &b.what)));
+        Ok(kept)
     }
 
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`.
@@ -3153,7 +3239,7 @@ impl Workspace {
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
-        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(&conn, project)?)?;
         self.job.stage(0.0, 0.9);
         let (mixed, master_gain_db, normalization) = match options.loudness_target {
             None => {
@@ -3209,7 +3295,7 @@ impl Workspace {
         let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
         self.job.check()?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
@@ -3469,7 +3555,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
-        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
         let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
@@ -3481,22 +3567,27 @@ impl Workspace {
         let mut each = frame_hashes.then(Vec::new);
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
+            let clock = timing::start();
             all.update(rgb);
             if let Some(each) = each.as_mut() {
                 each.push(sha256_hex(rgb));
             }
+            timing::add("of handing on: hash the frame", clock);
             encoder.frame(rgb)
         })?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
         self.job.check()?;
+        let clock = timing::start();
         encoder.finish()?;
+        timing::add("encode: wait for the encoder to finish", clock);
+        timing::report("file", end_frame - first_frame);
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
         self.job.progress(0.5, "writing the file");
         self.job.check()?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
@@ -3702,7 +3793,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        let pending = self.root.begin(output, "otio", overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, "otio", overwrite, &self.kept(&conn, project)?)?;
         let root = self.root.path().to_path_buf();
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
         let url = |m: &MediaInfo| {
@@ -3730,7 +3821,7 @@ impl Workspace {
         }
         let bytes = serde_json::to_vec_pretty(&doc).expect("timeline serialises");
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format: "otio".into(), file_sha256: sha256_hex(&bytes), report })
     }
 
@@ -3747,10 +3838,9 @@ impl Workspace {
         };
         let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| Error::new(Code::InvalidRequest, format!("revision {revision} has no captions to export")))?;
         let text = crate::captions::sidecar(track, format == "vtt")?;
-        let library = self.library(&conn)?;
-        let pending = self.root.begin(output, &format, overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, &format, overwrite, &self.kept(&conn, project)?)?;
         std::fs::write(pending.tmp(), text.as_bytes()).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         let mut report = ExportReport::default();
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
@@ -3926,9 +4016,12 @@ impl Workspace {
     /// `without` were hidden.
     #[allow(clippy::too_many_arguments)]
     pub fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, without: &[DrawnItem], clean: bool) -> Result<Render> {
+        let clock = timing::start();
         let conn = self.open(project)?;
         let (revision, mut state, state_hash) = store::replay(&conn, revision)?;
+        let clock = timing::add("prepare: open the project and read its history", clock);
         let library = self.library(&conn)?;
+        timing::add("prepare: list the media", clock);
         if let Some(frame) = frame {
             Self::on_timeline(&state, frame)?;
         }
@@ -3961,7 +4054,7 @@ impl Workspace {
             }
         };
         let clock = timing::start();
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
         let clock = timing::add("output: write the PNG", clock);
         if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
             self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
@@ -4274,7 +4367,7 @@ impl Workspace {
             }
             Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
             Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
-            Request::EffectTest { project, effect, output, clip, overwrite } => out(self.effect_test(&project, &effect, &output, clip.as_deref(), overwrite)?),
+            Request::EffectTest { project, effect, output, clip, layer, overwrite } => out(self.effect_test_on(&project, &effect, &output, clip.as_deref(), layer.as_deref(), overwrite)?),
             Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
             Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
             Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),

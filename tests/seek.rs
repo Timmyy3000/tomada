@@ -37,7 +37,7 @@ fn make(file: &Path, rate: &str, input: &[&str], codec: &[&str]) {
 }
 
 fn run(file: &Path, first: i64, last: i64, seek: Option<&media::Seek>) -> Vec<Vec<u8>> {
-    let mut reader = FrameReader::open(file, 160, 90, first, last, seek).unwrap();
+    let mut reader = FrameReader::open(file, 160, 90, first, last, seek, None).unwrap();
     (first..=last).map(|f| reader.frame(f).unwrap().to_vec()).collect()
 }
 
@@ -106,7 +106,7 @@ fn a_kept_decoder_reads_on() {
     make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
     let (_, index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
     let whole = run(&file, 0, 179, None);
-    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref()).unwrap();
+    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref(), None).unwrap();
     assert!(reader.frame(50).unwrap() == whole[50]);
     assert!(reader.serves(51, 51) && reader.serves(50, 50) && reader.serves(50 + media::WARM_REACH, 170));
     assert!(!reader.serves(49, 49), "it cannot go back");

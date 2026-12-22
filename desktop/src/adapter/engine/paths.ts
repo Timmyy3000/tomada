@@ -6,8 +6,9 @@
 
 /** Drop the Windows verbatim prefix (\\?\C:\x, \\?\UNC\host\share) before a path reaches the UI. */
 export function stripVerbatim(p: string): string {
-  if (p.startsWith("\\\\?\\UNC\\")) return `\\\\${p.slice(8)}`;
-  if (p.startsWith("\\\\?\\")) return p.slice(4);
+  if (/^\\\\\?\\UNC\\/i.test(p)) return `\\\\${p.slice(8)}`;
+  // Only before a drive: what else can follow (GLOBALROOT, Volume{…}) is no path without it.
+  if (/^\\\\\?\\[A-Za-z]:/.test(p)) return p.slice(4);
   return p;
 }
 
@@ -50,15 +51,29 @@ export function relativeTo(root: string, abs: string): string | null {
  * for media outside it, on Windows in the \\?\ form, which is used as it is without the prefix.
  */
 export function mediaPath(root: string, p: string): string {
-  return isAbsolute(p) ? stripVerbatim(p) : joinRoot(root, p);
+  if (isAbsolute(p)) return stripVerbatim(p);
+  // One that climbs out is named by where it leads, as the native side works it out too.
+  if (!/(^|[\\/])\.\.([\\/]|$)/.test(p)) return joinRoot(root, p);
+  const abs = normalize(joinRoot(root, p));
+  return root.includes("\\") ? abs.replace(/\//g, "\\") : abs;
 }
 
 /**
- * Whether MediaInfo.path is a file outside `root`: only an absolute path (0.15) can be, and only when it isn't under
- * the root. Preview and export in this app read the root alone, so this is the one test for both.
+ * Whether MediaInfo.path is to be taken for a file outside `root`: anything but a plain relative path that stays in it,
+ * or a plain path under it from the same drive (or, elsewhere than on Windows, from /). Windows has many more ways to
+ * write a path, some of which reach another computer, so none of those is worked out here: the native side is asked
+ * (src-tauri/src/outside.rs), and what it doesn't know is not opened.
  */
 export function outsideWorkspace(root: string, p: string): boolean {
-  return isAbsolute(p) && relativeTo(root, stripVerbatim(p)) === null;
+  const drive = /^(?:\\\\\?\\)?([A-Za-z]:[\\/].*)$/.exec(p)?.[1];
+  const posix = root.startsWith("/") && !root.startsWith("//") && /^\/(?![\\/])/.test(p) ? p : undefined;
+  const relative = /^[\\/]/.test(p) || /^[A-Za-z]:/.test(p) ? undefined : p;
+  const path = drive ?? posix ?? relative;
+  if (path === undefined) return true;
+  // A colon names a stream, or a drive again; Windows reads "..." and ".. " as it likes.
+  const parts = path.slice(drive ? 3 : 0).split(/[\\/]/);
+  if (!posix && parts.some((s) => s.includes(":") || (/^[. ]+$/.test(s) && s !== "." && s !== ".."))) return true;
+  return relativeTo(root, relative === undefined ? path : `${normalize(root)}/${relative}`) === null;
 }
 
 /** A path relative to the root, made absolute for display, in the root's own style. */

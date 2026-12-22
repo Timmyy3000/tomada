@@ -16,8 +16,10 @@ import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
 import { barHeight, levelAt, usePeaks } from "./peaks";
 import { envelopePath } from "../timeline/Waveform";
-import { UnplayableMark } from "./UnplayableMark";
+import { UnplayableMark, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { flushSync } from "react-dom";
+import { useListWindow } from "./listWindow";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -81,6 +83,10 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Unknown until measured (and 0 while collapsed): keep the last width.
   const [width, setWidth] = useState<number | null>(null);
   const hasProject = project !== null;
+  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath, not its elements.
+  const effects = useEditor((s) => s.railTool === "effects");
+  const text = useEditor((s) => s.railTool === "text");
+  const elsewhere = docked && (effects || text);
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -91,7 +97,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [hasProject]);
+  }, [hasProject, elsewhere]);
   const { view, columns, narrow, forcedList } = mediaLayout(width, preferred);
   const toggleView = () => {
     const next = preferred === "grid" ? "list" : "grid";
@@ -133,15 +139,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // The panel stays mounted while collapsed so search, filters and import results survive.
   // Chromium drops a scroll offset under display: none, so keep it and put it back on reopen.
   const open = useMediaOpen();
   const listScroll = useRef(0);
-  useLayoutEffect(() => {
-    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
-  }, [open]);
   const collapse = () => {
     document.getElementById(RAIL_MEDIA_ID)?.focus();
     setMediaCollapsed(true);
@@ -162,6 +164,17 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     return [...list].sort(cmp[sort]);
   }, [media, folderId, type, query, sort]);
 
+  // A long film has a thousand files: only those in view are drawn.
+  const drawn = useListWindow(visible.length, columns, [sort, type, folderId, query].join("|"), [view, columns, width].join("|"));
+  const listRef = drawn.scroller;
+  useLayoutEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
+  }, [open]);
+  const bring = (id: Id) => {
+    const i = visible.findIndex((m) => m.id === id);
+    if (i >= 0) drawn.bring(i);
+  };
+
   // Linked selection: a clip picked on the timeline highlights its source here. A pick made
   // while the panel was hidden is scrolled to on reopen (after the restored offset); an
   // unchanged selection leaves the restored offset alone.
@@ -169,6 +182,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   useEffect(() => {
     if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
     scrolledTo.current = selectedAssetId;
+    bring(selectedAssetId);
     const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
     row?.scrollIntoView?.({ block: "nearest" });
   }, [selectedAssetId, open]);
@@ -232,9 +246,6 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   };
   // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
-  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath.
-  const effects = useEditor((s) => s.railTool === "effects");
-  const text = useEditor((s) => s.railTool === "text");
   const importButton = (
     <>
       {!forcedList && (
@@ -261,7 +272,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     s.previewSource(id);
   };
 
-  const focusRow = (id: Id) => listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus();
+  const focusRow = (id: Id) => (flushSync(() => bring(id)), listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus());
 
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!visible.length) return;
@@ -321,7 +332,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
   if (!project) return null;
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
-  const tabStop = activeIdx >= 0 ? activeIdx : 0;
+  const tabStop = activeIdx >= drawn.from && activeIdx < drawn.to ? activeIdx : drawn.from;
   const heading = folderId === null ? "All media" : (folders.find((f) => f.id === folderId)?.name ?? "All media");
   const folderLabels: Record<string, string> = { all: `All media (${media.length})` };
   for (const f of folders) folderLabels[f.id] = `${f.name} (${media.filter((m) => m.folderId === f.id).length})`;
@@ -504,7 +515,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       ) : (
         <OverlayScroll
           wrapperClassName={styles.listWrap}
-          viewportRef={listRef}
+          viewportRef={drawn.attach}
           className={view === "grid" ? styles.grid : styles.list}
           style={view === "grid" ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
           role="listbox"
@@ -515,7 +526,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             if (open) listScroll.current = e.currentTarget.scrollTop;
           }}
         >
-          {visible.map((m, i) => (
+          {drawn.before > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.before }} />}
+          {visible.slice(drawn.from, drawn.to).map((m, i) => (
             <MediaRow
               key={m.id}
               grid={view === "grid"}
@@ -527,12 +539,15 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               selected={m.id === selectedAssetId}
               inSource={playTarget === "source" && sourceAssetId === m.id}
               used={used.has(m.id)}
-              tabIndex={i === tabStop ? 0 : -1}
+              index={drawn.from + i}
+              count={visible.length}
+              tabIndex={drawn.from + i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
               onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
               onPointerDown={(e) => onItemPointerDown(e, m)}
             />
           ))}
+          {drawn.after > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.after }} />}
         </OverlayScroll>
       )}
 
@@ -551,6 +566,8 @@ function MediaRow({
   selected,
   inSource,
   used,
+  index,
+  count,
   tabIndex,
   onClick,
   onDoubleClick,
@@ -560,13 +577,16 @@ function MediaRow({
   /** Below the grid's width (UX): one line, the extension always shown, and no used check (said in the name instead). */
   compact: boolean;
   /** What can be done about a file Tomada can't use here (store.mediaFix). */
-  fix: "copy" | "locate" | null;
+  fix: "allow" | "copy" | "locate" | null;
   onFix: () => void;
   asset: MediaAsset;
   fps: number;
   selected: boolean;
   inSource: boolean;
   used: boolean;
+  /** Its place in the whole list, which is only partly on the page. */
+  index: number;
+  count: number;
   tabIndex: number;
   onClick: () => void;
   onDoubleClick: () => void;
@@ -575,7 +595,7 @@ function MediaRow({
   const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
   const detail = problem ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read.")) : undefined;
   // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
-  const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
+  const short = asset.status === "missing" ? "File not found" : asset.asks ? "Not allowed" : asset.status === "noPreview" ? "Outside workspace" : undefined;
   const detailId = `media-detail-${asset.id}`;
   const item = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
@@ -586,12 +606,14 @@ function MediaRow({
   const meta = problem
     ? (short ?? detail!)
     : asset.status === "analyzing"
-      ? "Analyzing…"
+      ? asset.looking ? "Still looking…" : "Analyzing…"
       : formatRuler(asset.duration, fps);
   return (
     <div
       role="option"
       aria-selected={selected}
+      aria-posinset={index + 1}
+      aria-setsize={count}
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[grid ? styles.tile : styles.row, problem && styles.problem].filter(Boolean).join(" ")}
@@ -664,9 +686,9 @@ function MediaRow({
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            title={fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
+            title={fix === "allow" ? "Let this project use this file" : fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
           >
-            {fix === "copy" ? "Copy into workspace" : "Locate…"}
+            {fix === "allow" ? "Allow" : fix === "copy" ? "Copy into workspace" : "Locate…"}
           </button>
         )}
       </span>
@@ -796,6 +818,7 @@ function textMeasure(): CanvasRenderingContext2D | null {
 
 function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; duration: string; grid: boolean; fps: number; used: boolean }) {
   const poster = usePoster(asset);
+  const engineDraws = useEngineDraws();
   const [broken, setBroken] = useState<string | null>(null);
   // On a tile the duration sits on the picture; in a row it's the line under the name.
   const badge = grid && asset.status === "ready" && <span className={styles.durationBadge}>{formatRuler(asset.duration, fps)}</span>;
@@ -810,9 +833,11 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
   }
   // A file Tomada can't reach here shows the No preview fallback, whatever poster it had (UX).
   const unreachable = asset.status === "missing" || asset.status === "noPreview";
+  // The engine draws it on the timeline: it has no thumbnail, and nothing is wrong with it.
+  const drawn = engineDraws && asset.status === "ready";
   const state = unreachable || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
   return (
-    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
+    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" && !drawn ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
       {state === "loading" && (
         <>
@@ -820,7 +845,8 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
           {!grid && <span className={styles.thumbDuration}>{duration}</span>}
         </>
       )}
-      {state === "failed" && (
+      {state === "failed" && drawn && <Film size={14} />}
+      {state === "failed" && !drawn && (
         <>
           <ImageOff size={12} />
           <span className={styles.thumbLabel}>No preview</span>

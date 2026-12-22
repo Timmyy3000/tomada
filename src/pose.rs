@@ -64,7 +64,10 @@ impl Poser {
         let a = staging.and_then(|s| s.anchor).unwrap_or(Anchor::MIDDLE);
         let pivot = (line_box.x0 + (line_box.x1 - line_box.x0) * a.x, line_box.y0 + (line_box.y1 - line_box.y0) * a.y);
         Poser {
-            lanes: staging.map(|s| s.keyframes.clone()).unwrap_or_default(),
+            // Those of its effects are not about how it lies.
+            lanes: staging
+                .map(|s| s.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect())
+                .unwrap_or_default(),
             start: layer.time().map_or(Time::ZERO, |(start, _)| start),
             rate,
             rest: Pose {
@@ -92,7 +95,7 @@ impl Poser {
         self
     }
 
-    /// Whether the layer, or a group it is in, has keys. Without any it lies as it rests at every frame.
+    /// Whether the layer, or a group it is in, has keys that move, turn or fade it. Without any it lies as it rests at every frame.
     pub fn keyed(&self) -> bool {
         !self.lanes.is_empty() || self.in_moving_group()
     }

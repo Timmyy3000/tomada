@@ -57,8 +57,9 @@ pub enum Code {
     /// An effect file is not one this engine takes. The message gives the
     /// line in the file. Nothing was stored.
     InvalidEffect,
-    /// The project has an effect file from somewhere else that this computer
-    /// has not been told to draw. See `effect_allow`.
+    /// The project has an effect file made on another computer that this one
+    /// has not been told to draw, or is asked to create again. Only the
+    /// person can say so: in the app, or through `effect_allow`.
     EffectNotAllowed,
     /// An effect file took longer than a frame may, or the graphics card
     /// stopped while drawing it. It is not drawn again until `effect_test`
@@ -1400,7 +1401,11 @@ pub enum Op {
     /// version stored last, or by its hash, and takes `params`; one left out
     /// has its default. The stored form has the hash and every value.
     AddEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         effect: EffectKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hash: Option<String>,
@@ -1426,7 +1431,11 @@ pub enum Op {
     /// `effect`, a name or a hash, takes another version of an effect file:
     /// its name the one stored last. Values the two versions share are kept.
     UpdateEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<EffectKind>,
@@ -1443,7 +1452,11 @@ pub enum Op {
     },
     /// Removes an effect from a clip, with its lanes of keys.
     RemoveEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         id: String,
     },
     /// Adds a key to a property of a video clip at `at`, or changes the key
@@ -2376,6 +2389,9 @@ pub enum Request {
         /// A video clip whose picture to use. Default a test picture.
         #[serde(default)]
         clip: Option<String>,
+        /// Or a text or vector layer, drawn alone.
+        #[serde(default)]
+        layer: Option<String>,
         #[serde(default)]
         overwrite: bool,
     },

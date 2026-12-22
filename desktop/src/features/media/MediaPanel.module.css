@@ -209,6 +209,9 @@
 
 /* Grid (UX 341683178:3935/3357): 16:9 pictures, the duration on the picture, a check top-left when on the timeline. */
 .grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-12) var(--space-12); padding-inline-end: 12px; }
+/* The room of the items not drawn; it ends where the next one starts, so the gap after it is taken back. */
+.spacer { flex: none; grid-column: 1 / -1; margin-block-end: -2px; }
+.grid > .spacer { margin-block-end: calc(-1 * var(--space-12)); }
 .tile {
   position: relative;
   display: flex;

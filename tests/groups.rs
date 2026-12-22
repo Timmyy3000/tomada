@@ -422,6 +422,30 @@ fn a_group_is_moved_by_keys_of_its_own() {
     s.ws.project_replay(P).unwrap();
 }
 
+/// A layer's effects see the layer, and the group carries what they make.
+#[test]
+fn a_layer_with_effects_goes_along() {
+    let root = Root::new("effects");
+    let mut s = Studio::new(&root);
+    s.edit(json!([{ "op": "add_effect", "layer": "c", "effect": "blur", "radius": 6 }]));
+    let still = s.frame(30);
+    s.edit(json!([{ "op": "set_group", "group": "page", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": -30, "y": 100 } }] }] }]));
+    let moved = s.frame(30);
+    // Soft at its edges in both, and the same picture 30 to the left and 100 lower.
+    let at = |rgb: &[u8], x: usize, y: usize| rgb[(y * W + x) * 3] as i32;
+    let edge = (190..250).map(|x| at(&still, x, 30)).filter(|v| (20..235).contains(v)).count();
+    assert!(edge >= 8, "{edge} soft pixels");
+    let off = (185..255).flat_map(|x| (8..52).map(move |y| (x, y))).map(|(x, y)| (at(&still, x, y) - at(&moved, x - 30, y + 100)).abs()).max().unwrap();
+    assert!(off <= 1, "off by {off}");
+    // Faded with its group, after its effects.
+    s.edit(json!([{ "op": "set_group", "group": "page", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0.5 }] }] }]));
+    let faded = s.frame(30);
+    let (full, half) = (at(&moved, 190, 130), at(&faded, 190, 130));
+    assert!((half * 2 - full).abs() <= 3, "{half} of {full}");
+    s.edit(json!([{ "op": "set_group", "group": "page", "locked": true }]));
+    s.refused(json!({ "op": "add_effect", "layer": "c", "effect": "blur", "radius": 1 }), "locked with its group");
+}
+
 /// A name and a lock change no picture, and a push that holds still is drawn once.
 #[test]
 fn a_group_redraws_only_what_it_moves() {

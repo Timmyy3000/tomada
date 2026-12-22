@@ -132,3 +132,31 @@ fn no_output_replaces_the_project_or_its_sources() {
     refused(ws.render_range(P, "cut.mkv", None, None, None, true, false).map(|_| ()), "cut.mkv once linked", "a source file");
     assert!(bytes(&root.file("cut.mkv")) == was);
 }
+
+/// Someone links the file a render is about to replace, while it renders:
+/// from then on it is a source, and the finished render does not take its place.
+#[test]
+fn a_file_imported_while_a_render_runs_is_not_replaced_by_it() {
+    let root = Root::new("meanwhile");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
+    let shot = ws.media_import(P, "shot.mkv").unwrap().hash;
+    let clip = Op::AddClip { id: Some("picture".into()), media: shot, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None };
+    ws.edit_apply(P, 0, &[clip], None, None).unwrap();
+    ws.render_range(P, "take.mkv", None, None, None, false, false).unwrap();
+    let was = bytes(&root.file("take.mkv"));
+    let (at, imported) = (root.0.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let done = imported.clone();
+    ws.set_job(tomada::Job::new().on_progress(move |_, doing| {
+        if doing == "drawing frames" && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Workspace::without_cache(&at).unwrap().media_import(P, "take.mkv").unwrap();
+        }
+    }));
+    let error = ws.render_range(P, "take.mkv", None, None, None, true, false).unwrap_err();
+    assert!(imported.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(error.code == Code::UnsafePath && error.message.contains("a source file this project links"), "{error:?}");
+    assert!(bytes(&root.file("take.mkv")) == was);
+    // Nothing of the render is left either.
+    ws.set_job(tomada::Job::new());
+    ws.render_range(P, "other.mkv", None, None, None, false, false).unwrap();
+}

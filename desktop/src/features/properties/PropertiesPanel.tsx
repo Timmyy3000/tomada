@@ -6,6 +6,7 @@ import { clipEnd } from "../../domain/edits";
 import { formatDuration, formatTimecode } from "../../domain/time";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { LayerProperties } from "./LayerProperties";
 import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
@@ -21,6 +22,7 @@ export function PropertiesPanel() {
   const selectedCut = useEditor((s) => s.selectedCut);
   const transitionId = useEditor((s) => s.selectedTransitionId);
   const cueId = useEditor((s) => s.selectedCueId);
+  const layerIds = useEditor((s) => s.selectedLayerIds);
   if (!project) return null;
   const transition = transitionId ? project.sequence.transitions?.find((t) => t.id === transitionId) : undefined;
 
@@ -29,7 +31,8 @@ export function PropertiesPanel() {
   const links = new Set(clips.map((c) => c.linkId ?? c.id));
   const cue = cueId ? project.sequence.captions?.cues.find((c) => c.id === cueId) : undefined;
   let body: ReactNode;
-  if (cue) body = <CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} />;
+  if (layerIds.length) body = <LayerProperties project={project} ids={layerIds} />;
+  else if (cue) body = <CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} />;
   else if (transition) body = <TransitionProperties project={project} transition={transition} />;
   else if (selectedCut) body = <CutProperties project={project} cut={selectedCut} />;
   else if (clips.length > 0 && links.size === 1) body = <ClipProperties project={project} clip={primaryOf(project, clips)} />;

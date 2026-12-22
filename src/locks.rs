@@ -160,7 +160,7 @@ fn reach(op: &Op) -> Reach<'_> {
         Op::SetGain { .. } | Op::RemoveGain { .. } | Op::SetClipGain { .. } | Op::SetFade { .. } | Op::SetTransform { .. } | Op::SetMask { .. } => {
             Reach::Timeline
         }
-        Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } => Reach::Timeline,
+        Op::AddEffect { layer, .. } | Op::UpdateEffect { layer, .. } | Op::RemoveEffect { layer, .. } => layer.as_deref().map_or(Reach::Timeline, Reach::Layer),
         Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } => Reach::Timeline,
         Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetDuck { .. } | Op::RemoveDuck { .. } => Reach::Timeline,
         Op::SetCaptions { .. } | Op::SetCaptionStyle { .. } | Op::SetCaptionTrack { .. } => Reach::Timeline,

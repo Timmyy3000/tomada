@@ -181,7 +181,7 @@ pub struct EffectCreated {
     /// [`crate::effects::MAX_WORK`].
     pub work: u64,
     pub params: Vec<Param>,
-    /// Clips that still use another version of this name, which they keep
+    /// Clips and layers that still use another version of this name, which they keep
     /// until `update_effect` gives them this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older_in_use: Vec<EffectUse>,
@@ -189,10 +189,13 @@ pub struct EffectCreated {
     pub notes: Vec<String>,
 }
 
-/// One effect of one clip, at the tip of `main`.
+/// One effect of one clip or layer, at the tip of `main`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct EffectUse {
-    pub clip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     pub id: String,
     pub hash: String,
 }
@@ -226,7 +229,7 @@ pub struct EffectInfo {
     /// Project effects: whether this computer draws it. See `effect_allow`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed: Option<bool>,
-    /// Project effects: the clips that use this version at the tip of `main`.
+    /// Clips and layers of the project that use this version, at the tip of `main`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<EffectUse>,
     /// Why the file cannot be used.
@@ -277,8 +280,16 @@ pub struct EffectCell {
     pub blank: bool,
     /// Pixels with a value that is not a number or is infinite. Drawn as 0.
     pub invalid_pixels: u64,
+    /// Pixels whose loops did not end by themselves and were stopped. Drawn
+    /// magenta.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub endless_pixels: u64,
     /// Pixels with a value outside 0 to 1, which drawing cuts off.
     pub clipped_pixels: u64,
+}
+
+fn no_pixels(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What `effect_test` drew and measured.

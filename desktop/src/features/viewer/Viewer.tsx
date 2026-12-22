@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { plainError } from "../../adapter/engine/errors";
 import { Button, IconButton } from "../../components/Button";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
 import { formatCompact, formatTimecode } from "../../domain/time";
@@ -18,6 +19,7 @@ import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
+import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
@@ -542,7 +544,8 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
   const pictureProblem = useUnplayable(pictureVideo);
   // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
-  const drawn = !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
+  const notAllowed = !isSource && !!engine.missing && typeof engine.missing === "object" && engine.missing.code === "effect_not_allowed";
+  const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
   const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
@@ -644,8 +647,8 @@ function ViewerBody({ project }: { project: Project }) {
 
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
-        {!isSource && engine.missing && (
-          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.failed}>
+        {!isSource && engine.missing && !notAllowed && (
+          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.message}>
             {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : "This part couldn't be drawn for the preview"}
           </span>
         )}
@@ -704,6 +707,7 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {engine.still && !isSource && <img className={styles.still} src={engine.still} alt="" />}
+          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
@@ -711,6 +715,7 @@ function ViewerBody({ project }: { project: Project }) {
               <span>{sourceAsset.name}</span>
             </div>
           )}
+          {notAllowed && <AllowEffects projectId={project.id} onAllowed={engine.retry} />}
           {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
           {failedAsset && !cantShow && !drawn && (
             <div className={styles.placeholder} role="status">
@@ -724,7 +729,8 @@ function ViewerBody({ project }: { project: Project }) {
               <span>
                 {cantShow.asset.name}: {cantShow.problem.reason}
               </span>
-              <span>{cantShow.problem.fix}</span>
+              {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
+              <span>{isSource && api.getState().client.enginePicture ? "It still plays on the timeline and in exports." : cantShow.problem.fix}</span>
             </div>
           )}
           {!cantShow && !engine.whole && hiddenLayers > 0 && (
@@ -843,6 +849,35 @@ function ViewerBody({ project }: { project: Project }) {
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Effect files that came with the project run only once the person using this computer says so. */
+function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: () => void }) {
+  const api = useEditorApi();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const allow = async () => {
+    setBusy(true);
+    setFailed(null);
+    try {
+      await api.getState().client.allowEffects?.(projectId);
+      onAllowed();
+    } catch (e) {
+      setFailed(plainError(e).text);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.placeholder} role="status" data-effects-blocked>
+      <strong className={styles.cantTitle}>This project uses effects made on another computer</strong>
+      <span>Effects are small programs that draw on the picture. They can't open files or use the internet. Allow them if you trust where this project came from.</span>
+      <Button compact disabled={busy} onClick={() => void allow()}>
+        Allow effects
+      </Button>
+      {failed && <span role="alert">{failed}</span>}
     </div>
   );
 }

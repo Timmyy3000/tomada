@@ -58,8 +58,15 @@ fn explain(what: &str, file: Option<&Path>, stderr: &[u8]) -> Error {
     err(format!("{what}{of} failed: {}", words.trim()))
 }
 
-/// Colour conversion to RGB8 is part of the rendering profile.
+/// Colour conversion to RGB8 is part of the rendering profile. FFmpeg goes by
+/// what the file says of its matrix and range, and takes a file that names no
+/// matrix as BT.601.
 const TO_RGB: &str = "scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24";
+/// The same for a picture of [`HD`] lines or more in a file that names no
+/// matrix: BT.709, as Chromium and Firefox take it.
+const TO_RGB_HD: &str = "scale=in_color_matrix=bt709:flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24";
+/// From this many lines on, a video that does not say is BT.709; below, BT.601.
+pub const HD: u32 = 720;
 
 fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Media, msg)
@@ -138,6 +145,22 @@ pub struct Index {
     pub time_base: Option<Time>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pts: Vec<i64>,
+    /// The matrix the file says its colours were made with, in FFmpeg's
+    /// words; `unknown` when it does not say. Absent: not looked at, as in a
+    /// project from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<String>,
+}
+
+/// What a file says of its video's matrix, for an index made before that was kept.
+pub fn matrix(file: &Path) -> Result<String> {
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "json"], file);
+    let said: Value = serde_json::from_slice(&output_of(c, "reading", Some(file))?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
+    Ok(matrix_of(&said["streams"][0]))
+}
+
+fn matrix_of(stream: &Value) -> String {
+    stream["color_space"].as_str().unwrap_or("unknown").to_string()
 }
 
 impl Index {
@@ -325,7 +348,7 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 start: ticks(pts[0])?,
                 end: ticks(pts[pts.len() - 1] + last)?,
             };
-            index = Index { time_base: Some(tb), pts };
+            index = Index { time_base: Some(tb), pts, matrix: Some(matrix_of(s)) };
             Some(info)
         }
     }) })();
@@ -695,6 +718,8 @@ pub struct FrameReader {
     /// Set while the decoder was started part-way into the file: it starts
     /// again from the beginning if the seek did not arrive.
     sought: bool,
+    /// Whether the picture is taken as BT.709 because the file does not say.
+    hd: bool,
 }
 
 /// Why a decoder gave no frame `index`. It writes nothing about it itself, so
@@ -716,7 +741,13 @@ impl FrameReader {
     /// has seen the first frame's own. They are the same frames either way.
     /// If a seek lands somewhere that never shows that timestamp, nothing is
     /// passed and the reader starts again from the beginning of the file.
-    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>) -> Result<FrameReader> {
+    ///
+    /// `matrix` is what the file says of its colours ([`Index::matrix`]).
+    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
+        FrameReader::start(file, width, height, first, last, seek, height >= HD && matrix == Some("unknown"))
+    }
+
+    fn start(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, hd: bool) -> Result<FrameReader> {
         let mut c = ffmpeg();
         c.arg("-noautorotate");
         let pick = match seek {
@@ -731,11 +762,11 @@ impl FrameReader {
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", if hd { TO_RGB_HD } else { TO_RGB }), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some() })
+        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), hd })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -765,7 +796,7 @@ impl FrameReader {
                 let file = self.file.clone();
                 // The buffer keeps its size; only the process is new.
                 let frame = std::mem::take(&mut self.frame);
-                *self = FrameReader::open(&file, 0, 0, self.first, self.last, None)?;
+                *self = FrameReader::start(&file, 0, 0, self.first, self.last, None, self.hd)?;
                 self.frame = frame;
                 continue;
             }
@@ -811,9 +842,14 @@ impl Encoder {
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{width}x{height}"), "-framerate", &format!("{}/{}", frame_rate.num(), frame_rate.den()), "-i", "-"]);
         c.args(["-f", "f32le", "-ar", &audio_rate.to_string(), "-ac", "2", "-i"]).arg(pcm);
         c.args(["-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]);
+        let matrix = if height >= HD { "bt709" } else { "smpte170m" };
         match format {
             Format::Mkv => c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]),
-            Format::Mp4 => c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
+            // The colours are made with the matrix players expect at this size and the file says so,
+            // for players that ask and for those that guess. FFmpeg's own choice is BT.601, unsaid.
+            Format::Mp4 => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
+                .args(["-colorspace", matrix, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
         };
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
@@ -895,6 +931,9 @@ mod probe_tests {
         }
         assert!(code.len() > 20 && code.contains_key("workspace.rs"), "{:?}", code.keys());
         let media = code.remove("media.rs").unwrap();
+        // The one that starts the engine itself, to check an effect file apart. It is given no file.
+        let apart = code.remove("apart.rs").unwrap();
+        assert!(apart.matches("Command::new").count() == 1 && apart.contains("Command::new(program)") && !apart.contains("\"-i\""));
         for (name, text) in &code {
             for call in ["Command::new", "process::Command", "\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""] {
                 assert!(!text.contains(call), "{name} has {call}: programs are started by media.rs");

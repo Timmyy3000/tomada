@@ -84,7 +84,7 @@ pub fn utc(t: SystemTime) -> String {
 }
 
 /// Write `bytes` to `path` through a temporary file in the same folder, its name unique to this call.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;

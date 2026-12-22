@@ -208,7 +208,7 @@ impl Workspace {
             None => (1, 1, vec![0; 4]),
         };
         let png = image::encode_rgba_png(width, height, &pixels)?;
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
         Ok(Render {
             path: path.to_string_lossy().into_owned(),
             revision,
@@ -268,7 +268,7 @@ impl Workspace {
             let layer = layers[id.as_str()];
             let drawn = Self::lay_with(&mut asset, layer, &state, rate)?;
             let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
-            if keyed.map_or(drawn.color[3] as f64, |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
+            if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
                 continue;
             }
             let through = keyed.map_or(svg::IDENTITY, |p| p.map());
@@ -330,6 +330,11 @@ impl Workspace {
 }
 
 impl Drawn {
+    /// How strongly the layer is drawn at rest.
+    fn opacity(&self) -> f64 {
+        self.stack.as_ref().map_or(self.color[3], |s| s.opacity) as f64
+    }
+
     /// The box round the outlines of the layer at rest.
     fn outline(&self) -> Option<Rect> {
         match &self.laid {
