@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
+import { OverlayScroll } from "../../components/OverlayScroll";
 import { isEditable } from "../../app/spaceKey";
 import { useEditor, useEditorApi } from "../../state/store";
 import { SHORTCUT_GROUPS } from "./shortcuts";
@@ -50,7 +51,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
         </IconButton>
       </header>
       {/* Focusable so the list scrolls from the keyboard. */}
-      <div className={styles.body} tabIndex={0} aria-label="Shortcuts" role="region">
+      <OverlayScroll wrapperClassName={styles.scroll} className={styles.body} tabIndex={0} aria-label="Shortcuts" role="region">
         <div className={styles.columns}>
           {SHORTCUT_GROUPS.map((g) => (
             <section key={g.title} className={styles.group}>
@@ -73,7 +74,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
             </section>
           ))}
         </div>
-      </div>
+      </OverlayScroll>
     </DialogFrame>
   );
 }

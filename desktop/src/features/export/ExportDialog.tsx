@@ -4,6 +4,7 @@ import { ArrowLeft, Check, Film, Folder, Minus, TriangleAlert } from "lucide-rea
 import type { ExportSettings } from "../../adapter/client";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
+import { OverlayScroll } from "../../components/OverlayScroll";
 import { Select, type Option } from "../../components/Select";
 import { Switch } from "../../components/Switch";
 import { Tabs } from "../../components/Tabs";
@@ -313,7 +314,7 @@ export function ExportDialog({ project }: { project: Project }) {
             ? "The file has changed since it was imported, and a copy needs the original. Put the original back, then try again."
             : `The original file isn’t where the project expects it. Locate it to ${forCopy ? "make the copy" : "export the video"}.`}
         </p>
-        <ul className={styles.lost}>
+        <OverlayScroll as="ul" wrapperClassName={styles.lostScroll} className={styles.lost}>
           {missing.map((m, i) => {
             const asset = project.media.find((a) => a.id === m.assetId)!;
             const locate = api.getState().mediaFix(asset) === "locate";
@@ -342,7 +343,7 @@ export function ExportDialog({ project }: { project: Project }) {
               </li>
             );
           })}
-        </ul>
+        </OverlayScroll>
         {changed && !missing.every((m) => m.changed) && <p className={styles.note}>For a changed file, put the original back, then try again.</p>}
       </>
     );
