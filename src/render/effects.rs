@@ -317,12 +317,6 @@ pub(super) struct Told {
     read: wgpu::Buffer,
 }
 
-/// The numbers, on their way back.
-pub(super) struct Heard<'a> {
-    told: &'a Told,
-    done: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-}
-
 impl Told {
     const BYTES: u64 = TELLERS as u64 * 4;
 
@@ -368,23 +362,16 @@ impl Told {
         enc.copy_buffer_to_buffer(&self.numbers, 0, &self.read, 0, Told::BYTES);
     }
 
-    /// Ask for them once the frame is submitted.
-    pub fn ask(&self) -> Heard<'_> {
-        let (tx, done) = std::sync::mpsc::channel();
-        self.read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        Heard { told: self, done }
+    /// Ask for them once the frame is submitted. One frame with effects is
+    /// drawn at a time.
+    pub fn ask(&self) {
+        self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     }
-}
 
-impl Heard<'_> {
     /// The hashes of those of `files` that ran out, once the card is done.
-    pub fn answer(self, files: &[Arc<File>]) -> Result<Vec<String>> {
-        let done = self.done.recv().map_err(|e| err(e.to_string()))?;
-        done.map_err(|e| err(format!("map turns spent: {e}")))?;
-        let numbers: Vec<u8> = self.told.read.slice(..).get_mapped_range().to_vec();
-        self.told.read.unmap();
+    pub fn answer(&self, files: &[Arc<File>]) -> Result<Vec<String>> {
+        let numbers: Vec<u8> = self.read.slice(..).get_mapped_range().to_vec();
+        self.read.unmap();
         let ran_out = |i: usize| numbers[i.min(TELLERS - 1) * 4..][..4] != [0; 4];
         Ok(files.iter().enumerate().filter(|(i, _)| ran_out(*i)).map(|(_, f)| f.hash.clone()).collect())
     }

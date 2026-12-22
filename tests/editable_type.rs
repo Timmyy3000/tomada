@@ -187,7 +187,7 @@ fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f6
         motion: None,
         start: Time::ZERO,
         duration: None,
-        below_track: None,
+        below_track: None, group: None
     }
 }
 
@@ -641,7 +641,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let (mut ws, latin, _, _) = studio(&root, p);
     let svg = ws.asset_import(p, "mark.svg", AssetKind::Svg).unwrap();
     assert_eq!((svg.kind, svg.width, svg.height), (AssetKind::Svg, Some(120), Some(120)));
-    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None };
+    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None };
     let placed = commit(&mut ws, p, &[add("mark", 100.0, 40.0, 2.0)]);
     let placed_hash = ws.project_status(p, None).unwrap().state_hash;
     let seen = ws.layer_inspect(p, "mark", None).unwrap();
@@ -731,7 +731,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
         (Op::UpdatePath { layer: "nope".into(), path: "dot".into(), d: None, fill: Some(None), opacity: None }, "no layer"),
         (add("mark", 0.0, 0.0, 1.0), "already exists"),
         (add("m2", 0.0, 0.0, 0.0), "scale must be greater than 0"),
-        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None }, "not an imported SVG"),
+        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None, below_track: None, group: None }, "not an imported SVG"),
         (retext("mark", "x", None), "not a text layer"),
     ] {
         let e = refuse(&mut ws, p, &[op.clone()]);
@@ -774,4 +774,20 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     }
     assert_eq!(ws.asset_import(p, "mark.svg", AssetKind::Image).unwrap_err().code, Code::InvalidRequest, "an SVG is not an image asset");
     assert_eq!(ws.project_status(p, None).unwrap().assets.len(), assets);
+}
+
+/// Nobody has a font file beside a new project: the bundled ones are there by name.
+#[test]
+fn a_bundled_font_is_imported_by_name() {
+    let root = Root::new("bundled-font");
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create("b.toma", 320, 200).unwrap();
+    let hash = |ws: &mut Workspace, name: &str| ws.asset_import("b.toma", name, AssetKind::Font).unwrap().hash;
+    let (plain, bold, noto) = (hash(&mut ws, "DM Sans"), hash(&mut ws, "DM Sans 700"), hash(&mut ws, "Noto Sans 400"));
+    assert_eq!(plain, hash(&mut ws, "DM Sans 600"));
+    assert!(plain != bold && bold != noto);
+    commit(&mut ws, "b.toma", &[text("t", "Hello", &bold, &[&noto], 40.0, 20.0, 100.0)]);
+    for (name, kind) in [("DM Sans 650", AssetKind::Font), ("Comic Sans", AssetKind::Font), ("DM Sans", AssetKind::Image)] {
+        assert_eq!(ws.asset_import("b.toma", name, kind).unwrap_err().code, tomada::Code::InvalidRequest, "{name}");
+    }
 }

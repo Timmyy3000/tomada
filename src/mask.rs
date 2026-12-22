@@ -213,7 +213,7 @@ fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
                 "svg {hash:?} is not an imported SVG asset; call asset_import with kind svg first"
             )));
         }
-        check.place_vector(&vector(m, hash)).map_err(|e| invalid(e.message))?;
+        check.place_vector(&vector(m, hash), 1.0).map_err(|e| invalid(e.message))?;
     }
     if let Some(d) = &m.path {
         svg::place(&path_doc(d), &vector(m, "")).map_err(|e| invalid(e.message))?;
@@ -478,9 +478,9 @@ impl Laid {
             let pose = Pose::moved(self.rest, self.pivot, (v.x, v.y), v.scale, v.rotation);
             for p in &self.paths {
                 if p.fill.is_some() {
-                    lay(&mut out, w, h, &p.fill_at(&pose), p.even_odd, p.opacity, to);
+                    lay(&mut out, w, h, &p.fill_at(&pose, None), p.even_odd, p.opacity, to);
                 }
-                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0), &p.stroke) {
+                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0, None), &p.stroke) {
                     lay(&mut out, w, h, &shape, false, s.opacity, to);
                 }
             }

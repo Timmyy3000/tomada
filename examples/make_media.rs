@@ -29,12 +29,30 @@ fn ffmpeg(args: &[&str], output: &Path) {
 pub fn generate(dir: &Path) {
     let h264 = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads", "1"];
     let voice = "aevalsrc=0.35*sin(2*PI*(170+35*sin(2*PI*0.9*t))*t)*(0.6+0.4*sin(2*PI*3.1*t))|0.3*sin(2*PI*(220+50*sin(2*PI*1.3*t))*t)*(0.6+0.4*sin(2*PI*2.3*t)):s=48000:d=4";
-    let mut args = vec!["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24000/1001:duration=4", "-f", "lavfi", "-i", voice];
+    let mut args = vec![
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=24000/1001:duration=4",
+        "-f",
+        "lavfi",
+        "-i",
+        voice,
+    ];
     args.extend(h264);
     args.extend(["-bf", "2", "-g", "24", "-c:a", "aac", "-b:a", "128k"]);
     ffmpeg(&args, &dir.join("founder.mp4"));
 
-    let mut args = vec!["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=3,hue=h=120", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=3"];
+    let mut args = vec![
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x180:rate=60:duration=3,hue=h=120",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=1000:sample_rate=48000:duration=3",
+    ];
     args.extend(h264);
     args.extend(["-g", "60", "-c:a", "aac", "-b:a", "96k", "-ac", "2"]);
     ffmpeg(&args, &dir.join("screen.mp4"));
@@ -51,7 +69,10 @@ pub fn plate(dir: &Path, width: u32, height: u32, seconds: u32) {
     let picture = format!("testsrc2=size={width}x{height}:rate=30:duration={seconds},eq=brightness=-0.25:saturation=0.6");
     let tone = format!("sine=frequency=220:sample_rate=48000:duration={seconds},volume=0.25");
     ffmpeg(
-        &["-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &tone, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads", "1", "-g", "30", "-c:a", "aac", "-b:a", "96k", "-ac", "2"],
+        &[
+            "-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i", &tone, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads", "1", "-g",
+            "30", "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+        ],
         &dir.join("plate.mp4"),
     );
 }

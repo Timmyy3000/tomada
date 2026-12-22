@@ -369,7 +369,7 @@ impl TextRig {
                 // Font units to the cluster's space, then the cluster's transform.
                 let xf = OutlineXf { sx: g.xf.sx * glyph.scale, sy: -(g.xf.sy * glyph.scale), tx: g.xf.sx * glyph.dx + g.xf.tx, ty: g.xf.sy * -glyph.up + g.xf.ty };
                 let s = match through {
-                    Some(m) => svg::shape_through(&glyph.outline, svg::compose(m, [xf.sx, 0.0, 0.0, xf.sy, xf.tx, xf.ty])),
+                    Some(m) => svg::shape_through(&glyph.outline, svg::compose(m, [xf.sx, 0.0, 0.0, xf.sy, xf.tx, xf.ty]), None),
                     None => {
                         let mut s = Shape::new();
                         s.add_outline(&glyph.outline, xf);

@@ -1360,6 +1360,27 @@ fn a_lost_card_stops_the_effect_that_was_on_it_until_it_is_tried_again() {
     assert!(frame(&mut ws, made, 10) == drawn);
 }
 
+/// The card fails on a frame without effects while the next, which has one, is
+/// about to be drawn: the effect is not blamed, and is drawn when asked again.
+#[test]
+fn an_effect_does_not_answer_for_the_frame_before_it() {
+    let root = Root::new("before");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("w", &busy, 0, Time::int(2))], None, None).unwrap();
+    ws.effect_create(P, Some(&tint("1")), None).unwrap();
+    // The first clip is turned, so its frames are drawn on the card too.
+    let made = edit(&mut ws, json!([{ "op": "set_transform", "clip": "v", "rotation": 10.0 }, { "op": "add_effect", "clip": "w", "effect": "wash" }]));
+    // From the last frame of the one to the second of the other.
+    let (start, end) = (Time::new(59, 30).unwrap(), Time::new(62, 30).unwrap());
+    ws.fail_gpu(0, GpuFault::LostLate);
+    let lost = ws.render_range_clean(P, "o.mkv", Some(made), Some(start), Some(end), false, false).unwrap_err();
+    assert!(lost.code == Code::GpuLost && !lost.message.contains("wash"), "{lost}");
+    assert!(!root.0.join("o.mkv").exists());
+    ws.render_range_clean(P, "o.mkv", Some(made), Some(start), Some(end), false, false).unwrap();
+}
+
 struct Server {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
