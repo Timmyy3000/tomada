@@ -99,10 +99,13 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 }
 
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
-export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
+export function layersOf(layers: unknown, fps: Rational, end: number, set: unknown = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  type Group = { group: string; hidden?: boolean; locked?: boolean; keyframes?: { keys?: unknown[] }[] };
+  type Raw = { id: string; group?: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
   return (layers as Raw[]).map((l): Layer => {
+    // "page/card" is in "page" too (docs/groups.md).
+    const around = l.group && Array.isArray(set) ? (set as Group[]).filter((g) => `${l.group}/`.startsWith(`${g.group}/`)) : [];
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
@@ -129,8 +132,9 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
       ...(l.color !== undefined ? { color: l.color } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
-      ...(l.hidden ? { hidden: true } : {}),
-      ...(l.locked ? { locked: true } : {}),
+      ...(l.hidden || around.some((g) => g.hidden) ? { hidden: true } : {}),
+      ...(l.locked || around.some((g) => g.locked) ? { locked: true } : {}),
+      ...(around.some((g) => g.keyframes?.some((k) => k.keys?.length)) ? { carried: true as const } : {}),
       ...(l.tracking_px ? { tracking: l.tracking_px } : {}),
       ...(scale !== 1 ? { scale: scale * 100 } : {}),
       ...(placed !== 1 ? { placed } : {}),
@@ -927,6 +931,10 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);
+      const own = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as { id: string; hidden?: boolean; locked?: boolean }[]) : []).map((l) => [l.id, l]));
+      for (const l of (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)))
+        for (const k of ["hidden", "locked"] as const)
+          if (op.patch[k] === false && l[k] && own.has(l.id) && !own.get(l.id)![k]) throw unsupported(`Its group is ${k}. Ask the agent to ${k === "hidden" ? "show" : "unlock"} the group.`);
       // What is so already is left out: the engine refuses an edit that changes nothing.
       return (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)).flatMap((l): EngineOp[] => {
         const patch = Object.fromEntries(Object.entries(op.patch).filter(([k, v]) => v !== undefined && v !== !!l[k as "hidden" | "locked"]));

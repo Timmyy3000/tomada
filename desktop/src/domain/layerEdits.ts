@@ -253,6 +253,11 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
   }
 }
 
+/** What depends on where the layer is seen, or when: by its own numbers this would be saved wrong under a moving group. */
+const PLACING: LayerAct["do"][] = ["size", "place", "move", "grow", "turn", "scale", "shift"];
+// ponytail: refused, not converted through the groups' keys; convert when it is to be done by hand.
+export const carriedReason = (bar: Pick<LayerBar, "layers">): string | null => (bar.layers.some((l) => l.carried) ? "It moves with its group. Ask the agent to change it." : null);
+
 /** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */
 export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]): LayerBar | null {
   const layers = (seq.layers ?? []).filter((l) => ids.includes(l.id));
@@ -267,6 +272,8 @@ export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]
 export function changesIn(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): LayerChange[] {
   const bar = barNow(seq, ids);
   if (!bar) throw new Error("It isn't in the project any more.");
+  const why = PLACING.includes(act.do) && carriedReason(bar);
+  if (why) throw new Error(why);
   return changesTo(bar, act);
 }
 
@@ -278,6 +285,7 @@ export function layersAfter(seq: Pick<Sequence, "layers" | "fps">, ids: readonly
 
 /** Why a value can't be set by hand: it has keyframes, which are the agent's for now. Moving takes them along. */
 export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation"): string | null {
+  if (property !== "opacity" && carriedReason(bar)) return carriedReason(bar);
   return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the agent to change it.` : null;
 }
 

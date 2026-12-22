@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
-import { changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
+import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
@@ -77,9 +77,16 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
       };
       let now: ReturnType<typeof plan> | null = null;
       let shown: Drag | null = null;
+      let fixed = grip === "move" ? carriedReason(bar) : null;
+      const still = !!fixed;
       track(
         (ev) => {
           if (!now && Math.abs(ev.clientX - from) < 3) return;
+          if (still) {
+            if (fixed) api.getState().notify(fixed);
+            fixed = null;
+            return;
+          }
           const raw = Math.round((ev.clientX - from) / ppf);
           const snap = api.getState().snapping ? nearestSnap(edges.map((x) => x + raw), targets, snapThresholdFrames(ppf)) : null;
           const to = raw + (snap?.offset ?? 0);

@@ -95,4 +95,47 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     for (let i = 0; i < 13; i++) seq = (await client.undo(id))!.sequence;
     expect(JSON.stringify(layers())).toBe(first);
   });
+
+  it("doesn't place what a moving group carries, and says when a group hides or locks it", async () => {
+    const fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-group-`));
+    await fs.copyFile("../fixtures/fonts/Inter-Bold.otf", `${root}/font.otf`);
+    const t = await spawnEngine(BIN!, root);
+    const t2 = await spawnEngine(BIN!, root);
+    procs.push(t, t2);
+    const client = new EngineClient(t, root, { mediaPresent: async () => true, now: () => 1 });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Group", folder: client.defaultFolder });
+    const mcp = new McpClient(t2);
+    await mcp.initialize();
+    const { hash: font } = await mcp.callTool<{ hash: string }>("asset_import", { project: id, path: "font.otf", kind: "font" });
+    let batch = 0;
+    const agent = async (...ops: object[]) => {
+      const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+      await mcp.callTool("edit_apply", { project: id, expected_revision: head_revision, batch_id: `g${++batch}`, ops });
+      return (await client.openProject(id)).sequence.layers!;
+    };
+    const text = (name: string, group?: string) => ({ op: "add_text", id: name, text: name, font, size_px: 60, color: "#ffffff", x: 100, y: 100, start: "1", duration: "2", ...(group ? { group } : {}) });
+    const scale = (group: string, keys: object[]) => ({ op: "set_group", group, keyframes: [{ property: "scale", keys }] });
+    // Twice as big: 100 px in the picture is 50 px of the word's own. "pages" only begins like "page".
+    const carried = await agent(text("inside", "page/card"), text("beside", "pages"), text("alone"), scale("page", [{ at: "0", value: 2 }]));
+    expect(carried.map((l) => [l.id, l.carried])).toEqual([["inside", true], ["beside", undefined], ["alone", undefined]]);
+    const edit = (layer: string, act: LayerAct) => client.applyEdit(id, { type: "layers", ids: [layer], act });
+    const placing: LayerAct[] = [{ do: "move", dx: 100, dy: 0 }, { do: "place", x: 5 }, { do: "size", size: 90 }, { do: "grow", by: 2, about: { x: 0, y: 0 } }, { do: "scale", to: 150 }, { do: "turn", by: 30 }, { do: "shift", by: 10 }];
+    for (const act of placing) await expect(edit("inside", act), act.do).rejects.toThrow("It moves with its group. Ask the agent to change it.");
+    await edit("beside", { do: "move", dx: 100, dy: 0 });
+    await edit("inside", { do: "words", words: "said" });
+    const after = (await edit("inside", { do: "color", color: "#00ff00" })).sequence.layers!;
+    expect(after.map((l) => [l.words, l.color, l.x])).toEqual([["said", "#00ff00", 100], ["beside", "#ffffff", 200], ["alone", "#ffffff", 100]]);
+
+    // At rest again it is where its own numbers say.
+    expect((await agent(scale("page", [])))[0]!.carried).toBeUndefined();
+    await edit("inside", { do: "move", dx: 10, dy: 0 });
+
+    expect((await agent({ op: "set_group", group: "page", hidden: true })).map((l) => !!l.hidden)).toEqual([true, false, false]);
+    await expect(client.applyEdit(id, { type: "layerState", ids: ["inside"], patch: { hidden: false } })).rejects.toThrow("Its group is hidden. Ask the agent to show the group.");
+    expect((await agent({ op: "set_group", group: "page", hidden: false, locked: true })).map((l) => [!!l.hidden, !!l.locked])).toEqual([[false, true], [false, false], [false, false]]);
+    mcp.close();
+  });
 });
