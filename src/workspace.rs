@@ -21,7 +21,7 @@ use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -620,11 +620,12 @@ struct Over<'a> {
 /// order, as its stored state. A layer with a motion also takes the frame
 /// number, which is the only other thing its pose depends on; one with keys
 /// and no motion takes what the keys come to, so it is one entry while it
-/// holds still; a layer that is off screen takes no part at all.
+/// holds still; a layer that is off screen, or hidden behind a clip, takes no
+/// part at all. One that is not over every picture says how many it is over.
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, frame: i64) -> Result<Key> {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, seats: &[Option<usize>], frame: i64) -> Result<Key> {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -649,9 +650,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             field(&mut h, "over blur", &o.placed.blur.to_le_bytes());
         }
     }
-    for layer in &scene.layers {
-        if !layer.covers(frame) {
-            continue;
+    for (layer, seat) in scene.layers.iter().zip(seats) {
+        let Some(seat) = seat.filter(|_| layer.covers(frame)) else { continue };
+        if seat != over.len() {
+            field(&mut h, "over pictures", &(seat as u64).to_le_bytes());
         }
         match (&layer.rig, layer.pose(frame)?) {
             (Some(_), _) => {
@@ -714,17 +716,17 @@ impl CueDrawn {
     }
 
     /// Its backing (black at 60%) or its shadow (black at 50%, softened),
-    /// then its text, white.
-    fn groups(&self) -> Vec<Group<'_>> {
+    /// then its text, white, all over `over` pictures.
+    fn groups(&self, over: usize) -> Vec<Group<'_>> {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0 });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size });
+            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over });
         }
-        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0 });
+        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over });
         out
     }
 }
@@ -916,16 +918,25 @@ impl Scene {
         self.layers.iter().map(|l| l.made(frame)).collect()
     }
 
-    /// Everything to paint, in paint order: each layer as made, or at rest.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>]) -> Vec<Group<'a>> {
-        self.layers
+    /// Everything to paint, in drawing order: each layer as made, or at rest,
+    /// over as many pictures as its seat says. A layer without one is hidden.
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], seats: &[Option<usize>]) -> Vec<Group<'a>> {
+        let mut groups: Vec<Group> = self
+            .layers
             .iter()
             .zip(made)
-            .map(|(layer, posed)| match posed {
-                None => Group { paints: layer.paints(), blur: 0.0 },
-                Some(posed) => Group { paints: posed.paints(None), blur: posed.blur },
+            .zip(seats)
+            .filter_map(|((layer, posed), seat)| {
+                let over = (*seat)?;
+                Some(match posed {
+                    None => Group { paints: layer.paints(), blur: 0.0, over },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over },
+                })
             })
-            .collect()
+            .collect();
+        // Stable: layers in one place stay in paint order.
+        groups.sort_by_key(|g| g.over);
+        groups
     }
 }
 
@@ -2258,12 +2269,13 @@ impl Workspace {
     /// there is none, with every picture of `over` drawn on that by its
     /// transform. With a frame, every layer is as its motion has it then;
     /// without one, every layer is at rest. With a frame, the cues
-    /// that show on it are drawn over everything.
-    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[(image::Rgba, Placed)], frame: Option<i64>) -> Result<Vec<u8>> {
+    /// that show on it are drawn over everything. `seats` says how many
+    /// pictures of `over` lie below each layer.
+    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[(image::Rgba, Placed)], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
         let made = scene.made(frame)?;
-        let mut groups = scene.groups(&made);
+        let mut groups = scene.groups(&made, seats);
         if let Some(frame) = frame {
-            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(CueDrawn::groups));
+            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
         }
         let plates: Vec<Plate> = over
             .iter()
@@ -2274,15 +2286,15 @@ impl Workspace {
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, &[], None)
+        self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
     /// every layer as its motion has it then. Frames past the last clip show
     /// the still background or black under the layers.
     fn frame_rgb(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
-        let tl = timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
-        let frames = timeline::frames(tl)?;
+        timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
+        let frames = timeline::frames(state)?;
         if !(0..frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
@@ -2297,7 +2309,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0 }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -2383,6 +2395,16 @@ impl Workspace {
             let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, place(*clip, offset))).collect();
             (base, over)
         };
+        // Over how many of those pictures each layer is drawn. The one that is
+        // the canvas exactly is under them all, and hides what is below it.
+        let seats: Vec<Vec<Option<usize>>> = stacks
+            .iter()
+            .enumerate()
+            .map(|(offset, stack)| {
+                let base = split(offset, stack).0.is_some() as usize;
+                Ok(order::seats(state, library, stack, first + offset as i64)?.into_iter().map(|seat| seat.map(|n| n - base)).collect())
+            })
+            .collect::<Result<_>>()?;
         // Nothing to composite: black, or a source frame that already is the picture.
         let no_still = scene.background.is_none();
         let direct: Vec<bool> = stacks
@@ -2417,7 +2439,7 @@ impl Workspace {
                     (None, None) => Under::Black,
                 };
                 let over: Vec<Over> = over.iter().map(|(clip, frame, placed)| Over { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed }).collect();
-                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, first + offset as i64)?);
+                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
@@ -2477,7 +2499,7 @@ impl Workspace {
                     continue;
                 }
                 if still.is_none() || key.is_some() || moving {
-                    still = Some(self.composite(&scene, None, &[], at(k))?);
+                    still = Some(self.composite(&scene, None, &[], &seats[offset], at(k))?);
                 }
                 let rgb = still.as_ref().unwrap();
                 sink(k, rgb)?;
@@ -2538,7 +2560,7 @@ impl Workspace {
                 None => None,
             };
             let over = over.into_iter().map(|(clip, source, placed)| Ok((picture(clip, source)?, placed))).collect::<Result<Vec<_>>>()?;
-            let rgb = self.composite(&scene, under.as_ref(), &over, at(k))?;
+            let rgb = self.composite(&scene, under.as_ref(), &over, &seats[offset], at(k))?;
             let clock = timing::start();
             sink(k, &rgb)?;
             timing::add("encode: hand the frame on", clock);
@@ -2901,9 +2923,9 @@ impl Workspace {
 
     /// The sample range a request names: the first sample at or after each
     /// instant, kept inside the timeline. Defaults to everything.
-    fn sample_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
-        let rate = Time::int(tl.audio_rate as i64);
-        let total = timeline::duration(tl)?.times(rate)?.ceil();
+    fn sample_range(state: &State, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
+        let rate = Time::int(timeline::of(state)?.audio_rate as i64);
+        let total = timeline::duration(state)?.times(rate)?.ceil();
         let at = |t: Option<Time>, default: i64| -> Result<i64> {
             Ok(match t {
                 Some(t) => t.times(rate)?.ceil().clamp(0, total),
@@ -2912,7 +2934,7 @@ impl Workspace {
         };
         let (first, last) = (at(start, 0)?, at(end, total)?);
         if first >= last {
-            return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no samples; the timeline has {total} samples ({} s)", timeline::duration(tl)?)));
+            return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no samples; the timeline has {total} samples ({} s)", timeline::duration(state)?)));
         }
         if last - first > MAX_RANGE_SAMPLES {
             return Err(Error::new(Code::InvalidRequest, format!("a mix is limited to {MAX_RANGE_SAMPLES} samples; choose a shorter range")));
@@ -2982,7 +3004,7 @@ impl Workspace {
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
-        let (first, end) = Self::sample_range(tl, options.start, options.end)?;
+        let (first, end) = Self::sample_range(&state, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
         self.job.stage(0.0, 0.9);
@@ -2996,7 +3018,7 @@ impl Workspace {
                 if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
                     return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
                 }
-                let (whole_first, whole_end) = Self::sample_range(tl, None, None)?;
+                let (whole_first, whole_end) = Self::sample_range(&state, None, None)?;
                 let mut whole = self.mix(tl, &library, whole_first, whole_end, tracks, options.clean)?;
                 let measured = audio::levels(&whole.pcm, tl.audio_rate);
                 let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
@@ -3076,7 +3098,7 @@ impl Workspace {
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
-        let (first, end) = Self::sample_range(tl, options.start, options.end)?;
+        let (first, end) = Self::sample_range(&state, options.start, options.end)?;
         let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
         Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
     }
@@ -3097,7 +3119,7 @@ impl Workspace {
         let library = self.library(&conn)?;
         drop(conn);
         let rate = tl.audio_rate as i64;
-        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        let total = timeline::duration(&state)?.times(Time::int(rate))?.ceil();
         if start_sample < 0 || n_samples < 1 || n_samples > rate {
             return Err(Error::new(Code::InvalidRequest, format!("start_sample must be 0 or more and n_samples between 1 and {rate} (one second at the timeline's rate)")));
         }
@@ -3139,7 +3161,7 @@ impl Workspace {
         let library = self.library(&conn)?;
         drop(conn);
         let rate = tl.audio_rate as i64;
-        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        let total = timeline::duration(&state)?.times(Time::int(rate))?.ceil();
         if start_sample < 0 || n_samples < 1 || n_samples > PREWARM_SECONDS * rate {
             return Err(Error::new(Code::InvalidRequest, format!("start_sample must be 0 or more and n_samples between 1 and {} ({PREWARM_SECONDS} seconds at the timeline's rate)", PREWARM_SECONDS * rate)));
         }
@@ -3187,12 +3209,13 @@ impl Workspace {
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
-        let frames = timeline::frames(tl)?;
-        let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(tl, start, end)? };
-        let video = timeline::video_spans(tl, &timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?, first_frame)?;
+        let frames = timeline::frames(&state)?;
+        let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(&state, start, end)? };
+        let stacks = timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?;
+        let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
-        let duration = timeline::duration(tl)?;
+        let duration = timeline::duration(&state)?;
         let mut warnings = timeline::warnings(tl, &library, &clips, &video);
         let mut cues = Vec::new();
         for cue in tl.captions.iter().flat_map(|c| &c.cues) {
@@ -3211,7 +3234,7 @@ impl Workspace {
             if span.end.is_some_and(|end| end <= span.first) {
                 warnings.push(format!("layer {} is on screen for less than a frame and is never shown", layer.id()));
             } else if span.first >= frames {
-                warnings.push(format!("layer {} appears at frame {}, and the timeline ends with its last clip, at frame {frames}: it is never shown", layer.id(), span.first));
+                warnings.push(format!("layer {} appears at frame {}, and the timeline ends at frame {frames}: it is never shown. Give it a duration to make the timeline as long", layer.id(), span.first));
             }
         }
         Ok(TimelineInspection {
@@ -3233,6 +3256,7 @@ impl Workspace {
             ducks: timeline::duck_timings(tl)?,
             tracks: timeline::tracks(tl),
             cues,
+            order: if state.layers.is_empty() { Vec::new() } else { order::spans(&state, &library, &stacks, first_frame)? },
         })
     }
 
@@ -3271,7 +3295,7 @@ impl Workspace {
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
-        let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
+        let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
@@ -3352,9 +3376,8 @@ impl Workspace {
     fn render_verify_staged(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
-        let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
+        let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a verification is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
@@ -3421,8 +3444,9 @@ impl Workspace {
         let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
         let library = self.library(&conn)?;
         // The range covers whichever version is longer.
-        let longer = if timeline::frames(tl_a)? >= timeline::frames(tl_b)? { tl_a } else { tl_b };
-        let (first_frame, end_frame) = timeline::frame_range(longer, start, end)?;
+        let longest = if timeline::frames(&state_a)? >= timeline::frames(&state_b)? { &state_a } else { &state_b };
+        let longer = timeline::of(longest)?;
+        let (first_frame, end_frame) = timeline::frame_range(longest, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a comparison is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
@@ -3463,12 +3487,14 @@ impl Workspace {
             let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
             track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), crate::captions::style_of(&track.style, c), crate::captions::fonts_of(&track.style, c))))).collect()
         };
+        // A layer below a track changes places when a clip changes tracks.
+        let seats = |state: &State, s: &Stack, k: i64| order::seats(state, &library, s, k).ok();
         let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
         fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>)> {
             let i = cues.partition_point(|c| c.0 <= k);
             i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
         }
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) || seats(&state_a, x, k) != seats(&state_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);
@@ -3847,7 +3873,13 @@ impl Workspace {
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
+            order: Vec::new(),
         };
+        if let Some(k) = frame {
+            let library = self.library(&conn)?;
+            let stacks = timeline::stacks(timeline::of(&state)?, &library, canvas, k, k + 1)?;
+            seen.order = order::spans(&state, &library, &stacks, k)?.remove(0).order;
+        }
         let asked = frame;
         let frame = frame.unwrap_or(0);
         // Where the layer's keys carry what its motion makes of it.

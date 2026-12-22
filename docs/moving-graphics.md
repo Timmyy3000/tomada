@@ -41,7 +41,22 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - It is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the rule clips follow.
 - Key times, and the clock of its motion, count from the moment the layer appears. Changing `start` moves everything the layer does.
 - A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on a motion that has a `start` or `duration` is refused.
-- A layer does not make the timeline longer. The timeline ends with its last clip.
+- The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
+
+## Between the clips
+
+Text and vector layers are drawn over every clip. `below_track` puts one lower: below the clips on that video track and every track above it, and over the clips on the tracks under it. Large words over the background and behind a clip:
+
+```json
+{ "op": "add_text", "id": "words", "text": "BEHIND", "font": "<hash>", "size_px": 400, "x": 960, "y": 680, "align": "center", "below_track": 1 }
+```
+
+With the background clip on track 0 and the other clip on track 1, the order is background, words, clip. `set_layer` changes it, and `"below_track": null` puts the layer back over everything.
+
+- A clip that fills the canvas hides what is below it, layers too. Give it a transform, or frame it `fit`, to let them show round it.
+- Layers in one place keep their paint order, `index`. Captions are over everything.
+- `move_track` takes the layer along: it stays below the track it was put below. Moving a clip to another track does not.
+- `timeline_inspect` lists the drawing order as `order`, runs of frames with their clips and layers, lowest first. `layer_inspect` with `frame` gives the order in that frame. A layer that is missing there is off screen or hidden behind a clip that fills the canvas.
 
 ## Keyframes on a layer
 
@@ -106,4 +121,3 @@ A project that uses any of this answers `newer_format` in an engine older than c
 
 - Keys on one part of an SVG, and a delay from part to part. A part that must move alone goes in an SVG and a layer of its own.
 - SVG shapes other than paths, round caps, dashes and gradients.
-- A layer between two video tracks: text and vector layers are over every clip.

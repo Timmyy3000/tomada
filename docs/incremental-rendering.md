@@ -20,7 +20,7 @@ Only **composited frames** are cached: frames where the engine draws layers over
 - this build of the engine and the graphics adapter, backend and driver
 - the canvas size and frame rate
 - what is under the layers: black, the still, or one source frame of one media file (the file's hash, the frame's index, the decoder)
-- every layer on screen at that frame, as stored, in paint order; and, for a layer with a motion, the frame number, because a motion is evaluated from time; for a layer with keyframes and no motion, what its keys come to at that frame
+- every layer that shows at that frame, as stored, in drawing order, with how many pictures it is over; and, for a layer with a motion, the frame number, because a motion is evaluated from time; for a layer with keyframes and no motion, what its keys come to at that frame
 
 Revision numbers, branch names, clip ids, where a clip sits on the timeline and the range being rendered are *not* in the key. So a frame is reused whenever the same picture is asked for again, however it is reached:
 

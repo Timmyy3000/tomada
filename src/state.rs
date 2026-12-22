@@ -411,11 +411,11 @@ fn validate_motion(state: &State, motion: &Option<Motion>, kind: LayerKind) -> R
     rig::validate(m, kind)
 }
 
-/// The time of its own a layer is added with.
-fn staged(state: &State, start: Time, duration: Option<Time>) -> Result<Staging> {
-    let staging = Staging { start, duration, ..Default::default() };
-    if staging.timed() && state.timeline.is_none() {
-        return Err(invalid("a layer's start and duration need a timeline, and this project has none. Create the project with frame_rate"));
+/// The time of its own and the place a layer is added with.
+fn staged(state: &State, start: Time, duration: Option<Time>, below_track: Option<u32>) -> Result<Staging> {
+    let staging = Staging { start, duration, below_track, ..Default::default() };
+    if staging != Staging::default() && state.timeline.is_none() {
+        return Err(invalid("a layer's start, duration and below_track need a timeline, and this project has none. Create the project with frame_rate"));
     }
     Ok(staging)
 }
@@ -439,11 +439,12 @@ fn add_text_op(t: &Text, index: usize) -> Op {
         motion: t.motion.clone(),
         start: t.staging.start,
         duration: t.staging.duration,
+        below_track: t.staging.below_track,
     }
 }
 
 fn add_vector_op(v: &Vector, index: usize) -> Op {
-    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, duration: v.staging.duration }
+    Op::AddVector { id: Some(v.id.clone()), index: Some(index), svg: v.svg.clone(), x: v.x, y: v.y, scale: v.scale, opacity: v.opacity, paths: v.paths.clone(), motion: v.motion.clone(), start: v.staging.start, duration: v.staging.duration, below_track: v.staging.below_track }
 }
 
 pub const MAX_TRACK: u32 = 63;
@@ -1223,7 +1224,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, motion, start, duration } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, motion, start, duration, below_track } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
@@ -1242,7 +1243,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 tracking_px: *tracking_px,
                 ranges: ranges.clone(),
                 motion: motion.clone(),
-                staging: staged(state, *start, *duration)?,
+                staging: staged(state, *start, *duration, *below_track)?,
             };
             sort_ranges(&mut t.ranges);
             validate_text(&t, check)?;
@@ -1364,10 +1365,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers[i] = Layer::Text(t);
             Ok((op.clone(), Op::SetRange { layer: layer.clone(), range: r.id, start: r.start, end: r.end }))
         }
-        Op::AddVector { id, index, svg, x, y, scale, opacity, paths, motion, start, duration } => {
+        Op::AddVector { id, index, svg, x, y, scale, opacity, paths, motion, start, duration, below_track } => {
             let (id, index) = new_layer_id(state, id, "vector", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Vector)?;
-            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, *start, *duration)? };
+            let v = Vector { kind: VectorKind::Vector, id: id.clone(), svg: svg.clone(), x: *x, y: *y, scale: *scale, opacity: *opacity, paths: paths.clone(), motion: motion.clone(), staging: staged(state, *start, *duration, *below_track)? };
             validate_vector(&v, check)?;
             let stored = add_vector_op(&v, index);
             let layer = Layer::Vector(v);
@@ -1833,6 +1834,11 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     s.track = place(s.track);
                 }
                 tl.audio_tracks.sort_by_key(|s| s.track);
+            } else {
+                // A layer stays below the track it was put below.
+                for track in state.layers.iter_mut().filter_map(|l| l.staging_mut()?.below_track.as_mut()) {
+                    *track = place(*track);
+                }
             }
             Ok((op.clone(), Op::MoveTrack { stream: *stream, from: *to, to: *from }))
         }
@@ -2519,6 +2525,7 @@ mod tests {
                 motion: None,
                 start: Time::ZERO,
                 duration: None,
+                below_track: None,
             },
             Op::EditText { id: "t".into(), start: 0, end: 3, text: "".into() }, // refused below, replaced by the next
             Op::EditText { id: "t".into(), start: 3, end: 4, text: " and ".into() },
@@ -2527,7 +2534,7 @@ mod tests {
             Op::SetRange { layer: "t".into(), range: "x".into(), start: 0, end: 1 }, // changes nothing, refused
             Op::SetRange { layer: "t".into(), range: "y".into(), start: 0, end: 1 },
             Op::RemoveRange { layer: "t".into(), range: "x".into() },
-            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None },
+            Op::AddVector { id: Some("v".into()), index: Some(0), svg: "s".into(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: vec![], motion: None, start: Time::ZERO, duration: None, below_track: None },
             path(Some(Some("M0 0h1v1z")), Some(Some("#FF0000")), Some(Some(0.5))),
             path(Some(None), Some(Some("none")), None),
             path(None, Some(None), Some(None)),

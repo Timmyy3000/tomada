@@ -106,7 +106,7 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | Line | One line. Clusters are counted in visual order, left to right, also for right-to-left text. Tested with left-to-right Latin. |
 | Kerning | Stays on. A moving line keeps its font's kerning; animated tracking turns optional ligatures off, as static tracking does. |
 | Strokes | Butt caps and mitre joins only; no dashes, no round caps or joins. A stroke under a transform that skews or scales unevenly is refused. |
-| Timeline length | Still the end of the last clip. A motion does not extend it. |
+| Timeline length | A motion does not extend it. A layer with a duration of its own does: see [moving graphics](moving-graphics.md#time-on-screen). |
 | Background | No animated crop, pan or scale of a clip. |
 | Speed | A frame with a moving layer is composited once, about 0.23 s per 1920 × 1080 frame on Mesa llvmpipe, and then kept in the frame cache. See [incremental-rendering.md](incremental-rendering.md). |
 | Export | `timeline_export` drops motion along with its layer and says so. |

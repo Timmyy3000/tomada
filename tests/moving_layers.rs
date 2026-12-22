@@ -412,7 +412,7 @@ fn a_layer_has_one_time_on_screen() {
 
     // A layer that starts after the last clip is never seen, and an inspection says so.
     assert!(s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().warnings.is_empty());
-    s.edit(json!([{ "op": "set_layer", "layer": "w", "start": 3 }]));
+    s.edit(json!([{ "op": "set_layer", "layer": "w", "start": 3, "duration": null }]));
     let warnings = s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().warnings;
     assert!(warnings.len() == 1 && warnings[0].contains("layer w appears at frame 90"), "{warnings:?}");
 }
@@ -582,7 +582,7 @@ fn what_makes_no_sense_is_refused_and_says_why() {
         "a scale key is a number",
     );
     s.refused(json!({ "op": "clear_keyframes", "layer": "v", "property": "scale" }), "has no keys");
-    s.refused(json!({ "op": "set_layer", "layer": "v" }), "needs start, duration or anchor");
+    s.refused(json!({ "op": "set_layer", "layer": "v" }), "needs start, duration, anchor or below_track");
     s.refused(json!({ "op": "set_layer", "layer": "v", "duration": 0 }), "greater than 0");
     s.refused(json!({ "op": "set_layer", "layer": "v", "start": -1 }), "between 0 and");
     let layer = serde_json::to_value(s.layer("v")).unwrap();
@@ -646,4 +646,153 @@ fn clips_ease_with_the_new_curves() {
     // Past the end of the range the value stops there.
     s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "opacity", "keys": [{ "at": 0, "value": 0, "ease": "linear" }, { "at": 1, "value": 1, "ease": "spring" }] }]));
     assert_eq!(at(&s.frame(8), W / 2, H / 2), [255, 255, 255], "a spring runs past 1 a quarter of the way in");
+}
+
+/// A layer below a track is over the clips under it and under the clips on it.
+#[test]
+fn a_layer_sits_between_two_video_tracks() {
+    let root = Root::new("between");
+    for color in ["red", "blue"] {
+        let status = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color={color}:size={W}x{H}:rate=30:duration=3"),
+                "-vf",
+                "format=rgb24",
+                "-c:v",
+                "ffv1",
+            ])
+            .arg(root.0.join(format!("{color}.mkv")))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let mut s = Studio::new(&root, "red.mkv");
+    let blue = s.ws.media_import(P, "blue.mkv").unwrap().hash;
+    let svg = s.asset("card.svg");
+    // Red fills the canvas on track 0. Blue is its right half on track 1. The card, 160 x 80, straddles the edge.
+    s.edit(json!([
+        { "op": "add_clip", "id": "blue", "media": blue, "stream": "video", "track": 1, "start": 0, "duration": 2 },
+        { "op": "set_transform", "clip": "blue", "x": 160 },
+        { "op": "add_vector", "id": "v", "svg": svg, "x": 80, "y": 50, "scale": 4, "below_track": 1 } ]));
+    const RED: [u8; 3] = [254, 0, 0];
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 2);
+    let look = |rgb: &[u8]| {
+        [(20, 90), (120, 90), (200, 90), (300, 90)].map(|(x, y)| match at(rgb, x, y) {
+            c if near(c, RED) => 'r',
+            c if near(c, [0, 0, 254]) => 'b',
+            c if near(c, [255; 3]) => 'w',
+            c => panic!("{c:?}"),
+        })
+    };
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'b', 'b'], "over red, under blue");
+    let order = |s: &mut Studio, k: i64| serde_json::to_value(s.ws.layer_inspect_at(P, "v", Some(s.head), k).unwrap().order).unwrap();
+    assert_eq!(order(&mut s, 10), json!([{ "clip": "under" }, { "layer": "v" }, { "clip": "blue" }]));
+    // Blue ends at frame 60, and the inspection says what changes.
+    let spans = serde_json::to_value(s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().order).unwrap();
+    assert_eq!(
+        spans,
+        json!([{ "first_frame": 0, "end_frame": 60, "order": [{ "clip": "under" }, { "layer": "v" }, { "clip": "blue" }] },
+        { "first_frame": 60, "end_frame": 90, "order": [{ "clip": "under" }, { "layer": "v" }] }])
+    );
+
+    // Over everything, as without the field; and back, from the cache or not.
+    let between = s.head;
+    s.edit(json!([{ "op": "set_layer", "layer": "v", "below_track": null }]));
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'w', 'b']);
+    let compared = s.ws.render_compare(P, between, s.head, None, Some(Time::int(1))).unwrap();
+    assert_eq!((compared.differing_frames, compared.unexpected_frames.len()), (vec![[0, 30]], 0));
+
+    // Below track 0 it is behind a clip that fills the canvas, and shows once that clip lets it.
+    s.edit(json!([{ "op": "set_layer", "layer": "v", "below_track": 0 }]));
+    assert_eq!(look(&s.frame(10)), ['r', 'r', 'b', 'b']);
+    assert_eq!(order(&mut s, 10), json!([{ "clip": "under" }, { "clip": "blue" }]));
+    s.edit(json!([{ "op": "set_transform", "clip": "under", "x": -220 }]));
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'b', 'b']);
+    s.edit(json!([{ "op": "set_transform", "clip": "under", "x": 0 }]));
+
+    // A clip that fills the canvas above it hides it too.
+    s.edit(json!([{ "op": "set_layer", "layer": "v", "below_track": 1 }, { "op": "set_transform", "clip": "blue", "x": 0 }]));
+    assert_eq!(look(&s.frame(10)), ['b', 'b', 'b', 'b']);
+    s.edit(json!([{ "op": "set_transform", "clip": "blue", "x": 160 }]));
+
+    // The clip moves to a track under the layer: the pictures are the same, their order is not.
+    let before = s.head;
+    s.edit(json!([{ "op": "set_layer", "layer": "v", "below_track": 5 }, { "op": "move_clip", "id": "blue", "track": 5 }]));
+    let below = s.head;
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'b', 'b']);
+    s.edit(json!([{ "op": "move_clip", "id": "blue", "track": 4 }]));
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'w', 'b']);
+    let compared = s.ws.render_compare(P, below, s.head, None, Some(Time::int(1))).unwrap();
+    assert_eq!((compared.differing_frames, compared.unexpected_frames.len()), (vec![[0, 30]], 0));
+
+    // Undone all the way, and replayed.
+    let want = s.ws.project_status(P, Some(before)).unwrap().state_hash;
+    for _ in 0..2 {
+        s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    }
+    assert_eq!(s.state_hash(), want);
+    // A layer stays with its track when tracks change places, and undo puts both back.
+    s.edit(json!([{ "op": "move_track", "stream": "video", "from": 1, "to": 3 }]));
+    assert_eq!(s.layer("v").staging().unwrap().below_track, Some(3));
+    assert_eq!(look(&s.frame(10)), ['r', 'w', 'b', 'b']);
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    assert_eq!(s.state_hash(), want);
+    s.ws.project_replay(P).unwrap();
+    s.refused(json!({ "op": "set_layer", "layer": "v", "below_track": 64 }), "0 to 63");
+}
+
+/// Blurred layers, keyed layers and pictures with a blur, one between the other, drawn in any order of frames.
+#[test]
+fn a_mixed_stack_seeks_as_it_plays() {
+    let root = Root::new("mixed");
+    let mut s = Studio::new(&root, "test.mkv");
+    let (media, badge, font) = (s.ws.media_import(P, "test.mkv").unwrap().hash, s.asset("badge.svg"), s.asset("font.otf"));
+    let inset = |id: &str, track: u32, x: i64| json!({ "op": "add_clip", "id": id, "media": media, "stream": "video", "track": track, "start": 0, "source_in": format!("{x}/60"), "duration": 1 });
+    s.edit(json!([inset("a", 1, 10), inset("b", 2, 50),
+        { "op": "set_transform", "clip": "a", "scale": 0.5, "x": -40, "rotation": 10 }, { "op": "add_effect", "clip": "a", "effect": "blur", "radius": 6 },
+        { "op": "set_transform", "clip": "b", "scale": 0.4, "x": 60, "opacity": 0.8 },
+        { "op": "add_text", "id": "t", "text": "Behind", "font": font, "size_px": 70, "x": 160, "y": 110, "align": "center", "below_track": 1 },
+        { "op": "add_vector", "id": "v", "svg": badge, "x": 100, "y": 60, "scale": 2, "below_track": 2, "motion": { "blur": { "base": 3 } } },
+        { "op": "set_keyframes", "layer": "v", "property": "rotation", "keys": [{ "at": 0, "value": 0, "ease": "linear" }, { "at": 1, "value": 90, "ease": "back" }] },
+        { "op": "add_vector", "id": "top", "svg": badge, "x": 10, "y": 10 } ]));
+    let played =
+        s.ws.render_range_clean(P, "all.mkv", Some(s.head), None, None, false, true)
+            .unwrap()
+            .frame_hashes
+            .unwrap();
+    for i in 0..45i64 {
+        let k = (i * 17 + 5) % 45;
+        assert_eq!(tomada::state::sha256_hex(&s.frame(k)), played[k as usize], "frame {k}");
+    }
+    let order = serde_json::to_value(s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().order).unwrap();
+    assert_eq!(
+        order[0]["order"],
+        json!([{ "clip": "under" }, { "layer": "t" }, { "clip": "a" }, { "layer": "v" }, { "clip": "b" }, { "layer": "top" }])
+    );
+}
+
+/// A film of graphics alone is as long as its last layer with a duration, with silence under it.
+#[test]
+fn graphics_alone_make_a_film() {
+    let root = Root::new("alone");
+    let mut s = Studio::new(&root, "black.mkv");
+    s.add("card.svg", 140.0, 80.0);
+    let length = |s: &mut Studio| s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().frames;
+    // Longer than the clip only with a duration of its own, not one in a motion, which never counted.
+    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": { "start": 1, "duration": 9 } }]));
+    assert_eq!(length(&mut s), 90);
+    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": null }, { "op": "set_layer", "layer": "v", "start": 1, "duration": "5/2" }]));
+    assert_eq!(length(&mut s), 105);
+    s.edit(json!([{ "op": "remove_clip", "id": "under" }]));
+    assert_eq!(length(&mut s), 105);
+    let film = s.ws.render_range(P, "film.mkv", Some(s.head), None, None, false, false).unwrap();
+    assert_eq!((film.first_frame, film.end_frame, film.end_sample), (0, 105, 105 * 1600));
+    assert!(s.frame(20).iter().all(|v| *v == 0));
+    near(lit_box(&s.frame(104)), [140.0, 80.0, 180.0, 100.0], "to the last frame");
 }

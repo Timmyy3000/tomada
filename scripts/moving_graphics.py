@@ -31,7 +31,7 @@ def keys(layer, prop, *at):
     return {"op": "set_keyframes", "layer": layer, "property": prop, "keys": [{"at": t, "value": v, "ease": e} for t, v, e in at]}
 
 
-def shots(asset):
+def shots(asset, media):
     text = lambda id, words, start, duration=None: {"op": "add_text", "id": id, "text": words, "font": asset("font.otf"), "size_px": 300, "x": 960, "y": 640, "align": "center", "start": start,
                                                     **({"duration": duration} if duration else {})}
     yield "card", [
@@ -43,6 +43,12 @@ def shots(asset):
     yield "icon", [
         {"op": "add_vector", "id": "icon", "svg": asset("icon.svg"), "x": 760, "y": 340, "scale": 4},
         keys("icon", "rotation", (0, 0, "linear"), (2, 180, "smooth")), keys("icon", "opacity", ("1/2", 1, "linear"), (2, 0, "linear"))]
+    # Large words over the picture and behind a clip on a higher track.
+    yield "behind", [
+        {"op": "add_clip", "id": "front", "media": media, "stream": "video", "track": 1, "start": 0, "duration": 3},
+        {"op": "set_transform", "clip": "front", "scale": 0.45, "x": 120, "y": 60},
+        {**text("words", "BEHIND", 0), "size_px": 460, "y": 700, "below_track": 1},
+        keys("words", "position", (0, {"x": 1100, "y": 700}, "linear"), (3, {"x": 860, "y": 700}, "linear"))]
 
 
 def main():
@@ -58,12 +64,12 @@ def main():
     shutil.copy(FONT, root / "font.otf")
     engine = Engine(args.server.resolve(), root)
     out = {}
-    for name in ["card", "counter", "icon"]:
+    for name in ["card", "counter", "icon", "behind"]:
         p = f"{name}.toma"
         engine.call("project_create", project=p, width=1920, height=1080, frame_rate=30)
         media = engine.call("media_import", project=p, path="under.mp4")["hash"]
         asset = lambda file: engine.call("asset_import", project=p, path=file, kind="svg" if file.endswith("svg") else "font")["hash"]
-        ops = dict(shots(asset))[name]
+        ops = dict(shots(asset, media))[name]
         clip = {"op": "add_clip", "media": media, "stream": "video", "start": 0, "duration": 3}
         engine.call("edit_apply", project=p, expected_revision=0, ops=[clip] + ops)
         engine.call("render_range", project=p, output=f"{name}.mp4")

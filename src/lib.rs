@@ -26,6 +26,7 @@ pub mod image;
 pub mod mcp;
 pub mod media;
 pub mod motion;
+mod order;
 mod paths;
 mod peaks;
 mod pose;

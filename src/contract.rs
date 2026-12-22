@@ -1149,6 +1149,9 @@ pub enum Op {
         /// `null`: the middle of the layer.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         anchor: Option<Option<Anchor>>,
+        /// `null`: over every clip.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        below_track: Option<Option<u32>>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -1753,6 +1756,9 @@ pub enum Op {
         start: Time,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
+        /// The video track the layer is drawn below. See [`Staging::below_track`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below_track: Option<u32>,
     },
     /// Changes only the fields that are present. A new `text` is applied as
     /// the smallest replacement between the old and new text, and named
@@ -1833,6 +1839,9 @@ pub enum Op {
         start: Time,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Time>,
+        /// The video track the layer is drawn below. See [`Staging::below_track`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below_track: Option<u32>,
     },
     /// Changes only the fields that are present.
     UpdateVector {
@@ -2666,6 +2675,11 @@ pub struct Inspection {
     /// or keyframes: the layer as a whole at that frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInspection>,
+    /// Present when a `frame` was asked for: everything drawn in it, lowest
+    /// first, captions aside. A layer that is not listed is off screen, or
+    /// below a clip that fills the canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<DrawnItem>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3138,7 +3152,8 @@ pub struct TimelineInspection {
     pub state_hash: String,
     pub frame_rate: Time,
     pub audio_rate: u32,
-    /// End of the last clip, in seconds.
+    /// End of the last clip, or of the last layer with a duration of its own
+    /// when that is later, in seconds.
     pub duration: Time,
     pub frames: i64,
     pub samples: i64,
@@ -3164,7 +3179,28 @@ pub struct TimelineInspection {
     /// order, hidden track or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CueTiming>,
+    /// What is drawn over what in the inspected range, for a project with
+    /// text or vector layers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<DrawnSpan>,
     pub warnings: Vec<String>,
+}
+
+/// Something drawn, by id. In JSON `{"clip": id}` or `{"layer": id}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawnItem {
+    Clip(String),
+    Layer(String),
+}
+
+/// A run of output frames and everything drawn in them, lowest first.
+/// Captions, which are not listed, are over all of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DrawnSpan {
+    pub first_frame: i64,
+    pub end_frame: i64,
+    pub order: Vec<DrawnItem>,
 }
 
 /// Where a caption cue lands on the output frames.

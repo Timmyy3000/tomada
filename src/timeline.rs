@@ -27,11 +27,17 @@ pub fn of(state: &State) -> Result<&Timeline> {
     state.timeline.as_ref().ok_or_else(|| Error::new(Code::InvalidRequest, "this project has no timeline; create a project with frame_rate"))
 }
 
-/// End of the last clip.
-pub fn duration(tl: &Timeline) -> Result<Time> {
+/// Where the timeline ends: with its last clip, or with the last text or
+/// vector layer that has a duration of its own when that ends later.
+pub fn duration(state: &State) -> Result<Time> {
     let mut end = Time::ZERO;
-    for c in &tl.clips {
+    for c in &of(state)?.clips {
         end = end.max(c.start.plus(c.duration)?);
+    }
+    for s in state.layers.iter().filter_map(|l| l.staging()) {
+        if let Some(d) = s.duration {
+            end = end.max(s.start.plus(d)?);
+        }
     }
     Ok(end)
 }
@@ -41,8 +47,8 @@ fn grid(t: Time, rate: Time) -> Result<i64> {
     Ok(t.times(rate)?.ceil())
 }
 
-pub fn frames(tl: &Timeline) -> Result<i64> {
-    grid(duration(tl)?, tl.frame_rate)
+pub fn frames(state: &State) -> Result<i64> {
+    grid(duration(state)?, of(state)?.frame_rate)
 }
 
 /// The first sample at or after the start of output frame `frame`. Ranges cut
@@ -58,8 +64,8 @@ pub fn frame_at_or_after(tl: &Timeline, t: Time) -> Result<i64> {
     grid(t, tl.frame_rate)
 }
 
-pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
-    let total = frames(tl)?;
+pub fn frame_range(state: &State, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
+    let (tl, total) = (of(state)?, frames(state)?);
     let first = match start {
         Some(s) => s.times(tl.frame_rate)?.floor().max(0),
         None => 0,
@@ -69,7 +75,7 @@ pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Res
         None => total,
     };
     if first >= last {
-        let seconds = duration(tl)?;
+        let seconds = duration(state)?;
         return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no frames; the timeline has {total} frames ({seconds} s)")));
     }
     Ok((first, last))
@@ -537,6 +543,10 @@ mod tests {
         Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![] }
     }
 
+    fn state(tl: &Timeline) -> State {
+        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()) }
+    }
+
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
@@ -544,7 +554,7 @@ mod tests {
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
-        assert_eq!((frames(&tl).unwrap(), duration(&tl).unwrap()), (120, Time::int(4)));
+        assert_eq!((frames(&state(&tl)).unwrap(), duration(&state(&tl)).unwrap()), (120, Time::int(4)));
         let shown = video(&tl, &l, CANVAS, 0, 120).unwrap();
         // 23.976 fps under 30 fps: frame k shows floor(k / 30 * 24000 / 1001).
         for k in (0i64..45).chain(75..120) {
@@ -562,9 +572,9 @@ mod tests {
 
         // A range is the same frames as the whole.
         assert_eq!(video(&tl, &l, CANVAS, 40, 50).unwrap(), shown[40..50]);
-        assert_eq!(frame_range(&tl, Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
-        assert_eq!(frame_range(&tl, Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
-        assert!(frame_range(&tl, Some(Time::int(9)), None).is_err());
+        assert_eq!(frame_range(&state(&tl), Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
+        assert_eq!(frame_range(&state(&tl), Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
+        assert!(frame_range(&state(&tl), Some(Time::int(9)), None).is_err());
     }
 
     #[test]

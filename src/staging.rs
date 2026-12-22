@@ -21,6 +21,11 @@ pub struct Staging {
     /// The point the layer scales and turns about. Absent: its middle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// The video track the layer is drawn below: over every clip on a lower
+    /// track, and hidden like them by a clip that fills the canvas. Follows the
+    /// track when `move_track` renumbers it. Absent: over every clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below_track: Option<u32>,
     /// Properties that take their values from keys, one lane each, in the
     /// order of [`Animated`]. A key's `at` counts seconds from the moment the
     /// layer appears.
@@ -44,6 +49,7 @@ impl Default for Staging {
             start: Time::ZERO,
             duration: None,
             anchor: None,
+            below_track: None,
             keyframes: Vec::new(),
         }
     }
@@ -177,6 +183,9 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         return Err(invalid(format!(
             "an anchor is x and y as fractions of the layer's box, within ±{MAX_ANCHOR}: 0.5, 0.5 is its middle and 0, 0 its top left corner"
         )));
+    }
+    if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
+        return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
     }
     let mut total = 0;
     for (i, lane) in s.keyframes.iter().enumerate() {
@@ -323,9 +332,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             start,
             duration,
             anchor,
+            below_track,
         } => {
-            if start.is_none() && duration.is_none() && anchor.is_none() {
-                return Err(invalid("set_layer needs start, duration or anchor"));
+            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor or below_track"));
             }
             let i = crate::state::find(state, id)?;
             let (old, _) = edit(state, id, check, |layer| {
@@ -340,6 +350,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 }
                 if let Some(anchor) = anchor {
                     layer.staging_mut().expect("not a title").anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| *a != Anchor::MIDDLE);
+                }
+                if let Some(track) = below_track {
+                    layer.staging_mut().expect("not a title").below_track = *track;
                 }
                 Ok(())
             })?;
