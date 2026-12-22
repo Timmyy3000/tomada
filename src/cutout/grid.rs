@@ -59,7 +59,8 @@ impl Shrink {
     pub fn run(&self, rgb: &[u8]) -> Vec<f32> {
         let (w, h, line) = (self.across.len(), self.down.len(), self.width * 3);
         let mut mixed = vec![0f32; w * h * 3];
-        in_bands(&mut mixed, w * 3, |top, rows| {
+        let work = line * self.down.iter().map(|(_, ws)| ws.len()).sum::<usize>();
+        in_bands(&mut mixed, w * 3, work, |top, rows| {
             // The rows of the picture are added up whole, which is quick, and then taken across.
             let mut sum = vec![0f32; line];
             for (out, (first, ws)) in rows.chunks_exact_mut(w * 3).zip(&self.down[top..]) {
@@ -105,6 +106,8 @@ pub fn resize(src: &[f32], from: (usize, usize), part: (f32, f32, f32, f32), to:
 pub struct Resized<'a> {
     src: &'a [f32],
     width: usize,
+    /// From one row to the next in `src`.
+    stride: usize,
     across: Vec<(usize, Vec<f32>)>,
     down: Vec<(usize, Vec<f32>)>,
 }
@@ -117,9 +120,16 @@ impl<'a> Resized<'a> {
         Resized {
             src,
             width: sw,
+            stride: sw,
             across: weights(part.0, part.2, sw, w),
             down: weights(part.1, part.3, sh, h),
         }
+    }
+
+    /// The plane's rows lie this far apart in what it is made from.
+    pub fn every(mut self, stride: usize) -> Resized<'a> {
+        self.stride = stride;
+        self
     }
 
     pub fn row(&self, y: usize, out: &mut [f32], held: &mut Held) {
@@ -128,7 +138,7 @@ impl<'a> Resized<'a> {
         out.fill(0.0);
         for (j, k) in ws.iter().enumerate() {
             let at = held.iter().position(|(q, _)| *q == first + j).unwrap_or_else(|| {
-                let line = &self.src[(first + j) * self.width..][..self.width];
+                let line = &self.src[(first + j) * self.stride..][..self.width];
                 held.push((
                     first + j,
                     self.across.iter().map(|(f, ws)| line[*f..].iter().zip(ws).map(|(v, k)| v * k).sum()).collect(),
@@ -141,13 +151,14 @@ impl<'a> Resized<'a> {
 }
 
 /// Work on the rows of a picture `w` wide on several threads, a band of rows
-/// each. `band` is given the first row and the rows.
-pub fn in_bands<T: Send>(rows: &mut [T], w: usize, band: impl Fn(usize, &mut [T]) + Sync) {
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 8);
-    let each = (rows.len() / w).div_ceil(threads).max(1);
-    if threads == 1 || rows.len() < 200_000 {
+/// each, when there is `work` enough: the numbers to go through. `band` is
+/// given the first row and the rows.
+pub fn in_bands<T: Send>(rows: &mut [T], w: usize, work: usize, band: impl Fn(usize, &mut [T]) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 8).min(work / 200_000);
+    if threads < 2 {
         return band(0, rows);
     }
+    let each = (rows.len() / w).div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         for (i, part) in rows.chunks_mut(each * w).enumerate() {
             let band = &band;
@@ -221,28 +232,39 @@ pub fn blur(v: &[f32], sigma: f32) -> Vec<f32> {
     })
 }
 
-/// The mean within `r` pixels each way of a plane `w` by `h`, whose edge
-/// goes on outside it.
-pub fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+/// The means within `r` pixels each way of `N` planes `w` by `h`, whose
+/// edges go on outside them. `row` gives row `y` of all of them, one after
+/// another. Done together, a few rows at a time, which keeps them at hand.
+pub fn box_means<const N: usize>(w: usize, h: usize, r: usize, row: impl Fn(usize, &mut [f32]) + Sync) -> Vec<f32> {
     let share = 1.0 / (2 * r + 1) as f32;
-    let mut across = vec![0f32; w * h];
-    let mut wide = vec![0f32; w + 2 * r];
-    for (line, out) in v.chunks_exact(w).zip(across.chunks_exact_mut(w)) {
-        wide[..r].fill(line[0]);
-        wide[r..r + w].copy_from_slice(line);
-        wide[r + w..].fill(line[w - 1]);
-        // Whole rows at a time, one step further each time: quick to add up.
-        for d in 0..=2 * r {
-            out.iter_mut().zip(&wide[d..]).for_each(|(o, v)| *o += v * share);
+    let mut out = vec![0f32; w * h * N];
+    in_bands(&mut out, w * N, w * h * N * (2 * r + 1), |top, rows| {
+        // The rows a mean is made of, already taken across, by their number.
+        let span = 2 * r + 1;
+        let (mut plain, mut wide, mut across) = (vec![0f32; w * N], vec![0f32; w + 2 * r], vec![0f32; w * N * span]);
+        let mut held = vec![usize::MAX; span];
+        for (y, out) in rows.chunks_exact_mut(w * N).enumerate().map(|(i, o)| (top + i, o)) {
+            out.fill(0.0);
+            for d in 0..span {
+                let q = (y + d).saturating_sub(r).min(h - 1);
+                let slot = &mut across[q % span * w * N..][..w * N];
+                if held[q % span] != q {
+                    held[q % span] = q;
+                    row(q, &mut plain);
+                    for (line, slot) in plain.chunks_exact(w).zip(slot.chunks_exact_mut(w)) {
+                        wide[..r].fill(line[0]);
+                        wide[r..r + w].copy_from_slice(line);
+                        wide[r + w..].fill(line[w - 1]);
+                        slot.fill(0.0);
+                        for d in 0..span {
+                            slot.iter_mut().zip(&wide[d..]).for_each(|(o, v)| *o += v * share);
+                        }
+                    }
+                }
+                out.iter_mut().zip(&*slot).for_each(|(o, v)| *o += v * share);
+            }
         }
-    }
-    let mut out = vec![0f32; w * h];
-    for (y, o) in out.chunks_exact_mut(w).enumerate() {
-        for d in 0..=2 * r {
-            let q = (y + d).saturating_sub(r).min(h - 1);
-            o.iter_mut().zip(&across[q * w..(q + 1) * w]).for_each(|(o, v)| *o += v * share);
-        }
-    }
+    });
     out
 }
 
@@ -368,6 +390,30 @@ mod tests {
         }
         let right = planes(&rgb, 40, (20, 0, 40, 20), 8, 8);
         assert!(right[7].abs() < 0.01 && (right[2 * 64 + 7] - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn means_are_of_the_pixels_around_whatever_the_threads() {
+        let (w, h) = (700, 401);
+        let v: Vec<f32> = (0..w * h).map(|i| (i * 7919 % 1000) as f32).collect();
+        let means = box_means::<2>(w, h, 2, |y, out| {
+            out[..w].copy_from_slice(&v[y * w..][..w]);
+            out[w..].iter_mut().zip(&v[y * w..]).for_each(|(o, v)| *o = v * 2.0);
+        });
+        for (x, y) in [(0, 0), (1, 1), (350, 200), (699, 400), (3, 399), (640, 51), (12, 100), (500, 101)] {
+            let at = |x: i64, y: i64| v[y.clamp(0, h as i64 - 1) as usize * w + x.clamp(0, w as i64 - 1) as usize];
+            let want = (-2..=2)
+                .flat_map(|b| (-2..=2).map(move |a| (a, b)))
+                .map(|(a, b)| at(x as i64 + a, y as i64 + b))
+                .sum::<f32>()
+                / 25.0;
+            let row = &means[y * w * 2..];
+            assert!(
+                (row[x] - want).abs() < 0.01 && (row[w + x] - want * 2.0).abs() < 0.02,
+                "{x},{y}: {} {want}",
+                row[x]
+            );
+        }
     }
 
     #[test]

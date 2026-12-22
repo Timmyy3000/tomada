@@ -525,7 +525,9 @@ fn an_edge_seen_small_is_drawn_along_the_full_size_picture() {
     let p = grid::planes(&rgb, w, part, nw, nh);
     let n = nw * nh;
     let guide: Vec<f32> = (0..n).map(|i| luma(p[i], p[n + i], p[2 * n + i])).collect();
-    let answer = box_mean(&guide.iter().map(|g| 1.0 - (g - 0.14) / 0.66).collect::<Vec<_>>(), nw, nh, 1);
+    let answer = box_means::<1>(nw, nh, 1, |y, out| {
+        out.iter_mut().zip(&guide[y * nw..]).for_each(|(o, g)| *o = 1.0 - (g - 0.14) / 0.66)
+    });
     let wrong = |a: &[f32]| (0..w * h).map(|i| (a[i] - inside(i % w, i / w) as u8 as f32).abs()).sum::<f32>() / h as f32;
     let plain = resize(&answer, (nw, nh), (0.0, 0.0, nw as f32, nh as f32), (w, h));
     let made = Refined::new(&answer, &guide, (nw, nh), part);

@@ -20,7 +20,7 @@ use std::sync::mpsc::sync_channel;
 
 use crate::contract::{Code, Error, MatteDoubt, MattePerson, Result};
 use crate::media::{FrameReader, Index};
-use grid::{blur, bounds, box_mean, deep, dilate, erode, in_bands, pieces, ramp, resize, Held, Rect, Resized, Shrink, CELLS, G};
+use grid::{blur, bounds, box_means, deep, dilate, erode, in_bands, pieces, ramp, resize, Held, Rect, Resized, Shrink, CELLS, G};
 pub use sheet::Sheet;
 
 /// Goes into the key a finished matte is found by. Change it when the same
@@ -200,7 +200,7 @@ impl Unlike {
             }
         }
         // And the soft border of it.
-        let joined = box_mean(&joined.iter().map(|j| *j as u8 as f32).collect::<Vec<_>>(), w, h, 1);
+        let joined = box_means::<1>(w, h, 1, |y, out| out.iter_mut().zip(&joined[y * w..]).for_each(|(o, j)| *o = *j as u8 as f32));
         let cell = |v: usize, size: usize| v as f32 * G as f32 / size as f32;
         let deep = resize(deep, (G, G), (cell(x0, width), cell(y0, height), cell(x1, width), cell(y1, height)), (w, h));
         for i in 0..w * h {
@@ -1016,7 +1016,7 @@ impl Plan<'_> {
         let steady_up = last.as_ref().zip(steady.as_ref()).map(|(l, s)| (&l.alpha, on_grid(s)));
         let sharp = refined.rows();
         let mut alpha = vec![0f32; w * h];
-        in_bands(&mut alpha, w, |top, rows| {
+        in_bands(&mut alpha, w, w * h * 4, |top, rows| {
             let (mut held, mut line, mut edge) = ([Held::new(), Held::new(), Held::new()], vec![0f32; w], vec![0f32; w]);
             let mut held_edge = RefinedHeld::default();
             for (y, out) in rows.chunks_exact_mut(w).enumerate().map(|(i, r)| (top + i, r)) {
@@ -1098,11 +1098,18 @@ struct Together {
 /// at the model's size and applied to the full-size picture.
 struct Refined {
     answer: Vec<f32>,
-    /// How the answer goes with brightness, what it is without, and where
-    /// there is an edge: 1 there, falling to 0 a little way off.
-    along: Option<[Vec<f32>; 3]>,
+    /// How the answer goes with brightness and what it is without, a row of
+    /// each in turn; and as the last of five rows, where there is an edge: 1
+    /// there, falling to 0 a little way off.
+    along: Option<(Vec<f32>, Vec<f32>)>,
     from: (usize, usize),
     to: (usize, usize),
+}
+
+/// `N` rows `w` wide that lie one after another.
+fn lines_of<const N: usize>(rows: &mut [f32], w: usize) -> [&mut [f32]; N] {
+    let mut lines = rows.chunks_exact_mut(w);
+    std::array::from_fn(|_| lines.next().expect("as many rows as asked for"))
 }
 
 /// Rows kept by [`Refined::row`] from one to the next.
@@ -1116,22 +1123,25 @@ impl Refined {
         const DETAIL: f32 = 0.0004;
         let to = (part.2 - part.0, part.3 - part.1);
         let along = (to.0 as f32 > nw as f32 * 1.15).then(|| {
-            let mean = |v: &[f32]| box_mean(v, nw, nh, REACH);
-            let both = |f: fn(f32, f32) -> f32| mean(&net.iter().zip(guide).map(|(n, g)| f(*n, *g)).collect::<Vec<_>>());
-            std::thread::scope(|s| {
-                let i = s.spawn(|| mean(guide));
-                let ii = s.spawn(|| both(|_, g| g * g));
-                let p = s.spawn(|| mean(net));
-                let edge = s.spawn(|| both(|n, _| (n * (1.0 - n) * 8.0).min(1.0)));
-                let ip = both(|n, g| n * g);
-                let done = |t: std::thread::ScopedJoinHandle<Vec<f32>>| t.join().expect("adding up does not fail");
-                let (i, ii, p) = (done(i), done(ii), done(p));
-                let slope: Vec<f32> = (0..nw * nh).map(|k| (ip[k] - i[k] * p[k]) / (ii[k] - i[k] * i[k] + DETAIL)).collect();
-                let base: Vec<f32> = (0..nw * nh).map(|k| p[k] - slope[k] * i[k]).collect();
-                let slope = s.spawn(move || mean(&slope));
-                let base = mean(&base);
-                [done(slope), base, done(edge)]
-            })
+            // Means of brightness, its square, the answer, the two together, and edges.
+            let first = box_means::<5>(nw, nh, REACH, |y, out| {
+                let (g, n) = (&guide[y * nw..][..nw], &net[y * nw..][..nw]);
+                let [a, b, c, d, e] = lines_of(out, nw);
+                for x in 0..nw {
+                    let (g, n) = (g[x], n[x]);
+                    (a[x], b[x], c[x], d[x], e[x]) = (g, g * g, n, n * g, (n * (1.0 - n) * 8.0).min(1.0));
+                }
+            });
+            let line = box_means::<2>(nw, nh, REACH, |y, out| {
+                let row = &first[y * nw * 5..][..nw * 5];
+                let (i, ii, p, ip) = (&row[..nw], &row[nw..2 * nw], &row[2 * nw..3 * nw], &row[3 * nw..4 * nw]);
+                let [slope, base] = lines_of(out, nw);
+                for x in 0..nw {
+                    slope[x] = (ip[x] - i[x] * p[x]) / (ii[x] - i[x] * i[x] + DETAIL);
+                    base[x] = p[x] - slope[x] * i[x];
+                }
+            });
+            (line, first)
         });
         Refined {
             answer: net.to_vec(),
@@ -1145,7 +1155,10 @@ impl Refined {
         let up = |v| Resized::new(v, self.from, (0.0, 0.0, self.from.0 as f32, self.from.1 as f32), self.to);
         RefinedRows {
             answer: up(&self.answer),
-            along: self.along.as_ref().map(|a| [up(&a[0]), up(&a[1]), up(&a[2])]),
+            along: self.along.as_ref().map(|(line, first)| {
+                let w = self.from.0;
+                [up(line).every(2 * w), up(&line[w..]).every(2 * w), up(&first[4 * w..]).every(5 * w)]
+            }),
         }
     }
 }
