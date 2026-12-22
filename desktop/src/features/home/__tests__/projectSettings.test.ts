@@ -3,10 +3,10 @@ import { aspectText, draftOf, formatTarget, newSettings, parseTarget, patchOf, v
 
 describe("project settings (23)", () => {
   it("names the aspect", () => {
-    expect(aspectText(1920, 1080)).toBe("16:9 · Landscape");
-    expect(aspectText(1080, 1920)).toBe("9:16 · Portrait");
-    expect(aspectText(1080, 1080)).toBe("1:1 · Square");
-    expect(aspectText(1999, 1000)).toBe("2:1 · Landscape");
+    expect(aspectText(1920, 1080)).toBe("16:9, landscape");
+    expect(aspectText(1080, 1920)).toBe("9:16, portrait");
+    expect(aspectText(1080, 1080)).toBe("1:1, square");
+    expect(aspectText(1999, 1000)).toBe("2:1, landscape");
   });
 
   it("reads and writes a target", () => {

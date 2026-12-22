@@ -638,14 +638,17 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
 /** The project opened last, large. */
 function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting: { inert: boolean; "data-busy": string | undefined } }) {
   const { menu, onKeyDown } = useProjectMenu({ recent, actions });
+  const openIt = () => (recent.missing ? actions.locate(recent) : actions.open(recent));
   return (
     <section className={styles.hero} aria-label="Last project" data-missing={recent.missing || undefined} {...waiting}>
-      {/* The picture opens it too, for the pointer; the button beside it is the one in the tab order. */}
-      <div className={styles.heroStill} onClick={() => (recent.missing ? actions.locate(recent) : actions.open(recent))}>
+      {/* The picture and the name open it too, for the pointer; the button beside them is the one in the tab order. */}
+      <div className={styles.heroStill} onClick={openIt}>
         {recent.thumbnailUrl && <StillImage src={recent.thumbnailUrl} />}
       </div>
       <div className={styles.heroSide}>
-        <h1 className={styles.title}>{recent.name}</h1>
+        <h1 className={`${styles.title} ${styles.heroTitle}`} onClick={openIt}>
+          {recent.name}
+        </h1>
         <p>{[opened(recent), lengthOf(recent), showFolder && !recent.missing ? recent.folder : ""].filter(Boolean).join(" · ")}</p>
         {recent.missing && (
           <div className={styles.missing}>

@@ -59,11 +59,10 @@ describe("Timeline", () => {
     expect(clip(/^product\.mp4, V2, 0:12 to 0:20/)).toBeInTheDocument();
     const timecode = document.querySelector('[aria-live="off"]')!;
     const sizer = timecode.querySelector(".sizer")!;
-    expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("00:00:00:00 / 00:00:32:00");
+    expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("0:00.00 0:32.00");
     // An invisible all-zero copy holds the width, so the toolbar doesn't shift as the time runs.
-    // It spans value and total: the narrow-"1" slack lands after the total, not before "/" (10D).
     expect(sizer).toHaveAttribute("aria-hidden");
-    expect(sizer.textContent).toBe("00:00:00:00 / 00:00:00:00");
+    expect(sizer.textContent).toBe("0:00.00");
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -234,7 +233,8 @@ describe("Timeline", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
     press(clip(/^product\.mp4/));
     expect(clip(/^product\.mp4/)).toHaveAttribute("data-locked");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete selection" })));
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
   });
 
@@ -251,7 +251,7 @@ describe("Timeline", () => {
     act(() => store.getState().seek(10 * FPS));
     const scroller = screen.getByTestId("timeline-scroller");
     const zoomIn = () => {
-      fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+      fireEvent.keyDown(document.body, { key: "=" });
       return scroller.scrollLeft;
     };
     const anchored = zoomIn();
@@ -265,8 +265,10 @@ describe("Timeline", () => {
 
   it("zoom controls and Shift+Z fit", async () => {
     const store = await setup();
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Zoom in" }));
     expect(store.getState().zoom).toBe(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" }); // the menu stays for the next step
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "false");
     fireEvent.keyDown(document.body, { key: "Z", shiftKey: true });
     expect(store.getState().zoom).toBe(1);
@@ -298,29 +300,32 @@ describe("Timeline layout stability", () => {
     delete (HTMLElement.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   });
 
-  it.each([
-    [800, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
-    [700, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
-    [440, ["Selection tool", "Razor tool", "Snapping", "More timeline options"]],
-  ] as const)("keeps one toolbar row at %i px: the slider goes first, then the secondary actions move to More (decision 10)", async (width, names) => {
-    const real = Element.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-      return this.dataset.testid === "timeline-scroller" ? DOMRect.fromRect({ width, height: 240 }) : real.call(this);
-    };
+  it("keeps what the toolbar has no button for in its menu: Delete, the splits and the zoom", async () => {
     const store = await setup();
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim())).toEqual([...names]);
-    // The time always stays.
-    expect(tools).toHaveTextContent("00:00:00:00");
-    if (width === 440) {
-      act(() => store.getState().selectClips(["c-beach"]));
-      fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-      expect(screen.getByRole("button", { name: /^Zoom in/ })).toBeEnabled();
-      expect(screen.getByRole("button", { name: /^Zoom out/ })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Audio mixer" })).toBeEnabled(); // Mixer moves here too
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Delete/ })));
-      await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
-    }
+    // The tools, the trims and the Mixer are in the rail.
+    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label"))).toEqual(["Add track", "Row height", "Fit to width", "Zoom", "More timeline options"]);
+    expect(tools).toHaveTextContent("0:00.00");
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    // It can't be used with nothing selected, and says why.
+    const remove = screen.getByRole("menuitem", { name: "Delete selection" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    expect(remove).toHaveAttribute("title", "Nothing is selected on an unlocked track.");
+    act(() => store.getState().selectClips(["c-beach"]));
+    expect(screen.getAllByRole("menuitem").map((el) => el.querySelector(".text")!.textContent)).toEqual(["Split at playhead", "Split every track", "Zoom in", "Zoom out", "Fit whole cut", "Delete, close the gap", "Delete selection"]);
+    expect(screen.getByRole("menuitem", { name: "Zoom in" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "Zoom out" })).toBeDisabled();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Snapping" })).toHaveAttribute("aria-checked", "true");
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
+    await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
+  });
+
+  it("changes the rows' height from its own popover", async () => {
+    const store = await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Row height" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Row height" }), { target: { value: "0.5" } });
+    expect(store.getState().rowScale).toBeCloseTo(2 ** 0.5);
+    expect(screen.getByRole("button", { name: "Fit every row" })).toBeEnabled();
   });
 
   it("fits to the scroller's width rounded down, so a fractional width never overflows", async () => {
@@ -614,7 +619,6 @@ describe("Timeline split", () => {
     const store = await setup();
     act(() => store.getState().seek(13 * FPS));
     press(clip(/^street\.mov/));
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
     const before = store.getState().project!.sequence;
     const el = clip(/^street\.mov/);
     el.focus();
@@ -737,9 +741,9 @@ describe("Timeline split", () => {
   it("draws flat 144 px icon-only headers: role icon, then visibility or volume, then lock on every row; beds behind the clips", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
-    // Undo moved to the editor top bar (decision 0037); the toolbar starts with the tools (0045).
+    // Undo is in the editor top bar (decision 0037), the tools in the rail.
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect(tools.querySelector("button")).toHaveAccessibleName("Selection tool");
+    expect(tools.querySelector("button")).toHaveAccessibleName("Add track");
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // Headers have no card of their own: the panel colour, no radius.
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
@@ -835,16 +839,16 @@ describe("10D approved changes", () => {
     const before = store.getState().project!.sequence.tracks.map((t) => t.ref);
     fireEvent.click(screen.getByRole("button", { name: "Add track" }));
     // Only the two kinds (captions start from Text → Captions), each with its icon (dark-headers.png).
-    const items = [screen.getByRole("button", { name: "Add video track" }), screen.getByRole("button", { name: "Add audio track" })];
+    const items = [screen.getByRole("menuitem", { name: "Add video track" }), screen.getByRole("menuitem", { name: "Add audio track" })];
     expect(items[0]!.parentElement!.children).toHaveLength(2);
     expect(items.map((b) => b.querySelector("svg")!.getAttribute("class"))).toEqual([expect.stringContaining("lucide-film"), expect.stringContaining("lucide-audio-lines")]);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add audio track" })));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Add audio track" })));
     const after = store.getState().project!.sequence.tracks;
     expect(after).toHaveLength(before.length + 1);
     // A new sound row goes below the last one, empty, with the default role.
     expect(after.at(-1)).toMatchObject({ role: "audio", ref: expect.stringMatching(/^A\d$/) });
     fireEvent.click(screen.getByRole("button", { name: "Add track" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add video track" })));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Add video track" })));
     expect(store.getState().project!.sequence.tracks[0]).toMatchObject({ role: "video", ref: expect.stringMatching(/^V\d$/) });
     await act(async () => void (await store.getState().undo()));
     await act(async () => void (await store.getState().undo()));
@@ -895,8 +899,8 @@ describe("10D approved changes", () => {
     expect(document.querySelector("[data-playhead-head]")).toBeNull();
     const bed = screen.getByTestId("timeline-empty");
     expect(bed).toHaveTextContent("Import mediaor drop files here");
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete selection" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    expect(screen.getByRole("menuitem", { name: "Delete selection" })).toHaveAttribute("aria-disabled", "true");
     // Zero time and the one-minute guide stay.
     expect(screen.getByText("1:00")).toBeInTheDocument();
   });
@@ -909,7 +913,6 @@ describe("10D approved changes", () => {
     expect(bed).toHaveTextContent("Drag media here to start the cut");
     // Empty: Import media and dropping are the only actions; no Tracks + to add rows that wouldn't show.
     expect(screen.queryByRole("button", { name: "Add track" })).toBeNull();
-    expect(document.querySelector("[data-ruler-band]")).toHaveTextContent("Tracks");
     expect(screen.queryByRole("button", { name: /Import media/ })).toBeNull();
     pressItem(asset("m-beach"));
     moveTo(bed, 600);
@@ -920,12 +923,12 @@ describe("10D approved changes", () => {
     expect(screen.queryByTestId("timeline-empty")).toBeNull();
   });
 
-  it("states (decisions 13 and 15): raised on hover, pressed while down, selected toggles stay selected, unavailable at 40%", () => {
-    const css = timelineCss.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):hover:not\(:disabled\) { background: var\(--color-raised\); }/);
-    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):active:not\(:disabled\) { background: var\(--color-pressed\); }/);
-    expect(css).toMatch(/:global\(button\[aria-pressed="true"\]\):not\(:active\) { background: var\(--color-selected\); }/);
-    expect(css.indexOf('aria-pressed="true"]):not(:active)')).toBeGreaterThan(css.indexOf(":hover:not(:disabled) { background: var(--color-raised)"));
-    expect(css).toMatch(/\.toolbar :global\(button\):disabled { opacity: 0\.4; }/);
+  it("states: the toolbar's buttons take the shared look, pointed at, pressed and unavailable", () => {
+    const css = (file: string) => readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const shared = css("src/components/Button.module.css");
+    expect(shared).toMatch(/\.icon:hover:not\(:disabled\) { background: var\(--color-hover\)/);
+    expect(shared).toMatch(/\.icon:active:not\(:disabled\) { background: var\(--color-pressed\)/);
+    expect(shared).toMatch(/\.icon:disabled { color: var\(--color-icon-off\)/);
+    expect(css("src/features/timeline/Timeline.module.css")).not.toMatch(/button\):(hover|active|disabled)/);
   });
 });

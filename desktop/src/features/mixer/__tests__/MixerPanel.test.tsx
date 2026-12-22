@@ -39,10 +39,10 @@ const mixer = () => screen.getByRole("region", { name: "Audio mixer" });
 const track = (id: string) => mixer().querySelector<HTMLElement>(`[data-track="${id}"]`)!;
 
 describe("Audio mixer (group 19)", () => {
-  it("takes over the right column from the toolbar and gives it back, panels kept as they were", async () => {
+  it("takes over the right column from the rail and gives it back, panels kept as they were", async () => {
     const store = await setup();
     const panels = document.querySelector("[data-dock-column=right]")!.parentElement!;
-    fireEvent.click(within(screen.getByRole("toolbar", { name: "Timeline tools" })).getByRole("button", { name: "Mixer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Audio mixer" }));
     expect(store.getState().mixerOpen).toBe(true);
     expect(mixer()).toBeInTheDocument();
     expect(panels).not.toBeVisible();
