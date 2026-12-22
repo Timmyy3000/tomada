@@ -21,6 +21,7 @@ pub mod cache;
 pub mod captions;
 pub mod contract;
 mod easing;
+pub mod effects;
 pub mod export;
 pub mod image;
 pub mod mask;

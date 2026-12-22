@@ -9,6 +9,10 @@ publish = false
 # Standalone: not a member of the root app/Cargo.toml workspace.
 [workspace]
 
+[features]
+# Tomada Dev, the second app developers run beside the released one (src/dev_app.rs). Never in a release build.
+dev-app = []
+
 [lib]
 name = "tomada_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]

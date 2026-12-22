@@ -22,9 +22,13 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
 use crate::contract::{Adapter, Code, Error, Result};
+use crate::effects::look::Step;
 use crate::image::Rgba;
 use crate::mask_pass;
 use crate::text::Shape;
+
+mod effects;
+pub use effects::{apart, files, Frame, Limit, Raw};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
@@ -56,6 +60,9 @@ pub struct Group<'a> {
 /// With a `blur`, the picture is first drawn at its framed size, rounded to
 /// whole pixels, and blurred there by a Gaussian of that standard deviation
 /// with its edge pixels repeated past the edge, before it is placed.
+///
+/// With `steps`, those are drawn on it in order at that same size instead,
+/// and it is placed with the alpha they leave.
 pub struct Plate<'a> {
     pub image: &'a Rgba,
     pub width: f64,
@@ -68,6 +75,7 @@ pub struct Plate<'a> {
     pub blur: f64,
     /// Which part of the picture shows, on its framed size.
     pub mask: Option<&'a crate::mask::Image>,
+    pub steps: &'a [Step],
 }
 
 /// Cosine and sine of an angle in degrees, exact at every quarter turn.
@@ -347,6 +355,10 @@ pub struct Renderer {
     blur_pipe: wgpu::RenderPipeline,
     paste_pipe: wgpu::RenderPipeline,
     masks: mask_pass::Pipes,
+    /// A plate that effect files have drawn on.
+    alpha_pipe: wgpu::RenderPipeline,
+    /// Effect files compiled so far, by hash.
+    compiled: effects::Compiled,
 }
 
 fn err(msg: impl Into<String>) -> Error {
@@ -483,8 +495,9 @@ impl Renderer {
         let layer_pipe = pipeline("layer", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba16Float, Some(build_up));
         let blur_pipe = pipeline("blur", &tex_layout, "vs_full", "fs_blur", &[], list, F::Rgba16Float, None);
         let paste_pipe = pipeline("paste", &tex_layout, "vs_full", "fs_paste", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
+        let alpha_pipe = pipeline("plate with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
 
-        let masks = mask_pass::Pipes::new(&device, over);
+        let masks = mask_pass::Pipes::new(&device, over, premultiplied_over);
         let adapter = Adapter {
             name: info.name.clone(),
             backend: format!("{:?}", info.backend),
@@ -493,7 +506,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -510,7 +523,10 @@ impl Renderer {
     /// that gives back all its memory, and a lost device never recovers.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
         let faults = self.faults.clone();
-        let out = faults.watch(|| self.draw(width, height, background, plates, groups));
+        let out = faults.watch(|| {
+            self.compile(effects::files(plates.iter().flat_map(|p| p.steps)))?;
+            self.draw(width, height, background, plates, groups)
+        });
         if out.is_err() {
             eprintln!("{}", self.asked.line(&self.adapter, width, height));
         }
@@ -650,6 +666,8 @@ impl Renderer {
             uniform: &|label, data| buffer(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM),
             blur: &|label, uniform, view| bind(label, &self.tex_layout, uniform, Some(view)),
         };
+        // The passes that effect files draw, in order.
+        let mut runs: Vec<effects::Run> = Vec::new();
         let plate_binds: Vec<wgpu::BindGroup> = plates
             .iter()
             .map(|plate| {
@@ -661,7 +679,10 @@ impl Renderer {
                 let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
                 let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
-                let (src, (sw, sh)) = if radius == 0 {
+                let (src, (sw, sh)) = if !plate.steps.is_empty() {
+                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
+                    (made, (fw as f64, fh as f64))
+                } else if radius == 0 {
                     (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
                 } else {
                     let target = |label: &str, format| tex(label, fw, fh, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
@@ -831,13 +852,20 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        effects::draw(&mut enc, &runs);
         for p in &mask_passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(p.label), color_attachments: &[attach(&p.target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
             pass.set_pipeline(self.masks.of(&p.pipe, &self.blur_pipe));
             pass.set_bind_group(0, &p.bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        let plate_pipe = |plate: &Plate| if plate.mask.is_some() { &self.masks.plate } else { &self.plate_pipe };
+        // What effect files leave has an alpha of its own, premultiplied; a mask applies to either.
+        let plate_pipe = |plate: &Plate| match (plate.mask.is_some(), plate.steps.is_empty()) {
+            (false, true) => &self.plate_pipe,
+            (false, false) => &self.alpha_pipe,
+            (true, true) => &self.masks.plate,
+            (true, false) => &self.masks.plate_alpha,
+        };
         // The plates below every group go down with the background.
         let mut drawn = stages.first().map_or(plate_binds.len(), |s| s.over.min(plate_binds.len()));
         {
@@ -982,7 +1010,7 @@ mod tests {
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
-        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None }
+        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[] }
     }
 
     fn square(at: f64, side: f64) -> Shape {

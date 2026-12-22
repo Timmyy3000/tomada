@@ -23,7 +23,8 @@ What it does, in order:
      and undoes it again; places a 44.1 kHz and a 96 kHz sound on a
      48 kHz timeline, checks the resampled mix against the hash every
      platform must give, and undoes that; makes the shot an inset with a
-     transform, draws it, and undoes that
+     transform, draws it, and undoes that; stores an effect file, tries
+     it on a sheet, draws the shot with it and undoes that
   7. trims again, stops the server, starts a new one
   8. checks the project reopens to the same state and the same frame, and
      that its whole history replays
@@ -266,6 +267,23 @@ def main():
     check("the inset draws a different frame", sha256(small["path"]) != first_frame_hash)
     undo_move = engine.call("edit_undo", project=P, expected_revision=inset["revision"])
     check("undoing the transform restores the state", undo_move["state_hash"] == added["state_hash"] and "transform" not in clips(engine.call("project_status", project=P, detail="full"))["shot"], undo_move)
+
+    # An effect file: the engine's example under another name, checked, compiled, tried and put on the shot.
+    example = engine.call("effect_read", effect="template")["source"]
+    body, failed = engine.attempt("effect_create", project=P, source=example.replace('"name": "template"', '"name": "smoke_glow"').replace("let picture = sample(uv);", "let picture = smaple(uv);"))
+    check("a mistake in an effect file is refused with its line", failed and body["error"]["code"] == "invalid_effect" and body["error"]["message"].startswith("line "), body)
+    stored = engine.call("effect_create", project=P, source=example.replace('"name": "template"', '"name": "smoke_glow"'))
+    sheet = engine.call("effect_test", project=P, effect="smoke_glow", output="effect-sheet.png", clip="shot")
+    check("the effect draws the same in any order and nothing invalid", sheet["order_independent"] and not any(c["invalid_pixels"] or c["blank"] for c in sheet["cells"]), sheet)
+    print(f"     one 1080p frame of it takes {sheet['ms_per_1080p_frame']} ms on {sheet['adapter']['name']}", flush=True)
+    glowing = engine.call("edit_apply", project=P, expected_revision=undo_move["revision"], label="A glow on the shot", ops=[
+        {"op": "add_effect", "clip": "shot", "effect": "smoke_glow", "id": "glow", "params": {"breathe": False}},
+        {"op": "set_keyframe", "clip": "shot", "property": "effect", "effect": "glow", "param": "amount", "at": 0, "value": 0},
+        {"op": "set_keyframe", "clip": "shot", "property": "effect", "effect": "glow", "param": "amount", "at": 1, "value": 1}])
+    lit = [sha256(engine.call("render_png", project=P, output="frame-glow.png", frame=k, overwrite=True)["path"]) for k in (0, 15)]
+    check("it is drawn with its keys: not yet at the first frame, and at frame 15", lit[1] != first_frame_hash and len(set(lit)) == 2 and glowing["ops"][0]["hash"] == stored["hash"], lit)
+    undo_move = engine.call("edit_undo", project=P, expected_revision=glowing["revision"])
+    check("undoing the effect restores the state", undo_move["state_hash"] == added["state_hash"], undo_move)
 
     # Two sounds at other rates. The engine resamples them where it decodes them.
     tone_wav(root / "cd.wav", 44100, 441)

@@ -23,6 +23,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     ensureInWorkspace: async (_root, abs) => `media/${abs.split("/").pop()}`,
     prepareExport: vi.fn(async (_root: string, dir: string, name: string) => `${dir}/${name}`),
     removeExportScraps: vi.fn(async () => {}),
+    previewFolder: async () => ({ folder: ".tomada-preview/e", files: [], remove: async () => {}, bytes: async () => 0, free: async () => null }),
     fileExists: vi.fn(async () => true),
     allowMedia: vi.fn(async () => true),
     resolveInWorkspace: (root, rel) => `${root}/${rel}`,

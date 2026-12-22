@@ -1,0 +1,437 @@
+//! The effect file: WGSL whose first comment, `/* tomada effect { … } */`,
+//! holds a manifest in JSON. The whole file is its own identity: its SHA-256
+//! names one exact version for good.
+
+use serde::{Deserialize, Serialize};
+
+use super::types::{Name, ParamValue, Rgb};
+use super::{check, MAX_PARAMS, MAX_PASSES, MAX_SOURCE_BYTES};
+use crate::contract::{Code, Error, Result};
+use crate::state::sha256_hex;
+
+const OPENING: &str = "/* tomada effect";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// One picture in, one out.
+    Filter,
+    /// Two pictures and a progress.
+    Transition,
+    /// No picture in.
+    Generator,
+}
+
+/// What the effect reads besides its parameters. Only what is named here is
+/// there for the code to use.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Input {
+    Picture,
+    /// Everything drawn below the clip.
+    Backdrop,
+    Time,
+    Seed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PassSize {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pass {
+    /// The function that draws it.
+    pub function: String,
+    #[serde(default)]
+    pub size: PassSize,
+}
+
+fn passes() -> Vec<Pass> {
+    vec![Pass {
+        function: "effect".into(),
+        size: PassSize::Full,
+    }]
+}
+
+/// One control of an effect. `label` is what a person reads.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Param {
+    Number {
+        name: String,
+        label: String,
+        unit: String,
+        min: f64,
+        max: f64,
+        default: f64,
+    },
+    #[serde(alias = "colour")]
+    Color {
+        name: String,
+        label: String,
+        default: Rgb,
+    },
+    /// `x` and `y` each from `min` to `max`.
+    Point {
+        name: String,
+        label: String,
+        unit: String,
+        min: f64,
+        max: f64,
+        default: PointAt,
+    },
+    Toggle {
+        name: String,
+        label: String,
+        default: bool,
+    },
+    Choice {
+        name: String,
+        label: String,
+        choices: Vec<String>,
+        default: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PointAt {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Param {
+    pub fn name(&self) -> &str {
+        match self {
+            Param::Number { name, .. } | Param::Color { name, .. } | Param::Point { name, .. } | Param::Toggle { name, .. } | Param::Choice { name, .. } => {
+                name
+            }
+        }
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Param::Number { label, .. }
+            | Param::Color { label, .. }
+            | Param::Point { label, .. }
+            | Param::Toggle { label, .. }
+            | Param::Choice { label, .. } => label,
+        }
+    }
+
+    pub fn default(&self) -> ParamValue {
+        match self {
+            Param::Number { default, .. } => ParamValue::Number(*default),
+            Param::Color { default, .. } => ParamValue::Color(*default),
+            Param::Point { default, .. } => ParamValue::Point { x: default.x, y: default.y },
+            Param::Toggle { default, .. } => ParamValue::Toggle(*default),
+            Param::Choice { default, .. } => ParamValue::Choice(default.clone()),
+        }
+    }
+
+    /// Whether keys can set it.
+    pub fn keyed(&self) -> bool {
+        matches!(self, Param::Number { .. } | Param::Color { .. } | Param::Point { .. })
+    }
+
+    /// `value` as it may be stored: of this parameter's type, in its range,
+    /// negative zero made zero. The error says what it takes.
+    pub fn valid(&self, value: &ParamValue) -> std::result::Result<ParamValue, String> {
+        let name = self.name();
+        let shown = || serde_json::to_string(value).unwrap_or_default();
+        let within = |v: f64, min: f64, max: f64| v.is_finite() && (min..=max).contains(&v);
+        match (self, value) {
+            (Param::Number { min, max, .. }, ParamValue::Number(v)) if within(*v, *min, *max) => Ok(ParamValue::Number(v + 0.0)),
+            (Param::Number { min, max, unit, .. }, _) => Err(format!("{name} is a number from {min} to {max} ({unit}), not {}", shown())),
+            (Param::Color { .. }, ParamValue::Color(c)) => Ok(ParamValue::Color(*c)),
+            (Param::Color { .. }, _) => Err(format!("{name} is a colour written \"#rrggbb\", not {}", shown())),
+            (Param::Point { min, max, .. }, ParamValue::Point { x, y }) if within(*x, *min, *max) && within(*y, *min, *max) => {
+                Ok(ParamValue::Point { x: x + 0.0, y: y + 0.0 })
+            }
+            (Param::Point { min, max, unit, .. }, _) => Err(format!(
+                "{name} is a point {{ \"x\", \"y\" }}, each from {min} to {max} ({unit}), not {}",
+                shown()
+            )),
+            (Param::Toggle { .. }, ParamValue::Toggle(on)) => Ok(ParamValue::Toggle(*on)),
+            (Param::Toggle { .. }, _) => Err(format!("{name} is true or false, not {}", shown())),
+            (Param::Choice { choices, .. }, ParamValue::Choice(v)) if choices.contains(v) => Ok(value.clone()),
+            (Param::Choice { choices, .. }, _) => Err(format!("{name} is one of {choices:?}, not {}", shown())),
+        }
+    }
+
+    /// `value` kept inside what the parameter takes: an easing can run past
+    /// its key.
+    pub fn held(&self, value: ParamValue) -> ParamValue {
+        match (self, value) {
+            (Param::Number { min, max, .. }, ParamValue::Number(v)) => ParamValue::Number(v.clamp(*min, *max)),
+            (Param::Point { min, max, .. }, ParamValue::Point { x, y }) => ParamValue::Point {
+                x: x.clamp(*min, *max),
+                y: y.clamp(*min, *max),
+            },
+            (Param::Color { .. }, ParamValue::Color(Rgb(c))) => ParamValue::Color(Rgb(c.map(|v| v.clamp(0.0, 255.0)))),
+            (_, value) => value,
+        }
+    }
+
+    /// The value as the shader is given it.
+    pub fn slot(&self, value: &ParamValue) -> [f32; 4] {
+        match (self, value) {
+            (Param::Choice { choices, .. }, ParamValue::Choice(v)) => [choices.iter().position(|c| c == v).unwrap_or(0) as f32, 0.0, 0.0, 0.0],
+            (_, ParamValue::Number(v)) => [*v as f32, 0.0, 0.0, 0.0],
+            (_, ParamValue::Color(Rgb(c))) => [(c[0] / 255.0) as f32, (c[1] / 255.0) as f32, (c[2] / 255.0) as f32, 1.0],
+            (_, ParamValue::Point { x, y }) => [*x as f32, *y as f32, 0.0, 0.0],
+            (_, ParamValue::Toggle(on)) => [*on as u8 as f32, 0.0, 0.0, 0.0],
+            (_, ParamValue::Choice(_)) => [0.0; 4],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub use_when: String,
+    pub fails_when: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
+    pub kind: Kind,
+    pub inputs: Vec<Input>,
+    #[serde(default)]
+    pub params: Vec<Param>,
+    #[serde(default = "passes")]
+    pub passes: Vec<Pass>,
+}
+
+impl Manifest {
+    pub fn param(&self, name: &str) -> Option<&Param> {
+        self.params.iter().find(|p| p.name() == name)
+    }
+
+    pub fn takes(&self, input: Input) -> bool {
+        self.inputs.contains(&input)
+    }
+}
+
+/// An effect file that has passed every check.
+#[derive(Debug)]
+pub struct File {
+    pub hash: String,
+    pub source: String,
+    pub manifest: Manifest,
+    /// The author's code with Tomada's added below it, ready to compile.
+    pub wgsl: String,
+    /// The most work one pixel can take. See [`super::MAX_WORK`].
+    pub work: u64,
+}
+
+pub fn wrong(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidEffect, msg)
+}
+
+/// `line 3: what (its text)`.
+pub fn at_line(source: &str, line: usize, what: &str) -> Error {
+    let text: String = source.lines().nth(line.saturating_sub(1)).unwrap_or("").trim().chars().take(160).collect();
+    wrong(if text.is_empty() {
+        format!("line {line}: {what}")
+    } else {
+        format!("line {line}: {what}\n  {line} | {text}")
+    })
+}
+
+/// Names of effects the engine has or will have, and of the example.
+const RESERVED: &[&str] = &[
+    "blur",
+    "dissolve",
+    "template",
+    "glow",
+    "soft_shadow",
+    "frosted_glass",
+    "halftone",
+    "block_wipe",
+    "film_grain",
+    "colour_adjust",
+    "color_adjust",
+];
+
+fn snake(name: &str, longest: usize) -> bool {
+    name.len() <= longest
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The text as it is stored and hashed: line endings differ between systems
+/// and editors, and change nothing.
+pub fn normal(source: &str) -> String {
+    source.strip_prefix('\u{feff}').unwrap_or(source).replace("\r\n", "\n")
+}
+
+impl File {
+    /// Read and check an effect file. Whatever is wrong is told with the
+    /// line it is on in the file.
+    pub fn parse(source: &str) -> Result<File> {
+        // Set only by the test of what happens when a loop never ends.
+        let bounded = std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_none();
+        File::parse_as(normal(source), true, bounded)
+    }
+
+    /// The engine's own example, which keeps a name nobody else may take.
+    pub(crate) fn parse_own(source: &str) -> Result<File> {
+        File::parse_as(normal(source), false, true)
+    }
+
+    fn parse_as(source: String, reserve: bool, bounded: bool) -> Result<File> {
+        if source.len() > MAX_SOURCE_BYTES {
+            return Err(wrong(format!(
+                "the file is {} bytes; an effect file is at most {MAX_SOURCE_BYTES}",
+                source.len()
+            )));
+        }
+        let manifest = manifest(&source)?;
+        valid(&manifest, reserve)?;
+        let checked = check::check(&source, &manifest, bounded)?;
+        Ok(File {
+            hash: sha256_hex(source.as_bytes()),
+            source,
+            manifest,
+            wgsl: checked.wgsl,
+            work: checked.work,
+        })
+    }
+}
+
+/// The manifest of a stored file, without looking at its code: enough to
+/// check the values an edit gives it. Drawing it checks the rest.
+pub fn stored_manifest(source: &str) -> Result<Manifest> {
+    let m = manifest(source)?;
+    valid(&m, true)?;
+    Ok(m)
+}
+
+fn manifest(source: &str) -> Result<Manifest> {
+    let start = source.len() - source.trim_start().len();
+    let Some(rest) = source[start..].strip_prefix(OPENING) else {
+        return Err(at_line(source, 1, "an effect file starts with its manifest in a comment: /* tomada effect { \"name\": … } */. effect_read with effect \"template\" returns a whole file to start from"));
+    };
+    let json = start + OPENING.len();
+    let first_line = source[..json].matches('\n').count();
+    let mut read = serde_json::Deserializer::from_str(rest).into_iter::<Manifest>();
+    let manifest = match read.next() {
+        Some(Ok(manifest)) => manifest,
+        // serde_json counts lines from the start of what it was given.
+        Some(Err(e)) => {
+            let what = e.to_string();
+            let what = what.rsplit_once(" at line ").map_or(what.as_str(), |(what, _)| what);
+            return Err(at_line(source, first_line + e.line().max(1), &format!("the manifest: {what}")));
+        }
+        None => return Err(at_line(source, first_line + 1, "the manifest is empty")),
+    };
+    let after = json + read.byte_offset();
+    if !source[after..].trim_start().starts_with("*/") {
+        return Err(at_line(
+            source,
+            source[..after].matches('\n').count() + 1,
+            "the comment must end, with */, right after the manifest",
+        ));
+    }
+    Ok(manifest)
+}
+
+fn valid(m: &Manifest, reserve: bool) -> Result<()> {
+    if !snake(&m.name, 48) {
+        return Err(wrong(format!(
+            "name {:?} must be 1 to 48 characters of a-z, 0-9 and '_', starting with a letter",
+            m.name
+        )));
+    }
+    if reserve && RESERVED.contains(&m.name.as_str()) {
+        return Err(wrong(format!(
+            "the name {:?} is Tomada's own; choose another, and say what this was made from in derived_from",
+            m.name
+        )));
+    }
+    if m.version.is_empty() || m.version.len() > 32 || !m.version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) {
+        return Err(wrong(format!(
+            "version {:?} must be 1 to 32 characters of a-z, A-Z, 0-9, '.' and '-', such as \"1.0.0\"",
+            m.version
+        )));
+    }
+    for (field, text) in [("description", &m.description), ("use_when", &m.use_when), ("fails_when", &m.fails_when)] {
+        if text.trim().is_empty() || text.chars().count() > 600 {
+            return Err(wrong(format!("{field} must be 1 to 600 characters")));
+        }
+    }
+    if m.derived_from.as_ref().is_some_and(|d| d.trim().is_empty() || d.chars().count() > 200) {
+        return Err(wrong("derived_from must be 1 to 200 characters, or left out"));
+    }
+    let unsupported = |what: &str| Err(Error::new(Code::Unsupported, format!("this engine cannot draw {what} yet")));
+    match m.kind {
+        Kind::Filter => {}
+        Kind::Transition => return unsupported("effect files of kind \"transition\""),
+        Kind::Generator => return unsupported("effect files of kind \"generator\""),
+    }
+    if m.takes(Input::Backdrop) {
+        return unsupported("an effect that reads the backdrop");
+    }
+    if !m.takes(Input::Picture) {
+        return Err(wrong("a filter reads a picture: put \"picture\" in inputs"));
+    }
+    if m.inputs.iter().enumerate().any(|(i, input)| m.inputs[..i].contains(input)) {
+        return Err(wrong("inputs names one thing twice"));
+    }
+    if !(1..=MAX_PASSES).contains(&m.passes.len()) {
+        return Err(wrong(format!("an effect has 1 to {MAX_PASSES} passes, not {}", m.passes.len())));
+    }
+    if m.passes.len() > 1 || m.passes[0].size != PassSize::Full {
+        return unsupported("an effect of more than one pass, or a pass smaller than full size");
+    }
+    if m.passes.iter().any(|p| !snake(&p.function, 48)) {
+        return Err(wrong("a pass's function is a name of a-z, 0-9 and '_', such as \"effect\""));
+    }
+    if m.params.len() > MAX_PARAMS {
+        return Err(wrong(format!("an effect has at most {MAX_PARAMS} params, not {}", m.params.len())));
+    }
+    for (i, p) in m.params.iter().enumerate() {
+        let name = p.name();
+        if !snake(name, 32) || Name::new(name).is_none() {
+            return Err(wrong(format!(
+                "param {name:?}: a name is 1 to 32 characters of a-z, 0-9 and '_', starting with a letter"
+            )));
+        }
+        if wgpu::naga::keywords::wgsl::RESERVED.contains(&name) {
+            return Err(wrong(format!("param {name:?}: WGSL keeps that word for itself; choose another name")));
+        }
+        if m.params[..i].iter().any(|o| o.name() == name) {
+            return Err(wrong(format!("two params are named {name:?}")));
+        }
+        let short = |text: &str| !text.trim().is_empty() && text.chars().count() <= 60;
+        if !short(p.label()) {
+            return Err(wrong(format!("param {name:?}: label must be 1 to 60 characters")));
+        }
+        if let Param::Number { unit, min, max, .. } | Param::Point { unit, min, max, .. } = p {
+            if !short(unit) {
+                return Err(wrong(format!(
+                    "param {name:?}: unit must be 1 to 60 characters, such as \"px\", \"degrees\" or \"fraction\""
+                )));
+            }
+            if !(min.is_finite() && max.is_finite() && min < max && min.abs().max(max.abs()) <= 1e6) {
+                return Err(wrong(format!("param {name:?}: min must be below max, both within a million of 0")));
+            }
+        }
+        if let Param::Choice { choices, .. } = p {
+            if !(2..=16).contains(&choices.len()) || choices.iter().any(|c| !snake(c, 32)) || choices.iter().enumerate().any(|(i, c)| choices[..i].contains(c))
+            {
+                return Err(wrong(format!("param {name:?}: choices are 2 to 16 different names of a-z, 0-9 and '_'")));
+            }
+        }
+        p.valid(&p.default()).map_err(|e| wrong(format!("the default of param {name:?}: {e}")))?;
+    }
+    Ok(())
+}

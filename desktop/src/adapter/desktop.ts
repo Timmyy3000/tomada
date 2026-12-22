@@ -3,6 +3,7 @@ import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
+import { ENGINE_BUILD } from "./host/engineVersion";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
@@ -34,7 +35,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> & Partial<Pick<Host, "previewFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -46,6 +47,7 @@ export class DesktopEngineClient extends EngineClient {
       mediaPresent: (abs) => os.fileExists(abs),
       // Outside the workspace: preview gets that one file (export still can't read it, and says so).
       allowMedia: (abs) => os.allowMedia(abs),
+      ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace, ENGINE_BUILD) } : {}),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
@@ -112,7 +114,7 @@ export class DesktopEngineClient extends EngineClient {
         (rel): RecentProject => ({
           id: rel,
           name: baseName(rel).replace(/\.toma$/i, ""),
-          folder: this.workspace,
+          folder: this.os.resolveInWorkspace(this.workspace, rel).replace(/[\\/][^\\/]+$/, ""),
           path: this.os.resolveInWorkspace(this.workspace, rel),
           modifiedAt: 0,
           openedAt: 0,

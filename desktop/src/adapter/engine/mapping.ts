@@ -81,6 +81,19 @@ export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
   return links;
 }
 
+/**
+ * The end of the last layer that has a duration of its own (docs/moving-graphics.md): one without, or with one only in
+ * its motion, doesn't make the timeline longer. 0 when there is none.
+ */
+export function graphicsEnd(layers: unknown, fps: Rational): number {
+  if (!Array.isArray(layers)) return 0;
+  return (layers as { start?: Time; duration?: Time }[]).reduce((end, l) => {
+    if (l.duration === undefined || l.duration === null) return end;
+    const { start, duration } = spanFrames(parseTime(l.start ?? 0), parseTime(l.duration), fps);
+    return Math.max(end, start + duration);
+  }, 0);
+}
+
 export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
   let maxVideo = 0;
   let maxAudio = 0;

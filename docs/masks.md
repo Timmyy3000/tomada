@@ -43,7 +43,7 @@ And for any of them:
 
 ## Where it applies
 
-After the clip's framing and effects, before its transform. A blurred clip has a crisp mask; a masked clip scales, turns and moves with its mask. `feather` and `grow` are pixels at transform scale 1. A clip with a mask never hides the tracks below by itself.
+After the clip's framing and its whole effect stack, effect files included, and before its transform. A blurred clip has a crisp mask; what an effect file made see-through stays so inside it; a masked clip scales, turns and moves with its mask. `feather` and `grow` are pixels at transform scale 1. A clip with a mask never hides the tracks below by itself.
 
 ## Keyframes
 
@@ -69,4 +69,4 @@ The outline itself has no keys. For something that changes shape, such as a pers
 
 - A mask is worked out at the size the clip's framing gives, so a transform that enlarges the clip enlarges its edge. The picture keeps the source's full detail.
 - Clips whose masks differ are not joined. A cuts-only export lists each mask as dropped.
-- Contract 0.38.0. An older engine answers `newer_format` for a project with a mask.
+- Contract 0.40.0. An older engine answers `newer_format` for a project with a mask.

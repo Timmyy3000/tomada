@@ -1,5 +1,6 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
+import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { ProviderEvent } from "../../agent-host/events";
 import type { AgentConnection, AgentModel, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../domain/types";
@@ -144,6 +145,12 @@ export interface TomadaClient {
    * client can't, or the project isn't open. Absent: preview sound plays through media elements.
    */
   previewAudio?(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null;
+
+  /**
+   * Engine mode, desktop app: the engine's own picture of the project as this client shows it, for what the viewer
+   * can't draw itself. Null when this client can't, or the project isn't open.
+   */
+  enginePicture?(projectId: Id): EnginePicture | null;
 
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;

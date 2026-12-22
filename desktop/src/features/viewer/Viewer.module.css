@@ -33,6 +33,9 @@
   font-weight: 600;
 }
 .floatTag { position: absolute; top: 2px; left: 2px; z-index: 1; }
+/* Said only once it lasts: a frame that is drawn at once needs no word. */
+.preparing { position: absolute; bottom: 2px; left: 2px; z-index: 1; animation: preparing 0s 400ms both; }
+@keyframes preparing { from { visibility: hidden; } to { visibility: visible; } }
 .playPreview { position: absolute; top: 2px; right: 2px; z-index: 1; }
 .sourceName { color: var(--color-well-text-muted); font-size: var(--type-meta-size); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .flex { flex: 1; }
@@ -85,6 +88,8 @@
   display: block;
 }
 .video[hidden] { display: none; }
+/* The engine's own frame, over every layer the viewer draws and under its messages. */
+.still { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4; display: block; }
 /* A timeline layer: its box is placed in frame percentages; the picture fills it (framing already sized it). */
 .layer {
   position: absolute;

@@ -22,6 +22,8 @@ use crate::state::{self, sha256_hex, state_hash, AssetCheck};
 use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
 
+pub mod effects;
+
 /// "TOMA" in ASCII, stored as SQLite's application_id.
 const APPLICATION_ID: i64 = 0x544F_4D41;
 const FORMAT: i64 = 2;
@@ -672,6 +674,10 @@ impl AssetCheck for Check<'_> {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
         }
         Ok(())
+    }
+    fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
+        let Some(row) = effects::find(self.0, name)? else { return Ok(None) };
+        Ok(Some((row.hash, crate::effects::file::stored_manifest(&row.source)?)))
     }
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)

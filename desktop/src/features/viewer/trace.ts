@@ -15,7 +15,7 @@ export interface TraceEvent {
     | "deadlineMiss"
     | "standbyOverflow"
     | "pcmWindow"
-    | "pcmSchedule"
+    | "pictureFailed" | "pcmSchedule"
     | "pcmStop"
     | "underrun"
     | "audioClock"

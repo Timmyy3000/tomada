@@ -11,6 +11,8 @@
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
+#[cfg(feature = "dev-app")]
+mod dev_app;
 mod reveal;
 mod session;
 mod sidecar;
@@ -80,8 +82,14 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
 /// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
+#[cfg(not(feature = "dev-app"))]
 fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
+}
+
+#[cfg(feature = "dev-app")]
+fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    dev_app::workspace()
 }
 
 /// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
@@ -97,6 +105,34 @@ async fn pick_project(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Re
     let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     Ok(Some(path.to_str().ok_or("the file's name isn't valid text")?.to_owned()))
+}
+
+/// Free bytes for this user on the disk that holds the workspace. It takes no path, like `show_workspace`.
+/// ponytail: Windows only; elsewhere null, and the preview folder is held to its fixed size alone.
+#[tauri::command(async)]
+fn workspace_free_space(app: tauri::AppHandle) -> Result<Option<u64>, String> {
+    let dir = workspace(&app)?;
+    #[cfg(windows)]
+    return free_space(&dir).map(Some);
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // SAFETY: `name` is nul-terminated and outlives the call; the two results not wanted may be null.
+    let ok = unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(available) }
 }
 
 /// Shows the workspace folder in the file manager. It takes no path: the webview can't have another folder opened.
@@ -145,6 +181,10 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before anything reads the environment or opens a window.
+    #[cfg(feature = "dev-app")]
+    dev_app::separate(&context.config().identifier);
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
@@ -171,6 +211,9 @@ pub fn run() {
             {
                 use tauri_plugin_fs::FsExt;
                 if let Ok(dir) = workspace(app.handle()) {
+                    // Tomada Dev's configuration grants no folder of its own, for playback either.
+                    #[cfg(feature = "dev-app")]
+                    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
                     let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
@@ -194,13 +237,16 @@ pub fn run() {
             allow_media,
             pick_project,
             show_workspace,
+            workspace_free_space,
+            #[cfg(feature = "dev-app")]
+            dev_app::dev_projects,
             reveal::reveal_path,
             reveal::play_video,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Tomada")
         .run(|app, event| {
             if let RunEvent::Exit = event {
@@ -215,6 +261,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::media_file;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_disks_free_space() {
+        assert!(super::free_space(&std::env::temp_dir()).unwrap() > 0);
+        assert!(super::free_space(std::path::Path::new(r"C:\no such folder here")).is_err());
+    }
 
     #[test]
     fn allows_only_existing_media_files() {

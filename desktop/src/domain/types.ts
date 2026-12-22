@@ -217,6 +217,8 @@ export interface Sequence {
   /** Top-to-bottom display order. */
   tracks: Track[];
   clips: Clip[];
+  /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
+  graphicsEnd?: Frames;
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

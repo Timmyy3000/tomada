@@ -14,6 +14,8 @@ pub struct Pipes {
     edge: RenderPipeline,
     /// A picture with a mask, over what is drawn.
     pub plate: RenderPipeline,
+    /// The same for a picture with an alpha of its own, premultiplied.
+    pub plate_alpha: RenderPipeline,
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -47,7 +49,7 @@ pub struct Lent<'a> {
 }
 
 impl Pipes {
-    pub fn new(device: &wgpu::Device, over: wgpu::BlendState) -> Pipes {
+    pub fn new(device: &wgpu::Device, over: wgpu::BlendState, premultiplied_over: wgpu::BlendState) -> Pipes {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mask"),
             source: wgpu::ShaderSource::Wgsl(include_str!("mask.wgsl").into()),
@@ -111,6 +113,7 @@ impl Pipes {
         let float = |entry| pipe(entry, TextureFormat::Rgba16Float, None);
         let (load, seed, flood, edge) = (float("fs_load"), float("fs_seed"), float("fs_flood"), float("fs_edge"));
         let plate = pipe("fs_masked", TextureFormat::Rgba8Unorm, Some(over));
+        let plate_alpha = pipe("fs_masked_alpha", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
         Pipes {
             layout,
             load,
@@ -118,6 +121,7 @@ impl Pipes {
             flood,
             edge,
             plate,
+            plate_alpha,
         }
     }
 

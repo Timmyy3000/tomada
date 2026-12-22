@@ -67,6 +67,17 @@ On Windows, wry then replaces WebView2's OLE drop target, and HTML5 drag and dro
 
 Edits an agent makes to the open project over its own MCP connection appear in the app on their own (`src/app/externalChanges.ts`). The app watches the open project (`project_watch`, contract 0.17.0): the engine sends a notice when another client commits or links media, and the app catches up at once by applying `timeline_diff` from the revision it shows to the newest notice. Its own commits come back marked `own` and are skipped. A reset, or a change to the canvas, background, layers, frame rate or master level, reads the whole project again with `project_status`. If the watch can't start or the engine ends it, the app falls back to checking the head about once a second while the window is visible. Either way it also checks when the window regains focus. A change reloads the timeline and history through the same path as a stale-revision recovery: selection and playhead stay, and "Updated from agent" shows briefly. A change that arrives while something is being dragged, or while a sync is running, waits and is applied right after. Syncs run in the edit queue so the app's own edits are never mistaken for someone else's.
 
+### The engine's picture in the viewer
+
+The viewer plays footage itself and can't draw everything the engine can: text and vector layers, or whatever a newer engine adds. There it shows the engine's own picture (`src/features/viewer/useEnginePicture.ts`), drawn in an engine process of its own so edits never wait for it.
+
+- **Paused**, it shows the engine's frame for the playhead (`render_png`), the same pixels as the export.
+- **Playing**, 2-second stretches that need it are drawn ahead as videos (`render_range`), from the playhead on, and play like clips on a track above the others. Other stretches play as before. The sound always comes from the project's own clips.
+- **What needs the engine** is decided from the project's state as the engine reports it (`picturePlan.ts`): that file lists what the viewer can draw, and anything else goes to the engine, along with files this computer can't decode. Add to the list only what the viewer draws exactly as the engine does.
+- **After an edit**, only the stretches where the edited thing shows are drawn again. "Preparing preview…" shows where one isn't ready.
+
+A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, kept for a week for the engine build that drew them, so a film opened again plays at once; you can delete the folder while the app is closed.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).
@@ -110,9 +121,32 @@ It checks the tools, builds the engine at the pinned commit, runs the engine smo
 | `-Build` | Run `bun run tauri build` instead of `tauri dev`. |
 | `-NoLaunch` | Do everything except start the app. |
 | `-Workspace <folder>` | Tester workspace. Only the default, `Documents\Tomada`, is supported for now; the script stops on any other folder. |
+| `-EngineSource <folder>` | Build that checkout of the engine as it is, uncommitted changes included. |
+| `-EngineOut <folder>` | Only build and test the engine and put it in that folder. |
 | `-EngineDir <folder>` | Where the engine is built. Default: `%LOCALAPPDATA%\Tomada\engine-build`. |
 
 The desktop and the engine are different commits of one repo, so the engine is built in a detached `git worktree` of your clone at `-EngineDir`. It is not a second clone, and it keeps its own cargo cache so later builds are incremental.
+
+### Tomada Dev
+
+A second app for trying engine and interface changes beside the released Tomada. It has its own name, icon, app identifier, web profile, session records (`%APPDATA%\\Tomada Dev`) and workspace, so both can be open at once and neither sees the other's projects. An orange **Dev** mark sits by its window buttons, and **Help** shows the engine's contract version and commit. Set it up once, from any checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\scripts\tomada-dev.ps1 update -Root E:\tomada-dev -Workspace E:\films
+```
+
+`-Root` gets everything it builds. `-Workspace` is the folder whose projects it opens, at any depth. That also puts **Tomada Dev** on the desktop, which starts it without a terminal. Afterwards, run the script in `<Root>\app\desktop\scripts`:
+
+| Command | What it does |
+| --- | --- |
+| `update -Engine <commit, branch or folder>` | Build that engine (a branch as it was last pushed), or a local checkout as it is, run its smoke test, link it and restart the app. The app stays open until the engine has passed, then closes, which stops an export in progress. |
+| `update -App <commit>` | Run another commit of the desktop app. Can go with `-Engine`. |
+| `back` | Return to the engine and app from before the last update. Run it again to go forward. |
+| `start`, `stop`, `status` | Open it, close it, or say what it runs. |
+
+It runs `tauri dev` in `<Root>\app`, a worktree of this clone, so an interface change saved there shows at once. Commit there before updating to another app commit. Tomada Dev expects the contract its engine reported when it was built, so an engine newer than `engine-pin.json` works without a change here; an older one is refused. The released app takes only the pinned contract. An agent's own `tomada-mcp` finds the released app unless `TOMADA_HOME` is set to `%APPDATA%\Tomada Dev`.
+
+None of this is in a release: the native side is behind the `dev-app` Cargo feature, which refuses to compile without debug assertions, and the web side is dropped from every `vite build`.
 
 ### The same steps by hand
 

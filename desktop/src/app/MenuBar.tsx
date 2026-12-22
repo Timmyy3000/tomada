@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check } from "lucide-react";
+import { devApp } from "../devApp";
 import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
 import { draftOf, newSettings, patchOf, type SettingsDraft } from "../features/home/projectSettings";
 import { spacedKey } from "../features/shortcuts/shortcuts";
@@ -117,7 +118,11 @@ export function MenuBar() {
         { label: "Reset layout", run: () => useLayout.getState().reset() },
       ],
     },
-    { label: "Help", items: [{ label: "Keyboard shortcuts", keys: "?", run: () => s.openShortcuts() }] },
+    { label: "Help", items: [
+        { label: "Keyboard shortcuts", keys: "?", run: () => s.openShortcuts() },
+        ...(devApp ? (["separator", { label: `Engine ${devApp.engine}`, disabled: true, run: () => {} }] satisfies Item[]) : []),
+      ],
+    },
   ];
 
   const inBar = (el: Element | null) => !!el && !!barRef.current?.contains(el);

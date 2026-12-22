@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { devApp } from "../devApp";
 import styles from "./WindowControls.module.css";
 
 /**
@@ -41,6 +42,12 @@ function Controls({ className }: { className?: string | undefined }) {
 
   return (
     <div className={[styles.controls, className].filter(Boolean).join(" ")} role="group" aria-label="Window">
+      {devApp && (
+        // Styled here, not in the stylesheet: a release drops this branch, style and all. The orange of Dev's icon.
+        <span style={{ alignSelf: "center", marginRight: 8, padding: "1px 6px", borderRadius: 4, background: "#c2371f", color: "#fff", fontSize: 11, fontWeight: 600 }} title={`Tomada Dev, engine ${devApp.engine}`}>
+          Dev
+        </span>
+      )}
       <button type="button" className={styles.button} aria-label="Minimize" title="Minimize" onClick={() => void win.minimize().catch(report("minimize"))}>
         <svg viewBox="0 0 10 10" aria-hidden>
           <path d="M0 5.5h10" />

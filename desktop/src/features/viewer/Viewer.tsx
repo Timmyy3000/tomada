@@ -18,6 +18,7 @@ import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
+import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
@@ -116,7 +117,8 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       }
       if (cur.frame !== last) base = { t: now, f: cur.frame };
       const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
-      const next = heardFrame ?? base.f + direction * Math.floor(((now - base.t) / 1000) * cur.fps);
+      // A busy page gets a frame stamped before this start: no time has passed yet, never less than none.
+      const next = heardFrame ?? base.f + direction * Math.floor((Math.max(0, now - base.t) / 1000) * cur.fps);
       if (direction > 0 && next >= cur.max) {
         write(cur.max);
         api.getState().setPlaying(false);
@@ -455,6 +457,11 @@ function ViewerBody({ project }: { project: Project }) {
   }, [playing, isSource, frame]);
   const ahead = isSource || (playing && !forward) ? null : settledAt.current;
 
+  // What the viewer can't draw comes from the engine: its frame when paused, prepared stretches when playing. Not while
+  // the viewer shows something the engine doesn't have: a change being tried, or a track hidden only in this app.
+  const trying = useEditor((s) => !!(s.effectPreview || s.motionPreview || s.transitionPreview));
+  const engine = useEnginePicture(project, frame, playing, !isSource && !trying && !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
+
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
   const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
@@ -463,7 +470,7 @@ function ViewerBody({ project }: { project: Project }) {
     ? sourceAsset.kind === "audio"
       ? []
       : [{ asset: sourceAsset, time: source.frame / fps }]
-    : withDissolve(picturesAt(seq, project.media, frame), seq, project.media, frame, dissolve);
+    : withDissolve(picturesAt(engine.seq, engine.media, frame), seq, project.media, frame, dissolve);
   const shownLayers = layers.slice(-MAX_LAYERS);
   const hiddenLayers = layers.length - shownLayers.length;
   const picture = shownLayers.at(-1) ?? null;
@@ -472,7 +479,7 @@ function ViewerBody({ project }: { project: Project }) {
   const keyOf = (l: ShownLayer) => (onTimeline(l) ? l.clip.id : "source");
   const keyed = (l: ShownLayer) => ({ key: keyOf(l), layer: l });
   const shownKeys = shownLayers.map(keyOf);
-  const next = ahead === null ? [] : nextPictures(seq, project.media, ahead, total).filter((l) => !shownKeys.includes(keyOf(l)));
+  const next = ahead === null ? [] : nextPictures(engine.seq, engine.media, ahead, total).filter((l) => !shownKeys.includes(keyOf(l)));
   // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
@@ -534,7 +541,9 @@ function ViewerBody({ project }: { project: Project }) {
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
   const pictureProblem = useUnplayable(pictureVideo);
-  const cantShow = pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
+  // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
+  const drawn = !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
+  const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
     .find((p): p is { asset: MediaAsset; problem: NonNullable<ReturnType<typeof unplayableOf>> } => !!p?.problem);
@@ -605,7 +614,7 @@ function ViewerBody({ project }: { project: Project }) {
 
   const add = () => addFromSource(api.getState());
 
-  const empty = !isSource && seq.clips.length === 0;
+  const empty = !isSource && total === 0;
   const range = isSource ? sourceRange(source.markIn, source.markOut, sourceAsset.duration) : null;
 
   return (
@@ -635,6 +644,11 @@ function ViewerBody({ project }: { project: Project }) {
 
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
+        {!isSource && engine.missing && (
+          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.failed}>
+            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : "This part couldn't be drawn for the preview"}
+          </span>
+        )}
         {!isSource && previewCut && (
           <Button
             compact
@@ -683,13 +697,14 @@ function ViewerBody({ project }: { project: Project }) {
               forward={forward && sounding && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
-              catchUp={scheduled}
+              catchUp={scheduled || (onTimeline(l) && isPrepared(l.clip))}
               hold={scheduled && stalled}
               onError={(el, asset, url) => onElementError(el, asset, url, "picture")}
               onLoaded={loaded}
             />
           ))}
-          {!isSource && <CaptionOverlay seq={seq} frame={frame} />}
+          {engine.still && !isSource && <img className={styles.still} src={engine.still} alt="" />}
+          {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
               <Music size={32} aria-hidden />
@@ -697,7 +712,7 @@ function ViewerBody({ project }: { project: Project }) {
             </div>
           )}
           {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
-          {failedAsset && !cantShow && (
+          {failedAsset && !cantShow && !drawn && (
             <div className={styles.placeholder} role="status">
               {mediaErrorMessage(failedAsset)}
             </div>
@@ -712,7 +727,7 @@ function ViewerBody({ project }: { project: Project }) {
               <span>{cantShow.problem.fix}</span>
             </div>
           )}
-          {!cantShow && hiddenLayers > 0 && (
+          {!cantShow && !engine.whole && hiddenLayers > 0 && (
             <div className={styles.cantHear} role="status" data-layers-hidden={hiddenLayers}>
               <span>
                 Preview shows the top {MAX_LAYERS} picture layers here. {hiddenLayers} more {hiddenLayers === 1 ? "is" : "are"} in the export.

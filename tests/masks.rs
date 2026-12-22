@@ -495,3 +495,93 @@ fn a_batch_leaves_out_what_is_so_already() {
     let e = call(json!({ "op": "add_text", "text": "x" }));
     assert!(e.contains("ops[1] (add_text): missing field `font`"), "{e}");
 }
+
+/// Framing, then the effect stack with its files, then the mask, then the
+/// transform; what is below shows through the mask and through what an
+/// effect file makes see-through.
+#[test]
+fn a_mask_applies_after_effect_files_and_before_the_transform() {
+    let root = Root::new("looks");
+    let mut s = Studio::new(&root);
+    s.ws.keep_allowed_effects_in(root.0.join("home"));
+    // Red and green say where on the framed picture a pixel is, moved left by `by` of its width;
+    // the lower half is half see-through.
+    let source = "/* tomada effect\n{ \"name\": \"where\", \"version\": \"1.0.0\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\", \"kind\": \"filter\", \"inputs\": [\"picture\"], \"params\": [{ \"name\": \"by\", \"type\": \"number\", \"label\": \"By\", \"unit\": \"fraction\", \"min\": 0, \"max\": 1, \"default\": 0 }] }\n*/\nfn effect(uv: vec2f) -> vec4f {\n    let a = select(1.0, 0.5, uv.y > 0.5);\n    return vec4f(uv.x * 0.5 + params.by, uv.y, 0.0, a) * sample(uv).a;\n}\n";
+    s.ws.effect_create(P, Some(source), None).unwrap();
+    let svg = {
+        std::fs::write(
+            root.0.join("all.svg"),
+            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {W} {H}\"><path d=\"M0 0H{W}V{H}H0Z\" fill=\"#0000ff\"/></svg>"),
+        )
+        .unwrap();
+        s.ws.asset_import(P, "all.svg", AssetKind::Svg).unwrap().hash
+    };
+    s.edit(json!([
+        { "op": "add_vector", "id": "blue", "svg": svg, "x": 0, "y": 0, "below_track": 1 },
+        { "op": "add_effect", "clip": "w", "effect": "where", "id": "where" },
+        { "op": "set_mask", "clip": "w", "mask": { "path": BOX } } ]));
+    let pixel = |rgb: &[u8], x: usize, y: usize| <[u8; 3]>::try_from(&rgb[(y * W + x) * 3..][..3]).unwrap();
+    // What the picture is at (x, y) of its framed size, over blue.
+    let made = |x: f64, y: f64, by: f64| {
+        let (u, v) = (x / W as f64, y / H as f64);
+        let a = if v > 0.5 { 0.5 } else { 1.0 };
+        [(u * 0.5 + by) * a, v * a, 1.0 - a].map(|c| c * 255.0)
+    };
+    let close = |got: [u8; 3], want: [f64; 3], what: &str| {
+        assert!(
+            got.iter().zip(&want).all(|(g, w)| (*g as f64 - w).abs() <= 2.0),
+            "{what}: {got:?}, not {want:?}"
+        )
+    };
+    let blue = [0.0, 0.0, 255.0];
+    let rgb = s.frame(5);
+    for (x, y) in [(110, 70), (160, 80), (209, 88), (112, 95), (209, 109)] {
+        close(pixel(&rgb, x, y), made(x as f64 + 0.5, y as f64 + 0.5, 0.0), &format!("inside at {x}, {y}"));
+    }
+    for (x, y) in [(109, 80), (210, 80), (160, 69), (160, 110), (5, 5)] {
+        close(pixel(&rgb, x, y), blue, &format!("outside at {x}, {y}"));
+    }
+    let order = serde_json::to_value(s.ws.timeline_inspect(P, Some(s.head), None, None).unwrap().order).unwrap();
+    assert_eq!(order[0]["order"], json!([{ "layer": "blue" }, { "clip": "w" }]));
+
+    // The transform takes both along: at half size, 60 right, canvas pixel p is picture pixel (p - middle - 60) * 2 + middle.
+    s.edit(json!([{ "op": "set_transform", "clip": "w", "scale": 0.5, "x": 60 }]));
+    let rgb = s.frame(5);
+    for (x, y) in [(197, 82), (220, 85), (240, 95), (180, 85), (220, 60)] {
+        let (px, py) = ((x as f64 + 0.5 - 220.0) * 2.0 + 160.0, (y as f64 + 0.5 - 90.0) * 2.0 + 90.0);
+        let inside = (110.0..210.0).contains(&px) && (70.0..110.0).contains(&py);
+        close(
+            pixel(&rgb, x, y),
+            if inside { made(px, py, 0.0) } else { blue },
+            &format!("{x}, {y} at half size"),
+        );
+    }
+
+    // Either change alone is another picture, also from the cache (`frame` compares it with a clean one).
+    let before = s.frame(6);
+    s.edit(json!([{ "op": "update_effect", "clip": "w", "id": "where", "params": { "by": 0.4 } }]));
+    let moved = s.frame(6);
+    close(pixel(&moved, 220, 85), made(161.0, 81.0, 0.4), "another value");
+    s.mask(json!({ "path": BOX, "invert": true }));
+    let inverted = s.frame(6);
+    close(pixel(&inverted, 220, 85), blue, "another mask");
+    assert!(before != moved && moved != inverted);
+
+    // A blur in the same stack is under the mask too, and its edge stays crisp. Keys move both.
+    s.edit(json!([{ "op": "set_transform", "clip": "w", "scale": 1, "x": 0 }, { "op": "set_mask", "clip": "w", "mask": { "path": BOX } }, { "op": "add_effect", "clip": "w", "effect": "blur", "radius": 9 },
+        { "op": "set_keyframes", "clip": "w", "property": "effect", "effect": "where", "param": "by", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 0.5 }] },
+        { "op": "set_keyframes", "clip": "w", "property": "mask", "param": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": 60, "y": 0 } }] }]));
+    let rgb = s.frame(15);
+    close(pixel(&rgb, 139, 75), blue, "left of the moved box");
+    close(pixel(&rgb, 140, 75), made(140.5, 75.5, 0.25), "the moved box");
+    let played =
+        s.ws.render_range(P, "looks.mkv", Some(s.head), None, None, false, true)
+            .unwrap()
+            .frame_hashes
+            .unwrap();
+    for k in [44i64, 3, 29, 15] {
+        assert_eq!(tomada::state::sha256_hex(&s.frame(k)), played[k as usize]);
+    }
+    assert!(s.ws.render_verify(P, Some(s.head), None, None).unwrap().identical);
+    s.ws.project_replay(P).unwrap();
+}
