@@ -86,6 +86,9 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Clips "[^"]*" and "[^"]*" cannot be joined: (.*)$/i, say: ([why]) => `Couldn't join: ${joinReason(why!)}` },
   { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn't in this project any more. Import it again." },
   { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn't change that text: it would break a styled part of it." },
+  // Hide and lock (0.41).
+  { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
+  { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
   // Export (render_range).
   {
     re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,

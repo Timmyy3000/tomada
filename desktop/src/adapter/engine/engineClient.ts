@@ -6,7 +6,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, layersOf, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layersOf, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -100,6 +100,8 @@ export interface EngineClientOptions {
 
 /** The first contract whose layers have a time and keyframes of their own. */
 const LAYERS_SINCE = "0.38.0";
+/** The first that stores hide and lock, of tracks and of layers. */
+const STATE_SINCE = "0.41.0";
 
 interface Rect {
   x0: number;
@@ -481,6 +483,8 @@ export class EngineClient implements TomadaClient {
       case "layers":
       case "removeLayers":
         return this.layersTooOld();
+      case "layerState":
+        return this.keepsState ? null : LAYER_STATE;
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
@@ -489,8 +493,18 @@ export class EngineClient implements TomadaClient {
   /** Text and graphics have times and keyframes of their own since contract 0.38: an older engine refuses a change to them. */
   private layersTooOld(): string | null {
     const contract = this.serverInfo?.contract;
-    if (!contract || !parseVersion(contract) || compareVersions(contract, LAYERS_SINCE) >= 0) return null;
+    if (!contract || !this.olderThan(LAYERS_SINCE)) return null;
     return `This Tomada's engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
+  }
+
+  private olderThan(version: string): boolean {
+    const contract = this.serverInfo?.contract;
+    return !contract || !parseVersion(contract) || compareVersions(contract, version) < 0;
+  }
+
+  /** Whether hide and lock are the project's; with an older engine a track's are this client's, for the session. */
+  private get keepsState(): boolean {
+    return !this.olderThan(STATE_SINCE);
   }
 
   unsupportedEdit(op: EditOp, seq: Sequence): string | null {
@@ -652,12 +666,12 @@ export class EngineClient implements TomadaClient {
   private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
-    const ops = toEngineOps(op, p, plan);
+    const ops = toEngineOps(op, { ...p, keepsState: this.keepsState }, plan);
     if (ops.length === 0) {
       if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...p.history, changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.
       this.setLocal(projectId, plan.local);
-      p.seq = withLocalTracks(p.seq, this.localTracks.get(projectId), p.storedSolo);
+      p.seq = withLocalTracks(p.seq, this.localTracks.get(projectId), p.storedSolo, this.keepsState);
       return { sequence: structuredClone(p.seq), ...p.history };
     }
     // Never retried here: a stale head is thrown for the UI to reload.
@@ -976,7 +990,7 @@ export class EngineClient implements TomadaClient {
     p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
-    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo), ...(end ? { graphicsEnd: end } : {}) };
+    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
     const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq));
     if (layers.length) p.seq.layers = layers;
   }

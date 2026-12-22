@@ -89,6 +89,15 @@ export interface EngineAudioTrack {
   gain_db?: number;
   /** Present when the track ducks (set_duck). */
   duck?: { by: AudioRole[]; depth_db: number; attack: Time; recovery: Time };
+  /** 0.41.0 (docs/hide-and-lock.md). */
+  locked?: boolean;
+}
+
+/** 0.41.0: a video track that is hidden or locked; one that is neither isn't listed. */
+export interface EngineVideoTrack {
+  track: number;
+  hidden?: boolean;
+  locked?: boolean;
 }
 
 export interface EngineTimeline {
@@ -96,6 +105,7 @@ export interface EngineTimeline {
   audio_rate: number;
   clips: EngineClip[];
   audio_tracks?: EngineAudioTrack[];
+  video_tracks?: EngineVideoTrack[];
   /** 0.18.0: the master level, when not 0. */
   master_gain_db?: number;
   /** 0.24.0: how long the finished piece should be, in seconds, when set. */
@@ -236,13 +246,14 @@ export type EngineOp =
   | ({ op: "remove_keyframe"; clip: string; at: Time } & EngineLaneRef)
   | ({ op: "clear_keyframes"; clip: string } & EngineLaneRef)
   | { op: "split_clip"; id: string; frame: number; new_id: string }
-  | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number }
+  | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number; locked?: boolean }
+  | { op: "set_track"; stream: "video"; track: number; hidden?: boolean; locked?: boolean }
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_clip_gain"; clip: string; gain_db: number }
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
   | { op: "update_text"; id: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
-  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null }
+  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
   | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }

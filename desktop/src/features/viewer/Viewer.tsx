@@ -462,7 +462,9 @@ function ViewerBody({ project }: { project: Project }) {
   // What the viewer can't draw comes from the engine: its frame when paused, prepared stretches when playing. Not while
   // the viewer shows something the engine doesn't have: a change being tried, or a track hidden only in this app.
   const trying = useEditor((s) => !!(s.effectPreview || s.motionPreview || s.transitionPreview));
-  const engine = useEnginePicture(project, frame, playing, !isSource && !trying && !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
+  // A track hidden only in this app (an engine that can't store it) is still in the engine's picture.
+  const stored = api.getState().unsupported("layerState") === null;
+  const engine = useEnginePicture(project, frame, playing, !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V"))));
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);

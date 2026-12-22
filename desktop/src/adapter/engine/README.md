@@ -160,10 +160,10 @@ something the webview can play.
 
 ## Held by the client for the session only
 
-The engine has no track lock, no hidden picture track and no track colour. It can't hide or lock a text or graphics layer either: `layerState` is refused with a reason until it can.
-The client keeps those settings in memory: they apply in the UI and are never
-sent to the engine. **They are lost when the app restarts**, and changing them
-records no undo step. The recent-projects list is also kept in memory, because
+The engine has no track colour, and before contract 0.41 no hide or lock (docs/hide-and-lock.md). With an older
+engine the client keeps a track's hide and lock in memory with its colour: they apply in the UI, are never sent to the
+engine, **are lost when the app restarts** and record no undo step; a text or graphics layer's `layerState` is refused
+with a reason. The recent-projects list is also kept in memory, because
 the engine has no project list; a host-side listing will replace it.
 
 ## Export
