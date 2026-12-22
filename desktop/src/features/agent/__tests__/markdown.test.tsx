@@ -196,8 +196,11 @@ describe("an answer that means harm, or is only very long", () => {
   it("reads only the last block again while it grows", () => {
     const read = vi.spyOn(markdown, "read");
     const { rerender } = render(<Answer text={"One.\n\nTwo.\n\nThr"} live />);
-    expect(read).toHaveBeenCalledTimes(3);
+    // Which blocks, not how often: StrictMode renders each twice.
+    const asked = () => [...new Set(read.mock.calls.map(([text]) => text))];
+    expect(asked()).toEqual(["One.", "Two.", "Thr"]);
+    read.mockClear();
     rerender(<Answer text={"One.\n\nTwo.\n\nThree **bo"} live />);
-    expect(read.mock.calls.slice(3)).toEqual([["Three **bo**"]]);
+    expect(asked()).toEqual(["Three **bo**"]);
   });
 });

@@ -23,10 +23,21 @@ export function focusMenu(el: HTMLElement | null) {
   target?.focus();
 }
 
+const openedMenus = new WeakSet<HTMLElement>();
+/**
+ * Once for each menu that appears. React attaches a ref again without the menu having opened again (StrictMode), and by
+ * then the focus may have been moved on: to Edit by the project menu, to the effort levels under the models.
+ */
+function focusOnOpening(el: HTMLElement | null) {
+  if (!el || openedMenus.has(el)) return;
+  openedMenus.add(el);
+  focusMenu(el);
+}
+
 /** The items of a menu, inside a Popover (or `menuSurface` where a menu places itself). Opening focuses the checked or first item. */
 export function Menu({ label, className, children }: { label: string; className?: string | undefined; children: ReactNode }) {
   return (
-    <div role="menu" aria-label={label} className={[styles.menu, className].filter(Boolean).join(" ")} ref={focusMenu} onKeyDown={onMenuKeyDown}>
+    <div role="menu" aria-label={label} className={[styles.menu, className].filter(Boolean).join(" ")} ref={focusOnOpening} onKeyDown={onMenuKeyDown}>
       {children}
     </div>
   );
