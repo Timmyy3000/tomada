@@ -1,80 +1,194 @@
 name: CI
 
+# One job builds the engine's test programs and several run them; the app is tested beside them. "CI passed" at the end
+# is the one answer. What it runs, and how to run the same here: docs/development.md.
 on:
   push:
     branches: [main, "feat/**", "ci/**", "ui2/**", "release/**"]
   pull_request:
     branches: [main, "feat/**"]
+  # By hand, on any branch: everything runs, to see whether a test fails by chance.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # A panic names its file and line without it, and it makes the test programs three times as large.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  engine:
+  # What this commit needs (scripts/ci_plan.py).
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      engine: ${{ steps.plan.outputs.engine }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+    steps:
+      # Every commit, for the last one that passed; of the files only what is checked out.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: python3 -m unittest scripts/test_ci.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_plan.py plan
+
+  # The tests inside the engine's own source. Built apart from tests/, because this is a second build of the whole
+  # engine; they need no other program.
+  engine-unit:
+    needs: plan
+    if: needs.plan.outputs.engine == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Install ffmpeg and a software Vulkan driver
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1
+      - uses: ./.github/actions/media-tools
+      - uses: ./.github/actions/nextest
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.91.1
       - uses: Swatinem/rust-cache@v2
-      # One test at a time: tests that each open a renderer at once crash the Vulkan loader on lavapipe in debug
-      # builds (wgpu names objects through VK_EXT_debug_utils while another thread creates its device). 2 in 12
-      # parallel runs of tests/motion.rs crashed, none serially. The shipped engine opens one renderer per process.
-      - run: cargo test --locked -- --test-threads=1
+        with:
+          shared-key: engine-tests
+          # engine-build saves it.
+          save-if: false
+      - run: cargo nextest run --locked --lib --profile ci
+      - name: List them, for the count at the end
+        run: cargo nextest list --locked --lib --message-format json > list-unit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-results-unit
+          path: |
+            list-unit.json
+            target/nextest/ci/junit.xml
+          overwrite: true
 
-  desktop:
+  engine-build:
+    needs: plan
+    if: needs.plan.outputs.engine == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/nextest
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+      # The dependencies, which take two minutes to build.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: engine-tests
+      # All that `cargo test` builds, the unit tests aside.
+      - run: cargo nextest archive --locked --bins --examples --test '*' --archive-file tests.tar.zst
+      - name: Share the tests out
+        run: |
+          cargo nextest list --archive-file tests.tar.zst --message-format json > list-integration.json
+          python3 scripts/ci_shards.py split --list list-integration.json --shards 6 --out shards
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-tests
+          path: |
+            tests.tar.zst
+            shards/
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-results-list
+          path: list-integration.json
+          overwrite: true
+      # nextest doesn't run these.
+      - run: cargo test --locked --doc
+
+  engine-tests:
+    needs: engine-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/media-tools
+      - uses: ./.github/actions/nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-tests
+          path: ${{ runner.temp }}/engine
+      # Unpacked where they were built: the tests know the engine's program by its full path.
+      - run: |
+          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/engine/tests.tar.zst" \
+            --extract-to . --extract-overwrite --workspace-remap . -E "$(cat "$RUNNER_TEMP/engine/shards/shard-${{ matrix.shard }}.txt")"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-results-${{ matrix.shard }}
+          path: target/nextest/ci/junit.xml
+          overwrite: true
+
+  # The app without the engine.
+  desktop:
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
-      # The app is tested with the engine of its own tree: a branch can need one newer than the released pin. What the
-      # release pairs is tested where the pin is used, in installer.yml.
-      - name: Read the engine's contract
-        id: engine
-        run: |
-          echo "contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)" >> "$GITHUB_OUTPUT"
-          echo "build=${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}" >> "$GITHUB_OUTPUT"
-      - name: Install ffmpeg and a software Vulkan driver
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1
+      - uses: ./.github/actions/desktop-packages
+      - run: bunx tsc -p tsconfig.json --noEmit
+      - run: bunx tsc -p agent-host --noEmit
+      # A test that is known to fail by chance may have one second try, written on the test itself. It is listed here.
+      - run: |
+          set -o pipefail
+          bunx vitest run | tee /tmp/vitest.log
+          grep -F '(retry x' /tmp/vitest.log | sed 's/^ */::warning title=Passed on its second try::/' || true
+      - run: bunx vite build
+      # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
+      - name: no dev hooks in the build
+        # Source maps keep the original source text, so check only the code that runs.
+        run: "! grep -rl --include=*.js __tomadaClient dist"
 
-      # Built once per engine and then restored from the cache.
+  # The app with the engine: the one of its own tree, as a branch can need one newer than the released pin (what the
+  # release pairs is tested where the pin is used, in installer.yml). Each engine is built once and then restored from
+  # the cache.
+  desktop-engine:
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/media-tools
+      - uses: ./.github/actions/desktop-packages
       - name: Restore the engine
         id: engine-cache
         uses: actions/cache@v4
         with:
           path: ~/tomada-engine/tomada-mcp
-          key: tomada-mcp-${{ runner.os }}-${{ steps.engine.outputs.build }}
-      - uses: dtolnay/rust-toolchain@master
-        if: steps.engine-cache.outputs.cache-hit != 'true'
-        with:
-          toolchain: 1.91.1
-      - name: Build the engine
-        if: steps.engine-cache.outputs.cache-hit != 'true'
-        working-directory: .
-        run: |
-          cargo build --locked --release --bin tomada-mcp
-          mkdir -p ~/tomada-engine
-          cp target/release/tomada-mcp ~/tomada-engine/
-
+          key: tomada-mcp-${{ runner.os }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
       # The engine of the last release, for what it says to a project saved by this one.
       - name: Restore the last release's engine
         id: old-cache
@@ -82,15 +196,26 @@ jobs:
         with:
           path: ~/tomada-engine-old/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-cd84e43c9bfb4eb359dd5a913c7d823e7a029009
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.engine-cache.outputs.cache-hit != 'true' || steps.old-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          shared-key: engine-release
+      - name: Build the engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        working-directory: .
+        run: |
+          cargo build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine
+          cp target/release/tomada-mcp ~/tomada-engine/
       - uses: actions/checkout@v4
         if: steps.old-cache.outputs.cache-hit != 'true'
         with:
           ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
           path: engine-old
-      - uses: dtolnay/rust-toolchain@master
-        if: steps.old-cache.outputs.cache-hit != 'true'
-        with:
-          toolchain: 1.91.1
       - name: Build the last release's engine
         if: steps.old-cache.outputs.cache-hit != 'true'
         working-directory: engine-old
@@ -100,32 +225,40 @@ jobs:
           cp target/release/tomada-mcp ~/tomada-engine-old/
           cd .. && rm -rf engine-old
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('desktop/bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
-      - run: bunx tsc -p tsconfig.json --noEmit
-      - run: bunx tsc -p agent-host --noEmit
-      - run: bunx vitest run
       # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal. The app expects the
       # contract it is told here, as Tomada Dev does, not the released pin's.
       - name: vitest with the engine
         run: |
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
-          export VITE_TOMADA_DEV_CONTRACT="${{ steps.engine.outputs.contract }}" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
+          contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)
+          export VITE_TOMADA_DEV_CONTRACT="$contract" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
           TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/engine-tests.json
       # A test that is skipped here has never met the engine it is about.
       - name: no engine test was skipped
         run: |
           jq -r '.testResults[].assertionResults[] | select(.status != "passed") | "\(.status): \(.fullName)"' /tmp/engine-tests.json
           jq -e '.numPassedTests > 50 and .numPassedTests == .numTotalTests' /tmp/engine-tests.json
-      - run: bunx vite build
-      # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
-      - name: no dev hooks in the build
-        # Source maps keep the original source text, so check only the code that runs.
-        run: "! grep -rl --include=*.js __tomadaClient dist"
+
+  # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
+  passed:
+    name: CI passed
+    needs: [plan, engine-unit, engine-build, engine-tests, desktop, desktop-engine]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Every part passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_plan.py answer
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.engine == 'true'
+        with:
+          pattern: engine-results-*
+          path: results
+      - name: Every engine test ran once
+        if: needs.plan.outputs.engine == 'true'
+        run: python3 scripts/ci_shards.py verify --list results/*/list-*.json --junit $(find results -name junit.xml)

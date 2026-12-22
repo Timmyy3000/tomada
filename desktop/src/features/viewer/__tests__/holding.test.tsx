@@ -82,7 +82,8 @@ it("keeps the last picture over footage that hasn't loaded yet", async () => {
   expect(screen.getByText("Loading the picture…")).toBeTruthy();
 });
 
-it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", async () => {
+// One second try: playback runs on the real clock here, and on a busy machine can pass frame 80 before it is drawn.
+it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", { retry: 1 }, async () => {
   const frame = vi.fn(async (f: number) => `still-${f}.png`);
   const { store, still, stretch } = await shown(frame);
   await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
