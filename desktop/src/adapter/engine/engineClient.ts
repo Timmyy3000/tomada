@@ -507,7 +507,8 @@ export class EngineClient implements TomadaClient {
   }
 
   /** The id is the .toma path relative to the workspace root. */
-  async openProject(id: Id): Promise<Project> {
+  /** `quick`: don't wait to see whether its files are there; `lookAgain` says. */
+  async openProject(id: Id, { quick = false }: { quick?: boolean } = {}): Promise<Project> {
     await this.connect();
     const open = this.open.get(id);
     const watch = this.watches.get(id);
@@ -532,7 +533,7 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    const project = await this.load(id, status);
+    const project = await this.load(id, status, quick);
     this.remember(project);
     return project;
   }
@@ -1054,7 +1055,7 @@ export class EngineClient implements TomadaClient {
     return this.projectOf(p);
   }
 
-  private async load(rel: string, status: EngineStatus): Promise<Project> {
+  private async load(rel: string, status: EngineStatus, quick = false): Promise<Project> {
     const timeline = status.state.timeline;
     if (!timeline) {
       throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
@@ -1080,12 +1081,12 @@ export class EngineClient implements TomadaClient {
     this.open.set(rel, p);
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
     if (rel === this.shown) this.reportShown(this.shownProject());
-    return this.projectOf(p);
+    return this.projectOf(p, quick);
   }
 
-  private async projectOf(p: Open): Promise<Project> {
+  private async projectOf(p: Open, quick = false): Promise<Project> {
     const rel = p.rel;
-    const media = await this.assets(p);
+    const media = await this.assets(p, quick);
     return {
       id: rel,
       name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
@@ -1134,8 +1135,13 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Every asset of `p`. The host is asked once about all the media outside the root. */
-  private async assets(p: Open): Promise<MediaAsset[]> {
+  private async assets(p: Open, quick = false): Promise<MediaAsset[]> {
     const all = [...p.media.values()];
+    if (quick) {
+      // Nothing is looked at: a file inside is taken to be there, and one outside is still being looked for (and held).
+      const looking = { state: "looking" as const, network: false };
+      return Promise.all(all.map((m) => this.asset(m, p, outsideWorkspace(this.root, m.path) ? looking : undefined, true)));
+    }
     const outside = all.filter((m) => outsideWorkspace(this.root, m.path));
     const paths = outside.map((m) => mediaPath(this.root, m.path));
     const said = outside.length ? await this.options.outsideMedia?.(joinRoot(this.root, p.rel), paths).catch(() => undefined) : undefined;
@@ -1144,12 +1150,12 @@ export class EngineClient implements TomadaClient {
     return Promise.all(all.map((m) => this.asset(m, p, answers.get(m.hash))));
   }
 
-  private async asset(m: EngineMedia, p: Open, answer?: OutsideMedia): Promise<MediaAsset> {
+  private async asset(m: EngineMedia, p: Open, answer?: OutsideMedia, quick = false): Promise<MediaAsset> {
     const fps = p.fps;
     let addedAt = this.addedAt.get(m.hash);
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const outside = outsideWorkspace(this.root, m.path);
-    const disk = outside ? (answer?.state === "missing" ? "missing" : "there") : await this.onDisk(m);
+    const disk = outside ? (answer?.state === "missing" ? "missing" : "there") : quick ? undefined : await this.onDisk(m);
     const present = disk === undefined ? undefined : disk === "there";
     const asset = toMediaAsset(m, fps, {
       root: this.root,

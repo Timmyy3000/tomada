@@ -411,6 +411,20 @@ describe("DesktopEngineClient.exportVideo", () => {
     expect((await client.lookAgain("Cut.toma"))[0]).toMatchObject({ status: "ready", url: "asset://D:/Footage/a.mp4" });
   });
 
+  it("shows a project before its files have been looked for, holding what is outside, and then says what is there", async () => {
+    const os = fakeHost({ fileOnDisk: vi.fn(async () => false) });
+    const inside = new DesktopEngineClient(withProject("media/a.mp4"), ROOT, os);
+    expect((await inside.openProject("Cut.toma", { quick: true })).media[0]!.status).toBe("ready");
+    expect(os.fileOnDisk).not.toHaveBeenCalled();
+    expect((await inside.lookAgain("Cut.toma"))[0]!.status).toBe("missing");
+
+    const outside = new DesktopEngineClient(withProject("D:/Footage/a.mp4"), ROOT, os, async () => engine());
+    expect((await outside.openProject("Cut.toma", { quick: true })).media[0]).toMatchObject({ status: "analyzing", looking: true });
+    expect(os.outsideMedia).not.toHaveBeenCalled();
+    expect(outside.previewAudio("Cut.toma")).toBeNull();
+    expect((await outside.lookAgain("Cut.toma"))[0]!.status).toBe("ready");
+  });
+
   it("offers no Allow for a path that can't be allowed", async () => {
     const os = fakeHost({ outsideMedia: vi.fn(async (_project: string, paths: string[]) => paths.map(() => ({ state: "blocked" as const, network: false }))) });
     const p = await new DesktopEngineClient(withProject("\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\a.mp4"), ROOT, os).openProject("Cut.toma");

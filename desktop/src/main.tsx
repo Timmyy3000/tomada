@@ -14,6 +14,8 @@ import { installInputModality } from "./app/inputModality";
 
 installViewCommands();
 installInputModality();
+// Before anything needs them: a weight first used by the editor would hold up a project's first picture.
+for (const weight of [400, 500, 600, 700]) void document.fonts?.load(`${weight} 14px "DM Sans"`).catch(() => {});
 
 /** Start the engine (desktop) or the demo client (browser), then show the app. */
 function Boot() {

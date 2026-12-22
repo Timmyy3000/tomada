@@ -170,7 +170,8 @@ export interface TomadaClient {
 
   /** A new project; `settings` are its canvas, rates and target (group 23), each left at the default when absent. */
   createProject(input: NewProject): Promise<Project>;
-  openProject(id: Id): Promise<Project>;
+  /** `quick`: show it before its files have been looked for; `lookAgain` then has its media as it is. */
+  openProject(id: Id, options?: { quick?: boolean }): Promise<Project>;
   /** Home's native pickers, giving paths: [] or null when cancelled. Absent (demo): the browser's file inputs. */
   pickMediaPaths?(): Promise<string[]>;
   pickProjectPath?(): Promise<string | null>;
