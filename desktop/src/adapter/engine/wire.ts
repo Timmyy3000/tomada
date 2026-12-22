@@ -179,12 +179,24 @@ export interface EngineStatus {
     canvas: { width: number; height: number };
     /** Text and graphics. */
     layers?: { id: string }[];
+    /** What is set on groups of them (0.44.0); a layer names its group by path. */
+    layer_groups?: EngineLayerGroup[];
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
   };
   media: EngineMedia[];
   /** Each branch with its undo and redo state (contract 0.12.0). */
   branches: EngineBranch[];
+}
+
+export interface EngineLayerGroup {
+  group: string;
+  hidden?: boolean;
+  locked?: boolean;
+  /** Canvas pixels from the middle of the canvas. */
+  anchor?: { x: number; y: number };
+  /** `at` in timeline seconds. */
+  keyframes?: { property: "position" | "scale" | "rotation" | "opacity"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }[];
 }
 
 export interface EngineBranch {
@@ -256,6 +268,7 @@ export type EngineOp =
   | { op: "update_text"; id: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
+  | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
   | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }

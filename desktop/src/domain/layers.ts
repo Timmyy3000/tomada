@@ -1,9 +1,9 @@
-import type { Frames, Id } from "./types";
+import type { Frames, Id, KeyTrack } from "./types";
 
 /*
  * Text and graphics layers on the timeline. The engine keeps them beside the clips, in drawing order; a film can have
- * a thousand, so the timeline shows groups that open. The engine stores no groups yet: `groupsOf` reads them from the
- * layers' names, times and drawing order, and nothing else depends on how.
+ * a thousand, so the timeline shows groups that open: those the project has (docs/groups.md of the engine), and for
+ * layers in none, those `groupsOf` reads from their names, times and drawing order.
  */
 
 export interface Layer {
@@ -41,10 +41,80 @@ export interface Layer {
   animation?: { at: Frames; what: string }[];
   /** Under the clips of this video track (0 is the lowest) and of those above it; absent is over every clip. */
   belowTrack?: number;
-  /** Not drawn, in the picture or an export. */
+  /** The group the project keeps it in: names from the outermost in, with a slash between. */
+  group?: string;
+  /** Not drawn, in the picture or an export: by itself, or with a group it is in. */
   hidden?: boolean;
-  /** Edits skip it. */
+  /** Edits skip it: by itself, or with a group it is in. */
   locked?: boolean;
+  /** The outermost group it is hidden or locked with, and whether it would be by itself too. */
+  held?: Partial<Record<LayerFlag, { by: string; own: boolean }>>;
+}
+
+export type LayerFlag = "hidden" | "locked";
+const FLAGS = ["hidden", "locked"] as const;
+
+/** What is set on a group as a whole. */
+export interface LayerGroup {
+  path: string;
+  hidden?: true;
+  locked?: true;
+  /** What it scales and turns about, in frame pixels from the middle; absent is the middle. */
+  anchor?: { x: number; y: number };
+  /** Keys that move, scale, turn and fade all of it, on top of what each layer does. `at` is a frame of the film. */
+  keyframes?: KeyTrack[];
+}
+
+/** A group's own name, without those it is in. */
+export const groupName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/** Whether `path` is `group` or a group in it. */
+export const within = (path: string | undefined, group: string) => path === group || !!path?.startsWith(`${group}/`);
+/** Hidden or locked by itself, whatever its groups are. */
+export const ownState = (l: Layer, flag: LayerFlag): boolean => l.held?.[flag]?.own ?? !!l[flag];
+
+/** The layers hidden and locked as they are with their groups. */
+export function withGroups(layers: readonly Layer[], groups: readonly LayerGroup[]): Layer[] {
+  return layers.map((l) => {
+    const { hidden: _h, locked: _l, held: _held, ...rest } = l;
+    const out: Layer = rest;
+    for (const flag of FLAGS) {
+      const own = ownState(l, flag);
+      // A path is longer than the one of a group around it.
+      const by = groups.filter((g) => g[flag] && within(l.group, g.path)).sort((a, b) => a.path.length - b.path.length)[0]?.path;
+      if (own || by) out[flag] = true;
+      if (by) out.held = { ...out.held, [flag]: { by, own } };
+    }
+    return out;
+  });
+}
+
+/** Some layers and whole groups to hide or lock. */
+export interface LayerTargets {
+  ids: readonly Id[];
+  groups?: readonly string[];
+}
+
+/**
+ * What hiding or locking changes, by group and by layer. A group is hidden as one, and its layers keep their own; shown
+ * again, all of it shows, so what was hidden in it by itself goes too.
+ */
+export function flagged(layers: readonly Layer[], groups: readonly LayerGroup[], { ids, groups: paths = [] }: LayerTargets, patch: Partial<Record<LayerFlag, boolean>>) {
+  const onGroups = new Map<string, Partial<Record<LayerFlag, boolean>>>();
+  const onLayers = new Map<Id, Partial<Record<LayerFlag, boolean>>>();
+  const put = <K>(to: Map<K, Partial<Record<LayerFlag, boolean>>>, k: K, flag: LayerFlag, v: boolean) => to.set(k, { ...to.get(k), [flag]: v });
+  for (const flag of FLAGS) {
+    const v = patch[flag];
+    if (v === undefined) continue;
+    const is = (path: string) => !!groups.find((g) => g.path === path)?.[flag];
+    for (const path of paths) {
+      if (is(path) !== v) put(onGroups, path, flag, v);
+      if (v) continue;
+      for (const g of groups) if (g[flag] && g.path !== path && within(g.path, path)) put(onGroups, g.path, flag, false);
+      for (const l of layers) if (within(l.group, path) && ownState(l, flag)) put(onLayers, l.id, flag, false);
+    }
+    for (const l of layers) if (ids.includes(l.id) && ownState(l, flag) !== v) put(onLayers, l.id, flag, v);
+  }
+  return { onGroups, onLayers };
 }
 
 /** Whether these layers are hidden (or locked): all, none, or some of them. */
@@ -62,6 +132,8 @@ export interface LayerBar {
   layers: Layer[];
   /** What it opens into, lowest first, but the words of one line so that the first is on top; absent when it is one thing. */
   items?: LayerBar[];
+  /** The group of the project it is, by its path. */
+  group?: string;
   /** One thing drawn anew at each step, as a message that moves: in the picture all of it is picked. */
   steps?: true;
   /** Where a word that is two layers changes colour. */
@@ -132,6 +204,12 @@ function sentence(texts: LayerBar[]): string {
   return kept.map(wordsIn).join(lines.size === kept.length ? " · " : " ");
 }
 
+/** What an eye or a lock on these bars acts on: a group of the project as one, and else each layer. */
+export const targetsOf = (bars: readonly LayerBar[]): LayerTargets => ({
+  ids: bars.filter((b) => b.group === undefined).flatMap((b) => b.layers.map((l) => l.id)),
+  groups: bars.flatMap((b) => (b.group === undefined ? [] : [b.group])),
+});
+
 /** The groups of one film, worked out once for all who show them. */
 const known = new WeakMap<readonly Layer[], { fps: number; groups: LayerBar[] }>();
 
@@ -196,6 +274,13 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
   };
   const textsIn = (b: LayerBar): LayerBar[] => (b.items && !b.steps ? b.items.flatMap(textsIn) : wordsIn(b) || b.layers.some((l) => l.words) ? [b] : []).filter((t) => wordsIn(t));
 
+  /** A group of the project, however its layers lie among others: the groups in it, and what is in it itself. */
+  const stored = (path: string, of: Layer[]): LayerBar => {
+    const deeper = groupBy(of.filter((l) => l.group !== path), (l) => l.group!.split("/", path.split("/").length + 1).join("/"));
+    const items = [...deeper.map((in_) => stored(in_[0]!.group!.split("/", path.split("/").length + 1).join("/"), in_)), ...pieces(of.filter((l) => l.group === path), "")];
+    return { ...barOf("stored", groupName(path), of, { items: ordered(items), group: path }), key: `stored:${path}` };
+  };
+
   interface Raw {
     name: string;
     layers: Layer[];
@@ -213,7 +298,7 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
 
   // The same first name, without a pause.
   const pause = Math.round(GAP_S * fps);
-  let named = groupBy(layers, (l) => `${l.belowTrack ?? ""}|${(nameOf(l.id)[0] ?? l.id).toLowerCase()}`)
+  let named = groupBy(layers.filter((l) => !l.group), (l) => `${l.belowTrack ?? ""}|${(nameOf(l.id)[0] ?? l.id).toLowerCase()}`)
     .flatMap((family) => runs(family, (end, next) => next.start <= end + pause))
     .map((run) => raw((nameOf(run[0]!.id)[0] ?? "").toLowerCase(), inOrder(run)));
   const level = (g: Raw) => g.layers[0]!.belowTrack;
@@ -227,7 +312,7 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
 
   // A moment made of numbered parts, as a chat bar and its messages b1, b2, …: those drawn next over it, while it shows,
   // and with them what comes on before the last of them does.
-  const groups: LayerBar[] = [];
+  const groups: LayerBar[] = groupBy(layers.filter((l) => l.group), (l) => l.group!.split("/", 1)[0]!).map((of) => stored(of[0]!.group!.split("/", 1)[0]!, of));
   for (let i = 0; i < named.length; i++) {
     const g = named[i]!;
     const over: Raw[] = [];
