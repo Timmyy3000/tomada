@@ -454,14 +454,10 @@ describe("text and graphics on the timeline", () => {
 
   describe("a group the project has", () => {
     const PAGE = RAW.map((l) => (l.id.startsWith("line-") ? { ...l, group: l.id === "line-are-3" ? "page/end" : "page" } : l));
-    const KEYS = [{ group: "page", keyframes: [{ property: "scale" as const, keys: [{ at: "1", value: 1 }, { at: "3", value: 2 }] }, { property: "position" as const, keys: [{ at: "1", value: { x: 0, y: 0 } }] }] }];
 
-    it("is one row that opens in place, and says what its own keys move", async () => {
-      const { store } = await setup(null, PAGE, KEYS);
-      act(() => store.setState({ zoom: 20 }));
-      const page = bar(/^page, 3 layers/);
-      expect(page.getAttribute("aria-label")).toContain("animated: Position, Scale");
-      expect(within(page).getByText("Position, Scale")).toBeTruthy();
+    it("is one row that opens in place", async () => {
+      await setup(null, PAGE);
+      expect(bar(/^page, 3 layers/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: /^We, / })).toBeNull();
       await userEvent.click(screen.getByRole("button", { name: "Open page" }));
       expect(bar(/^We, 2 layers/)).toBeTruthy();
