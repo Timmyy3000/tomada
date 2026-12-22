@@ -236,6 +236,7 @@ describe("drag to dock", () => {
     // Properties gets 0.4 of the Media stack (Media keeps 0.6), so the preview covers the bottom 320 px.
     expect((previews[0] as HTMLElement).style.top).toBe("540px");
     expect(screen.getByText("Properties", { selector: "div" })).toBeInTheDocument(); // ghost
+    expect(screen.getByText("Below Media")).toHaveTextContent("Esc puts it back");
     release(150, 800);
     expect(useDockDrag.getState().drag).toBeNull();
     expect(shape()).toEqual({ left: ["media", "properties"], right: ["agent"] });

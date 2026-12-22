@@ -1,12 +1,13 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PointerReadout } from "../../components/PointerReadout";
 import { Splitter } from "../../components/Splitter";
 import { useDockDrag } from "./drag";
 import { PANEL_LABEL } from "./panels";
 import { StackView } from "./StackView";
 import { useLayout } from "./store";
-import { STACK, type Side } from "./types";
-import { fitStackHeights, moveStackDivider, shownStacks, stackMinHeight } from "./model";
+import { STACK, type Layout, type PanelId, type Side } from "./types";
+import { fitStackHeights, moveStackDivider, shownStacks, stackMinHeight, type DockDest } from "./model";
 import styles from "./DockColumn.module.css";
 
 export { shownStacks };
@@ -95,6 +96,17 @@ export function DockColumn({ side, onCollapse }: { side: Side; onCollapse: (side
   );
 }
 
+const COUNT = ["", "one tab", "two tabs", "three tabs"];
+/** Where the panel in the hand would go, in words. */
+function placeOf(layout: Layout, panel: PanelId, dest: DockDest): string {
+  if (dest.kind === "column") return dest.side === "left" ? "On the left" : "On the right";
+  const there = layout[dest.side].stacks[dest.stackIndex]!;
+  if (dest.kind === "tab") return `One panel, ${COUNT[there.tabs.filter((t) => t !== panel).length + 1]}`;
+  // Split off from its own group, it stands beside what is left of that.
+  const beside = there.active === panel ? there.tabs.find((t) => t !== panel) : there.active;
+  return `${dest.edge === "top" ? "Above" : "Below"} ${PANEL_LABEL[beside ?? panel]}`;
+}
+
 /** Ghost, destination preview and drop strips for empty columns, above everything while dragging. */
 export function DockDragLayer() {
   const drag = useDockDrag((s) => s.drag);
@@ -127,9 +139,14 @@ export function DockDragLayer() {
           {drag.refused && <span className={styles.refusal}>{drag.refused}</span>}
         </div>
       )}
-      <div className={styles.ghost} style={{ transform: `translate(${drag.x + 12}px, ${drag.y + 12}px)` }}>
+      <div className={styles.ghost} style={{ transform: `translate(calc(${drag.x + 17}px - 100%), ${drag.y - 24}px)` }}>
         {PANEL_LABEL[drag.panel]}
       </div>
+      {drag.dest && (
+        <PointerReadout x={drag.x} y={drag.y + 6} detail={drag.dest.kind === "split" && "Esc puts it back"}>
+          {placeOf(layout, drag.panel, drag.dest)}
+        </PointerReadout>
+      )}
     </div>,
     document.body,
   );

@@ -116,7 +116,7 @@ export function StackView({
   };
 
   return (
-    <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
+    <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`} data-lifted={(dragging && strip.length === 1 && strip[0] === dragging) || undefined}>
       <div className={styles.header} data-dock-header data-side={side} data-several={strip.length > 1 || undefined}>
         <div className={styles.tabs} data-single={strip.length === 1 || undefined} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
           {strip.map((panel) => {
