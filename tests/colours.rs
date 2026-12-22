@@ -34,7 +34,11 @@ fn bars(file: &Path, (w, h): (u32, u32), matrix: &str, range: &str, labels: Opti
     let said = labels.unwrap_or(["unknown"; 3]);
     let filter = format!("{boxes}scale=out_color_matrix={matrix}:out_range={range}:flags=accurate_rnd+full_chroma_int,format=yuv420p,setparams=colorspace={}:color_primaries={}:color_trc={}:range={range}", said[0], said[1], said[2]);
     let mut c = Command::new("ffmpeg");
-    c.args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:s={w}x{h}:r=30:d=1,format=gbrp,{filter}"), "-c:v", "libx264", "-qp", "1", "-preset", "ultrafast"]);
+    c.args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:s={w}x{h}:r=30:d=1,format=gbrp,{filter}")]);
+    match file.extension().is_some_and(|e| e == "webm") {
+        true => c.args(["-c:v", "libvpx", "-crf", "4", "-b:v", "20M", "-deadline", "realtime", "-cpu-used", "8"]),
+        false => c.args(["-c:v", "libx264", "-qp", "1", "-preset", "ultrafast"]),
+    };
     if let Some([matrix, primaries, transfer]) = labels {
         c.args(["-colorspace", matrix, "-color_primaries", primaries, "-color_trc", transfer]);
     }
@@ -116,6 +120,24 @@ fn known_colours_come_through_every_route() {
         let (_, rgb) = ws.render_frame_pixels(P, None, 2).unwrap();
         assert!(furthest(&read(&rgb, size), &BARS) <= 5, "{:?}", read(&rgb, size));
         std::fs::remove_file(dir.0.join("first.toma")).unwrap();
+    }
+}
+
+/// FFmpeg's VP8 decoder says BT.601 of every frame, whatever the file says.
+#[test]
+fn vp8_goes_by_its_file_too() {
+    let dir = Dir::new("vp8");
+    for (size, files) in [((1280, 720), [("hd-709.webm", "bt709", Some(BT709)), ("hd.webm", "bt709", None), ("hd-601.webm", "bt601", Some(BT601))]), ((720, 404), [("sd-709.webm", "bt709", Some(BT709)), ("sd.webm", "bt601", None), ("sd-601.webm", "bt601", Some(BT601))])] {
+        let _ = std::fs::remove_file(dir.0.join(P));
+        for (name, made, labels) in files {
+            bars(&dir.0.join(name), size, made, "tv", labels);
+        }
+        let mut ws = Workspace::without_cache(&dir.0).unwrap();
+        project(&mut ws, &files.map(|f| f.0.to_string()), size);
+        for (i, (name, ..)) in files.iter().enumerate() {
+            let (_, rgb) = ws.render_frame_pixels(P, None, i as i64 * 15 + 3).unwrap();
+            assert!(furthest(&read(&rgb, size), &BARS) <= 3, "{name}: {:?}", read(&rgb, size));
+        }
     }
 }
 

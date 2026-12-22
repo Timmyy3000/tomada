@@ -216,7 +216,13 @@ impl Pose {
         [self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.opacity]
             .map(f64::to_le_bytes)
             .into_iter()
-            .chain(self.outer.iter().chain([&self.outer_size]).filter(|_| self.outer != IDENTITY).map(|v| v.to_le_bytes()))
+            .chain(
+                self.outer
+                    .iter()
+                    .chain([&self.outer_size])
+                    .filter(|_| self.outer != IDENTITY || self.outer_size != 1.0)
+                    .map(|v| v.to_le_bytes()),
+            )
             .flatten()
             .collect()
     }

@@ -17,7 +17,8 @@
 - Hide and lock for video tracks, audio tracks and layers, stored in the project. See [hide and lock](docs/hide-and-lock.md).
 - For editing by hand in an app: `render_png` can draw a frame `without` some layers and clips, or `only` those on a transparent background; `layer_inspect` without a layer gives the box of everything that shows; `asset_read` gives back an embedded font or SVG.
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
-- Colours: an exported `.mp4` now says how its colours were made, and HD uses BT.709. Before, players showed HD exports with skin too red and yellow too orange. HD video that does not name its matrix is read as BT.709, as players read it, so a paused frame, playback and the export agree. Frames kept by an older engine are drawn again.
+- Colours: an exported `.mp4` now says how its colours were made, and HD uses BT.709. Before, players showed HD exports with skin too red and yellow too orange. HD video that does not name its matrix is read as BT.709, as players read it, so a paused frame, playback and the export agree. Frames kept by an older engine are drawn again. An HD `.mp4` that an earlier Tomada exported does not name its colours: used as a source it now looks as players show it, slightly redder than when it was made. Render it again for the right colours; `.mkv` renders are not affected.
+- Drawing one frame of many clips is much quicker: clips that are not in memory are decoded together, and what a preview decoded is kept, up to 128 MB, so that the frame is drawn again after an edit without decoding.
 - Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
 - Fixed: circles and other curves under a scale could leave bright one-pixel lines to the right edge of the shape.
 - A push into a large page draws only what shows.

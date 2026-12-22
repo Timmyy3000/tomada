@@ -29,6 +29,25 @@ pub fn valid_ease(ease: KeyEase) -> Result<()> {
     ))
 }
 
+/// The least and the most an easing comes to on its way from 0 to 1.
+pub fn reach(ease: KeyEase) -> (f64, f64) {
+    match ease {
+        KeyEase::Back => (0.0, 1.101),
+        // At its first swing past the end; a little over what it is.
+        KeyEase::Spring => (0.0, 1.18),
+        KeyEase::CubicBezier(_, y1, _, y2) => {
+            // Where the curve's height turns: the roots of its slope, a t² + b t + c.
+            let (a, b, c) = (3.0 * y1 - 3.0 * y2 + 1.0, 2.0 * (y2 - 2.0 * y1), y1);
+            let root = (b * b - 4.0 * a * c).max(0.0).sqrt();
+            let turns = [(-b + root) / (2.0 * a), (-b - root) / (2.0 * a), -c / b];
+            let height = |t: f64| 3.0 * (1.0 - t) * (1.0 - t) * t * y1 + 3.0 * (1.0 - t) * t * t * y2 + t * t * t;
+            let heights = turns.into_iter().filter(|t| (0.0..=1.0).contains(t)).map(height);
+            heights.fold((0.0, 1.0), |(low, high), y| (low.min(y), high.max(y)))
+        }
+        _ => (0.0, 1.0),
+    }
+}
+
 /// `1 − (1−p)²·((c+1)(1−p) − c)`: past the end by a tenth, and back.
 pub fn back(p: f64) -> f64 {
     if p <= 0.0 || p >= 1.0 {
@@ -78,6 +97,33 @@ pub fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, p: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No easing passes what [`reach`] says, and it says little more than they reach.
+    #[test]
+    fn an_easing_stays_in_its_reach() {
+        let beziers = [
+            (0.3, 5.0, 0.2, -4.0),
+            (0.0, 10.0, 1.0, 10.0),
+            (0.5, -10.0, 0.5, -10.0),
+            (0.2, 1.4, 0.4, 1.0),
+            (0.1, 0.0, 0.9, 1.0),
+            (0.4, 1.0, 0.6, 4.0 / 3.0),
+            (0.3, 1.0, 0.7, 2.0),
+        ];
+        let all =
+            beziers
+                .map(|(a, b, c, d)| KeyEase::CubicBezier(a, b, c, d))
+                .into_iter()
+                .chain([KeyEase::Linear, KeyEase::Smooth, KeyEase::Back, KeyEase::Spring]);
+        for ease in all {
+            let (low, high) = reach(ease);
+            let seen = (0..=20_000)
+                .map(|i| ease.weight(i as f64 / 20_000.0))
+                .fold((0.0f64, 1.0f64), |(l, h), w| (l.min(w), h.max(w)));
+            assert!(low <= seen.0 + 1e-9 && high >= seen.1 - 1e-9, "{ease:?}: {seen:?} in {low}, {high}");
+            assert!(seen.0 - low < 0.02 && high - seen.1 < 0.02, "{ease:?}: {seen:?} near {low}, {high}");
+        }
+    }
 
     #[test]
     fn every_curve_starts_and_ends_exactly() {

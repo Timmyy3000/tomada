@@ -495,10 +495,11 @@ impl Laid {
     }
 }
 
-/// The brightness of an RGB picture, as a matte reads it: Rec. 709 weights on
-/// the encoded values.
-pub fn brightness(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3)
+/// The brightness of a picture of `channels` bytes a pixel, red, green and
+/// blue first, as a matte reads it: Rec. 709 weights on the encoded values.
+pub fn brightness(picture: &[u8], channels: usize) -> Vec<u8> {
+    picture
+        .chunks_exact(channels)
         .map(|p| ((p[0] as u32 * 2126 + p[1] as u32 * 7152 + p[2] as u32 * 722 + 5000) / 10000) as u8)
         .collect()
 }

@@ -515,6 +515,10 @@ fn a_rename_joins_and_enters_nothing() {
             .contains(r#"{"anchor":{"x":11.0,"y":2.0},"group":"page/card"}"#),
         "an anchor goes along without keys"
     );
+    // Moved back to the middle it is nothing, and leaves no entry behind.
+    s.edit(json!([{ "op": "set_group", "group": "page/x", "anchor": { "x": 10, "y": 0 } }]));
+    s.there_and_back(json!([{ "op": "move_group", "group": "page/x", "dx": -10 }]));
+    assert!(!s.state()["layer_groups"].to_string().contains("page/x"), "{}", s.state()["layer_groups"]);
     s.there_and_back(json!([{ "op": "rename_group", "group": "page/card", "to": null }]));
     assert!(!s.state()["layer_groups"].to_string().contains("page/card"));
     assert_ne!(s.hash(), before);
@@ -535,6 +539,11 @@ fn a_push_has_a_limit_and_draws_only_what_shows() {
     );
     s.edit(json!([scale("page/card", json!(5)), { "op": "set_layer", "layer": "d", "group": "other" }, scale("other", json!(2))]));
     s.refused(json!({ "op": "rename_group", "group": "other", "to": "page/card/x" }), "200 times its size");
+    // An easing that runs past its key is judged by how far it goes.
+    let eased = |ease: Value, to: f64| json!({ "op": "set_group", "group": "page/card", "keyframes": [{ "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": 1, "value": to, "ease": ease }] }] });
+    s.refused(eased(json!("spring"), 4.8), "times its size");
+    s.refused(eased(json!({ "cubic_bezier": [0.3, 3.0, 0.7, 3.0] }), 3.5), "times its size");
+    s.edit(json!([eased(json!("spring"), 4.0), scale("page/card", json!(5))]));
     // A drawing of many curves is judged at the size its groups give it, however it comes to be in them.
     let waves: String = (0..900).map(|i| format!("C{} 0 {} 9000 {} 4000", i * 9, i * 9 + 3, i * 9 + 9)).collect();
     std::fs::write(

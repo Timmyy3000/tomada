@@ -200,19 +200,20 @@ A frame takes too long to draw for a picture to follow a hand. When something is
 {"name":"render_png","arguments":{"project":"film.toma","output":".app/title.png","overwrite":true,"frame":90,"only":[{"layer":"title"}]}}
 ```
 
-- `without` gives the whole canvas as if those items were hidden. `only` gives them with their effects, masks, blur and opacity on a transparent background, RGBA with straight alpha, cut to what shows. `region` is the canvas pixels the picture covers. Laid there over the first, the two make the frame, to within 2 of 255 in a channel.
+- `without` gives the whole canvas as if those items were hidden. `only` gives them with their effects, masks, blur and opacity on a transparent background, RGBA with straight alpha, cut to what shows. `region` is the canvas pixels the picture covers. Laid there over the first, the two make the frame, to within 2 of 255 in a channel, as long as nothing else is drawn between or over the items.
 - An item is `{"layer": id}` or `{"clip": id}`, a video clip. Without `frame`, layers are drawn at rest. A hidden item stays hidden. With nothing to show, `region` is absent and the picture is one clear pixel.
-- `layer_inspect` with `frame` and no `layer` lists what shows, topmost first: `bounds` is the upright box round the outlines, `corners` the item's own box as it is moved, scaled and turned. Test a click against `corners` in that order.
+- The reply to `only` says when that is not so. `between` lists what else is drawn between the items, lowest first: they are then not one picture that can be moved. Fetch them in parts, those below and those above it, and lay everything in order. `above` lists what is drawn over the highest of them: fetch that with `only` too and lay it on top. Both are left out when empty.
+- `layer_inspect` with `frame` and no `layer` lists what can be seen, topmost first: `bounds` is the upright box round the outlines, `corners` the item's own box as it is moved, scaled and turned. Test a click against `corners` in that order.
 
 Moving the picture is what the edit will give, except here. Draw the real frame when the hand lets go in every case.
 
 | When | What differs |
 | --- | --- |
-| Something is drawn over the item: a higher layer or clip, or captions | The app shows it on top. The list says what is above it; fetch that with `only` as a third picture to lay over it. Captions are in the first picture |
+| Something is drawn over the item: a higher layer or clip, or captions | The app shows the item on top, unless it lays a picture of what `above` lists over it. Captions are in the first picture and not listed |
 | `clipped` is true | What lay past the edge of the canvas is not in the picture, so moving it inwards shows a cut edge |
 | A text with a motion that has `depth` or `camera` | Its letters are seen from a point fixed on the canvas, so moving it changes how they are spread |
 | The move is not whole pixels, or the item is scaled or turned | The app resamples a picture; the engine draws outlines afresh, sharp at any size |
-| A clip in a dissolve | Alone it is drawn without the dissolve, at its own opacity |
+| A clip in a dissolve | Each of the two is drawn past its own edge as in the frame, the one coming in as strongly as the dissolve has it by then. Moving a clip off its cut in time removes the dissolve |
 | A clip that filled the canvas, or a layer with `below_track` | Moving it can uncover or hide other things; `without` shows what is behind it |
 
 Effects, effect files and masks of a clip are worked out on its own picture and move with it.

@@ -315,6 +315,13 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 }
                 check(g)?;
             }
+            // An anchor moved back to the middle leaves nothing set, and so no entry.
+            groups.retain(|g| {
+                *g != LayerGroup {
+                    group: g.group.clone(),
+                    ..Default::default()
+                }
+            });
             swap(state, layers, groups)
         }
         Op::TrimGroup { group, edge, to, delta_frames } => {
@@ -376,10 +383,20 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                         "group {to:?} is there already or inside {group:?}; choose another name, or move layers one by one with group in set_layer"
                     )));
                 }
-            } else if let Some(g) = state.layer_groups.iter().find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty())) {
+            } else if let Some(g) = state
+                .layer_groups
+                .iter()
+                .find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty()))
+            {
                 // An anchor alone does nothing, and goes with the name.
-                let set = if g.keyframes.is_empty() { "hidden or locked" } else { "moved by keyframes of its own" };
-                return Err(invalid(format!("group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group")));
+                let set = if g.keyframes.is_empty() {
+                    "hidden or locked"
+                } else {
+                    "moved by keyframes of its own"
+                };
+                return Err(invalid(format!(
+                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group"
+                )));
             }
             // What is left of a path below the group, on its new place.
             let place = |path: &str| -> Option<String> {
@@ -400,9 +417,16 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 valid(&path)?;
                 // The groups on the way to it, but for the one the layers are meant to join and those around it.
                 let mut ways = path.match_indices('/').map(|(i, _)| &path[..i]).chain([path.as_str()]);
-                let joins = |p: &str| to.as_deref().and_then(|to| to.rsplit_once('/').map(|(outer, _)| outer)).or(outer).is_some_and(|outer| within(outer, p));
+                let joins = |p: &str| {
+                    to.as_deref()
+                        .and_then(|to| to.rsplit_once('/').map(|(outer, _)| outer))
+                        .or(outer)
+                        .is_some_and(|outer| within(outer, p))
+                };
                 if let Some(taken) = ways.find(|p| !joins(p) && elsewhere.iter().any(|e| within(e, p))) {
-                    return Err(invalid(format!("a group {taken:?} is there already, and the two would become one; rename one of them first")));
+                    return Err(invalid(format!(
+                        "a group {taken:?} is there already, and the two would become one; rename one of them first"
+                    )));
                 }
             }
             let layers = each(state, group, |layer| {
@@ -433,6 +457,14 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 ));
             }
             groups.iter().try_for_each(check)?;
+            if groups.iter().any(|g| {
+                *g == LayerGroup {
+                    group: g.group.clone(),
+                    ..Default::default()
+                }
+            }) {
+                return Err(invalid("a group with nothing set on it has no entry"));
+            }
             if groups.windows(2).any(|w| w[0].group.split('/').ge(w[1].group.split('/'))) {
                 return Err(invalid("what is set on groups is stored in order of path, once for each"));
             }
@@ -494,26 +526,46 @@ pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()
             let outer = group.rsplit_once('/').map_or("", |(outer, _)| outer);
             state.layers.iter().filter(holds(outer)).collect()
         }
-        Op::SetLayer { layer, group: Some(Some(_)), .. } | Op::UpdatePath { layer, .. } => one(layer),
-        Op::SetKeyframe { layer: Some(layer), property: Animated::Scale, .. } | Op::SetKeyframes { layer: Some(layer), property: Animated::Scale, .. } => one(layer),
+        Op::SetLayer {
+            layer, group: Some(Some(_)), ..
+        }
+        | Op::UpdatePath { layer, .. } => one(layer),
+        Op::SetKeyframe {
+            layer: Some(layer),
+            property: Animated::Scale,
+            ..
+        }
+        | Op::SetKeyframes {
+            layer: Some(layer),
+            property: Animated::Scale,
+            ..
+        } => one(layer),
         Op::AddVector { id: Some(id), .. } | Op::AddText { id: Some(id), .. } | Op::UpdateVector { id, .. } => one(id),
         _ => return Ok(()),
     };
     // Layers often share a drawing and a size: each is judged once.
     let mut judged = std::collections::HashSet::new();
     for layer in layers {
-        let (Some(s), outer) = (layer.staging(), largest(state, of(layer))) else { continue };
+        let (Some(s), outer) = (layer.staging(), largest(state, of(layer))) else {
+            continue;
+        };
         if outer <= 1.0 {
             continue;
         }
         let own = staging::largest_scale(s);
         if own * outer > MAX_SCALE {
-            return Err(invalid(format!("layer {:?} would be drawn {} times its size, by its own keys and those of the groups it is in together; the most is {MAX_SCALE}", layer.id(), own * outer)));
+            return Err(invalid(format!(
+                "layer {:?} would be drawn {} times its size, by its own keys and those of the groups it is in together; the most is {MAX_SCALE}",
+                layer.id(),
+                own * outer
+            )));
         }
         if let Layer::Vector(v) = layer {
             let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer)).expect("it serialises");
             if judged.insert(same) {
-                check.place_vector(v, outer).map_err(|e| invalid(format!("layer {:?}, as large as its groups make it: {}", v.id, e.message)))?;
+                check
+                    .place_vector(v, outer)
+                    .map_err(|e| invalid(format!("layer {:?}, as large as its groups make it: {}", v.id, e.message)))?;
             }
         }
     }

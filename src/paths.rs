@@ -181,6 +181,10 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+fn has_extension(file: &Path, extension: &str) -> bool {
+    file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() == Some(extension)
+}
+
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
         let main = real_dir(dir)?;
@@ -353,7 +357,7 @@ impl Root {
 
     fn locate_in(&self, allowed: &Allowed, path: &str, extension: &str) -> Result<PathBuf> {
         let located = self.locate_named(allowed, path)?;
-        if located.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some(extension) {
+        if !has_extension(&located, extension) {
             return Err(refuse(format!("{path:?} must end in .{extension}")));
         }
         Ok(located)
@@ -410,6 +414,31 @@ impl Root {
             Some(real) if real.is_file() && allowed.files.contains(&real) => Ok(real),
             _ => inside,
         }
+    }
+
+    /// [`Root::readable`] with what the system says of the file, for many files
+    /// looked up at one time: `folders` holds where each folder met so far
+    /// really is, by its path, so that it is judged and asked about once.
+    pub fn readable_in(&self, path: &str, extension: &str, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<(PathBuf, fs::Metadata)> {
+        let whole = |real: PathBuf| fs::metadata(&real).ok().filter(|m| m.is_file()).map(|meta| (real, meta)).ok_or_else(|| refuse(format!("{path:?} is not a regular file")));
+        let allowed = self.allowed();
+        let Ok((from, mut names)) = self.judge(&allowed, path, true) else { return self.readable(path, extension).and_then(whole) };
+        let named = names.pop().filter(|name| path.ends_with(name.as_str()) && has_extension(Path::new(name), extension));
+        let folder = names.iter().fold(from.clone(), |at, name| at.join(name));
+        if let (Some(name), Some(real)) = (&named, folders.get(&folder)) {
+            // Judged with the file before it from this folder; only the name is new.
+            let led = allowed.follow_links(real.clone(), vec![name.clone()], path, true)?;
+            let real = fs::canonicalize(led).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
+            if !allowed.holds(&real) && !allowed.files.contains(&real) {
+                return Err(refuse(format!("{path:?} points outside the workspace root")));
+            }
+            return whole(real);
+        }
+        let found = self.readable(path, extension)?;
+        if let Some(real) = allowed.follow_links(from, names, path, true).ok().and_then(|at| fs::canonicalize(at).ok()).filter(|real| allowed.holds(real)) {
+            folders.insert(folder, real);
+        }
+        whole(found)
     }
 
     /// A path for a new file. Refuses anything already there, including a dangling symlink.

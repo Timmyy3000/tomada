@@ -725,12 +725,25 @@ pub(crate) fn largest_scale(s: &Staging) -> f64 {
     largest_of(&s.keyframes)
 }
 
+/// The same of one stack of lanes, on the way from key to key too: an easing
+/// may run past its key.
 pub(crate) fn largest_of(lanes: &[Keyframes]) -> f64 {
-    let keys = lanes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
-    keys.map(|k| match k.value {
-        KeyValue::Number(v) => v,
-        KeyValue::Point { x, y } => x.max(y),
-        KeyValue::Color(_) => 1.0,
-    })
-    .fold(1.0, f64::max)
+    let both = |v: KeyValue| match v {
+        KeyValue::Number(v) => (v, v),
+        KeyValue::Point { x, y } => (x, y),
+        KeyValue::Color(_) => (1.0, 1.0),
+    };
+    let mut most = 1.0f64;
+    for lane in lanes.iter().filter(|l| l.property == Animated::Scale) {
+        lane.keys.iter().for_each(|k| most = most.max(both(k.value).0).max(both(k.value).1));
+        for pair in lane.keys.windows(2) {
+            let (low, high) = crate::easing::reach(pair[1].ease);
+            let (from, to) = (both(pair[0].value), both(pair[1].value));
+            for (from, to) in [(from.0, to.0), (from.1, to.1)] {
+                most = most.max(from + (to - from) * low).max(from + (to - from) * high);
+            }
+        }
+    }
+    // More is never drawn: see [`crate::pose`].
+    most.min(MAX_SCALE)
 }

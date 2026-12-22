@@ -8,19 +8,21 @@
 //! happens only here, at the output grid.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::contract::*;
 use crate::media::Index;
 
+#[derive(Clone)]
 pub struct Media {
     pub info: MediaInfo,
     pub index: Index,
 }
 
-pub type Library = HashMap<String, Media>;
+pub type Library = HashMap<String, Arc<Media>>;
 
 fn lookup<'a>(library: &'a Library, clip: &Clip) -> Result<&'a Media> {
-    library.get(&clip.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", clip.id, clip.media)))
+    library.get(&clip.media).map(|m| &**m).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", clip.id, clip.media)))
 }
 
 pub fn of(state: &State) -> Result<&Timeline> {
@@ -206,10 +208,11 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
     })
 }
 
-/// The output frames a transition draws, `first .. end`, and its clips by index.
+/// The output frames a transition draws, `first .. end`, and its clips by
+/// index. One of them can be missing: a frame may be drawn without it.
 struct Window {
-    from: usize,
-    to: usize,
+    from: Option<usize>,
+    to: Option<usize>,
     first: i64,
     end: i64,
 }
@@ -217,9 +220,13 @@ struct Window {
 fn windows(tl: &Timeline) -> Result<Vec<Window>> {
     let mut out = Vec::new();
     for t in &tl.transitions {
-        let index = |id: &str| tl.clips.iter().position(|c| c.id == id).ok_or_else(|| Error::new(Code::Corrupt, format!("transition {:?} names clip {id:?}, which is not on the timeline", t.id)));
-        let (from, to) = (index(&t.from)?, index(&t.to)?);
-        let cut = tl.clips[to].start;
+        let index = |id: &str| tl.clips.iter().position(|c| c.id == id);
+        let (from, to) = (index(&t.from), index(&t.to));
+        let cut = match (from, to) {
+            (_, Some(to)) => tl.clips[to].start,
+            (Some(from), None) => tl.clips[from].start.plus(tl.clips[from].duration)?,
+            (None, None) => return Err(Error::new(Code::Corrupt, format!("transition {:?} names clips {:?} and {:?}, which are not on the timeline", t.id, t.from, t.to))),
+        };
         let (start, stop) = (cut.minus(t.before)?, cut.plus(t.after)?);
         out.push(Window { from, to, first: grid(start, tl.frame_rate)?, end: grid(stop, tl.frame_rate)? });
     }
@@ -277,11 +284,17 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         // Inside a dissolve both clips are drawn: the one coming in just above
         // the one going out, past its own edge.
         for w in windows.iter().filter(|w| w.first <= k && k < w.end) {
-            let at = |clip: usize| clips.iter().position(|e| e.0 == clip);
-            let (Some(from), Some(to)) = (at(w.from), at(w.to)) else { continue };
-            match (shown.iter().position(|n| *n == from), shown.iter().position(|n| *n == to)) {
-                (Some(p), None) => shown.insert(p, to),
-                (None, Some(p)) => shown.insert(p + 1, from),
+            let at = |clip: Option<usize>| clip.and_then(|clip| clips.iter().position(|e| e.0 == clip));
+            let in_shown = |n: Option<usize>, shown: &[usize]| n.and_then(|n| shown.iter().position(|s| *s == n));
+            let (from, to) = (at(w.from), at(w.to));
+            match (from, to, in_shown(from, &shown), in_shown(to, &shown)) {
+                (Some(_), Some(to), Some(p), None) => shown.insert(p, to),
+                (Some(from), Some(_), None, Some(p)) => shown.insert(p + 1, from),
+                // Alone, past its own edge: in its track's place.
+                (Some(one), None, None, _) | (None, Some(one), _, None) => {
+                    let place = shown.partition_point(|n| *n < one);
+                    shown.insert(place, one);
+                }
                 _ => {}
             }
         }
@@ -536,10 +549,10 @@ mod tests {
         }
         .with_rate(rate);
         let mut l = Library::new();
-        l.insert("film".into(), video(96, t(24000, 1001), t(1, 24000), 1001));
-        l.insert("screen".into(), video(240, Time::int(60), t(1, 60), 1));
+        l.insert("film".into(), Arc::new(video(96, t(24000, 1001), t(1, 24000), 1001)));
+        l.insert("screen".into(), Arc::new(video(240, Time::int(60), t(1, 60), 1)));
         let audio = AudioInfo { sample_rate: 48000, channels: 2, samples: 192_000, codec: String::new(), start: Time::ZERO, end: Time::int(4) };
-        l.get_mut("film").unwrap().info.audio = Some(audio);
+        Arc::make_mut(l.get_mut("film").unwrap()).info.audio = Some(audio);
         l
     }
 

@@ -301,35 +301,59 @@ fn everything_that_shows_has_a_box_in_order() {
     assert_eq!(s.call("layer_inspect", json!({ "path": "path-1" })).unwrap_err().code, Code::InvalidRequest);
 }
 
+/// How long this thread has run, where the system says; else the time.
+fn on_cpu() -> std::time::Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let ran = std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split(' ').next()?.parse().ok());
+    ran.map_or_else(|| BEGAN.get_or_init(std::time::Instant::now).elapsed(), std::time::Duration::from_nanos)
+}
+
+/// A hundred boxes in under 50 ms of work, of layers that were not looked at before, also with a font as
+/// large as one for Chinese or Japanese; and a thousand once they were.
 #[test]
 fn a_hundred_boxes_come_quickly() {
-    let root = Root::new("speed");
-    let mut s = Studio::new(&root);
-    let (font, svg) = (s.font.clone(), s.svg.clone());
-    let ops: Value = (0..1000).map(|i| if i % 2 == 0 {
-        json!({ "op": "add_text", "id": format!("l{i}"), "text": format!("Some words {i}"), "font": font, "size_px": 20, "x": i % 200, "y": 20 + i % 150, "start": i / 100, "duration": 1 })
-    } else {
-        json!({ "op": "add_vector", "id": format!("l{i}"), "svg": svg, "x": i % 200, "y": i % 150, "start": i / 100, "duration": 1 })
-    }).collect();
-    for part in ops.as_array().unwrap().chunks(500) {
-        s.edit(json!(part));
+    for large in [false, true] {
+        let root = Root::new(if large { "speed-large" } else { "speed" });
+        if large {
+            let mut font = std::fs::read(FONT).unwrap();
+            font.resize(14 << 20, 0);
+            std::fs::write(root.0.join("font.otf"), font).unwrap();
+        }
+        let mut s = Studio::new(&root);
+        let (font, svg) = (s.font.clone(), s.svg.clone());
+        let word = |i: usize| {
+            if i % 2 == 0 {
+                json!({ "op": "add_text", "id": format!("l{i}"), "text": format!("Some words {i}"), "font": font, "size_px": 20, "x": i % 200, "y": 20 + i % 150, "start": i / 100, "duration": 1 })
+            } else {
+                json!({ "op": "add_vector", "id": format!("l{i}"), "svg": svg, "x": i % 200, "y": i % 150, "start": i / 100, "duration": 1 })
+            }
+        };
+        for from in [0, 500] {
+            s.edit((from..from + 500).map(word).collect());
+        }
+        s.edit((0..1000).filter(|i| i % 10 < 3).map(|i| json!({ "op": "set_keyframes", "layer": format!("l{i}"), "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 45 }] })).collect());
+        let mut time = |s: &mut Studio, frame: i64, count: usize| {
+            let began = on_cpu();
+            assert_eq!(s.boxes(frame).len(), count);
+            on_cpu() - began
+        };
+        // Each second shows another hundred, so none is known from before. The first call reads the project.
+        time(&mut s, 0, 100);
+        let new = (1..8).map(|second| time(&mut s, second * 30, 100)).min().unwrap();
+        println!("100 new boxes of 1000 layers, {} font: {new:?}", if large { "a large" } else { "a small" });
+        assert!(new.as_millis() < 50, "{new:?}");
+        s.edit(
+            (0..1000)
+                .map(|i| json!({ "op": "set_layer", "layer": format!("l{i}"), "start": 0 }))
+                .collect::<Value>(),
+        );
+        let first = time(&mut s, 3, 1000);
+        let again = (0..5).map(|_| time(&mut s, 3, 1000)).min().unwrap();
+        println!("1000 boxes: first {first:?}, again {again:?}");
+        assert!(again.as_millis() < 50, "{again:?}");
     }
-    let keys: Value = (300..400)
-        .map(
-            |i| json!({ "op": "set_keyframes", "layer": format!("l{i}"), "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 45 }] }),
-        )
-        .collect();
-    s.edit(keys);
-    let took = (0..5)
-        .map(|_| {
-            let began = std::time::Instant::now();
-            assert_eq!(s.boxes(100).len(), 100);
-            began.elapsed()
-        })
-        .min()
-        .unwrap();
-    println!("100 boxes of 1000 layers: {took:?}");
-    assert!(took.as_millis() < 150, "{took:?}");
 }
 
 #[test]
@@ -351,4 +375,157 @@ fn an_embedded_file_is_read_back_by_its_hash() {
     for no in ["", "font.otf", &"0".repeat(64)] {
         assert_eq!(s.call("asset_read", json!({ "asset": no })).unwrap_err().code, Code::NotFound, "{no:?}");
     }
+}
+
+/// What the frame has, taken apart run by run in its order and laid together again.
+fn in_runs(s: &mut Studio, frame: i64, selected: &[Value]) -> i32 {
+    let (_, whole) = s.png(json!({ "frame": frame }));
+    let mut order: Vec<Value> = s
+        .boxes(frame)
+        .iter()
+        .map(|b| {
+            if b.get("layer").is_some() {
+                json!({ "layer": b["layer"] })
+            } else {
+                json!({ "clip": b["clip"] })
+            }
+        })
+        .collect();
+    order.reverse();
+    // Runs of selected and not selected, lowest first; the lowest run is drawn as it is.
+    let mut runs: Vec<Vec<Value>> = Vec::new();
+    for item in &order {
+        match runs.last_mut().filter(|r| selected.contains(&r[0]) == selected.contains(item)) {
+            Some(run) => run.push(item.clone()),
+            None => runs.push(vec![item.clone()]),
+        }
+    }
+    let rest: Vec<Value> = runs[1..].concat();
+    let mut laid = s.png(json!({ "frame": frame, "without": rest })).1.data;
+    for run in &runs[1..] {
+        let (made, part) = s.png(json!({ "frame": frame, "only": run }));
+        assert!(made.get("between").is_none(), "a run is unbroken: {made}");
+        let Some(x0) = made["region"]["x0"].as_u64() else { continue };
+        let y0 = made["region"]["y0"].as_u64().unwrap();
+        for (i, px) in part.data.chunks_exact(4).enumerate() {
+            let at = ((y0 as usize + i / part.width) * W + x0 as usize + i % part.width) * 4;
+            let a = px[3] as f64 / 255.0;
+            for c in 0..3 {
+                laid[at + c] = (px[c] as f64 * a + laid[at + c] as f64 * (1.0 - a)).round() as u8;
+            }
+        }
+    }
+    laid.iter().zip(&whole.data).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap()
+}
+
+const HALF: &str = r#"/* tomada effect
+{ "name": "half", "version": "1.0.0", "description": "Half as strong", "use_when": "in a test", "fails_when": "never", "kind": "filter", "inputs": ["picture"], "params": [] }
+*/
+fn effect(uv: vec2f) -> vec4f { let c = sample(uv); return vec4f(c.gbr, c.a * 0.5); }
+"#;
+
+/// Every kind of thing a frame can have, selected with something in between, over and under it.
+#[test]
+fn a_selection_with_gaps_says_so_and_goes_together_in_runs() {
+    let root = Root::new("runs");
+    make_media::plate(&root.0, W as u32, H as u32, 2);
+    let mut s = Studio::new(&root);
+    let clip = s.ws.media_import(P, "plate.mp4").unwrap().hash;
+    let (font, svg) = (s.font.clone(), s.svg.clone());
+    s.ws.effect_create(P, Some(HALF), None).unwrap();
+    let text = |id: &str, x: i32, y: i32| json!({ "op": "add_text", "id": id, "text": "Tomada", "font": font, "size_px": 48, "x": x, "y": y });
+    s.edit(json!([
+        { "op": "add_clip", "id": "under", "media": clip, "stream": "video", "track": 0, "start": 0, "duration": 2 },
+        { "op": "add_clip", "id": "shape", "media": clip, "stream": "video", "track": 1, "start": 0, "duration": 2 },
+        { "op": "set_mask", "clip": "shape", "mask": { "path": "M20 20H200V120H20Z", "feather": 6 } },
+        { "op": "add_clip", "id": "matte", "media": clip, "stream": "video", "track": 2, "start": 0, "duration": 2 },
+        { "op": "set_mask", "clip": "matte", "mask": { "matte": clip } },
+        { "op": "set_transform", "clip": "matte", "scale": 0.6, "x": 50, "y": 20 },
+        { "op": "add_effect", "clip": "matte", "effect": "half" },
+        { "op": "add_vector", "id": "low", "svg": svg, "x": 40, "y": 40, "scale": 3, "below_track": 1 },
+        { "op": "add_vector", "id": "mid", "svg": svg, "x": 150, "y": 60, "scale": 3, "below_track": 2, "opacity": 0.7 },
+        text("word", 60, 90),
+        { "op": "set_motion", "layer": "word", "motion": { "depth": { "base": 300, "tracks": [{ "amount": -300, "start": 0, "duration": 1, "ease": "linear" }] }, "opacity": { "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1, "stagger": "1/20", "ease": "linear" }] }, "blur": { "base": 2 } } },
+        { "op": "add_effect", "layer": "mid", "effect": "half" },
+        { "op": "add_vector", "id": "top", "svg": svg, "x": 100, "y": 80, "opacity": 0.5 },
+        { "op": "add_cue", "id": "cue", "start": 1, "end": 2, "text": "words over all" } ]));
+    let l = |id: &str| json!({ "layer": id });
+    let c = |id: &str| json!({ "clip": id });
+    for (frame, selected, between, above) in [
+        (15, vec![l("word")], vec![], vec![l("top")]),
+        (15, vec![l("low"), l("word")], vec![c("shape"), l("mid"), c("matte")], vec![l("top")]),
+        (15, vec![c("shape"), l("mid")], vec![], vec![c("matte"), l("word"), l("top")]),
+        (15, vec![c("matte"), l("low")], vec![c("shape"), l("mid")], vec![l("word"), l("top")]),
+        (
+            15,
+            vec![c("under"), l("top")],
+            vec![l("low"), c("shape"), l("mid"), c("matte"), l("word")],
+            vec![],
+        ),
+    ] {
+        let made = s.png(json!({ "frame": frame, "only": selected })).0;
+        let listed = |key: &str| made.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        assert_eq!((listed("between"), listed("above")), (between, above), "{selected:?}");
+        let off = in_runs(&mut s, frame, &selected);
+        assert!(off <= 4, "{selected:?}: off by {off}");
+    }
+    // With a caption on, it is in the first picture and a selection under it comes out over it: only there.
+    let (_, rest) = s.png(json!({ "frame": 40, "without": [l("top")] }));
+    let (_, whole) = s.png(json!({ "frame": 40 }));
+    let differ: Vec<usize> = rest
+        .data
+        .chunks_exact(4)
+        .zip(whole.data.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        !differ.is_empty() && differ.iter().all(|i| (100..140).contains(&(i % W)) && (80..100).contains(&(i / W))),
+        "nothing but the layer went"
+    );
+    // Nothing yet to be seen of the text: it takes no click, and is not between or above.
+    assert!(!s.boxes(0).iter().any(|b| b["layer"] == "word"));
+    assert!(s.png(json!({ "frame": 0, "only": [c("matte")] })).0["above"] == json!([l("top")]));
+    let e = s.call("render_png", json!({ "output": "no.png", "frame": 1, "only": [] })).unwrap_err();
+    assert!(e.code == Code::InvalidRequest && e.message.contains("only names nothing"), "{e}");
+}
+
+/// In a dissolve both clips are there past their own edges, alone and without the other.
+#[test]
+fn a_clip_in_a_dissolve_is_there_alone() {
+    let root = Root::new("dissolve");
+    make_media::plate(&root.0, W as u32, H as u32, 2);
+    let mut s = Studio::new(&root);
+    let clip = s.ws.media_import(P, "plate.mp4").unwrap().hash;
+    let svg = s.svg.clone();
+    s.edit(json!([
+        { "op": "add_vector", "id": "low", "svg": svg, "x": 100, "y": 80, "scale": 4, "below_track": 0 },
+        { "op": "add_clip", "id": "a", "media": clip, "stream": "video", "track": 0, "start": 0, "duration": 1 },
+        { "op": "add_clip", "id": "b", "media": clip, "stream": "video", "track": 0, "start": 1, "source_in": "1/2", "duration": 1 },
+        { "op": "set_transform", "clip": "a", "scale": 0.7, "x": -30 },
+        { "op": "set_transform", "clip": "b", "scale": 0.7, "x": 30, "y": 10, "opacity": 0.9 },
+        { "op": "add_transition", "transition": "dissolve", "from": "a", "to": "b", "before": "1/3", "after": "1/3" } ]));
+    // 20 to 40, the cut at 30.
+    for frame in [21, 25, 29, 30, 33, 39] {
+        for id in ["a", "b"] {
+            let made = s.png(json!({ "frame": frame, "only": [{ "clip": id }] })).0;
+            assert!(made["region"].is_object(), "clip {id} at {frame}");
+            let off = in_runs(&mut s, frame, &[json!({ "clip": id })]);
+            assert!(off <= 3, "clip {id} at {frame}: off by {off}");
+        }
+        let (_, alone) = s.png(json!({ "frame": frame, "without": [{ "clip": "b" }] }));
+        assert!(
+            alone.data[(90 * W + 60) * 4] > 0 || alone.data[(90 * W + 60) * 4 + 1] > 0 || alone.data[(90 * W + 60) * 4 + 2] > 0,
+            "a is there at {frame} without b"
+        );
+    }
+    // At its first moment the clip coming in is not to be seen, and takes no click.
+    let names = |s: &mut Studio, k| s.boxes(k).iter().filter_map(|b| b["clip"].as_str().map(String::from)).collect::<Vec<_>>();
+    assert_eq!(
+        (names(&mut s, 20), names(&mut s, 21), names(&mut s, 41)),
+        (vec!["a".to_string()], vec!["b".to_string(), "a".to_string()], vec!["b".to_string()])
+    );
+    s.edit(json!([{ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": "1/3", "value": 1 }] }]));
+    assert_eq!((names(&mut s, 0), names(&mut s, 1)), (vec![], vec!["a".to_string()]));
 }

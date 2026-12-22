@@ -2171,7 +2171,7 @@ pub enum Request {
         frame: Option<i64>,
         /// These alone, with nothing behind them. See [`Render::region`].
         #[serde(default)]
-        only: Vec<DrawnItem>,
+        only: Option<Vec<DrawnItem>>,
         /// Everything but these, as if they were hidden.
         #[serde(default)]
         without: Vec<DrawnItem>,
@@ -2645,7 +2645,8 @@ pub struct Render {
     /// The output frame rendered, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
-    /// How the frame was obtained, when one was asked for.
+    /// How the frame was obtained, when one was asked for. With `only` it is
+    /// drawn twice, and counts as reused when neither drew anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<Reuse>,
     /// With `only`: the canvas pixels the picture covers. It is RGBA with
@@ -2653,6 +2654,15 @@ pub struct Render {
     /// picture is then one clear pixel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<PixelRect>,
+    /// With `only`: what else is drawn between those items, lowest first, and
+    /// is not in the picture. While there is any, no one place for the picture
+    /// is right: ask for the items below it and above it apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub between: Vec<DrawnItem>,
+    /// With `only`: what is drawn over the highest of those items, lowest
+    /// first. Captions, which are over all of it, are not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<DrawnItem>,
     /// With `only`: the picture reaches the edge of the canvas, and what lies
     /// past it is not in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

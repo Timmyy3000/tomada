@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::{union, Drawn, Laid, Workspace};
+use super::{union, Assets, Drawn, Laid, Workspace};
 use crate::contract::*;
 use crate::image::{self, Rgba};
 use crate::{audio, order, pose, store, svg, timeline};
@@ -44,14 +44,15 @@ fn known(state: &State, items: &[DrawnItem]) -> Result<()> {
 }
 
 /// The state with only the layers and video clips `keep` says. A dissolve
-/// goes with either of its clips.
+/// stays with either of its clips: that one goes on past its edge, and fades
+/// in if it is the one coming in, as it does in the frame.
 fn picked(state: &State, keep: impl Fn(&DrawnItem) -> bool) -> State {
     let mut state = state.clone();
     state.layers.retain(|l| keep(&DrawnItem::Layer(l.id().to_string())));
     if let Some(tl) = &mut state.timeline {
         tl.clips.retain(|c| c.stream == Stream::Video && keep(&DrawnItem::Clip(c.id.clone())));
         let clips = &tl.clips;
-        tl.transitions.retain(|t| [&t.from, &t.to].iter().all(|id| clips.iter().any(|c| c.id == **id)));
+        tl.transitions.retain(|t| [&t.from, &t.to].iter().any(|id| clips.iter().any(|c| c.id == **id)));
     }
     state
 }
@@ -164,6 +165,42 @@ fn clip_box(state: &State, library: &timeline::Library, item: DrawnItem, k: i64)
 }
 
 impl Workspace {
+    /// What is drawn at a frame, or of the layers at rest, lowest first: nothing
+    /// hidden, off screen, covered or wholly see-through.
+    fn seen(&mut self, assets: &mut Assets, state: &State, library: &timeline::Library, frame: Option<i64>) -> Result<Vec<DrawnItem>> {
+        let Some(k) = frame else {
+            let shown = state.layers.iter().filter(|l| !order::hidden(state, l));
+            return Ok(shown.map(|l| DrawnItem::Layer(l.id().to_string())).collect());
+        };
+        let tl = timeline::of(state)?;
+        let stacks = timeline::stacks(tl, library, state.canvas, k, k + 1)?;
+        let clear = |clip: usize| Ok(timeline::placed_at_frame(tl, clip, library, state.canvas, k)?.transform.opacity <= 0.0);
+        let clear: Vec<&str> = stacks[0]
+            .iter()
+            .map(|(clip, _)| Ok(clear(*clip)?.then_some(tl.clips[*clip].id.as_str())))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut order = order::spans(state, library, &stacks, k)?.remove(0).order;
+        // How strongly a layer is drawn does not turn on its box, unless it is drawn letter by letter.
+        let nowhere = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+        let mut faded = std::collections::HashSet::new();
+        let listed: std::collections::HashSet<String> = order.iter().filter_map(|i| if let DrawnItem::Layer(id) = i { Some(id.clone()) } else { None }).collect();
+        for l in state.layers.iter().filter(|l| listed.contains(l.id())) {
+            let whole = pose::Poser::new(l, nowhere, tl.frame_rate).grouped(state, l).at(k)?.opacity;
+            let letters = whole > 0.0 && l.motion().is_some_and(|m| m.opacity.is_some());
+            if whole <= 0.0 || (letters && self.laid_layer(assets, l, state, Some(tl.frame_rate))?.made(frame)?.is_some_and(|p| p.clear())) {
+                faded.insert(l.id());
+            }
+        }
+        order.retain(|i| match i {
+            DrawnItem::Clip(id) => !clear.contains(&id.as_str()),
+            DrawnItem::Layer(id) => !faded.contains(id.as_str()),
+        });
+        Ok(order)
+    }
+
     /// `items` alone, drawn as they are at `frame` with their effects and
     /// opacity, or layers at rest without one, as a PNG with nothing behind
     /// them, cut to what shows. [`Render::region`] says where on the canvas
@@ -187,20 +224,32 @@ impl Workspace {
         }
         let library = self.library(&conn)?;
         let canvas = state.canvas;
-        let (mut reuse, mut drawn) = (None, true);
+        let (mut reuse, mut drawn): (Option<Reuse>, bool) = (None, true);
         // Drawn over black and over white: what differs is what shows through.
         let mut over = |ws: &mut Workspace, backdrop: Option<&str>| -> Result<Vec<u8>> {
             let alone = only(&state, items, backdrop);
             let Some(frame) = frame else { return ws.draw(&conn, &alone) };
             Workspace::on_timeline(&state, frame)?;
             let one = ws.frame_of(&conn, &alone, &library, frame, clean)?;
-            if reuse.is_none() {
+            // The one that had to be drawn speaks for both.
+            if reuse.as_ref().is_none_or(|r| r.rendered == 0) {
                 (reuse, drawn) = (Some(one.reuse), one.composited);
             }
             Ok(one.rgb)
         };
         let black = over(self, None)?;
         let white = over(self, Some(WHITE))?;
+        let shown = {
+            let mut fonts = std::mem::take(&mut self.fonts);
+            let shown = self.seen(&mut Assets::new(&conn, &mut fonts), &state, &library, frame);
+            self.fonts = fonts;
+            shown?
+        };
+        let ours = |i: &DrawnItem| items.contains(i);
+        let (between, above) = match (shown.iter().position(ours), shown.iter().rposition(ours)) {
+            (Some(low), Some(high)) => (shown[low..high].iter().filter(|i| !ours(i)).cloned().collect(), shown[high + 1..].to_vec()),
+            _ => Default::default(),
+        };
         let (rgba, region) = lifted(canvas, &black, &white);
         // With nothing to show, one clear pixel.
         let (width, height, pixels) = match region {
@@ -221,6 +270,8 @@ impl Workspace {
             frame,
             reuse,
             region,
+            between,
+            above,
             clipped: region.is_some_and(|r| r.x0 == 0 || r.y0 == 0 || r.x1 == canvas.width || r.y1 == canvas.height),
         })
     }
@@ -233,40 +284,37 @@ impl Workspace {
         let (revision, state, _) = store::replay(&conn, revision)?;
         let canvas = state.canvas;
         let library = if frame.is_some() { self.library(&conn)? } else { Default::default() };
-        let mut items: Vec<DrawnItem> = match frame {
-            Some(k) => {
-                Workspace::on_timeline(&state, k)?;
-                let stacks = timeline::stacks(timeline::of(&state)?, &library, canvas, k, k + 1)?;
-                order::spans(&state, &library, &stacks, k)?.remove(0).order
-            }
-            None => state
-                .layers
-                .iter()
-                .filter(|l| !order::hidden(&state, l))
-                .map(|l| DrawnItem::Layer(l.id().to_string()))
-                .collect(),
-        };
+        if let Some(k) = frame {
+            Workspace::on_timeline(&state, k)?;
+        }
+        let mut fonts = std::mem::take(&mut self.fonts);
+        let found = self.boxed(&mut Assets::new(&conn, &mut fonts), &state, &library, frame);
+        self.fonts = fonts;
+        Ok(Boxes {
+            revision,
+            frame,
+            canvas,
+            items: found?,
+        })
+    }
+
+    fn boxed(&mut self, assets: &mut Assets, state: &State, library: &timeline::Library, frame: Option<i64>) -> Result<Vec<ItemBox>> {
+        let mut items = self.seen(assets, state, library, frame)?;
         items.reverse();
         let rate = frame.and(state.timeline.as_ref()).map(|tl| tl.frame_rate);
         let layers: HashMap<&str, &Layer> = state.layers.iter().map(|l| (l.id(), l)).collect();
-        // Many layers share a font or a drawing: each is read once.
-        let mut held: HashMap<String, std::rc::Rc<Vec<u8>>> = HashMap::new();
-        let mut asset = |hash: &str| -> Result<std::rc::Rc<Vec<u8>>> {
-            if let Some(bytes) = held.get(hash) {
-                return Ok(bytes.clone());
-            }
-            let bytes = std::rc::Rc::new(store::asset_bytes(&conn, hash)?);
-            held.insert(hash.to_string(), bytes.clone());
-            Ok(bytes)
-        };
+        // What is kept for frames has the layers of one state, and those of boxes since: not without end.
+        if self.laid.len() > 4 * state.layers.len() + 1000 {
+            self.laid.clear();
+        }
         let mut out = Vec::new();
         for item in items {
             let DrawnItem::Layer(id) = &item else {
-                out.push(clip_box(&state, &library, item, frame.unwrap_or(0))?);
+                out.push(clip_box(state, library, item, frame.unwrap_or(0))?);
                 continue;
             };
             let layer = layers[id.as_str()];
-            let drawn = Self::lay_with(&mut asset, layer, &state, rate)?;
+            let drawn = self.laid_layer(assets, layer, state, rate)?;
             let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
             if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
                 continue;
@@ -276,6 +324,8 @@ impl Workspace {
             // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
             let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
                 match drawn.made(frame)? {
+                    // Letters that have not begun to appear are nowhere to be seen, though they have a place.
+                    Some(posed) if posed.clear() => None,
                     Some(posed) => posed.bounds(),
                     None => drawn.outline(),
                 }
@@ -289,7 +339,7 @@ impl Workspace {
             let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
                 .map(|(x, y)| svg::point(through, x, y))
                 .map(|(x, y)| [x, y]);
-            let locked = crate::groups::locked(&state, layer);
+            let locked = crate::groups::locked(state, layer);
             out.push(ItemBox {
                 kind: Some(layer.kind()),
                 group: crate::groups::of(layer).map(str::to_string),
@@ -299,12 +349,7 @@ impl Workspace {
                 item,
             });
         }
-        Ok(Boxes {
-            revision,
-            frame,
-            canvas,
-            items: out,
-        })
+        Ok(out)
     }
 
     /// One embedded asset of the project with its bytes, by its hash.
