@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Decides whether the Installer workflow has to build, or whether a tag can take the installer that was built before.
+
+    python3 scripts/installer_plan.py --dir out          # writes `build` and `version` to $GITHUB_OUTPUT
+
+A tag takes the installer of its own commit when this workflow already built and tested it there on a release branch:
+the same bytes that were tried, and minutes less. The run must be this repository's own, of installer.yml, started by
+a push to release/**, on exactly the tag's commit, and green. A pull request can't start that workflow, and a fork's
+runs are in the fork. The download must have the hash GitHub gave it when it was uploaded, and hold exactly the
+installer of this version with its checksum file. Otherwise the tag builds, as any other release commit does.
+
+First it checks that the version is the same everywhere, and that a tag names it.
+"""
+import argparse, hashlib, json, os, pathlib, re, subprocess, sys, zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import draft_release
+from draft_release import fail
+
+WORKFLOW = ".github/workflows/installer.yml"
+ARTIFACT = "tomada-windows-installer"
+# What goes into the installer. main, release branches, tags and runs by hand don't ask: they always build.
+PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan)\.py|docs/releases/.+")
+
+
+def version(ref, root=pathlib.Path(".")):
+    """The app's version, the same in its three files, and the tag's when there is one."""
+    read = lambda name: (root / name).read_text(encoding="utf-8")
+    app = json.loads(read("desktop/src-tauri/tauri.conf.json"))["version"]
+    package = json.loads(read("desktop/package.json"))["version"]
+    crate = re.search(r'^version = "(.+)"', read("desktop/src-tauri/Cargo.toml"), re.M)[1]
+    if package != app or crate != app:
+        fail(f"the versions differ: tauri.conf.json {app}, package.json {package}, Cargo.toml {crate}")
+    if ref.startswith("refs/tags/"):
+        tag = ref.removeprefix("refs/tags/")
+        if tag != f"v{app}":
+            fail(f"tag {tag} doesn't match the app's version {app} (tauri.conf.json): tag v{app}, or change the version first")
+        if not (root / f"docs/releases/v{app}.md").is_file():
+            fail(f"docs/releases/v{app}.md, the release's text, isn't there")
+    return app
+
+
+def must_build(event, ref, changed):
+    if event != "push" or ref == "refs/heads/main" or ref.startswith(("refs/heads/release/", "refs/tags/")):
+        return True
+    return any(PATHS.fullmatch(f) for f in changed())
+
+
+def ready(repo, commit, api):
+    """The newest run that built this commit's installer, with its artifact; or None, and why."""
+    runs = api(f"repos/{repo}/actions/workflows/installer.yml/runs?head_sha={commit}&event=push&status=success&per_page=100")["workflow_runs"]
+    good = [
+        r for r in runs
+        if r["head_sha"] == commit and r["event"] == "push" and r["conclusion"] == "success" and r["path"] == WORKFLOW
+        and (r["head_branch"] or "").startswith("release/")
+        and r["repository"]["full_name"] == repo and r["head_repository"]["full_name"] == repo
+    ]
+    why = "no release branch has a green installer run on this commit"
+    for run in sorted(good, key=lambda r: r["id"], reverse=True):
+        found = api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+        found = [a for a in found if a["name"] == ARTIFACT]
+        if len(found) == 1 and not found[0]["expired"] and found[0]["workflow_run"]["head_sha"] == commit and re.fullmatch(r"sha256:[0-9a-f]{64}", found[0].get("digest") or ""):
+            return run, found[0]
+        why = f"run {run['id']} has no installer to take"
+    return None, why
+
+
+def unpack(archive, digest, tag, folder):
+    """The artifact's files, after checking that it is what was uploaded and holds this version's installer alone."""
+    with open(archive, "rb") as file:
+        got = "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+    if got != digest:
+        fail(f"the downloaded artifact is {got}, GitHub has {digest}")
+    folder.mkdir(parents=True)
+    with zipfile.ZipFile(archive) as files:
+        names = files.namelist()
+        if sorted(names) != sorted([f"Tomada_{tag[1:]}_x64-setup.exe", draft_release.SUMS]):
+            fail(f"the artifact holds {', '.join(names) or 'nothing'}")
+        files.extractall(folder)
+    draft_release.files(tag, folder)
+
+
+def take(repo, commit, tag, folder):
+    """Put the installer that was built before into `folder`. False when there is none to take."""
+    try:
+        run, artifact = ready(repo, commit, lambda path: json.loads(draft_release.gh("api", path)))
+        if not run:
+            print(f"{artifact}: it is built now")
+            return False
+        archive = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "installer.zip"
+        with open(archive, "wb") as out:
+            subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"], check=True, stdout=out)
+        unpack(archive, artifact["digest"], tag, folder)
+    except (SystemExit, KeyError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
+        print(f"::warning::the installer built before can't be used ({e}): it is built again")
+        return False
+    print(f"The installer of {commit}, built and tested on {run['head_branch']}: {run['html_url']}")
+    return True
+
+
+def changed():
+    """What this push changed: since the commit before it, or since main where that is gone or there was none."""
+    git = lambda *args: subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+    before = os.environ.get("BEFORE", "")
+    if not before.strip("0") or git("cat-file", "-e", f"{before}^{{commit}}").returncode:
+        before = git("merge-base", "origin/main", "HEAD").stdout.strip()
+    diff = git("diff", "--no-renames", "--name-only", "-z", before, "HEAD")
+    # Not known: build.
+    return diff.stdout.split("\0")[:-1] if before and not diff.returncode else [WORKFLOW]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dir", required=True, type=pathlib.Path, help="where a ready installer goes; must not exist")
+    args = parser.parse_args()
+    ref = os.environ["GITHUB_REF"]
+    app = version(ref)
+    build = must_build(os.environ["GITHUB_EVENT_NAME"], ref, changed)
+    if ref.startswith("refs/tags/"):
+        commit = subprocess.run(["git", "rev-parse", "HEAD^{commit}"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        build = not take(os.environ["GITHUB_REPOSITORY"], commit, f"v{app}", args.dir)
+    lines = f"build={str(build).lower()}\nversion={app}\n"
+    print(lines, end="")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        out.write(lines)
+
+
+if __name__ == "__main__":
+    main()
