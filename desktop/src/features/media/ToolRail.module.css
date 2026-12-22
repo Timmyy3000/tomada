@@ -3,5 +3,5 @@
 .snap[aria-pressed="true"] { background: transparent; color: var(--color-accent); }
 .snap[aria-pressed="true"]:hover { background: var(--color-hover); }
 /* Puts the timeline's tools beside the timeline while there is room. */
-.gap { flex: 0 1 calc(100vh - var(--toolbar-height) - var(--timeline-height) - 5 * 44px - var(--space-16)); min-height: var(--space-8); }
+.gap { flex: 0 1 calc(100vh - var(--toolbar-height) - var(--timeline-height) - 5 * 44px - 10px); min-height: var(--space-8); }
 .space { flex: 1; }

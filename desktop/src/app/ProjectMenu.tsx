@@ -264,7 +264,7 @@ export function ProjectMenu() {
       ) : "heading" in item ? (
         <MenuHeading key={i}>{item.heading}</MenuHeading>
       ) : "items" in item ? (
-        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={sub?.label === item.label} detail={<ChevronRight size={14} aria-hidden />} onClick={(e) => openSub(e.currentTarget)}>
+        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={sub?.label === item.label} detail={<ChevronRight size={14} strokeWidth={1.8} aria-hidden />} onClick={(e) => openSub(e.currentTarget)}>
           {item.label}
         </MenuItem>
       ) : (
@@ -292,7 +292,7 @@ export function ProjectMenu() {
           <span role="menubar" aria-label="Editor" className={styles.bar}>
             <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} title={path} className={styles.trigger} onClick={() => (open ? close() : show())}>
               <span className={styles.name}>{name}</span>
-              <ChevronDown size={14} aria-hidden className={styles.chevron} />
+              <ChevronDown size={14} strokeWidth={1.8} aria-hidden className={styles.chevron} />
             </button>
           </span>
         </h1>
@@ -315,7 +315,7 @@ export function ProjectMenu() {
           </div>
         )}
         {open && beside && (
-          <div key={beside.label} ref={subRef} className={`${menuSurface} ${styles.sub}`} style={{ top: `calc(100% + ${sub!.top - 2}px)` }}>
+          <div key={beside.label} ref={subRef} className={`${menuSurface} ${styles.sub}`} style={{ top: `calc(100% + ${sub!.top - 14}px)` }}>
             <Menu label={beside.label}>{list(beside.items)}</Menu>
           </div>
         )}

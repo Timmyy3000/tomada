@@ -1,5 +1,6 @@
 import { Component, useContext, useState, useSyncExternalStore, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "../components/Button";
+import { useDetails } from "./Details";
 import { StoreContext } from "../state/store";
 import styles from "./Failure.module.css";
 
@@ -30,16 +31,6 @@ class Catch extends Component<CatchProps, { failed: { error: unknown } | null }>
   }
 }
 
-/** The program's own words, for whoever asks. */
-export function Reason({ error }: { error: unknown }) {
-  return (
-    <details className={styles.details}>
-      <summary>Details</summary>
-      <p className="selectable">{error instanceof Error ? error.message : String(error)}</p>
-    </details>
-  );
-}
-
 /** What is true of the person's work, by the save state: no more than that. */
 function useWorkIsSafe(): string {
   const s = useContext(StoreContext)?.getState();
@@ -61,14 +52,16 @@ export function PanelBoundary({ name, dark = false, children }: { name: string; 
 
 function PanelFailed({ name, dark, error, again }: { name: string; dark: boolean; error: unknown; again: () => void }) {
   const safe = useWorkIsSafe();
+  const { button, words } = useDetails(error);
   return (
     <div className={styles.panel} role="alert" data-dark={dark || undefined} data-panel-failed={name}>
       <strong>{name} stopped</strong>
       <span>{safe} Everything else still works.</span>
-      <Button onClick={again}>
-        Show it again
-      </Button>
-      <Reason error={error} />
+      <div className={styles.row}>
+        <Button onClick={again}>Show it again</Button>
+        {button}
+      </div>
+      {words}
     </div>
   );
 }
@@ -91,6 +84,7 @@ function ScreenFailed({ error, again }: { error: unknown; again: () => void }) {
   const store = useContext(StoreContext)!;
   const safe = useWorkIsSafe();
   const [busy, setBusy] = useState(false);
+  const { button, words } = useDetails(error);
   const { screen, project } = store.getState();
   const open = screen === "editor" && project;
   const back = async () => {
@@ -109,8 +103,9 @@ function ScreenFailed({ error, again }: { error: unknown; again: () => void }) {
       <div className={styles.card} role="alert">
         <h1 className={styles.title}>{`${open ? project.name : "Your projects"} couldn't be shown`}</h1>
         <p className={styles.text}>{open ? `${safe} Open it again to carry on.` : "Nothing in them has changed."}</p>
-        <Reason error={error} />
+        {words}
         <div className={styles.actions}>
+          {button}
           {open && (
             <Button disabled={busy} onClick={home}>
               Back to Home
@@ -127,24 +122,24 @@ function ScreenFailed({ error, again }: { error: unknown; again: () => void }) {
 
 /** Around the app itself, where there is no project to bring back by name: it starts again. */
 export function AppBoundary({ children, restart = () => location.reload() }: { children: ReactNode; restart?: () => void }) {
+  return <Catch fallback={(error) => <AppFailed error={error} restart={restart} />}>{children}</Catch>;
+}
+
+function AppFailed({ error, restart }: { error: unknown; restart: () => void }) {
+  const { button, words } = useDetails(error);
   return (
-    <Catch
-      fallback={(error) => (
-        <main className={styles.screen}>
-          <div className={styles.card} role="alert">
-            <h1 className={styles.title}>Tomada ran into a problem</h1>
-            <p className={styles.text}>Start again, then open your project from the list. Everything saved in it is still there.</p>
-            <Reason error={error} />
-            <div className={styles.actions}>
-              <Button variant="primary" autoFocus onClick={restart}>
-                Start again
-              </Button>
-            </div>
-          </div>
-        </main>
-      )}
-    >
-      {children}
-    </Catch>
+    <main className={styles.screen}>
+      <div className={styles.card} role="alert">
+        <h1 className={styles.title}>Tomada ran into a problem</h1>
+        <p className={styles.text}>Start again, then open your project from the list. Everything saved in it is still there.</p>
+        {words}
+        <div className={styles.actions}>
+          {button}
+          <Button variant="primary" autoFocus onClick={restart}>
+            Start again
+          </Button>
+        </div>
+      </div>
+    </main>
   );
 }
