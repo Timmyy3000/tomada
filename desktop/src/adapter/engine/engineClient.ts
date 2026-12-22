@@ -333,10 +333,11 @@ export class EngineClient implements TomadaClient {
       this.previewDir.catch(() => (this.previewDir = null));
       const dir = await this.previewDir;
       const output = `${dir.folder}/${file}`;
-      // A stretch an earlier run drew: its name says what it shows.
+      // A stretch drawn before, by an earlier run or before the project was closed: its name says what it shows.
       if (tool !== "render_range" || !dir.files.includes(file)) {
         const engine = await this.sideEngine("picture", "preview engine")!;
         await engine.callTool(tool, { project: rel, revision, output, overwrite: true, ...args }, call);
+        dir.files.push(file);
       }
       const at = url(joinRoot(this.root, output));
       if (!at) throw new EngineError("unsupported", "The preview can't be read here.");

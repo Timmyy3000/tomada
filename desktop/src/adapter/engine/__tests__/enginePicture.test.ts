@@ -29,6 +29,7 @@ it("hands on the whole state, and draws the shown revision in an engine of its o
   const signal = new AbortController().signal;
   expect(await picture.frame(12, "f", signal)).toBe("asset:///ws/.p/run/f.png");
   expect(await picture.stretch(60, 120, "s", signal)).toBe("asset:///ws/.p/run/s.mp4");
+  expect(await picture.stretch(60, 120, "s", signal)).toBe("asset:///ws/.p/run/s.mp4"); // drawn just now: the film was closed and opened
   expect(await picture.stretch(120, 180, "old", signal)).toBe("asset:///ws/.p/run/old.mp4"); // drawn by an earlier run
   expect(drawing).toEqual([
     { name: "render_png", args: { project: "film.toma", revision: 7, output: ".p/run/f.png", overwrite: true, frame: 12 } },
