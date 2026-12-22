@@ -725,7 +725,7 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
-          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} drawn={engine.missing === null} />}
+          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>
