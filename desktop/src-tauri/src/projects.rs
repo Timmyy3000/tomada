@@ -454,9 +454,13 @@ mod tests {
         assert!(!granted);
         // Told apart from one that isn't there only by looking: the same words show nothing did.
         let gone = if cfg!(windows) { r"\\tomada-no-such-server\share\gone.toma" } else { "/no/such/gone.toma" };
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(Projects::load(None)).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        // Only this call is timed: `opened` also asks the scope about the path, which does look.
         let t = std::time::Instant::now();
-        assert_eq!(opened(Projects::load(None), Path::new(gone)).0.unwrap_err(), "Choose gone.toma with Open project first.");
-        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        let said = open_chosen_project(app.handle().clone(), app.state(), gone.into());
+        let took = t.elapsed();
+        assert_eq!(said.unwrap_err(), "Choose gone.toma with Open project first.");
+        assert!(took < Duration::from_millis(500), "{took:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
