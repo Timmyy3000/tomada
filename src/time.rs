@@ -87,6 +87,10 @@ impl Time {
         self.d == 1
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.num() == 0
+    }
+
     pub fn is_negative(self) -> bool {
         self.n < 0
     }

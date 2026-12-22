@@ -53,6 +53,11 @@ pub fn sample_at_frame(tl: &Timeline, frame: i64) -> Result<i64> {
 
 /// A requested time range as whole output frames, widened to cover it and
 /// kept inside the timeline. Defaults to everything.
+/// The first output frame at or after timeline time `t`.
+pub fn frame_at_or_after(tl: &Timeline, t: Time) -> Result<i64> {
+    grid(t, tl.frame_rate)
+}
+
 pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
     let total = frames(tl)?;
     let first = match start {
@@ -88,6 +93,7 @@ pub fn clip_timing(tl: &Timeline, c: &Clip) -> Result<ClipTiming> {
         first: grid(c.start, rate)?,
         end_index: grid(end, rate)?,
         on_grid: c.start.times(rate)?.is_integer() && end.times(rate)?.is_integer(),
+        gain_db: c.gain_db,
     })
 }
 
@@ -95,34 +101,203 @@ pub fn clip_timing(tl: &Timeline, c: &Clip) -> Result<ClipTiming> {
 /// zero-based source frame, or nothing.
 pub type Shown = Option<(usize, i64)>;
 
-pub fn video(tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<Vec<Shown>> {
-    let mut clips = Vec::new();
-    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
-        let t = clip_timing(tl, c)?;
-        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index));
+/// Every picture one output frame is made of, lowest first: the clip on the
+/// highest track, and under it the clips of lower tracks for as long as the
+/// one above does not hide them. A clip hides what is below when it has no
+/// transform and its framing covers the canvas, so nothing below it is
+/// listed. Empty when no clip is there.
+pub type Stack = Vec<(usize, i64)>;
+
+/// How a video clip's picture lies on the canvas: the size its framing
+/// gives it there, and its transform, or [`Transform::NONE`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub width: f64,
+    pub height: f64,
+    pub transform: Transform,
+    /// The standard deviation of the blur of the picture at its framed size,
+    /// in canvas pixels: every blur of the clip's stack that is not
+    /// bypassed, as one. Zero for none.
+    pub blur: f64,
+}
+
+impl Placed {
+    /// True when the picture is the canvas exactly, opaque: what a clip
+    /// with no framing and no transform is.
+    pub fn plain(&self, canvas: Canvas) -> bool {
+        self.transform == Transform::NONE && self.blur == 0.0 && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
-    let mut out = Vec::with_capacity((end - first).max(0) as usize);
-    for k in first..end {
-        let top = clips.iter().filter(|(_, _, a, b, _)| *a <= k && k < *b).max_by_key(|(_, c, ..)| c.track);
-        out.push(match top {
-            None => None,
-            Some((i, c, _, _, index)) => {
-                let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
-                Some((*i, index.frame_at(source)?))
+
+    /// True when nothing below the picture can show.
+    pub fn covers(&self, canvas: Canvas) -> bool {
+        self.transform == Transform::NONE && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
+    }
+}
+
+/// How a clip lies on the canvas `at` seconds into the clip: its keys, where
+/// it has them, override its transform and its effects' values.
+pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<Placed> {
+    let info = &lookup(library, c)?.info;
+    let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
+    let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
+    let mut transform = c.transform.unwrap_or(Transform::NONE);
+    let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius).collect();
+    for lane in &c.keyframes {
+        let value = value_at(&lane.keys, at)?;
+        match (lane.property, value) {
+            (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
+            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v,
+            (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
+            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v,
+            (Animated::Effect, KeyValue::Number(v)) => {
+                if let Some(i) = c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()) {
+                    radii[i] = v;
+                }
             }
-        });
+            _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
+        }
+    }
+    // Gaussians in a row are one Gaussian: their variances add.
+    let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
+    Ok(Placed { width, height, transform, blur: variance.sqrt() })
+}
+
+/// The value of a lane `at` seconds into its clip: held before the first
+/// key and after the last, and between two keys the later key's easing of
+/// the way from one to the other.
+pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
+    let after = keys.iter().position(|k| k.at > at);
+    let (a, b) = match after {
+        Some(0) => return Ok(keys[0].value),
+        None => return Ok(keys.last().ok_or_else(|| Error::new(Code::Corrupt, "a lane of keys is empty"))?.value),
+        Some(i) => (&keys[i - 1], &keys[i]),
+    };
+    // Exact where it fits; keys too far apart for that are placed in floating point.
+    let p = match (at.minus(a.at), b.at.minus(a.at)) {
+        (Ok(into), Ok(span)) => into.as_f64() / span.as_f64(),
+        _ => (at.as_f64() - a.at.as_f64()) / (b.at.as_f64() - a.at.as_f64()),
+    };
+    // Keys too close together for floating point to tell apart hold the earlier one.
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+    let w = b.ease.weight(p);
+    let mix = |from: f64, to: f64| from + (to - from) * w;
+    Ok(match (a.value, b.value) {
+        (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
+        (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
+        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers and points")),
+    })
+}
+
+/// The output frames a transition draws, `first .. end`, and its clips by index.
+struct Window {
+    from: usize,
+    to: usize,
+    first: i64,
+    end: i64,
+}
+
+fn windows(tl: &Timeline) -> Result<Vec<Window>> {
+    let mut out = Vec::new();
+    for t in &tl.transitions {
+        let index = |id: &str| tl.clips.iter().position(|c| c.id == id).ok_or_else(|| Error::new(Code::Corrupt, format!("transition {:?} names clip {id:?}, which is not on the timeline", t.id)));
+        let (from, to) = (index(&t.from)?, index(&t.to)?);
+        let cut = tl.clips[to].start;
+        let (start, stop) = (cut.minus(t.before)?, cut.plus(t.after)?);
+        out.push(Window { from, to, first: grid(start, tl.frame_rate)?, end: grid(stop, tl.frame_rate)? });
     }
     Ok(out)
 }
 
-pub fn video_spans(tl: &Timeline, shown: &[Shown], first: i64) -> Result<Vec<VideoSpan>> {
+/// For clip `clip` at output frame `k`: the opacity a dissolve gives it, when
+/// it is the clip coming in and `k` is inside the dissolve.
+pub fn dissolve_weight(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>> {
+    let c = &tl.clips[clip];
+    let Some(t) = tl.transitions.iter().find(|t| t.to == c.id) else { return Ok(None) };
+    let (start, length) = (c.start.minus(t.before)?, t.before.plus(t.after)?);
+    let (first, end) = (grid(start, tl.frame_rate)?, grid(c.start.plus(t.after)?, tl.frame_rate)?);
+    if !(first <= k && k < end) {
+        return Ok(None);
+    }
+    let p = Time::int(k).over(tl.frame_rate)?.minus(start)?.as_f64() / length.as_f64();
+    Ok(Some(p.clamp(0.0, 1.0)))
+}
+
+/// Whether a clip lies differently from frame to frame: it has keys, or a
+/// dissolve brings it in.
+pub fn varies(tl: &Timeline, clip: usize) -> bool {
+    !tl.clips[clip].keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == tl.clips[clip].id)
+}
+
+/// How clip `clip` lies on the canvas at output frame `k`, with its keys and
+/// a dissolve's opacity.
+pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Canvas, k: i64) -> Result<Placed> {
+    let c = &tl.clips[clip];
+    let mut p = placed(c, library, canvas, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+    if let Some(w) = dissolve_weight(tl, clip, k)? {
+        p.transform.opacity *= w;
+    }
+    Ok(p)
+}
+
+pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
+    let windows = windows(tl)?;
+    let mut clips = Vec::new();
+    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
+        let t = clip_timing(tl, c)?;
+        // A clip with keys, or one a dissolve brings in, may cover the canvas at some frames and not others.
+        let covers = if !varies(tl, i) { Some(placed(c, library, canvas, Time::ZERO)?.covers(canvas)) } else { None };
+        clips.push((i, c, t.first, t.end_index, &lookup(library, c)?.index, covers));
+    }
+    // Highest track first. Two clips cannot share a track at one frame.
+    clips.sort_by_key(|(_, c, ..)| std::cmp::Reverse(c.track));
+    let mut out = Vec::with_capacity((end - first).max(0) as usize);
+    for k in first..end {
+        let mut stack = Stack::new();
+        let mut shown: Vec<usize> = clips.iter().enumerate().filter(|(_, (_, _, a, b, ..))| *a <= k && k < *b).map(|(n, _)| n).collect();
+        // Inside a dissolve both clips are drawn: the one coming in just above
+        // the one going out, past its own edge.
+        for w in windows.iter().filter(|w| w.first <= k && k < w.end) {
+            let at = |clip: usize| clips.iter().position(|e| e.0 == clip);
+            let (Some(from), Some(to)) = (at(w.from), at(w.to)) else { continue };
+            match (shown.iter().position(|n| *n == from), shown.iter().position(|n| *n == to)) {
+                (Some(p), None) => shown.insert(p, to),
+                (None, Some(p)) => shown.insert(p + 1, from),
+                _ => {}
+            }
+        }
+        for n in shown {
+            let (i, c, _, _, index, covers) = &clips[n];
+            // Past the clip's own edge the source holds its first or last frame.
+            let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+            stack.push((*i, index.frame_at(source)?));
+            let covers = match covers {
+                Some(covers) => *covers,
+                None => placed_at_frame(tl, *i, library, canvas, k)?.covers(canvas),
+            };
+            if covers {
+                break;
+            }
+        }
+        stack.reverse();
+        out.push(stack);
+    }
+    Ok(out)
+}
+
+/// The clip on top of each output frame.
+pub fn video(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Shown>> {
+    Ok(stacks(tl, library, canvas, first, end)?.iter().map(|s| s.last().copied()).collect())
+}
+
+pub fn video_spans(tl: &Timeline, stacks: &[Stack], first: i64) -> Result<Vec<VideoSpan>> {
     let mut spans: Vec<VideoSpan> = Vec::new();
-    let mut previous: Option<Option<usize>> = None;
-    for (offset, s) in shown.iter().enumerate() {
+    let mut previous: Option<Vec<usize>> = None;
+    for (offset, stack) in stacks.iter().enumerate() {
         let k = first + offset as i64;
-        let clip = s.map(|(i, _)| i);
-        if previous != Some(clip) {
-            let c = clip.map(|i| &tl.clips[i]);
+        let s = stack.last().copied();
+        let clips: Vec<usize> = stack.iter().map(|(i, _)| *i).collect();
+        if previous.as_ref() != Some(&clips) {
+            let c = s.map(|(i, _)| &tl.clips[i]);
             let source_time = match c {
                 Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
                 None => None,
@@ -135,8 +310,9 @@ pub fn video_spans(tl: &Timeline, shown: &[Shown], first: i64) -> Result<Vec<Vid
                 source_first_frame: s.map(|(_, f)| f),
                 source_last_frame: None,
                 source_time,
+                under: clips.iter().rev().skip(1).rev().map(|i| tl.clips[*i].id.clone()).collect(),
             });
-            previous = Some(clip);
+            previous = Some(clips);
         }
         let span = spans.last_mut().unwrap();
         span.end_frame = k + 1;
@@ -156,11 +332,107 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
             continue;
         }
         let info = lookup(library, c)?.info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", c.media)))?;
-        // Output sample n plays source sample n + offset: a whole-sample shift, never a resample.
+        // Output sample n plays source sample n + offset, counted at the timeline's rate: a
+        // whole-sample shift. A source at another rate is resampled before it gets here.
         let offset = c.source_in.minus(c.start)?.minus(info.start)?.times(rate)?.floor();
         spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset });
     }
     Ok(spans)
+}
+
+/// Where every level change of the timeline lands on the output samples, in
+/// clip order. A change covers the first sample at or after each of its ends,
+/// as its clip does, so it never reaches outside the clip.
+pub fn gain_timings(tl: &Timeline) -> Result<Vec<GainTiming>> {
+    let rate = Time::int(tl.audio_rate as i64);
+    let mut out = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+        for g in &c.gains {
+            let start = c.start.plus(g.offset)?;
+            let end = start.plus(g.duration)?;
+            let cut = !(g.cut_before.is_zero() && g.cut_after.is_zero());
+            out.push(GainTiming {
+                whole_first_sample: cut.then(|| grid(start.minus(g.cut_before)?, rate)).transpose()?,
+                whole_end_sample: cut.then(|| grid(end.plus(g.cut_after)?, rate)).transpose()?,
+                clip: c.id.clone(),
+                id: g.id.clone(),
+                track: c.track,
+                first_sample: grid(start, rate)?,
+                end_sample: grid(end, rate)?,
+                start,
+                end,
+                gain_db: g.gain_db,
+                ramp_samples: crate::audio::ramp_samples(g.ramp, tl.audio_rate),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Every audio track that has a clip or a setting, in order, and whether it
+/// is heard: whether it is not muted. A solo stored by an engine older than
+/// contract 0.17.0 is reported and changes nothing: solo is for listening in
+/// the app, which narrows its previews with `tracks`.
+pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
+    let mut numbers: Vec<u32> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| c.track).chain(tl.audio_tracks.iter().map(|t| t.track)).collect();
+    numbers.sort();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .map(|track| {
+            let set = tl.audio_tracks.iter().find(|t| t.track == track);
+            let (role, muted, solo, gain_db) = set.map_or((Role::Audio, false, false, 0.0), |t| (t.role, t.muted, t.solo, t.gain_db));
+            TrackState { track, role, muted, solo, heard: !muted, gain_db, duck: set.and_then(|t| t.duck.clone()) }
+        })
+        .collect()
+}
+
+/// Every clip a ducking track ducks under: the clips of other heard audio
+/// tracks whose role the duck names. By ducking track, then by time.
+pub fn duck_timings(tl: &Timeline) -> Result<Vec<DuckTiming>> {
+    let states = tracks(tl);
+    let mut out = Vec::new();
+    for t in &states {
+        let Some(duck) = &t.duck else { continue };
+        let from = out.len();
+        for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.track != t.track) {
+            if !states.iter().any(|s| s.track == c.track && s.heard && duck.by.contains(&s.role)) {
+                continue;
+            }
+            let timing = clip_timing(tl, c)?;
+            if timing.first < timing.end_index {
+                out.push(DuckTiming {
+                    track: t.track,
+                    clip: c.id.clone(),
+                    clip_track: c.track,
+                    first_sample: timing.first,
+                    end_sample: timing.end_index,
+                    attack_samples: crate::audio::ramp_samples(duck.attack, tl.audio_rate),
+                    recovery_samples: crate::audio::ramp_samples(duck.recovery, tl.audio_rate),
+                    depth_db: duck.depth_db,
+                });
+            }
+        }
+        out[from..].sort_by(|a, b| (a.first_sample, a.clip_track, &a.clip).cmp(&(b.first_sample, b.clip_track, &b.clip)));
+    }
+    Ok(out)
+}
+
+/// Where the fades of every clip that has one land on the output samples, in clip order.
+pub fn fade_timings(tl: &Timeline) -> Result<Vec<FadeTiming>> {
+    let mut out = Vec::new();
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio && !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
+        let t = clip_timing(tl, c)?;
+        out.push(FadeTiming {
+            clip: c.id.clone(),
+            track: c.track,
+            first_sample: t.first,
+            end_sample: t.end_index,
+            fade_in_samples: crate::audio::ramp_samples(c.fade_in, tl.audio_rate),
+            fade_out_samples: crate::audio::ramp_samples(c.fade_out, tl.audio_rate),
+        });
+    }
+    Ok(out)
 }
 
 /// Half-open runs of the indices where `hit` holds, offset by `first`.
@@ -183,6 +455,9 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
         let unit = if t.stream == Stream::Video { "frames" } else { "samples" };
         out.push(format!("clip {:?} starts or ends between output {unit}; it covers {unit} {} .. {}", t.id, t.first, t.end_index));
     }
+    for t in tl.audio_tracks.iter().filter(|t| t.solo) {
+        out.push(format!("audio track {} holds a solo stored by an older Tomada; solo no longer changes any mix, render or export, so the track is heard unless it is muted. Clear it with set_track and solo false", t.track));
+    }
     for s in spans.iter().filter(|s| s.clip.is_none()) {
         out.push(format!("no video clip covers frames {} .. {}; the still background or black is shown", s.first_frame, s.end_frame));
     }
@@ -198,6 +473,36 @@ pub fn warnings(tl: &Timeline, library: &Library, timings: &[ClipTiming], spans:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn values_between_far_or_close_keys_are_finite() {
+        use crate::contract::{KeyEase, KeyValue, Keyframe};
+        let key = |at: Time, v: f64| Keyframe { at, value: KeyValue::Number(v), ease: KeyEase::Linear };
+        let number = |v: KeyValue| match v {
+            KeyValue::Number(n) => n,
+            _ => panic!("a number"),
+        };
+        // Keys 9e18 s either side: exact arithmetic overflows; halfway is still halfway.
+        let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
+        let keys = [key(Time::ZERO.minus(far).unwrap(), 0.0), key(far, 1.0)];
+        let v = number(value_at(&keys, Time::ZERO).unwrap());
+        assert!(v.is_finite() && (v - 0.5).abs() < 1e-9, "{v}");
+        let v = number(value_at(&keys, Time::new(1, 30).unwrap()).unwrap());
+        assert!(v.is_finite() && (v - 0.5).abs() < 1e-9, "{v}");
+        // Two keys near 1/2 s, one part in about 9.2e18 apart: a frame time against
+        // them overflows, and floating point cannot tell them apart.
+        let d = i64::MAX;
+        let n = d / 2;
+        let keys = [key(Time::new(n, d).unwrap(), 0.25), key(Time::new(n + 1, d).unwrap(), 0.75)];
+        // 1/2 s lies strictly between them, and 1/2 - n/d = 1/(2d) does not fit.
+        let half = Time::new(1, 2).unwrap();
+        assert!(keys[0].at < half && half < keys[1].at && half.minus(keys[0].at).is_err(), "the case is the fallback");
+        for at in [Time::ZERO, Time::new(1, 30).unwrap(), half, Time::new(2, 3).unwrap()] {
+            let v = number(value_at(&keys, at).unwrap());
+            assert!(v.is_finite() && (0.25..=0.75).contains(&v), "{v}");
+        }
+    }
+
+    const CANVAS: Canvas = Canvas { width: 1920, height: 1080 };
     use super::*;
 
     fn t(n: i64, d: i64) -> Time {
@@ -226,18 +531,18 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![] }
     }
 
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
-        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![] };
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         assert_eq!((frames(&tl).unwrap(), duration(&tl).unwrap()), (120, Time::int(4)));
-        let shown = video(&tl, &l, 0, 120).unwrap();
+        let shown = video(&tl, &l, CANVAS, 0, 120).unwrap();
         // 23.976 fps under 30 fps: frame k shows floor(k / 30 * 24000 / 1001).
         for k in (0i64..45).chain(75..120) {
             assert_eq!(shown[k as usize], Some((0, (k * 24000).div_euclid(30 * 1001))), "frame {k}");
@@ -246,14 +551,14 @@ mod tests {
         for k in 45i64..75 {
             assert_eq!(shown[k as usize], Some((1, 60 + (k - 45) * 2)), "frame {k}");
         }
-        let spans = video_spans(&tl, &shown, 0).unwrap();
+        let spans = video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, shown.len() as i64).unwrap(), 0).unwrap();
         assert_eq!(spans.iter().map(|s| (s.first_frame, s.end_frame, s.clip.as_deref())).collect::<Vec<_>>(), [(0, 45, Some("talk")), (45, 75, Some("insert")), (75, 120, Some("talk"))]);
         assert_eq!((spans[1].source_first_frame, spans[1].source_last_frame, spans[1].source_time), (Some(60), Some(118), Some(Time::int(1))));
         let audio = audio_spans(&tl, &l, 0, 192_000).unwrap();
         assert_eq!((audio[0].first_sample, audio[0].end_sample, audio[0].source_first_sample), (0, 192_000, 0));
 
         // A range is the same frames as the whole.
-        assert_eq!(video(&tl, &l, 40, 50).unwrap(), shown[40..50]);
+        assert_eq!(video(&tl, &l, CANVAS, 40, 50).unwrap(), shown[40..50]);
         assert_eq!(frame_range(&tl, Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
         assert_eq!(frame_range(&tl, Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
         assert!(frame_range(&tl, Some(Time::int(9)), None).is_err());
@@ -262,7 +567,7 @@ mod tests {
     #[test]
     fn ntsc_ranges_tile_the_sample_line() {
         let l = library();
-        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![] };
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
         // Off the frame grid on purpose: half-open ownership decides each boundary frame.
         tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
         let timing = clip_timing(&tl, &tl.clips[0]).unwrap();
@@ -275,6 +580,6 @@ mod tests {
         }
         assert_eq!(total, sample_at_frame(&tl, 65).unwrap());
         assert_eq!(runs(10, [true, true, false, true].into_iter()), [[10, 12], [13, 14]]);
-        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &video(&tl, &l, 0, 65).unwrap(), 0).unwrap()).is_empty());
+        assert!(!warnings(&tl, &l, &[timing], &video_spans(&tl, &stacks(&tl, &l, CANVAS, 0, 65).unwrap(), 0).unwrap()).is_empty());
     }
 }

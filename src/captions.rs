@@ -1,0 +1,320 @@
+//! The caption track: its rules, the bundled font, how a cue is laid out on
+//! the canvas, and sidecar files.
+
+use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
+use crate::state::AssetCheck;
+use crate::text::{Cmd, Shape, Xf};
+
+const DM_SANS_400: &[u8] = include_bytes!("../assets/fonts/DMSans-400.ttf");
+const DM_SANS_500: &[u8] = include_bytes!("../assets/fonts/DMSans-500.ttf");
+const DM_SANS_600: &[u8] = include_bytes!("../assets/fonts/DMSans-600.ttf");
+const DM_SANS_700: &[u8] = include_bytes!("../assets/fonts/DMSans-700.ttf");
+const NOTO_SANS_400: &[u8] = include_bytes!("../assets/fonts/NotoSans-400.ttf");
+const NOTO_SANS_500: &[u8] = include_bytes!("../assets/fonts/NotoSans-500.ttf");
+const NOTO_SANS_600: &[u8] = include_bytes!("../assets/fonts/NotoSans-600.ttf");
+const NOTO_SANS_700: &[u8] = include_bytes!("../assets/fonts/NotoSans-700.ttf");
+
+/// The bundled fonts at a weight the rules allow, in fallback order: DM
+/// Sans, then Noto Sans for the Greek, Cyrillic and Vietnamese it lacks.
+pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
+    match weight {
+        400 => [DM_SANS_400, NOTO_SANS_400],
+        500 => [DM_SANS_500, NOTO_SANS_500],
+        700 => [DM_SANS_700, NOTO_SANS_700],
+        _ => [DM_SANS_600, NOTO_SANS_600],
+    }
+}
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidOp, msg)
+}
+
+/// A cue's style: its own fields over the track's.
+pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
+    let own = cue.style.clone().unwrap_or_default();
+    CaptionStyle {
+        font: own.font.or_else(|| track.font.clone()),
+        weight: own.weight.unwrap_or(track.weight),
+        size: own.size.unwrap_or(track.size),
+        position: own.position.unwrap_or(track.position),
+        background: own.background.unwrap_or(track.background),
+    }
+}
+
+/// The imported fonts a cue is drawn with, in fallback order: its own font,
+/// then the track's. The bundled fonts follow them.
+pub fn fonts_of(track: &CaptionStyle, cue: &Cue) -> Vec<String> {
+    let own = cue.style.as_ref().and_then(|s| s.font.clone());
+    let mut fonts: Vec<String> = own.into_iter().collect();
+    if let Some(f) = track.font.as_ref().filter(|f| !fonts.contains(f)) {
+        fonts.push(f.clone());
+    }
+    fonts
+}
+
+fn valid_weight(w: u16) -> Result<()> {
+    if ![400, 500, 600, 700].contains(&w) {
+        return Err(invalid(format!("a caption weight is 400, 500, 600 or 700; {w} is not")));
+    }
+    Ok(())
+}
+
+fn valid_size(s: f64) -> Result<()> {
+    if !s.is_finite() || s < CAPTION_SIZE.0 || s > CAPTION_SIZE.1 {
+        return Err(invalid(format!("a caption size is {} to {} pixels; {s} is not", CAPTION_SIZE.0, CAPTION_SIZE.1)));
+    }
+    Ok(())
+}
+
+fn valid_cue_style(s: &CueStyle) -> Result<()> {
+    s.weight.map(valid_weight).transpose()?;
+    s.size.map(valid_size).transpose()?;
+    if *s == CueStyle::default() {
+        return Err(invalid("a cue's own style with no fields is no style; leave it out"));
+    }
+    Ok(())
+}
+
+/// The caption track as it may be stored: cues in time order that do not
+/// overlap, each with text, and styles in range. Sorts the cues by time.
+/// Only the cues `bounded` picks are held to [`MAX_CUE_TIME`]: those a live
+/// edit gives times or text to. A replayed revision and a cue an edit does
+/// not touch keep the times an earlier engine stored.
+pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn(&Cue) -> bool) -> Result<()> {
+    if c.cues.len() > MAX_CUES {
+        return Err(invalid(format!("a caption track holds at most {MAX_CUES} cues")));
+    }
+    valid_weight(c.style.weight)?;
+    valid_size(c.style.size)?;
+    c.cues.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
+    for (i, cue) in c.cues.iter().enumerate() {
+        if !valid_id(&cue.id) {
+            return Err(invalid(format!("cue id {:?} must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'", cue.id)));
+        }
+        if c.cues[..i].iter().any(|o| o.id == cue.id) {
+            return Err(invalid(format!("two cues have the id {:?}", cue.id)));
+        }
+        // Text is something to see: White_Space alone is none.
+        if cue.text.chars().all(char::is_whitespace) {
+            return Err(invalid(format!("cue {:?} has no text", cue.id)));
+        }
+        if cue.text.chars().count() > MAX_CUE_TEXT {
+            return Err(invalid(format!("cue {:?} has more than {MAX_CUE_TEXT} characters", cue.id)));
+        }
+        // Lines are kept as they are, and a subtitle file ends a cue at a blank line.
+        if let Some(ch) = cue.text.chars().find(|ch| ch.is_control() && *ch != '\n') {
+            return Err(invalid(format!("cue {:?} has the control character U+{:04X}; only \\n, a line break, is kept", cue.id, ch as u32)));
+        }
+        if cue.text.split('\n').any(|line| line.chars().all(char::is_whitespace)) {
+            return Err(invalid(format!("cue {:?} has a blank line, or starts or ends with a line break", cue.id)));
+        }
+        if cue.start.is_negative() {
+            return Err(invalid(format!("cue {:?} starts at {} s, before the timeline", cue.id, cue.start)));
+        }
+        for t in [cue.start, cue.end].into_iter().filter(|_| bounded(cue)) {
+            if t.num() > MAX_CUE_TIME.saturating_mul(t.den()) || t.den() > MAX_CUE_TIME {
+                return Err(invalid(format!("cue {:?}: a cue time is at most {MAX_CUE_TIME} s, as a fraction whose denominator is at most {MAX_CUE_TIME}; {t} s is not", cue.id)));
+            }
+        }
+        if cue.end <= cue.start {
+            return Err(invalid(format!("cue {:?} ends at {} s, not after its start at {} s", cue.id, cue.end, cue.start)));
+        }
+        if let Some(prev) = i.checked_sub(1).map(|j| &c.cues[j]) {
+            if cue.start < prev.end {
+                return Err(invalid(format!("cue {:?} starts at {} s, before cue {:?} ends at {} s; cues cannot overlap", cue.id, cue.start, prev.id, prev.end)));
+            }
+        }
+        if let Some(s) = &cue.style {
+            valid_cue_style(s)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse cues whose text has a character that none of their fonts has:
+/// the cue's font, the track's, then the bundled fonts. `which` picks the
+/// cues to check.
+pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn AssetCheck) -> Result<()> {
+    // One call per font chain, over all the text that uses it.
+    let mut chains: Vec<(Vec<String>, u16, String)> = Vec::new();
+    // Every font a style names is an imported font, whatever cues it reaches.
+    let named = c.style.font.iter().chain(c.cues.iter().filter(|q| which(q)).filter_map(|q| q.style.as_ref()?.font.as_ref()));
+    for font in named {
+        if check.kind(font)? != Some(AssetKind::Font) {
+            return Err(invalid(format!("caption font {font:?} is not a font imported into this project")));
+        }
+    }
+    for cue in c.cues.iter().filter(|q| which(q)) {
+        let imported = fonts_of(&c.style, cue);
+        let weight = style_of(&c.style, cue).weight;
+        match chains.iter_mut().find(|(f, w, _)| *f == imported && *w == weight) {
+            Some((_, _, text)) => text.push_str(&cue.text),
+            None => chains.push((imported, weight, cue.text.clone())),
+        }
+    }
+    for (fonts, weight, text) in chains {
+        // A line break is no glyph.
+        let text: String = text.chars().filter(|ch| *ch != '\n').collect();
+        let [first, second] = bundled(weight);
+        let mut missing: Vec<char> = crate::text::missing_glyphs(first, &text)?;
+        if !missing.is_empty() {
+            let lacking = crate::text::missing_glyphs(second, &missing.iter().collect::<String>())?;
+            missing.retain(|ch| lacking.contains(ch));
+        }
+        for font in &fonts {
+            if missing.is_empty() {
+                break;
+            }
+            let lacking = check.missing_glyphs(font, &missing.iter().collect::<String>())?;
+            missing.retain(|ch| lacking.contains(ch));
+        }
+        if let Some(ch) = missing.first() {
+            let script = unicode_script::UnicodeScript::script(ch).full_name();
+            return Err(invalid(format!("no caption font has the character {ch:?} (U+{:04X}, {script} script); the bundled fonts cover Latin, Greek and Cyrillic, so import a font that has it and set it as the caption font", *ch as u32)));
+        }
+    }
+    Ok(())
+}
+
+/// One cue laid out on the canvas: its lines, a shadow or a box.
+pub struct Laid {
+    pub lines: Vec<crate::shape::Line>,
+    pub shadow: Vec<crate::shape::Line>,
+    pub backing: Option<Shape>,
+    pub size: f64,
+}
+
+fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
+    Text {
+        kind: TextKind::Text,
+        id: "caption".into(),
+        text: text.to_string(),
+        font: String::new(),
+        fallback: Vec::new(),
+        size_px: size,
+        x,
+        y,
+        align: Align::Center,
+        direction: Direction::Auto,
+        color: "#ffffff".into(),
+        opacity: 1.0,
+        tracking_px: 0.0,
+        ranges: Vec::new(),
+        motion: None,
+    }
+}
+
+/// Lines of a cue's text: its own breaks, then words wrapped to `width`.
+fn wrap(fonts: &[&[u8]], text: &str, size: f64, width: f64) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split(' ').filter(|w| !w.is_empty()) {
+            let tried = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if !line.is_empty() && crate::shape::layout(fonts, &text_at(&tried, size, 0.0, 0.0))?.width > width {
+                out.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = tried;
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    Ok(out)
+}
+
+/// A rectangle with each corner a quarter circle of radius `r` (no more
+/// than half its shorter side), drawn as one cubic Bézier per corner with
+/// handles of `r` × 4(√2 − 1)/3.
+fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
+    let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+    let k = r * 4.0 * (std::f64::consts::SQRT_2 - 1.0) / 3.0;
+    vec![
+        Cmd::Move(x0 + r, y0),
+        Cmd::Line(x1 - r, y0),
+        Cmd::Cubic(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r),
+        Cmd::Line(x1, y1 - r),
+        Cmd::Cubic(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1),
+        Cmd::Line(x0 + r, y1),
+        Cmd::Cubic(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r),
+        Cmd::Line(x0, y0 + r),
+        Cmd::Cubic(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0),
+        Cmd::Close,
+    ]
+}
+
+/// Lay a cue out: lines centred, wrapped to 90% of the canvas, the block
+/// 8% of the canvas height from the bottom or top, or centred.
+pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> Result<Laid> {
+    let (w, h) = (canvas.width as f64, canvas.height as f64);
+    let size = style.size;
+    let texts = wrap(fonts, &cue.text, size, 0.9 * w)?;
+    let step = 1.25 * size;
+    let block = step * texts.len() as f64;
+    let top = match style.position {
+        CaptionPosition::Bottom => h - 0.08 * h - block,
+        CaptionPosition::Top => 0.08 * h,
+        CaptionPosition::Middle => (h - block) / 2.0,
+    };
+    // The baseline sits under the ascent within each line's step.
+    let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
+    let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, w / 2.0 + dx, baseline(i) + dy))).collect() };
+    let lines = at(0.0, 0.0)?;
+    let (shadow, backing) = match style.background {
+        CaptionBackground::None => (at(0.0, 0.04 * size)?, None),
+        CaptionBackground::Box => {
+            // One rectangle around the widest line and the whole block, padded by
+            // 0.25 × size on every side, with corners rounded to 0.2 × size.
+            let widest = lines.iter().map(|l| l.width).fold(0.0, f64::max);
+            let pad = 0.25 * size;
+            let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top - pad, top + block + pad);
+            let mut shape = Shape::new();
+            shape.add_outline(&rounded_rect(x0, y0, x1, y1, 0.2 * size), Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
+            (Vec::new(), Some(shape))
+        }
+    };
+    Ok(Laid { lines, shadow, backing, size })
+}
+
+/// `h:mm:ss,mmm` (SRT) or `hh:mm:ss.mmm` (WebVTT) of a millisecond count.
+fn stamp(ms: i64, vtt: bool) -> String {
+    let (h, m, s, f) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+    if vtt {
+        format!("{h:02}:{m:02}:{s:02}.{f:03}")
+    } else {
+        format!("{h:02}:{m:02}:{s:02},{f:03}")
+    }
+}
+
+/// Every cue's times in whole milliseconds: starts down, ends up, and an end
+/// that would pass the next start brought back to it.
+fn millis(cues: &[Cue]) -> Result<Vec<(i64, i64)>> {
+    let thousand = Time::int(1000);
+    let mut out: Vec<(i64, i64)> = cues.iter().map(|c| Ok((c.start.times(thousand)?.floor(), c.end.times(thousand)?.ceil()))).collect::<Result<_>>()?;
+    for i in 1..out.len() {
+        if out[i - 1].1 > out[i].0 {
+            out[i - 1].1 = out[i].0;
+        }
+    }
+    Ok(out)
+}
+
+/// The cues as an SRT or a WebVTT file.
+pub fn sidecar(c: &Captions, vtt: bool) -> Result<String> {
+    let mut out = String::new();
+    if vtt {
+        out.push_str("WEBVTT\n\n");
+    }
+    for (i, (cue, (a, b))) in c.cues.iter().zip(millis(&c.cues)?).enumerate() {
+        // Cue text has no blank line, so it never ends a cue early. WebVTT
+        // reads & and < as markup and --> as a timing line: they are escaped.
+        if vtt {
+            let text = cue.text.replace('&', "&amp;").replace('<', "&lt;").replace("-->", "--&gt;");
+            out.push_str(&format!("{} --> {}\n{text}\n\n", stamp(a, true), stamp(b, true)));
+        } else {
+            out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(a, false), stamp(b, false), cue.text));
+        }
+    }
+    Ok(out)
+}

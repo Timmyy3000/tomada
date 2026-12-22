@@ -36,9 +36,14 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         tracks.entry((c.stream, c.track)).or_default().push(c);
     }
     let mut children = Vec::new();
-    for ((stream, _), clips) in &tracks {
+    // What each audio track of the project is called in the exported file.
+    let mut audio_labels: BTreeMap<u32, String> = BTreeMap::new();
+    for ((stream, track), clips) in &tracks {
         let number = children.iter().filter(|t: &&Value| t["kind"] == if *stream == Stream::Video { "Video" } else { "Audio" }).count() + 1;
         let (kind, label) = if *stream == Stream::Video { ("Video", format!("V{number}")) } else { ("Audio", format!("A{number}")) };
+        if *stream == Stream::Audio {
+            audio_labels.insert(*track, label.clone());
+        }
         let mut items = Vec::new();
         let mut cursor = 0i64;
         for c in clips {
@@ -84,7 +89,8 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             } else {
                 note(&mut report.survived, &c.id, format!("{place}; exact"));
             }
-            if let Some(v) = media.info.video.as_ref().filter(|v| *stream == Stream::Video && (v.width, v.height) != (state.canvas.width, state.canvas.height)) {
+            // A clip framed fit or fill is not stretched; its framing has a note of its own.
+            if let Some(v) = media.info.video.as_ref().filter(|v| *stream == Stream::Video && c.framing.is_none() && (v.width, v.height) != (state.canvas.width, state.canvas.height)) {
                 note(&mut report.dropped, &c.id, format!("the engine stretches this {}x{} picture to the {}x{} canvas; the exported clip carries no scaling", v.width, v.height, state.canvas.width, state.canvas.height));
             }
         }
@@ -95,6 +101,67 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     }
     if children.is_empty() {
         return Err(Error::new(Code::InvalidRequest, "the timeline has no clips to export"));
+    }
+    for c in tl.clips.iter().filter(|c| !c.gains.is_empty()) {
+        let count = c.gains.len();
+        note(&mut report.dropped, &c.id, format!("{count} level change{} on this clip {} not part of a cuts-only export; the clip plays at its source level in the receiving editor", if count == 1 { "" } else { "s" }, if count == 1 { "is" } else { "are" }));
+    }
+    for c in tl.clips.iter().filter(|c| c.gain_db != 0.0) {
+        note(&mut report.dropped, &c.id, format!("the level of this clip ({} dB) is not part of a cuts-only export; the clip plays at its source level in the receiving editor", c.gain_db));
+    }
+    for c in tl.clips.iter().filter(|c| c.transform.is_some()) {
+        note(&mut report.dropped, &c.id, "the transform of this clip (its position, scale, rotation and opacity) is not part of a cuts-only export; the receiving editor places the clip its own way".to_string());
+    }
+    for c in tl.clips.iter().filter(|c| c.framing.is_some()) {
+        note(&mut report.dropped, &c.id, "the framing of this clip (fit or fill) is not part of a cuts-only export; the receiving editor sizes the picture its own way".to_string());
+    }
+    for c in tl.clips.iter().filter(|c| !c.effects.is_empty()) {
+        let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
+        note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
+    }
+    for c in tl.clips.iter().filter(|c| !c.keyframes.is_empty()) {
+        let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
+            Some(id) => format!("{id:?} radius"),
+            None => serde_json::to_value(l.property).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+        }).collect();
+        note(&mut report.dropped, &c.id, format!("the keyframes of this clip ({}) are not part of a cuts-only export; the receiving editor shows the clip without the animation", lanes.join(", ")));
+    }
+    for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
+        note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
+    }
+    for t in &tl.transitions {
+        note(&mut report.dropped, &t.id, format!("the dissolve from \"{}\" to \"{}\" is not part of a cuts-only export; the receiving editor cuts straight between them", t.from, t.to));
+    }
+    if let Some(c) = tl.captions.as_ref().filter(|c| !c.cues.is_empty()) {
+        note(&mut report.dropped, "captions", format!("the {} caption cue{} {} not part of a cuts-only export; write them with captions_export as .srt or .vtt", c.cues.len(), if c.cues.len() == 1 { "" } else { "s" }, if c.cues.len() == 1 { "is" } else { "are" }));
+    }
+    if tl.master_gain_db != 0.0 {
+        note(&mut report.dropped, "master level", format!("the master level of the mix ({} dB) is not part of a cuts-only export; the receiving editor mixes at its own level", tl.master_gain_db));
+    }
+    for t in timeline::tracks(tl).iter().filter(|t| t.muted || t.solo || t.role != Role::Audio || t.gain_db != 0.0 || t.duck.is_some()) {
+        let mut set = Vec::new();
+        if t.role != Role::Audio {
+            set.push("its role");
+        }
+        if t.muted {
+            set.push("mute");
+        }
+        let level = format!("its level ({} dB)", t.gain_db);
+        if t.gain_db != 0.0 {
+            set.push(&level);
+        }
+        if t.solo {
+            set.push("a solo an older Tomada stored");
+        }
+        if t.duck.is_some() {
+            set.push("its duck");
+        }
+        // A track with a setting and no clips is not in the file and has no name there.
+        let item = match audio_labels.get(&t.track) {
+            Some(label) => format!("audio track {} ({label})", t.track),
+            None => format!("audio track {}", t.track),
+        };
+        note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
     }
     for layer in &state.layers {
         let what = match layer {

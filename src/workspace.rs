@@ -1,26 +1,501 @@
 //! The SDK: typed calls over projects inside one workspace root. The MCP
 //! service calls [`Workspace::execute`], which dispatches to these same methods.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::contract::*;
-use crate::media::{Encoder, Format, FrameReader};
+use crate::media::{Encoder, Format, FrameReader, SoundReader};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::Root;
-use crate::render::{Group, Paint, Renderer};
+use crate::paths::{beside, portable_name, room_for, Kept, Root};
+use crate::watch::Watches;
+use crate::render::{Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
-use crate::timeline::{self, Library, Shown};
-use crate::{export, image, media, shape, store, svg, text};
+use crate::timeline::{self, Library, Placed, Stack};
+use crate::{audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
+/// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
+const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// One output frame, and how it came to be.
+struct OneFrame {
+    rgb: Vec<u8>,
+    reuse: Reuse,
+    /// True when the compositor drew it, now or when it was cached.
+    composited: bool,
+    key: Option<Key>,
+}
+
+/// The last frame written as a PNG, kept so the same frame asked for again
+/// is neither read from the cache nor encoded again.
+struct PngMemo {
+    key: Key,
+    rgb: Vec<u8>,
+    png: Vec<u8>,
+    pixels_sha256: String,
+    file_sha256: String,
+}
+
+/// The most the PNG memo holds: pixels and file together.
+const PNG_MEMO_BYTES: usize = 64 << 20;
+
+/// The file in the cache directory that notes the decoder's identity.
+const DECODER_NOTE: &str = "decoder.id";
+/// Samples in one cached piece of a media file's decoded sound.
+const SOUND_PIECE: i64 = 1 << 16;
+/// A player's first sound from deeper than this into a source, in seconds,
+/// starts from a seek rather than a decode from the start of the file,
+/// unless a decoder already going reaches it (decision 0047).
+const EXACT_DEPTH_SECONDS: i64 = 8;
+/// Seconds decoded and dropped before a seek-started range, for the decoder to settle.
+const PREROLL_SECONDS: f64 = 1.0;
+/// Seek-started sound a play run keeps, in seconds of source.
+const RUN_SECONDS: i64 = 40;
+/// How far past a play run a window may start and still read on from its decoder.
+const READ_ON_SECONDS: i64 = 10;
+/// Play runs kept: one per source.
+const RUNS: usize = 8;
+/// Longest range one prewarm decodes, in seconds.
+const PREWARM_SECONDS: i64 = 30;
+/// Picture decoders kept waiting between requests.
+const WARM_DECODERS: usize = 4;
+/// Sound decoders kept waiting between requests: one for each source a
+/// passage of a few tracks plays from.
+const WARM_SOUNDS: usize = 8;
+/// Decodes of sound run at once, for the sources one mix needs decoded.
+const PARALLEL_SOUNDS: usize = 4;
+/// Longest stretch of one source decoded alongside others, in seconds; a
+/// longer one is decoded alone, so a long mix never holds several whole
+/// sources in memory at once.
+const PARALLEL_SOUND_SECONDS: i64 = 60;
+/// How long a kept decoder waits for a request before it is let go. Short,
+/// because while it waits the source file is open, and on Windows an open
+/// file cannot be renamed, moved or deleted; long enough for the next step
+/// of someone stepping or scrubbing through frames, or for the next window
+/// of sound while playing.
+const WARM: std::time::Duration = std::time::Duration::from_millis(1000);
+
+type WarmKey = (PathBuf, u32, u32);
+
+enum Waiting {
+    Frames(WarmKey, FrameReader),
+    /// A sound decoder, with the content hash of the media it decodes.
+    Sound(String, SoundReader),
+}
+
+/// The decoders kept between requests. A thread started with the first one
+/// lets go of any that has waited [`WARM`], and ends with the workspace.
+#[derive(Default)]
+struct Warm {
+    kept: std::sync::Arc<std::sync::Mutex<Vec<(Waiting, std::time::Instant)>>>,
+    watched: bool,
+}
+
+impl Warm {
+    fn take(&mut self, key: &WarmKey, first: i64, last: i64) -> Option<FrameReader> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let i = kept.iter().position(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(first, last)))?;
+        match kept.remove(i).0 {
+            Waiting::Frames(_, reader) => Some(reader),
+            Waiting::Sound(..) => None,
+        }
+    }
+
+    /// A kept sound decoder of `file`, holding the media `hash`, that reads
+    /// on to `first`: the one furthest on.
+    fn take_sound(&mut self, hash: &str, file: &Path, first: i64) -> Option<SoundReader> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let i = kept
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (k, _))| match k {
+                Waiting::Sound(h, r) if h == hash && r.file() == file && r.serves(first) => Some((i, r.at())),
+                _ => None,
+            })
+            .max_by_key(|(_, at)| *at)?
+            .0;
+        match kept.remove(i).0 {
+            Waiting::Sound(_, reader) => Some(reader),
+            Waiting::Frames(..) => None,
+        }
+    }
+
+    fn keep(&mut self, key: WarmKey, reader: FrameReader) {
+        self.put(Waiting::Frames(key, reader));
+    }
+
+    fn keep_sound(&mut self, hash: String, reader: SoundReader) {
+        self.put(Waiting::Sound(hash, reader));
+    }
+
+    fn put(&mut self, new: Waiting) {
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let sound = matches!(new, Waiting::Sound(..));
+            kept.push((new, std::time::Instant::now()));
+            // Let go of the oldest of the same kind beyond its limit.
+            let limit = if sound { WARM_SOUNDS } else { WARM_DECODERS };
+            let same: Vec<usize> = kept.iter().enumerate().filter(|(_, (k, _))| matches!(k, Waiting::Sound(..)) == sound).map(|(i, _)| i).collect();
+            for i in same[..same.len().saturating_sub(limit)].iter().rev() {
+                kept.remove(*i);
+            }
+        }
+        if !self.watched {
+            let kept = std::sync::Arc::downgrade(&self.kept);
+            // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
+            self.watched = std::thread::Builder::new()
+                .name("tomada-decoders".into())
+                .spawn(move || {
+                    while let Some(kept) = kept.upgrade() {
+                        kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, since)| since.elapsed() < WARM);
+                        drop(kept);
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                })
+                .is_ok();
+        }
+    }
+
+    /// Kept picture decoders and kept sound decoders.
+    fn len(&self) -> (usize, usize) {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let sound = kept.iter().filter(|(k, _)| matches!(k, Waiting::Sound(..))).count();
+        (kept.len() - sound, sound)
+    }
+}
+
+/// What to mix and at what level, for [`Workspace::render_audio`] and
+/// [`Workspace::audio_measure`]. The fields are those of the requests of the
+/// same names; the default is the whole of the newest revision at 0 dB.
+#[derive(Clone, Debug, Default)]
+pub struct MixOptions {
+    pub revision: Option<i64>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub tracks: Option<Vec<u32>>,
+    pub master_gain_db: Option<f64>,
+    pub loudness_target: Option<f64>,
+    pub peak_ceiling: Option<f64>,
+    pub overwrite: bool,
+    pub clean: bool,
+}
+
+/// What [`Workspace::sound_begin`] found.
+enum Begun {
+    /// Every sample, from the cache.
+    Ready(Vec<f32>),
+    /// Something to decode first.
+    Decode(SoundJob),
+}
+
+/// Sound to decode for one range of one source: the output samples
+/// `first .. end` at the mix's rate, and the cached pieces they complete.
+struct SoundJob {
+    /// The content hash of the media.
+    media: String,
+    file: PathBuf,
+    channels: u32,
+    /// The file's rate and the mix's, when they differ.
+    resampled: Option<(u32, u32)>,
+    first: i64,
+    end: i64,
+    /// The range asked for.
+    from: i64,
+    length: i64,
+    /// The cache's pieces from `first_piece` on, missing ones `None`. Empty without the cache.
+    first_piece: i64,
+    pieces: Vec<(Key, Option<Vec<f32>>)>,
+    /// A decoder to read on from; after decoding, the one worth keeping.
+    reader: Option<SoundReader>,
+    /// Whether decoding had to start a decoder.
+    started: bool,
+    /// For a player's sound deep in a source: the play run it reads from or
+    /// starts. Then nothing is cached, and the samples are exact only if the
+    /// run is.
+    run: Option<Run>,
+    /// Where the stream's samples sit in its timestamps, its rate and its
+    /// length: what a seek needs.
+    seek: Option<(i64, u32, i64)>,
+    /// Whether decoding read anything new, rather than only kept samples.
+    read_new: bool,
+    /// Whether the samples are those of a decode from the start.
+    exact: bool,
+}
+
+/// Sound of one source decoded for a player from a seek, rather than from
+/// the start of the file (decision 0047), and kept as it is read on: the
+/// windows of one play run all come from it, so they join with no seam.
+struct Run {
+    media: String,
+    /// The source sample `buf` starts at.
+    first: i64,
+    /// Interleaved stereo at the source's rate.
+    buf: Vec<f32>,
+    /// True for codecs where a seek gives the samples of a decode from the
+    /// start: PCM, FLAC and MP3. AAC differs where it substituted noise.
+    exact: bool,
+}
+
+impl Run {
+    fn end(&self) -> i64 {
+        self.first + (self.buf.len() / 2) as i64
+    }
+}
+
+/// What a seek into a source's sound needs: where its first sample sits in
+/// the stream's timestamps, counted in samples, its rate and its length.
+/// None when the first sample does not fall on a whole sample.
+fn seek_of(info: &MediaInfo) -> Option<(i64, u32, i64)> {
+    let audio = info.audio.as_ref()?;
+    let offset = audio.start.times(Time::int(audio.sample_rate as i64)).ok()?;
+    offset.is_integer().then(|| (offset.num() / offset.den(), audio.sample_rate, audio.samples as i64))
+}
+
+/// Codecs where a seek with preroll gives the samples of a decode from the start.
+fn seek_exact(info: &MediaInfo) -> bool {
+    info.audio.as_ref().is_some_and(|a| a.codec.starts_with("pcm_") || a.codec == "flac" || a.codec == "mp3")
+}
+
+/// The key a play run's decoder waits under, apart from exact ones.
+fn seek_key(media: &str) -> String {
+    format!("{media}#seek")
+}
+
+impl SoundJob {
+    /// The source samples the decode reads, filter halos included.
+    fn source_range(&self) -> (i64, i64) {
+        match self.resampled {
+            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(self.first, self.end),
+            None => (self.first, self.end),
+        }
+    }
+
+    /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
+    fn decode(&mut self) -> Result<Vec<f32>> {
+        let (a, b) = self.source_range();
+        let raw = match self.run.is_some() {
+            true => match self.read_run(a, b) {
+                Ok(raw) => raw,
+                // A seek that did not arrive: decode from the start instead.
+                Err(_) => {
+                    self.run = None;
+                    self.reader = None;
+                    self.exact = true;
+                    self.read_new = true;
+                    read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+                }
+            },
+            false => {
+                self.read_new = true;
+                read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+            }
+        };
+        Ok(match self.resampled {
+            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
+            None => raw,
+        })
+    }
+
+    /// Source samples `a .. b` from the play run: what it holds, then
+    /// read on from its decoder. If the run cannot reach `a` with the one
+    /// decoder it was read with, it starts again from a seek at `a`, so a
+    /// range never joins samples of two seeks.
+    fn read_run(&mut self, a: i64, b: i64) -> Result<Vec<f32>> {
+        let (offset, rate, samples) = self.seek.expect("a play run has what a seek needs");
+        let run = self.run.as_mut().expect("a play run");
+        let reader_at_end = self.reader.as_ref().is_some_and(|r| r.at() == run.end());
+        // A start a little past the run reads on from its decoder rather than seeking again.
+        let near = a <= run.end() || (reader_at_end && a - run.end() <= READ_ON_SECONDS * rate as i64);
+        let held = a >= run.first && near && (b <= run.end() || reader_at_end);
+        if !held {
+            let first = a.max(0);
+            run.first = first;
+            run.buf.clear();
+            self.reader = Some(SoundReader::open_seek(&self.file, self.channels, first, offset, rate, samples, PREROLL_SECONDS)?);
+            self.started = true;
+        }
+        if b > run.end() {
+            let reader = self.reader.as_mut().expect("a decoder at the end of the run");
+            let (more, going) = reader.read(run.end(), b)?;
+            run.buf.extend_from_slice(&more);
+            self.read_new = true;
+            if !going {
+                self.reader = None;
+            }
+        }
+        let mut out = Vec::with_capacity(((b - a).max(0) * 2) as usize);
+        // Before the first sample is silence.
+        if a < run.first {
+            out.resize(((run.first - a).min(b - a) * 2) as usize, 0.0);
+        }
+        let from = a.max(run.first);
+        let upto = b.min(run.end());
+        if from < upto {
+            out.extend_from_slice(&run.buf[((from - run.first) * 2) as usize..((upto - run.first) * 2) as usize]);
+        }
+        // A decode that ended early leaves the rest silent.
+        out.resize(((b - a).max(0) * 2) as usize, 0.0);
+        // Keep the newest stretch.
+        let keep = (RUN_SECONDS * rate as i64 * 2) as usize;
+        if run.buf.len() > keep {
+            let drop = (run.buf.len() - keep) / 2 * 2;
+            run.buf.drain(..drop);
+            run.first += (drop / 2) as i64;
+        }
+        self.exact = run.exact;
+        Ok(out)
+    }
+
+    /// The range asked for, from the pieces.
+    fn assemble(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.length as usize * 2);
+        for (i, (_, piece)) in self.pieces.iter().enumerate() {
+            let piece = piece.as_ref().expect("every piece was read or decoded");
+            let start = (self.first_piece + i as i64) * SOUND_PIECE;
+            let (a, b) = (self.from.max(start) - start, (self.from + self.length).min(start + SOUND_PIECE) - start);
+            out.extend_from_slice(&piece[a as usize * 2..b as usize * 2]);
+        }
+        out
+    }
+}
+
+/// Source samples `first .. end` of a file as interleaved stereo, the same
+/// as [`media::decode_audio`] gives, read on from `reader` when it serves.
+/// Leaves in `reader` the decoder worth keeping, if any.
+/// Sets `started` when it had to start a decoder rather than read on.
+fn read_source(reader: &mut Option<SoundReader>, started: &mut bool, file: &Path, channels: u32, first: i64, end: i64) -> Result<Vec<f32>> {
+    if first < 0 {
+        // Before the first sample is silence.
+        let mut out = vec![0.0; (end.min(0) - first).max(0) as usize * 2];
+        if end > 0 {
+            out.extend(read_source(reader, started, file, channels, 0, end)?);
+        }
+        return Ok(out);
+    }
+    let mut from = match reader.take() {
+        Some(r) if r.serves(first) => r,
+        _ => {
+            *started = true;
+            SoundReader::open(file, channels, first)?
+        }
+    };
+    let (out, more) = from.read(first, end)?;
+    if more {
+        *reader = Some(from);
+    }
+    Ok(out)
+}
+
+/// A mixed run of samples and what went into it.
+struct Mixed {
+    pcm: Vec<f32>,
+    spans: Vec<AudioSpan>,
+    /// Level changes that touch the run.
+    gains: Vec<GainTiming>,
+    /// Clips with a fade that are in the run.
+    fades: Vec<FadeTiming>,
+    ducks: Vec<DuckTiming>,
+    /// Tracks with a clip in the run that mute left out.
+    silent_tracks: Vec<u32>,
+    sources: AudioReuse,
+    /// The clips counted in `sources`, and those of them decoded for this mix.
+    heard: Vec<String>,
+    decoded_clips: Vec<String>,
+    /// False when some source's samples were started from a seek and may
+    /// differ from a decode from the start (decision 0047).
+    exact: bool,
+}
+
+/// How a long call is followed and stopped: a flag another thread sets to
+/// cancel it, and a function told how far it has got. Cloning shares both.
+/// A workspace runs every call under its job; see [`Workspace::set_job`].
+#[derive(Clone)]
+pub struct Job {
+    cancel: Arc<AtomicBool>,
+    /// Set when a more urgent call is waiting: work that can stop early
+    /// with a useful result, such as a prewarm, stops at its next chunk.
+    give_way: Arc<AtomicBool>,
+    report: Option<Arc<dyn Fn(f64, &str) + Send + Sync>>,
+    /// The share of the whole call the current stage covers.
+    range: (f64, f64),
+}
+
+impl Default for Job {
+    fn default() -> Job {
+        Job::new()
+    }
+}
+
+impl Job {
+    /// A job that reports nothing until given [`Job::on_progress`].
+    pub fn new() -> Job {
+        Job { cancel: Arc::new(AtomicBool::new(false)), give_way: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0) }
+    }
+
+    /// Be told how far a call has got: a fraction from 0 to 1 of the whole
+    /// call, never going back, and what it is doing.
+    pub fn on_progress(mut self, report: impl Fn(f64, &str) + Send + Sync + 'static) -> Job {
+        self.report = Some(Arc::new(report));
+        self
+    }
+
+    /// Ask the call to stop. It stops at its next frame or clip, removes any
+    /// file it had started, and fails with [`Code::Cancelled`].
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Ask the call to finish early with what it has done, because a more
+    /// urgent call is waiting. Only a call that can stop part-way with a
+    /// useful answer heeds it; `audio_prewarm` stops at its next chunk.
+    pub fn give_way(&self) {
+        self.give_way.store(true, Ordering::Relaxed);
+    }
+
+    fn yielding(&self) -> bool {
+        self.give_way.load(Ordering::Relaxed)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(Error::new(Code::Cancelled, "cancelled: the call was stopped before it finished, and any file it had started was removed"));
+        }
+        Ok(())
+    }
+
+    /// `within` of the current stage is done.
+    fn progress(&self, within: f64, doing: &str) {
+        if let Some(report) = &self.report {
+            let (lo, hi) = self.range;
+            report(lo + (hi - lo) * within.clamp(0.0, 1.0), doing);
+        }
+    }
+
+    /// Report the whole call done.
+    pub(crate) fn progress_done(&self) {
+        if let Some(report) = &self.report {
+            report(1.0, "done");
+        }
+    }
+
+    /// The stage from `lo` to `hi` of the whole call.
+    fn stage(&mut self, lo: f64, hi: f64) {
+        self.range = (lo, hi);
+    }
+}
 
 pub struct Workspace {
     root: Root,
@@ -29,12 +504,49 @@ pub struct Workspace {
     /// Content hashes of media files already read, valid while size and
     /// modification time are unchanged.
     hashed: HashMap<PathBuf, (u64, SystemTime, String)>,
+    /// The project whose library was loaded last, and its media stamps by
+    /// hash: how [`Workspace::locate`] knows a file without reading it all.
+    stamps: (Option<PathBuf>, HashMap<String, store::Stamp>),
+    /// The GPU being started on another thread; see [`Workspace::start_gpu_early`].
+    gpu_starting: Option<std::thread::JoinHandle<Result<Renderer>>>,
+    /// The last frame written as a PNG. See [`PngMemo`].
+    png_memo: Option<PngMemo>,
+    png_memo_hits: u64,
+    decoder_asks: u64,
+    /// Media files read whole to hash them, and sampled for a fingerprint
+    /// on use. For tests.
+    full_hashes: u64,
+    fingerprints: u64,
+    /// Decoders left part-way through a file by the last request, newest
+    /// last, by file and frame size. The next request for frames just ahead
+    /// of one reads on from it. Each is a waiting FFmpeg process.
+    /// A decoder nobody has asked for within [`WARM`] is let go, so
+    /// the engine does not hold a source file open while it sits idle.
+    warm: Warm,
+    /// Sound decoders started, for tests.
+    sound_starts: u64,
+    /// Set while mixing for a player, which may start deep sound from a seek.
+    seeking: bool,
+    /// A player's play runs started from a seek, one per source.
+    runs: Vec<Run>,
+    /// From how many seconds into a source a player's sound may start from a seek.
+    seek_depth: i64,
     /// Composited frames kept for reuse. `None`: every render is clean.
     cache: Option<FrameCache>,
     /// Why there is no cache, when there is none.
     cache_note: Option<String>,
-    /// The identity of the decoder, read once.
-    decoder: Option<String>,
+    /// The identity of the decoder, and whether the decoder itself gave it
+    /// to this process or it was read from a note an earlier one left.
+    decoder: Option<(String, bool)>,
+    /// Who the revisions this workspace commits are recorded as made by.
+    author: Option<String>,
+    /// The projects this workspace watches for commits by anyone.
+    watches: Watches,
+    /// The job the current call runs under.
+    job: Job,
+    /// The last peaks made or read, by cache key, so a call that follows
+    /// on the same media reads no file, with or without a cache.
+    peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -63,7 +575,8 @@ enum How {
 
 /// What rendering a run of frames did.
 struct Pass {
-    shown: Vec<Shown>,
+    /// The pictures each frame is made of, lowest first.
+    stacks: Vec<Stack>,
     /// True when any frame came out of the compositor, now or when it was cached.
     composited: bool,
     how: Vec<How>,
@@ -88,15 +601,26 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
     h.update(bytes);
 }
 
+/// One picture drawn over [`Under`] with a transform: a decoded frame of a
+/// media file and where it goes.
+struct Over<'a> {
+    media: &'a str,
+    frame: i64,
+    width: u32,
+    height: u32,
+    placed: Placed,
+}
+
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
-/// what lies under the layers, and every layer that is on screen, in paint
+/// what lies under the layers, the transformed pictures over that in order,
+/// and every layer that is on screen, in paint
 /// order, as its stored state. A layer with a motion also takes the frame
 /// number, which is the only other thing its pose depends on; a layer whose
 /// motion has it off screen takes no part at all.
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, frame: i64) -> Key {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -108,6 +632,19 @@ fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
             field(&mut h, "decoder", decoder.as_bytes());
         }
     }
+    // A frame with nothing over its base has the key it always had.
+    for o in over {
+        field(&mut h, "over media", o.media.as_bytes());
+        field(&mut h, "over source frame", &o.frame.to_le_bytes());
+        field(&mut h, "over source size", &[o.width.to_le_bytes(), o.height.to_le_bytes()].concat());
+        field(&mut h, "over decoder", decoder.as_bytes());
+        let t = &o.placed.transform;
+        field(&mut h, "over transform", &[t.x, t.y, t.scale, t.rotation, t.opacity].map(f64::to_le_bytes).concat());
+        field(&mut h, "over framed size", &[o.placed.width, o.placed.height].map(f64::to_le_bytes).concat());
+        if o.placed.blur > 0.0 {
+            field(&mut h, "over blur", &o.placed.blur.to_le_bytes());
+        }
+    }
     for layer in &scene.layers {
         match &layer.rig {
             None => field(&mut h, "layer", &layer.stored),
@@ -117,6 +654,9 @@ fn frame_key(base: &Sha256, under: &Under, scene: &Scene, frame: i64) -> Key {
             }
             Some(_) => {}
         }
+    }
+    for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
+        field(&mut h, "caption", &cue.stored);
     }
     h.finalize().into()
 }
@@ -138,9 +678,45 @@ const MAX_LISTED_PATH_DATA: usize = 1024;
 struct Scene {
     canvas: Canvas,
     layers: Vec<Drawn>,
+    /// The cues of the caption track a range of frames shows, laid out.
+    captions: Vec<CueDrawn>,
     background: Option<image::Rgba>,
     /// The asset hash of `background`.
     still: Option<String>,
+}
+
+fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
+    lines.iter().flat_map(|l| l.glyphs.iter().map(|g| &g.shape)).collect()
+}
+
+/// A cue laid out, on output frames `first .. end`.
+struct CueDrawn {
+    first: i64,
+    end: i64,
+    laid: crate::captions::Laid,
+    /// The cue's text and resolved style: all that decides how it is drawn.
+    stored: Vec<u8>,
+}
+
+impl CueDrawn {
+    fn covers(&self, frame: i64) -> bool {
+        self.first <= frame && frame < self.end
+    }
+
+    /// Its backing (black at 60%) or its shadow (black at 50%, softened),
+    /// then its text, white.
+    fn groups(&self) -> Vec<Group<'_>> {
+        let shade = [0.0, 0.0, 0.0, 0.6];
+        let mut out = Vec::new();
+        if let Some(backing) = &self.laid.backing {
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0 });
+        }
+        if !self.laid.shadow.is_empty() {
+            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size });
+        }
+        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0 });
+        out
+    }
 }
 
 /// A layer laid out in device space.
@@ -304,10 +880,118 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
     Some(a.map_or(b, |u| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }))
 }
 
+/// A `file://` URL for an absolute path. A Windows path loses its `\\?\`
+/// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
+/// The difference between two states, as [`Workspace::timeline_diff`] gives it.
+fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+    let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
+    let mut clips = ClipChanges::default();
+    for clip in &b.clips {
+        match a.clips.iter().find(|c| c.id == clip.id) {
+            None => clips.added.push(clip.clone()),
+            Some(was) if was != clip => clips.changed.push(clip.clone()),
+            Some(_) => {}
+        }
+    }
+    clips.removed = a.clips.iter().filter(|c| !b.clips.iter().any(|d| d.id == c.id)).map(|c| c.id.clone()).collect();
+    let mut audio_tracks = AudioTrackChanges::default();
+    audio_tracks.changed = b.audio_tracks.iter().filter(|t| !a.audio_tracks.contains(t)).cloned().collect();
+    audio_tracks.removed = a.audio_tracks.iter().filter(|t| !b.audio_tracks.iter().any(|u| u.track == t.track)).map(|t| t.track).collect();
+    let top = |stream: Stream| b.clips.iter().filter(|c| c.stream == stream).map(|c| c.track).max();
+    let tracks = TrackTops { video_top: top(Stream::Video), audio_top: top(Stream::Audio) };
+    let mut sections = Vec::new();
+    if before.name != after.name {
+        sections.push("name".to_string());
+    }
+    if before.canvas != after.canvas {
+        sections.push("canvas".to_string());
+    }
+    if before.background != after.background {
+        sections.push("background".to_string());
+    }
+    if before.layers != after.layers {
+        sections.push("layers".to_string());
+    }
+    let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration));
+    if settings(&before.timeline) != settings(&after.timeline) {
+        sections.push("timeline".to_string());
+    }
+    if a.transitions != b.transitions {
+        sections.push("transitions".to_string());
+    }
+    if a.captions != b.captions {
+        sections.push("captions".to_string());
+    }
+    TimelineDiff { from, to, state_hash, reset: false, clips, audio_tracks, tracks, sections }
+}
+
+fn file_url(path: &str, windows: bool) -> String {
+    let encode = |text: &str, keep: &[u8]| -> String { text.bytes().map(|b| if b.is_ascii_alphanumeric() || keep.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() };
+    if !windows {
+        return format!("file://{}", encode(path, b"/-_.~"));
+    }
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
+    match plain.strip_prefix("UNC/") {
+        Some(share) => format!("file://{}", encode(share, b"/-_.~")),
+        None => format!("file:///{}", encode(&plain, b"/-_.~:")),
+    }
+}
+
+#[cfg(test)]
+mod file_url_tests {
+    use super::file_url;
+
+    #[test]
+    fn hashing_a_file_stops_within_a_megabyte() {
+        use super::{file_sha256, file_sha256_until, sha256_hex};
+        let file = std::env::temp_dir().join(format!("tomada-hash-{}", std::process::id()));
+        std::fs::write(&file, vec![7u8; 5 << 20]).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stopped = file_sha256_until(&file, || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        });
+        assert!(stopped.is_err() && asked.get() == 3);
+        assert_eq!(file_sha256(&file).unwrap(), sha256_hex(&vec![7u8; 5 << 20]));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_path_becomes_a_url_the_other_editor_can_open() {
+        assert_eq!(file_url("/clips/a b.mp4", false), "file:///clips/a%20b.mp4");
+        assert_eq!(file_url(r"\\?\D:\clips\a b.mp4", true), "file:///D:/clips/a%20b.mp4");
+        assert_eq!(file_url(r"C:\clips\a.mp4", true), "file:///C:/clips/a.mp4");
+        assert_eq!(file_url(r"\\?\UNC\server\share\a.mp4", true), "file://server/share/a.mp4");
+    }
+}
+
+/// A name for a media file in an exported folder: its own made portable, and
+/// numbered when another file has it in any case.
+fn package_name(name: &str, taken: &mut HashSet<String>) -> String {
+    let safe = portable_name(name);
+    let (stem, extension) = safe.rsplit_once('.').map_or((safe.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
+    let mut out = safe.clone();
+    let mut n = 2;
+    while !taken.insert(out.to_lowercase()) {
+        out = format!("{stem} {n}{extension}");
+        n += 1;
+    }
+    out
+}
+
 fn file_sha256(file: &Path) -> std::io::Result<String> {
+    file_sha256_until(file, || false)
+}
+
+/// [`file_sha256`], failing at the next megabyte once `stop` says so.
+fn file_sha256_until(file: &Path, stop: impl Fn() -> bool) -> std::io::Result<String> {
     let mut f = std::fs::File::open(file)?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
     loop {
+        if stop() {
+            return Err(std::io::Error::other("stopped"));
+        }
         match f.read(&mut buf)? {
             0 => return Ok(hex(&hasher.finalize())),
             n => hasher.update(&buf[..n]),
@@ -315,8 +999,63 @@ fn file_sha256(file: &Path) -> std::io::Result<String> {
     }
 }
 
+/// Nanoseconds since the Unix epoch; before it counts down.
+fn nanos(t: SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i64,
+        Err(e) => -(e.duration().as_nanos() as i64),
+    }
+}
+
 fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
     pcm.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Most files one `media_import_many` takes.
+const MAX_IMPORT_BATCH: usize = 500;
+
+/// How many files a batch import reads at once: half the processor's
+/// threads, from 1 to 4. Each file runs up to three programs side by side
+/// (its hash, its video index and the decode that counts its sound), so
+/// more would only queue on the processor and the disk.
+/// `TOMADA_IMPORT_JOBS` sets it, from 1 to 16.
+fn import_jobs() -> usize {
+    if let Some(n) = std::env::var("TOMADA_IMPORT_JOBS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        return n.clamp(1, 16);
+    }
+    (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(1, 4)
+}
+
+/// A file to import, checked against the workspace.
+struct ImportTarget {
+    path: String,
+    file: PathBuf,
+    relative: String,
+    name: String,
+    bytes: u64,
+    /// Its hash, when this workspace has read the unchanged file whole before.
+    known: Option<String>,
+    /// Its size and modified time before it was read.
+    stamp: (u64, SystemTime),
+}
+
+/// What reading a file to import found.
+struct ImportRead {
+    probed: Result<(MediaInfo, media::Index)>,
+    /// Its SHA-256, unless it was known already.
+    hashed: Option<std::io::Result<String>>,
+}
+
+/// Read a file to import: its whole content for its hash, while FFmpeg
+/// indexes it, so it takes as long as the slower of the two, not both.
+fn read_import(target: &ImportTarget) -> ImportRead {
+    let hashing = target.known.is_none().then(|| {
+        let file = target.file.clone();
+        std::thread::spawn(move || file_sha256(&file))
+    });
+    let probed = media::probe(&target.file, "", &target.name, &target.relative, target.bytes);
+    let hashed = hashing.map(|h| h.join().unwrap_or_else(|_| Err(std::io::Error::other("the hashing thread failed"))));
+    ImportRead { probed, hashed }
 }
 
 impl Workspace {
@@ -331,7 +1070,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -371,12 +1110,16 @@ impl Workspace {
     pub fn cache_status(&mut self) -> CacheStatus {
         match self.cache.as_mut() {
             Some(cache) => cache.status(),
-            None => CacheStatus { enabled: false, path: None, max_bytes: 0, bytes: 0, entries: 0, hits: 0, misses: 0, stored: 0, evicted: 0, rejected: 0, note: self.cache_note.clone() },
+            None => CacheStatus { enabled: false, path: None, max_bytes: 0, bytes: 0, entries: 0, hits: 0, misses: 0, stored: 0, evicted: 0, rejected: 0, audio_entries: 0, audio_bytes: 0, note: self.cache_note.clone() },
         }
     }
 
-    /// Delete every cached frame. Projects and outputs are not touched.
+    /// Delete every cached frame, decoded sound and peak levels, and the peaks kept in memory. Projects and outputs are not touched.
     pub fn cache_clear(&mut self) -> CacheCleared {
+        // Peaks kept in memory go too: the next call decodes, after checking the file.
+        self.peaks_memo = None;
+        // And the last PNG, so a cleared frame is drawn and kept again.
+        self.png_memo = None;
         self.cache.as_mut().map_or(CacheCleared { entries: 0, bytes: 0 }, |cache| cache.clear())
     }
 
@@ -391,28 +1134,117 @@ impl Workspace {
     /// What every composited frame of a scene depends on besides the frame
     /// itself: this build (its source and locked dependencies), the adapter
     /// that rasterises, the canvas and the frame rate.
-    fn key_base(&mut self, scene: &Scene, rate: Time) -> Result<Sha256> {
-        let adapter = self.renderer()?.adapter().clone();
+    ///
+    /// A source frame that already is the picture is drawn by no adapter, so
+    /// its key names none, and finding it starts no GPU.
+    fn key_base(&mut self, scene: &Scene, rate: Time, drawn: bool) -> Result<Sha256> {
         let mut h = Sha256::new();
         field(&mut h, "tomada frame", &[1]);
         field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
-        for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
-            field(&mut h, name, value.as_bytes());
+        if drawn {
+            let adapter = self.renderer()?.adapter().clone();
+            for (name, value) in [("adapter", &adapter.name), ("backend", &adapter.backend), ("device", &adapter.device_type), ("driver", &adapter.driver)] {
+                field(&mut h, name, value.as_bytes());
+            }
+        } else {
+            field(&mut h, "source frame", b"as decoded");
         }
         field(&mut h, "canvas", &[scene.canvas.width.to_le_bytes(), scene.canvas.height.to_le_bytes()].concat());
         field(&mut h, "frame rate", rate.to_string().as_bytes());
         Ok(h)
     }
 
+    /// The identity of the decoder, asked of the decoder itself once per process.
     fn decoder_id(&mut self) -> Result<String> {
-        if self.decoder.is_none() {
-            self.decoder = Some(media::identity()?);
+        if let Some((id, true)) = &self.decoder {
+            return Ok(id.clone());
         }
-        Ok(self.decoder.clone().unwrap())
+        self.decoder_asks += 1;
+        let id = media::identity()?;
+        self.decoder = Some((id.clone(), true));
+        // Leave a note beside the cache for the next process.
+        if let (Some(cache), Some(stamp)) = (self.cache.as_ref(), media::stamp()) {
+            let _ = std::fs::write(cache.dir().join(DECODER_NOTE), format!("{stamp}\n{id}"));
+        }
+        Ok(id)
+    }
+
+    /// The identity of the decoder without running it, when an earlier
+    /// process left a note of it beside the cache and the program is the same
+    /// file, of the same size, written at the same time. Good for finding
+    /// sound that is already decoded; anything that is about to decode asks
+    /// the decoder itself with [`Workspace::decoder_id`].
+    fn decoder_noted(&mut self) -> Result<String> {
+        if let Some((id, _)) = &self.decoder {
+            return Ok(id.clone());
+        }
+        let noted = || -> Option<String> {
+            let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(DECODER_NOTE)).ok()?;
+            let (stamp, id) = note.rsplit_once('\n')?;
+            (media::stamp()? == stamp && id.len() == 64).then(|| id.to_string())
+        };
+        match noted() {
+            Some(id) => {
+                self.decoder = Some((id.clone(), false));
+                Ok(id)
+            }
+            None => self.decoder_id(),
+        }
     }
 
     pub fn root(&self) -> &Path {
         self.root.path()
+    }
+
+    /// Let paths be inside another folder as well as the root. Relative
+    /// paths still start at the root the workspace was opened with.
+    pub fn add_root(&mut self, dir: impl AsRef<Path>) -> Result<()> {
+        self.root.add(dir.as_ref())
+    }
+
+    /// Follow the desktop app: the folder of every project a running app has
+    /// open counts as a root for as long as the app says it is open, and
+    /// `app_session` lists those projects. `home` is the per-user Tomada
+    /// folder, [`crate::session::home`].
+    pub fn follow_app(&mut self, home: impl Into<PathBuf>) {
+        self.root.follow(home.into());
+    }
+
+    /// The roots of this workspace and the projects open in the desktop app.
+    pub fn app_session(&self) -> AppSession {
+        let shown = |p: &Path| p.to_string_lossy().into_owned();
+        let apps = self.root.app().map(crate::session::sessions).unwrap_or_default();
+        AppSession {
+            roots: self.root.all().iter().map(|r| shown(r)).collect(),
+            following: self.root.app().is_some(),
+            home: self.root.app().map(shown),
+            apps: apps
+                .into_iter()
+                .map(|app| AppInfo {
+                    pid: app.pid,
+                    app_version: app.app_version,
+                    updated: app.updated,
+                    projects: app.projects.into_iter().map(|open| self.open_project(open)).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn open_project(&self, open: crate::session::Open) -> OpenProject {
+        let path = open.path.to_string_lossy().into_owned();
+        // Inside the first root the short relative form reads best; anywhere
+        // else the absolute path is what the tools take.
+        let project = match open.path.parent().and_then(|d| std::fs::canonicalize(d).ok()).zip(open.path.file_name()) {
+            Some((dir, name)) if dir.starts_with(self.root.path()) => self.root.short(&dir.join(name)),
+            _ => path.clone(),
+        };
+        let branch = open.branch.clone().unwrap_or_else(|| "main".into());
+        let tip = self.open(&path).and_then(|conn| store::tip(&conn, &branch));
+        let (revision, note) = match tip {
+            Ok(revision) => (Some(revision), None),
+            Err(e) => (None, Some(e.message)),
+        };
+        OpenProject { path, project, branch: open.branch, shown_revision: open.revision, revision, note }
     }
 
     fn open(&self, project: &str) -> Result<Connection> {
@@ -427,7 +1259,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -439,21 +1271,47 @@ impl Workspace {
         self.project_status(project, None)
     }
 
+    fn status_summary(&mut self, project: &str, revision: Option<i64>) -> Result<serde_json::Value> {
+        let conn = self.open(project)?;
+        let read = store::HistoryRead::new(&conn)?;
+        let (revision, state, state_hash) = read.replay(revision)?;
+        let branches = read.branches()?;
+        let head_revision = store::head(&read.tx)?;
+        let main = branches.iter().find(|b| b.name == store::MAIN).ok_or_else(|| Error::new(Code::Corrupt, "missing main branch"))?;
+        let (assets, embedded_bytes, media) = read.library_counts()?;
+        // Never send a partial state that a caller could mistake for a complete one.
+        Ok(serde_json::json!({
+            "contract": CONTRACT_VERSION, "revision": revision, "state_hash": state_hash,
+            "head_revision": head_revision, "name": state.name, "canvas": state.canvas,
+            "main": { "can_undo": main.can_undo, "can_redo": main.can_redo },
+            "embedded_bytes": embedded_bytes,
+            "counts": { "assets": assets, "media": media, "branches": branches.len(), "layers": state.layers.len() },
+            "timeline": state.timeline.map(|t| serde_json::json!({
+                "frame_rate": t.frame_rate, "audio_rate": t.audio_rate, "master_gain_db": t.master_gain_db,
+                "target_duration": t.target_duration, "clip_count": t.clips.len()
+            })),
+            "hint": "Call project_status with detail=full for state, branches, assets and media."
+        }))
+    }
+
     pub fn project_status(&mut self, project: &str, revision: Option<i64>) -> Result<ProjectStatus> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let assets = store::assets(&conn)?;
+        let read = store::HistoryRead::new(&conn)?;
+        let conn = &read.tx;
+        let (revision, state, state_hash) = read.replay(revision)?;
+        let assets = store::assets(conn)?;
         Ok(ProjectStatus {
             contract: CONTRACT_VERSION.into(),
             revision,
-            head_revision: store::head(&conn)?,
+            head_revision: store::head(conn)?,
             state_hash,
             state,
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
-            branches: store::branches(&conn)?,
+            branches: read.branches()?,
             media: {
-                let mut media: Vec<MediaInfo> = store::media_library(&conn)?.into_values().map(|m| m.info).collect();
+                let mut media = store::media_infos(conn)?;
+                media.iter_mut().for_each(|m| self.place(conn, m));
                 media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
                 media
             },
@@ -486,48 +1344,609 @@ impl Workspace {
     /// its frame times. Importing the same bytes from a new place relinks it.
     pub fn media_import(&mut self, project: &str, path: &str) -> Result<MediaInfo> {
         let mut conn = self.open(project)?;
+        let target = self.import_target(path)?;
+        if let Some(info) = Self::imported_unchanged(&self.imported_by_path(&conn)?, &target) {
+            return Ok(info);
+        }
+        let read = read_import(&target);
+        self.finish_import(&mut conn, &target, read)
+    }
+
+    /// What a project holds that lets an import of an unchanged file read
+    /// nothing: by the path each media was imported from, its record and
+    /// the size and modified time of its stamp. Read once per call, without
+    /// any frame index.
+    fn imported_by_path(&self, conn: &Connection) -> Result<HashMap<String, Vec<(MediaInfo, u64, i64)>>> {
+        let stamps = store::media_stamps(conn)?;
+        let mut out: HashMap<String, Vec<(MediaInfo, u64, i64)>> = HashMap::new();
+        for mut info in store::media_infos(conn)? {
+            self.place(conn, &mut info);
+            if let Some(stamp) = stamps.get(&info.hash) {
+                let (size, modified) = (stamp.size, stamp.modified_ns);
+                out.entry(info.path.clone()).or_default().push((info, size, modified));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The media this project already holds for the file, when it was
+    /// imported from the same path and the file still has the size and
+    /// modified time its stamp records (decision 0044): importing it again
+    /// then reads nothing. Several media may have been imported from one
+    /// path as its content changed; the one whose stamp matches is the one.
+    /// A file `media_verify` found changed has no stamp, so it is read again.
+    fn imported_unchanged(known: &HashMap<String, Vec<(MediaInfo, u64, i64)>>, target: &ImportTarget) -> Option<MediaInfo> {
+        let (size, modified) = target.stamp;
+        known.get(&target.relative)?.iter().find(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
+    }
+
+    /// Import many files at once, reading up to [`import_jobs`] of them side
+    /// by side. Each path is imported or refused on its own, and the reply
+    /// lists every path in the order given. Nothing is stored until every
+    /// file has been read, so a cancel keeps nothing; it takes effect once
+    /// the files being read are done, and no new one is started.
+    pub fn media_import_many(&mut self, project: &str, paths: &[String]) -> Result<MediaImports> {
+        if paths.is_empty() || paths.len() > MAX_IMPORT_BATCH {
+            return Err(Error::new(Code::InvalidRequest, format!("paths must list 1 to {MAX_IMPORT_BATCH} files")));
+        }
+        let mut conn = self.open(project)?;
+        let targets: Vec<Result<ImportTarget>> = paths.iter().map(|p| self.import_target(p)).collect();
+        let known = self.imported_by_path(&conn)?;
+        let unchanged: Vec<Option<MediaInfo>> = targets.iter().map(|t| t.as_ref().ok().and_then(|t| Self::imported_unchanged(&known, t))).collect();
+        let todo: Vec<usize> = (0..targets.len()).filter(|i| targets[*i].is_ok() && unchanged[*i].is_none()).collect();
+        let jobs = import_jobs().min(todo.len()).max(1);
+        let mut reads: Vec<Option<ImportRead>> = (0..targets.len()).map(|_| None).collect();
+        let job = self.job.clone();
+        job.progress(0.0, "reading media");
+        let stop = AtomicBool::new(false);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            for _ in 0..jobs {
+                let (send, targets, todo, stop, next) = (send.clone(), &targets, &todo, &stop, &next);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        let Ok(target) = &targets[i] else { continue };
+                        if send.send((i, read_import(target))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(send);
+            let mut done = 0;
+            for (i, read) in receive {
+                reads[i] = Some(read);
+                done += 1;
+                if job.is_cancelled() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                job.progress(done as f64 / todo.len().max(1) as f64, "reading media");
+            }
+        });
+        job.check()?;
+        let mut out = Vec::with_capacity(paths.len());
+        for (((path, target), read), unchanged) in paths.iter().zip(targets).zip(reads).zip(unchanged) {
+            let outcome = target.and_then(|target| {
+                if let Some(info) = unchanged {
+                    return Ok(info);
+                }
+                let read = read.ok_or_else(|| Error::new(Code::Media, format!("{path:?} was not read")))?;
+                self.finish_import(&mut conn, &target, read)
+            });
+            out.push(match outcome {
+                Ok(info) => MediaImport { path: path.clone(), media: Some(info), error: None },
+                Err(e) => MediaImport { path: path.clone(), media: None, error: Some(e) },
+            });
+        }
+        let imported = out.iter().filter(|r| r.media.is_some()).count();
+        Ok(MediaImports { imported, failed: out.len() - imported, jobs: jobs as u32, results: out })
+    }
+
+    /// What importing `path` needs before the file is read: checked here,
+    /// on the workspace, so the reading can run on another thread.
+    fn import_target(&self, path: &str) -> Result<ImportTarget> {
         let extension = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if !media::EXTENSIONS.contains(&extension.as_str()) {
             return Err(Error::new(Code::InvalidRequest, format!("media must be one of {:?}", media::EXTENSIONS)));
         }
         let file = self.root.existing(path, &extension)?;
-        let hash = self.hash_of(&file)?;
-        let relative = file.strip_prefix(self.root.path()).unwrap_or(&file).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        let (info, index) = media::probe(&file, &hash, &name, &relative, bytes)?;
-        store::import_media(&mut conn, &info, &index)?;
+        Ok(ImportTarget {
+            path: path.to_string(),
+            relative: self.root.short(&file),
+            name: file.file_name().unwrap().to_string_lossy().into_owned(),
+            bytes: std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
+            known: self.known_hash(&file)?,
+            stamp: Self::size_and_time(&file)?,
+            file,
+        })
+    }
+
+    /// Store what [`read_import`] found: the hash, the media and its stamp.
+    fn finish_import(&mut self, conn: &mut Connection, target: &ImportTarget, read: ImportRead) -> Result<MediaInfo> {
+        let file = &target.file;
+        // A file rewritten after it was looked at may pair a hash of one
+        // content with the index of another: refuse it rather than store that.
+        if Self::size_and_time(file).ok() != Some(target.stamp) {
+            return Err(Error::new(Code::Media, format!("{:?} changed while it was being imported; import it again once it is written", target.path)));
+        }
+        let hash = match (&target.known, read.hashed) {
+            (Some(hash), _) => hash.clone(),
+            (None, Some(hashed)) => self.hashed_now(file, target.stamp, hashed)?,
+            (None, None) => return Err(Error::new(Code::Io, format!("hashing {:?} failed", target.path))),
+        };
+        let (mut info, index) = read.probed?;
+        info.hash = hash;
+        store::import_media(conn, &info, &index)?;
+        // What the file looked like when it was read, so a later process need
+        // not read it all; it is unchanged since, as checked above.
+        let (size, modified) = target.stamp;
+        if let Ok(sample) = media::sampled_fingerprint(file, size) {
+            store::set_media_stamp(conn, &info.hash, &store::Stamp { size, modified_ns: nanos(modified), sample })?;
+        }
         Ok(info)
     }
 
+    /// How many decoders are waiting for a request that follows on. For tests.
+    #[doc(hidden)]
+    pub fn kept_decoders(&self) -> usize {
+        self.warm.len().0
+    }
+
+    /// How many play runs started from a seek this workspace holds. For tests.
+    #[doc(hidden)]
+    pub fn play_runs(&self) -> usize {
+        self.runs.len()
+    }
+
+    /// Start a player's sound from a seek from `seconds` into a source
+    /// rather than the default. For tests that need a seek near the start.
+    #[doc(hidden)]
+    pub fn set_seek_depth(&mut self, seconds: i64) {
+        self.seek_depth = seconds;
+    }
+
+    /// How many sound decoders this workspace has started, rather than read
+    /// on from one already going. For tests.
+    #[doc(hidden)]
+    pub fn sound_decoders_started(&self) -> u64 {
+        self.sound_starts
+    }
+
+    /// Start the GPU now on another thread, so the first frame that needs it
+    /// does not wait the few hundred milliseconds it takes. A server calls
+    /// this as it starts; whatever needs the GPU first waits for it there.
+    /// `TOMADA_GPU_EARLY=0` turns this off, so the GPU starts only when a
+    /// frame is first drawn.
+    pub fn start_gpu_early(&mut self) {
+        if std::env::var_os("TOMADA_GPU_EARLY").is_some_and(|v| v == "0") {
+            return;
+        }
+        if self.renderer.is_none() && self.gpu_starting.is_none() {
+            self.gpu_starting = std::thread::Builder::new().name("tomada-gpu".into()).spawn(Renderer::new).ok();
+        }
+    }
+
+    /// Whether this workspace has started a GPU. For tests.
+    ///
+    /// A GPU started early is waited for when the workspace is dropped: a
+    /// process that ends while a driver is part-way through starting can crash.
+    #[doc(hidden)]
+    pub fn gpu_started(&self) -> bool {
+        self.renderer.is_some() || self.gpu_starting.is_some()
+    }
+
+    /// How many PNGs were written from the memo of the last one, and how many
+    /// times the decoder was asked who it is. For tests.
+    #[doc(hidden)]
+    pub fn output_counters(&self) -> (u64, u64) {
+        (self.png_memo_hits, self.decoder_asks)
+    }
+
+    /// How many media files this workspace has read whole to hash. For tests.
+    #[doc(hidden)]
+    pub fn media_full_hashes(&self) -> u64 {
+        self.full_hashes
+    }
+
+    /// How many times this workspace sampled a media file's fingerprint
+    /// because its modified time had moved. For tests.
+    #[doc(hidden)]
+    pub fn media_fingerprints(&self) -> u64 {
+        self.fingerprints
+    }
+
+    /// How many sound decoders are waiting for a request that reads on. For tests.
+    #[doc(hidden)]
+    pub fn kept_sound_decoders(&self) -> usize {
+        self.warm.len().1
+    }
+
     fn hash_of(&mut self, file: &Path) -> Result<String> {
-        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
-        let meta = std::fs::metadata(file).map_err(io)?;
-        let stamp = (meta.len(), meta.modified().map_err(io)?);
-        if let Some((len, modified, hash)) = self.hashed.get(file) {
-            if (*len, *modified) == stamp {
-                return Ok(hash.clone());
+        match self.known_hash(file)? {
+            Some(hash) => Ok(hash),
+            None => {
+                let stamp = Self::size_and_time(file)?;
+                let hashed = file_sha256_until(file, || self.job.is_cancelled());
+                self.job.check()?;
+                self.hashed_now(file, stamp, hashed)
             }
         }
-        let hash = file_sha256(file).map_err(io)?;
+    }
+
+    /// The hash of a file already read whole by this workspace, while its
+    /// size and modified time are unchanged.
+    fn known_hash(&self, file: &Path) -> Result<Option<String>> {
+        let stamp = Self::size_and_time(file)?;
+        Ok(self.hashed.get(file).filter(|(len, modified, _)| (*len, *modified) == stamp).map(|(_, _, hash)| hash.clone()))
+    }
+
+    fn size_and_time(file: &Path) -> Result<(u64, SystemTime)> {
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+        let meta = std::fs::metadata(file).map_err(io)?;
+        Ok((meta.len(), meta.modified().map_err(io)?))
+    }
+
+    /// Remember a hash just read whole, under the size and modified time
+    /// the file had before it was read.
+    fn hashed_now(&mut self, file: &Path, stamp: (u64, SystemTime), hashed: std::io::Result<String>) -> Result<String> {
+        self.full_hashes += 1;
+        let hash = hashed.map_err(|e| Error::new(Code::Io, format!("reading {}: {e}", file.display())))?;
         self.hashed.insert(file.to_path_buf(), (stamp.0, stamp.1, hash.clone()));
         Ok(hash)
     }
 
-    /// The file behind a media record, verified by content. A missing or
-    /// changed file is an error naming the exact media needed; nothing else
-    /// is ever used in its place.
+    /// Read the whole of each media file, or of those named, and check it
+    /// is the content imported. A file that is records a fresh stamp, so
+    /// later uses check it quickly again.
+    pub fn media_verify(&mut self, project: &str, only: Option<&[String]>) -> Result<MediaVerified> {
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        let mut hashes: Vec<&String> = match only {
+            Some(only) => {
+                for hash in only {
+                    if !library.contains_key(hash) {
+                        return Err(Error::new(Code::NotFound, format!("media {hash} is not imported in this project")));
+                    }
+                }
+                only.iter().collect()
+            }
+            None => library.keys().collect(),
+        };
+        hashes.sort();
+        hashes.dedup();
+        let mut out = Vec::new();
+        for hash in hashes {
+            self.job.check()?;
+            let info = &library[hash].info;
+            let mut check = MediaCheck { hash: hash.clone(), name: info.name.clone(), path: info.path.clone(), status: MediaCheckStatus::Missing, found_sha256: None };
+            if let Ok(file) = self.media_file(info) {
+                let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+                let meta = std::fs::metadata(&file).map_err(io)?;
+                self.full_hashes += 1;
+                let found = file_sha256(&file).map_err(io)?;
+                if found == *hash {
+                    check.status = MediaCheckStatus::Ok;
+                    let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
+                    let stamp = store::Stamp { size, modified_ns: nanos(modified), sample: media::sampled_fingerprint(&file, size).map_err(io)? };
+                    store::set_media_stamp(&conn, hash, &stamp)?;
+                    self.stamps.1.insert(hash.clone(), stamp);
+                    self.hashed.insert(file, (size, modified, found));
+                } else {
+                    // Proven different: no stamp may pass it again, so its next use is refused.
+                    store::clear_media_stamp(&conn, hash)?;
+                    self.stamps.1.remove(hash);
+                    self.hashed.remove(&file);
+                    check.status = MediaCheckStatus::Changed;
+                    check.found_sha256 = Some(found);
+                }
+            }
+            out.push(check);
+        }
+        Ok(MediaVerified { media: out })
+    }
+
+    /// The media a request names: its SHA-256, or its file name when
+    /// exactly one media of the project has that name.
+    fn media_named(library: &Library, media: &str) -> Result<MediaInfo> {
+        if let Some(found) = library.get(media) {
+            return Ok(found.info.clone());
+        }
+        let named: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| m.name == media).collect();
+        match named[..] {
+            [one] => Ok(one.clone()),
+            [] => Err(Error::new(Code::NotFound, format!("no media {media:?} in this project: give the SHA-256 media_import returned, or the file name; project_status lists the media"))),
+            _ => Err(Error::new(Code::InvalidRequest, format!("{} media are named {media:?}; give the SHA-256 of the one you mean: {}", named.len(), named.iter().map(|m| m.hash.as_str()).collect::<Vec<_>>().join(", ")))),
+        }
+    }
+
+    /// Names a media file's peaks: its content and the decoder that reads it.
+    fn peaks_key(hash: &str, decoder: &str) -> Key {
+        let mut h = Sha256::new();
+        field(&mut h, "tomada peaks", &[peaks::VERSION]);
+        field(&mut h, "decoder", decoder.as_bytes());
+        field(&mut h, "media", hash.as_bytes());
+        h.finalize().into()
+    }
+
+    /// The peak levels of a media file's whole sound, and whether they were
+    /// already made. Kept in the cache by the file's content and the
+    /// decoder, so a second call reads them; made by one decode of the whole
+    /// sound otherwise, after the file is checked against its stamp
+    /// (decision 0044). The decode follows the job: it reports progress and
+    /// stops when cancelled.
+    fn peaks_of(&mut self, info: &MediaInfo, audio: &AudioInfo) -> Result<(Arc<Vec<i16>>, bool)> {
+        let key = Self::peaks_key(&info.hash, &self.decoder_noted()?);
+        if let Some((_, bins)) = self.peaks_memo.as_ref().filter(|(k, _)| *k == key) {
+            return Ok((bins.clone(), true));
+        }
+        if let Some(bins) = self.cache.as_mut().and_then(|c| c.get_peaks(&key)) {
+            let bins = Arc::new(bins);
+            self.peaks_memo = Some((key, bins.clone()));
+            return Ok((bins, true));
+        }
+        let file = self.locate(info)?;
+        // About to decode: the decoder names itself, not a note of it.
+        let key = Self::peaks_key(&info.hash, &self.decoder_id()?);
+        let job = self.job.clone();
+        let total = audio.samples.max(1) as f64;
+        let mut binner = peaks::Binner::new(audio.sample_rate, audio.channels, peaks::bin_count(audio.samples, audio.sample_rate));
+        job.check()?;
+        job.progress(0.0, "reading sound");
+        media::stream_audio(&file, audio.channels, |pcm| {
+            job.check()?;
+            binner.feed(pcm);
+            job.progress(binner.samples() as f64 / total, "reading sound");
+            Ok(())
+        })?;
+        let bins = Arc::new(binner.finish());
+        if let Some(cache) = self.cache.as_mut() {
+            cache.put_peaks(&key, &bins);
+        }
+        self.peaks_memo = Some((key, bins.clone()));
+        Ok((bins, false))
+    }
+
+    /// The bins `start_s .. end_s` covers, of `total`: from the bin that
+    /// holds the start to the one that holds the last instant before the end.
+    fn peak_range(total: usize, start_s: Option<f64>, end_s: Option<f64>) -> Result<(usize, usize)> {
+        let bad = |m: String| Err(Error::new(Code::InvalidRequest, m));
+        let per = peaks::BINS_PER_SECOND as f64;
+        let length = total as f64 / per;
+        let (start, end) = (start_s.unwrap_or(0.0), end_s.unwrap_or(length));
+        if !start.is_finite() || !end.is_finite() || start < 0.0 {
+            return bad("start_s and end_s are seconds from the start of the sound: numbers, start_s at least 0".into());
+        }
+        if end <= start {
+            return bad(format!("end_s ({end}) must be after start_s ({start})"));
+        }
+        // A thousandth of a bin of slack, so 0.3 s is bin 300 and not 301 after rounding.
+        let first = (start * per + 1e-6).floor() as usize;
+        if first >= total {
+            return bad(format!("start_s {start} is at or after the end of the sound, which lasts {length} s"));
+        }
+        let end = ((end * per - 1e-6).ceil().max(0.0) as usize).clamp(first + 1, total);
+        Ok((first, end))
+    }
+
+    /// A media file's sound as peak levels: mixed to mono at its own rate,
+    /// one per millisecond, each the largest absolute sample in it, from 0
+    /// to 32767. `columns` makes fewer, each the largest of an even share of
+    /// the range. A file without sound is an answer that says so, not an
+    /// error. Reads only.
+    pub fn media_peaks(&mut self, project: &str, media: &str, start_s: Option<f64>, end_s: Option<f64>, columns: Option<u32>, format: Option<PeaksFormat>) -> Result<MediaPeaks> {
+        if columns == Some(0) {
+            return Err(Error::new(Code::InvalidRequest, "columns must be 1 or more"));
+        }
+        let format = format.unwrap_or(PeaksFormat::Base64);
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let info = Self::media_named(&library, media)?;
+        let mut out = MediaPeaks {
+            media: info.hash.clone(),
+            name: info.name.clone(),
+            has_audio: false,
+            note: None,
+            sample_rate: None,
+            channels: None,
+            source_start: None,
+            duration_s: 0.0,
+            start_s: 0.0,
+            end_s: 0.0,
+            bins_per_second: peaks::BINS_PER_SECOND as u32,
+            count: 0,
+            seconds_per_value: 1.0 / peaks::BINS_PER_SECOND as f64,
+            cached: false,
+            peaks: None,
+            values: None,
+        };
+        let Some(audio) = info.audio.clone() else {
+            out.note = Some(format!("{} has no sound, only picture, so it has no levels to show", info.name));
+            return Ok(out);
+        };
+        // Refuse an array too long to read before decoding anything.
+        let (first, end) = Self::peak_range(peaks::bin_count(audio.samples, audio.sample_rate), start_s, end_s)?;
+        let too_many = |n: usize| (format == PeaksFormat::Array && n > PEAKS_ARRAY_MAX).then(|| Error::new(Code::InvalidRequest, format!("that range is {n} values, and format array returns at most {PEAKS_ARRAY_MAX}: pass columns, such as 200, or use format base64")));
+        if let Some(e) = too_many(columns.map_or(end - first, |c| (c as usize).min(end - first))) {
+            return Err(e);
+        }
+        let (bins, cached) = self.peaks_of(&info, &audio)?;
+        // The decode may count a few samples more or fewer than the import did.
+        let (first, end) = Self::peak_range(bins.len(), start_s, end_s)?;
+        let values = peaks::downsample(&bins[first..end], columns.map_or(0, |c| c as usize));
+        if let Some(e) = too_many(values.len()) {
+            return Err(e);
+        }
+        let per = peaks::BINS_PER_SECOND as f64;
+        out.has_audio = true;
+        out.sample_rate = Some(audio.sample_rate);
+        out.channels = Some(audio.channels);
+        out.source_start = Some(audio.start);
+        out.duration_s = audio.samples as f64 / audio.sample_rate as f64;
+        out.start_s = first as f64 / per;
+        out.end_s = end as f64 / per;
+        out.count = values.len();
+        out.seconds_per_value = (end - first) as f64 / per / values.len().max(1) as f64;
+        out.cached = cached;
+        match format {
+            PeaksFormat::Base64 => out.peaks = Some(audio::base64(&values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())),
+            PeaksFormat::Array => out.values = Some(values),
+        }
+        Ok(out)
+    }
+
+    /// The quiet stretches of a media file's sound: runs of milliseconds
+    /// whose peak is at or under `threshold_db` dBFS (default -40), at least
+    /// `min_duration_s` long (default 0.3), from the same peaks as
+    /// [`Workspace::media_peaks`]. Reads only.
+    pub fn media_silences(&mut self, project: &str, media: &str, start_s: Option<f64>, end_s: Option<f64>, threshold_db: Option<f64>, min_duration_s: Option<f64>) -> Result<MediaSilences> {
+        let threshold_db = threshold_db.unwrap_or(-40.0);
+        let min_duration_s = min_duration_s.unwrap_or(0.3);
+        if !threshold_db.is_finite() || !(-120.0..=0.0).contains(&threshold_db) {
+            return Err(Error::new(Code::InvalidRequest, "threshold_db must be between -120 and 0 (dBFS)"));
+        }
+        if !min_duration_s.is_finite() || !(0.001..=3600.0).contains(&min_duration_s) {
+            return Err(Error::new(Code::InvalidRequest, "min_duration_s must be between 0.001 and 3600 seconds"));
+        }
+        let conn = self.open(project)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let info = Self::media_named(&library, media)?;
+        let mut out = MediaSilences {
+            media: info.hash.clone(),
+            name: info.name.clone(),
+            has_audio: false,
+            summary: format!("{} has no sound, only picture, so it has no quiet stretches to find", info.name),
+            source_start: None,
+            duration_s: 0.0,
+            start_s: 0.0,
+            end_s: 0.0,
+            threshold_db,
+            min_duration_s,
+            count: 0,
+            total_s: 0.0,
+            longest_s: 0.0,
+            silences: Vec::new(),
+            cached: false,
+        };
+        let Some(audio) = info.audio.clone() else { return Ok(out) };
+        Self::peak_range(peaks::bin_count(audio.samples, audio.sample_rate), start_s, end_s)?;
+        let (bins, cached) = self.peaks_of(&info, &audio)?;
+        let (first, end) = Self::peak_range(bins.len(), start_s, end_s)?;
+        let per = peaks::BINS_PER_SECOND as f64;
+        let min_bins = ((min_duration_s * per - 1e-6).ceil() as usize).max(1);
+        let runs = peaks::silences(&bins[first..end], peaks::silent_level(threshold_db), min_bins);
+        out.silences = runs.iter().map(|(a, b)| Silence { start_s: (first + a) as f64 / per, end_s: (first + b) as f64 / per }).collect();
+        let longest = runs.iter().max_by_key(|(a, b)| (b - a, std::cmp::Reverse(*a))).copied();
+        out.has_audio = true;
+        out.source_start = Some(audio.start);
+        out.duration_s = audio.samples as f64 / audio.sample_rate as f64;
+        out.start_s = first as f64 / per;
+        out.end_s = end as f64 / per;
+        out.count = runs.len();
+        out.total_s = runs.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / per;
+        out.longest_s = longest.map_or(0.0, |(a, b)| (b - a) as f64 / per);
+        out.cached = cached;
+        let under = format!("of {min_duration_s} s or more at or under {threshold_db} dBFS");
+        out.summary = match (runs.len(), longest) {
+            (_, None) => format!("No quiet stretch {under} between {} s and {} s", out.start_s, out.end_s),
+            (n, Some((a, _))) => format!(
+                "{n} quiet stretch{} {under} between {} s and {} s, {} s in all; the longest is {} s, from {} s",
+                if n == 1 { "" } else { "es" },
+                out.start_s,
+                out.end_s,
+                out.total_s,
+                out.longest_s,
+                (first + a) as f64 / per
+            ),
+        };
+        Ok(out)
+    }
+
+    /// A path stored as `./…` starts at the project's own folder, so that a
+    /// project and its media can move together (see
+    /// [`Workspace::project_export`]). Everything past this point takes a
+    /// path from the root, or in full, as an import gives it.
+    fn place(&self, conn: &Connection, info: &mut MediaInfo) {
+        let folder = conn.path().and_then(|p| Path::new(p).parent());
+        if let Some(file) = folder.and_then(|dir| beside(dir, &info.path)) {
+            info.path = self.root.short(&file);
+        }
+    }
+
+    /// The file at a media record's path, inside the roots once links are
+    /// followed. A path still written `./…` is one [`Workspace::place`]
+    /// would not take.
+    fn media_file(&self, info: &MediaInfo) -> Result<PathBuf> {
+        if info.path.starts_with("./") {
+            return Err(Error::new(Code::UnsafePath, format!("media {:?} (sha256 {}) has the path {:?}, which leads out of the project's folder; import the file from where it is with media_import", info.name, info.hash, info.path)));
+        }
+        let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        self.root.existing(&info.path, &extension)
+    }
+
+    /// A project's media, with their stamps ready for [`Workspace::locate`].
+    fn library(&mut self, conn: &Connection) -> Result<Library> {
+        let mut library = store::media_library(conn)?;
+        library.values_mut().for_each(|m| self.place(conn, &mut m.info));
+        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(conn)?);
+        Ok(library)
+    }
+
+    /// Record a checked file's stamp in the project its library came from.
+    /// A project that cannot be written to is checked again next time.
+    fn keep_stamp(&mut self, hash: &str, stamp: store::Stamp) {
+        if let Some(project) = &self.stamps.0 {
+            if let Ok(conn) = store::open(project) {
+                let _ = store::set_media_stamp(&conn, hash, &stamp);
+            }
+        }
+        self.stamps.1.insert(hash.to_string(), stamp);
+    }
+
+    /// The file behind a media record, checked against what was imported. A
+    /// missing or changed file is an error naming the exact media needed;
+    /// nothing else is ever used in its place. A file whose size and modified
+    /// time match its stamp is taken as it is; if only the time moved, a
+    /// sampled fingerprint decides; without a stamp the whole file is hashed
+    /// once and a stamp recorded (decision 0044).
     fn locate(&mut self, media: &MediaInfo) -> Result<PathBuf> {
-        let extension = Path::new(&media.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
         let file = self
-            .root
-            .existing(&media.path, &extension)
-            .map_err(|_| Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)))?;
-        let found = self.hash_of(&file)?;
-        if found != media.hash {
-            return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {found}); {wanted} is needed and a different file is never used in its place", media.path)));
+            .media_file(media)
+            .map_err(|e| if media.path.starts_with("./") { e } else { Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)) })?;
+        let changed = |how: String| Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported ({how}); {wanted} is needed and a different file is never used in its place", media.path));
+        let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
+        let meta = std::fs::metadata(&file).map_err(io)?;
+        let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
+        if let Some((len, time, hash)) = self.hashed.get(&file) {
+            if (*len, *time) == (size, modified) && *hash == media.hash {
+                return Ok(file);
+            }
         }
+        let modified_ns = nanos(modified);
+        if let Some(stamp) = self.stamps.1.get(&media.hash).cloned() {
+            if stamp.size != size {
+                return Err(changed(format!("{size} bytes, not {}", stamp.size)));
+            }
+            if stamp.modified_ns != modified_ns {
+                self.fingerprints += 1;
+                if media::sampled_fingerprint(&file, size).map_err(io)? != stamp.sample {
+                    return Err(changed("its sampled content differs".into()));
+                }
+                self.keep_stamp(&media.hash, store::Stamp { modified_ns, ..stamp });
+            }
+        } else {
+            let found = self.hash_of(&file)?;
+            if found != media.hash {
+                return Err(changed(format!("sha256 is now {found}")));
+            }
+            let sample = media::sampled_fingerprint(&file, size).map_err(io)?;
+            self.keep_stamp(&media.hash, store::Stamp { size, modified_ns, sample });
+        }
+        self.hashed.insert(file.clone(), (size, modified, media.hash.clone()));
         Ok(file)
     }
 
@@ -538,7 +1957,78 @@ impl Workspace {
 
     /// Commit a batch at the tip of a branch. `expected_revision` must be that tip.
     pub fn edit_apply_on(&mut self, project: &str, branch: &str, expected_revision: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>) -> Result<Commit> {
-        store::commit(&mut self.open(project)?, branch, expected_revision, ops, batch_id, label)
+        let author = self.author.clone();
+        self.committing(project, |conn| store::commit(conn, branch, expected_revision, ops, batch_id, label, author.as_deref()), |c| c.revision)
+    }
+
+    /// Run a commit with the watch list held, and mark what it made as this
+    /// workspace's own before any watch can see it.
+    fn committing<T>(&mut self, project: &str, commit: impl FnOnce(&mut Connection) -> Result<T>, revision: impl Fn(&T) -> i64) -> Result<T> {
+        let path = self.root.existing(project, "toma")?;
+        let mut conn = store::open(&path)?;
+        let watches = self.watches.clone();
+        let mut list = watches.lock();
+        let done = commit(&mut conn)?;
+        if list.own(&path, revision(&done)) {
+            drop(list);
+            watches.wake();
+        }
+        Ok(done)
+    }
+
+    /// Record the revisions this workspace commits as made by `author`, such
+    /// as the name of the MCP client. `None` records none. It is kept beside
+    /// the history and changes no state or hash.
+    pub fn set_author(&mut self, author: Option<&str>) {
+        self.author = author.map(str::to_string);
+    }
+
+    /// Run the calls that follow under `job`, which another thread can
+    /// cancel and which is told how far each render has got: `render_range`,
+    /// `render_audio`, and every other call that mixes sound or draws frames.
+    /// Returns the job it replaces.
+    pub fn set_job(&mut self, job: Job) -> Job {
+        std::mem::replace(&mut self.job, job)
+    }
+
+    /// Watch a branch of a project for commits made by anyone, this
+    /// workspace included. The server sends what [`Workspace::poll_watches`]
+    /// finds as notifications; an SDK caller calls it itself.
+    pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
+        let path = self.root.existing(project, "toma")?;
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN))
+    }
+
+    pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
+        let path = self.root.existing(project, "toma")?;
+        Ok(Unwatched { project: project.into(), was_watching: self.watches.remove(&path) })
+    }
+
+    /// Look at every watched project once. See [`Watches::poll`].
+    pub fn poll_watches(&self) -> Vec<WatchEvent> {
+        self.watches.poll()
+    }
+
+    /// The watch list, shared, for a thread that polls it.
+    pub fn watches(&self) -> Watches {
+        self.watches.clone()
+    }
+
+    /// What changed between two revisions, in either direction and across
+    /// branches. A `from_revision` the file does not hold gives `reset`.
+    pub fn timeline_diff(&mut self, project: &str, from_revision: i64, to_revision: i64) -> Result<TimelineDiff> {
+        let conn = self.open(project)?;
+        let read = store::HistoryRead::new(&conn)?;
+        let (to, after, state_hash) = read.replay(Some(to_revision))?;
+        let before = match read.replay(Some(from_revision)) {
+            Ok((_, state, _)) => state,
+            Err(e) if e.code == Code::NotFound => {
+                return Ok(TimelineDiff { from: from_revision, to, state_hash, reset: true, clips: ClipChanges::default(), audio_tracks: AudioTrackChanges::default(), tracks: TrackTops::default(), sections: Vec::new() });
+            }
+            Err(e) => return Err(e),
+        };
+        drop(read);
+        Ok(diff(from_revision, to, state_hash, &before, &after))
     }
 
     pub fn edit_undo(&mut self, project: &str, expected_revision: i64) -> Result<Undo> {
@@ -546,7 +2036,18 @@ impl Workspace {
     }
 
     pub fn edit_undo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Undo> {
-        store::undo(&mut self.open(project)?, branch, expected_revision)
+        let author = self.author.clone();
+        self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
+    }
+
+    /// Make again the edit the newest undo took back. See [`store::redo`].
+    pub fn edit_redo(&mut self, project: &str, expected_revision: i64) -> Result<Redo> {
+        self.edit_redo_on(project, store::MAIN, expected_revision)
+    }
+
+    pub fn edit_redo_on(&mut self, project: &str, branch: &str, expected_revision: i64) -> Result<Redo> {
+        let author = self.author.clone();
+        self.committing(project, |conn| store::redo(conn, branch, expected_revision, author.as_deref()), |r| r.revision)
     }
 
     /// Start a named version at any saved revision. Existing branches are untouched.
@@ -572,7 +2073,12 @@ impl Workspace {
 
     fn renderer(&mut self) -> Result<&mut Renderer> {
         if self.renderer.is_none() {
-            self.renderer = Some(Renderer::new()?);
+            let started = self.gpu_starting.take().map(|t| t.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "starting the GPU failed"))));
+            self.renderer = Some(match started {
+                Some(Ok(renderer)) => renderer,
+                // Started early and failed: try once more here, for the error of this call.
+                _ => Renderer::new()?,
+            });
         }
         Ok(self.renderer.as_mut().unwrap())
     }
@@ -614,45 +2120,81 @@ impl Workspace {
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
         let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
-        Ok(Scene { canvas: state.canvas, layers, background, still: state.background.clone() })
+        Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone() })
+    }
+
+    /// The cues that show on output frames `first .. end`, laid out, unless
+    /// the caption track is hidden.
+    fn lay_captions(conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
+        let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        // Each imported font is read once.
+        let mut read: HashMap<String, Vec<u8>> = HashMap::new();
+        for cue in &track.cues {
+            let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
+            if b <= first || a >= end || a >= b {
+                continue;
+            }
+            let style = crate::captions::style_of(&track.style, cue);
+            let imported = crate::captions::fonts_of(&track.style, cue);
+            for hash in &imported {
+                if !read.contains_key(hash) {
+                    read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+                }
+            }
+            let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
+            let laid = crate::captions::lay(&fonts, cue, &style, canvas)?;
+            // The text, the style and every font it may draw from.
+            let stored = serde_json::to_vec(&(&cue.text, &style, &imported)).expect("a cue serialises");
+            out.push(CueDrawn { first: a, end: b, laid, stored });
+        }
+        Ok(out)
     }
 
     /// Composite the scene over `picture`, or over the still background when
-    /// there is none. With a frame, every layer is as its motion has it then;
-    /// without one, every layer is at rest.
-    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, frame: Option<i64>) -> Result<Vec<u8>> {
+    /// there is none, with every picture of `over` drawn on that by its
+    /// transform. With a frame, every layer is as its motion has it then;
+    /// without one, every layer is at rest. With a frame, the cues
+    /// that show on it are drawn over everything.
+    fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[(image::Rgba, Placed)], frame: Option<i64>) -> Result<Vec<u8>> {
         let made = scene.made(frame)?;
-        let groups = scene.groups(&made);
-        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &groups)
+        let mut groups = scene.groups(&made);
+        if let Some(frame) = frame {
+            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(CueDrawn::groups));
+        }
+        let plates: Vec<Plate> = over
+            .iter()
+            .map(|(image, p)| Plate { image, width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .collect();
+        self.renderer()?.render(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, None)
+        self.composite(&scene, None, &[], None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
     /// every layer as its motion has it then. Frames past the last clip show
     /// the still background or black under the layers.
-    fn frame_rgb(&mut self, conn: &Connection, state: &State, frame: i64, clean: bool) -> Result<(Vec<u8>, Reuse)> {
+    fn frame_rgb(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
         let tl = timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
         let frames = timeline::frames(tl)?;
         if !(0..frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
-        let library = store::media_library(conn)?;
         let mut out = None;
-        let pass = self.frames(conn, state, &library, frame, frame + 1, clean, |_, rgb| {
+        let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
             out = Some(rgb.to_vec());
             Ok(())
         })?;
         let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
-        Ok((rgb, reuse_of(self.mode(clean), frame, &pass.how)))
+        Ok(OneFrame { rgb, reuse: reuse_of(self.mode(clean), frame, &pass.how), composited: pass.composited, key: pass.keys[0] })
     }
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[Group { paints: mask, blur }])?;
+        let rgb = self.renderer()?.render(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -668,8 +2210,11 @@ impl Workspace {
     /// `sink` as packed RGB8, and report what every frame showed and how it
     /// was obtained.
     ///
-    /// A source frame the size of the canvas with nothing over it is passed
-    /// through untouched, which is what the compositor would produce. Every
+    /// A frame is made of the clip on top and, while the one above has a
+    /// transform, the clips of the tracks below; see [`timeline::stacks`].
+    /// A source frame the size of the canvas with no transform and nothing
+    /// over it is passed through untouched, which is what the compositor
+    /// would produce. Every
     /// other frame is composited. Unless `clean` is set or the workspace has
     /// no cache, a composited frame is looked up by the key of its picture
     /// first, and stored under it once drawn. A frame that is found is not
@@ -687,12 +2232,14 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
         let tl = timeline::of(state)?;
-        let shown = timeline::video(tl, library, first, end)?;
-        let scene = self.scene(conn, state)?;
+        let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        let mut scene = self.scene(conn, state)?;
+        scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
         let Canvas { width, height } = scene.canvas;
         let plain = scene.layers.is_empty();
-        // With a motion in the scene every frame is its own picture.
-        let moving = scene.moving();
+        // With a motion or captions in the scene every frame is its own picture.
+        let moving = scene.moving() || !scene.captions.is_empty();
+        let captioned = |k: i64| scene.captions.iter().any(|c| c.covers(k));
         let at = |k: i64| moving.then_some(k);
         let size_of = |clip: usize| -> Result<(u32, u32)> {
             let info = &library[&tl.clips[clip].media].info;
@@ -701,72 +2248,129 @@ impl Workspace {
         // Every file the range shows must still be the file that was
         // imported, also when all of its frames turn out to be cached.
         let mut files: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
-        for (clip, _) in shown.iter().flatten() {
+        for (clip, _) in stacks.iter().flatten() {
             if !files.contains_key(clip) {
                 let (w, h) = size_of(*clip)?;
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
+        // How each clip of the range lies on the canvas: once for a clip
+        // without keys, at each frame for one with them.
+        let mut places: HashMap<(usize, i64), Placed> = HashMap::new();
+        for (offset, stack) in stacks.iter().enumerate() {
+            for (clip, _) in stack {
+                let varies = timeline::varies(tl, *clip);
+                let k = if varies { first + offset as i64 } else { 0 };
+                if !places.contains_key(&(*clip, k)) {
+                    let placed = if varies { timeline::placed_at_frame(tl, *clip, library, scene.canvas, k)? } else { timeline::placed(&tl.clips[*clip], library, scene.canvas, Time::ZERO)? };
+                    places.insert((*clip, k), placed);
+                }
+            }
+        }
+        let place = |clip: usize, offset: usize| places[&(clip, if timeline::varies(tl, clip) { first + offset as i64 } else { 0 })];
+        // The lowest picture of a frame, when it is the canvas exactly, is
+        // what lies under the rest. Every other picture of a frame is drawn
+        // over that by its framed size and its transform.
+        let split = |offset: usize, stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
+            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas));
+            let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, place(*clip, offset))).collect();
+            (base, over)
+        };
         // Nothing to composite: black, or a source frame that already is the picture.
         let no_still = scene.background.is_none();
-        let direct: Vec<bool> = shown
+        let direct: Vec<bool> = stacks
             .iter()
-            .map(|what| match what {
-                None => plain && no_still,
-                Some((clip, _)) => plain && (files[clip].1, files[clip].2) == (width, height),
+            .enumerate()
+            .map(|(offset, stack)| !captioned(first + offset as i64) && match split(offset, stack) {
+                (None, over) if over.is_empty() => plain && no_still,
+                (Some((clip, _)), over) if over.is_empty() => plain && (files[&clip].1, files[&clip].2) == (width, height),
+                _ => false,
             })
             .collect();
 
-        let mut keys: Vec<Option<Key>> = vec![None; shown.len()];
-        if !clean && self.cache.is_some() && direct.contains(&false) {
-            let base = self.key_base(&scene, tl.frame_rate)?;
-            let decoder = if shown.iter().zip(&direct).any(|(what, direct)| what.is_some() && !direct) { self.decoder_id()? } else { String::new() };
-            for (offset, what) in shown.iter().enumerate().filter(|(offset, _)| !direct[*offset]) {
-                let under = match (what, &scene.still) {
-                    (Some((clip, frame)), _) => Under::Video { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, decoder: &decoder },
+        // A frame that needs compositing is kept in the cache. So is a source
+        // frame asked for on its own, which is a preview: it needs no
+        // compositing, but reaching it again would cost a seek.
+        let preview = end - first == 1;
+        let kept: Vec<bool> = stacks.iter().zip(&direct).map(|(stack, direct)| !direct || (preview && !stack.is_empty())).collect();
+        let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
+        // The decoder named in the keys: the one an earlier process noted, until something decodes.
+        let mut keyed_decoder = String::new();
+        if !clean && self.cache.is_some() && kept.contains(&true) {
+            // Only a frame the compositor draws needs the adapter in its key.
+            let drawn = kept.iter().zip(&direct).any(|(kept, direct)| *kept && !*direct);
+            let base = self.key_base(&scene, tl.frame_rate, drawn)?;
+            let decoder = if stacks.iter().zip(&kept).any(|(stack, kept)| !stack.is_empty() && *kept) { self.decoder_noted()? } else { String::new() };
+            keyed_decoder = decoder.clone();
+            for (offset, stack) in stacks.iter().enumerate().filter(|(offset, _)| kept[*offset]) {
+                let (under, over) = split(offset, stack);
+                let under = match (under, &scene.still) {
+                    (Some((clip, frame)), _) => Under::Video { media: &tl.clips[clip].media, frame, width: files[&clip].1, height: files[&clip].2, decoder: &decoder },
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                keys[offset] = Some(frame_key(&base, &under, &scene, first + offset as i64));
+                let over: Vec<Over> = over.iter().map(|(clip, frame, placed)| Over { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed }).collect();
+                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, first + offset as i64));
             }
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
         let expected: Vec<bool> = keys.iter().map(|key| key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
+        // is not the one noted, make the keys again with the one that will draw the frames.
+        let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
+        if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
+            return self.frames_held(conn, state, library, first, end, clean, sink);
+        }
 
-        let mut how = Vec::with_capacity(shown.len());
+        let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
         let mut memo: Option<(Key, Vec<u8>)> = None;
         // Without keys, frames with no clip and no motion all look the same.
         let mut still: Option<Vec<u8>> = None;
         let mut black: Option<Vec<u8>> = None;
-        let mut reader: Option<(usize, FrameReader)> = None;
-        for (offset, what) in shown.iter().enumerate() {
+        // One decoder for each clip being read.
+        let mut readers: HashMap<usize, FrameReader> = HashMap::new();
+        let job = self.job.clone();
+        for (offset, stack) in stacks.iter().enumerate() {
+            job.check()?;
+            job.progress(offset as f64 / stacks.len() as f64, "drawing frames");
             let k = first + offset as i64;
             let key = keys[offset];
             if let Some(key) = key {
                 if let Some((_, rgb)) = memo.as_ref().filter(|(held, _)| *held == key) {
                     sink(k, rgb)?;
-                    (composited, _) = (true, how.push(How::Reused));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
+                    continue;
+                }
+                let remembered = self.png_memo.as_ref().is_some_and(|m| m.key == key) && self.cache.as_mut().is_some_and(|cache| cache.has(&key));
+                if let Some(m) = self.png_memo.as_ref().filter(|_| remembered) {
+                    // The last PNG's frame, still in memory and still in the cache: no need to read it.
+                    let rgb = m.rgb.clone();
+                    sink(k, &rgb)?;
+                    memo = Some((key, rgb));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
                 if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten() {
+                    let clock = timing::start();
                     sink(k, &rgb)?;
+                    timing::add("encode: hand the frame on", clock);
                     memo = Some((key, rgb));
-                    (composited, _) = (true, how.push(How::Reused));
+                    (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
             }
-            let Some((clip, source)) = *what else {
+            if stack.is_empty() {
                 if direct[offset] {
                     sink(k, black.get_or_insert_with(|| vec![0; width as usize * height as usize * 3]))?;
                     how.push(How::Direct);
                     continue;
                 }
                 if still.is_none() || key.is_some() || moving {
-                    still = Some(self.composite(&scene, None, at(k))?);
+                    still = Some(self.composite(&scene, None, &[], at(k))?);
                 }
                 let rgb = still.as_ref().unwrap();
                 sink(k, rgb)?;
@@ -776,54 +2380,386 @@ impl Workspace {
                     memo = still.take().map(|rgb| (key, rgb));
                 }
                 continue;
-            };
-            let (file, source_width, source_height) = &files[&clip];
-            if !reader.as_ref().is_some_and(|(c, r)| *c == clip && r.reaches(source)) {
-                // One decoder per run of frames from the same clip. It stops at the
-                // last frame of the run that is not expected from the cache.
-                let run = shown[offset..].iter().enumerate().map_while(|(i, s)| s.filter(|(c, _)| *c == clip).map(|(_, f)| (i, f)));
-                let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
-                reader = Some((clip, FrameReader::open(file, *source_width, *source_height, source, last)?));
             }
-            let rgb = reader.as_mut().unwrap().1.frame(source)?;
+            // A clip that has left the picture is done with.
+            readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            for (clip, source) in stack.iter().copied() {
+                if !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                    // One decoder per run of frames with the same clip in them. It stops
+                    // at the last frame of the run that is not expected from the cache.
+                    let (file, source_width, source_height) = &files[&clip];
+                    let run = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
+                    let last = run.filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f).max().unwrap_or(source);
+                    let index = &library[&tl.clips[clip].media].index;
+                    let key = (file.clone(), *source_width, *source_height);
+                    // A decoder the last request left just behind this frame reads on.
+                    let reader = match self.warm.take(&key, source, last) {
+                        Some(reader) => reader,
+                        None => {
+                            // One frame on its own is a preview: the frames after it are likely next.
+                            let last = if end - first == 1 { (source + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
+                            FrameReader::open(file, *source_width, *source_height, source, last, index.seek(source, last).as_ref())?
+                        }
+                    };
+                    readers.insert(clip, reader);
+                }
+            }
             if direct[offset] {
+                let (clip, source) = stack[0];
+                let clock = timing::start();
+                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                let clock = timing::add("decode: read a source frame", clock);
                 sink(k, rgb)?;
+                timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
+                if let Some(key) = key {
+                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                }
                 continue;
             }
-            let picture = image::Rgba { width: *source_width, height: *source_height, data: rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
-            let rgb = self.composite(&scene, Some(&picture), at(k))?;
+            let mut picture = |clip: usize, source: i64| -> Result<image::Rgba> {
+                let clock = timing::start();
+                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                let clock = timing::add("decode: read a source frame", clock);
+                let data = image::rgba_of(rgb);
+                timing::add("cpu: RGB to RGBA", clock);
+                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data })
+            };
+            let (under, over) = split(offset, stack);
+            let under = match under {
+                Some((clip, source)) => Some(picture(clip, source)?),
+                None => None,
+            };
+            let over = over.into_iter().map(|(clip, source, placed)| Ok((picture(clip, source)?, placed))).collect::<Result<Vec<_>>>()?;
+            let rgb = self.composite(&scene, under.as_ref(), &over, at(k))?;
+            let clock = timing::start();
             sink(k, &rgb)?;
+            timing::add("encode: hand the frame on", clock);
             (composited, _) = (true, how.push(How::Rendered));
             if let Some(key) = key {
                 self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
                 memo = Some((key, rgb));
             }
         }
-        Ok(Pass { shown, composited, how, keys })
+        timing::report("frames", end - first);
+        // Keep the decoders that have frames left, for a request that follows on. A few at most.
+        for (clip, reader) in readers {
+            if reader.unfinished() {
+                self.warm.keep(files[&clip].clone(), reader);
+            }
+        }
+        Ok(Pass { stacks, composited, how, keys })
+    }
+
+    /// The key of one piece of a media file's decoded sound: this build, the
+    /// decoder, the file's content and which piece. Nothing about a project,
+    /// a clip or a level is in it, so an edit never changes it.
+    ///
+    /// Sound resampled to another rate is kept under its own keys, which
+    /// also name the resampler and both rates.
+    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(u32, u32)>) -> Result<Key> {
+        let decoder = self.decoder_noted()?;
+        let mut h = Sha256::new();
+        field(&mut h, "tomada sound", &[1]);
+        field(&mut h, "build", env!("TOMADA_BUILD_ID").as_bytes());
+        field(&mut h, "decoder", decoder.as_bytes());
+        field(&mut h, "media", media.as_bytes());
+        field(&mut h, "piece", &[SOUND_PIECE.to_le_bytes(), piece.to_le_bytes()].concat());
+        if let Some((from, to)) = resampled {
+            field(&mut h, "resampler", resample::ID.as_bytes());
+            field(&mut h, "rates", &[from.to_le_bytes(), to.to_le_bytes()].concat());
+        }
+        Ok(h.finalize().into())
+    }
+
+    /// Samples `from .. from + length` of a media file's sound at `rate` Hz
+    /// as interleaved stereo floats, and whether any of them had to be
+    /// decoded. At the file's own rate these are its samples; at another
+    /// they are resampled, and sample `n` is the sound `n / rate` seconds
+    /// after the file's first sample.
+    ///
+    /// Decoded sound is kept in the cache in pieces of [`SOUND_PIECE`]
+    /// samples, so a short range reads a few small files. A piece that is
+    /// missing or fails its check is decoded again, together with any between
+    /// it and the next missing one. The media file is only opened, and only
+    /// then verified, when something has to be decoded.
+    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        match self.sound_begin(info, rate, from, length, clean)? {
+            Begun::Ready(pcm) => Ok((pcm, false, true)),
+            Begun::Decode(mut job) => {
+                let decoded = job.decode();
+                self.sound_finish(job, decoded)
+            }
+        }
+    }
+
+    /// [`Workspace::sound`] for several ranges at once, keyed by the first
+    /// of each: whatever has to be decoded is decoded side by side.
+    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
+        let mut out = Vec::new();
+        let mut jobs = Vec::new();
+        for (key, info, from, length) in wanted {
+            match self.sound_begin(info, rate, *from, *length, clean)? {
+                Begun::Ready(pcm) => out.push((*key, (pcm, false, true))),
+                Begun::Decode(job) => jobs.push((*key, job)),
+            }
+        }
+        let decoded: Vec<(usize, SoundJob, Result<Vec<f32>>)> = if jobs.len() > 1 {
+            std::thread::scope(|scope| {
+                let running: Vec<_> = jobs
+                    .into_iter()
+                    .map(|(key, mut job)| {
+                        scope.spawn(move || {
+                            let pcm = job.decode();
+                            (key, job, pcm)
+                        })
+                    })
+                    .collect();
+                running.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+            })
+        } else {
+            jobs.into_iter()
+                .map(|(key, mut job)| {
+                    let pcm = job.decode();
+                    (key, job, pcm)
+                })
+                .collect()
+        };
+        // Every decoder is kept or let go before any failure is reported.
+        let mut failed = None;
+        for (key, job, pcm) in decoded {
+            match self.sound_finish(job, pcm) {
+                Ok(got) => out.push((key, got)),
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
+    }
+
+    /// The first half of [`Workspace::sound`]: what the cache holds, and
+    /// what is left to decode, with a kept decoder to read on from if one
+    /// serves. The decoding can then run on any thread.
+    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
+        let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
+        let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
+        let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
+        // A player's play run that reaches this range goes on, so its windows join.
+        let seeking = self.seeking && !clean;
+        if seeking {
+            let (a, _) = job.source_range();
+            // Or starts a little past it: the run's decoder reads on over the gap.
+            let gap = READ_ON_SECONDS * info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
+            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a >= r.first && a <= r.end() + gap) {
+                let run = self.runs.remove(i);
+                return self.run_job(info, job, run);
+            }
+        }
+        if !(clean || self.cache.is_none()) {
+            let (first_piece, last_piece) = (from.div_euclid(SOUND_PIECE), (from + length - 1).div_euclid(SOUND_PIECE));
+            let floats = SOUND_PIECE as usize * 2;
+            let mut pieces = Vec::new();
+            for piece in first_piece..=last_piece {
+                let key = self.sound_key(&info.hash, piece, resampled)?;
+                let found = self.cache.as_mut().and_then(|cache| cache.get_sound(&key, floats));
+                pieces.push((key, found));
+            }
+            let missing = || pieces.iter().enumerate().filter(|(_, p)| p.1.is_none()).map(|(i, _)| i);
+            let (Some(a), Some(b)) = (missing().next(), missing().last()) else {
+                job.first_piece = first_piece;
+                job.pieces = pieces;
+                return Ok(Begun::Ready(job.assemble()));
+            };
+            // About to decode: the pieces must be named for the decoder that
+            // is really here. If it is not the one noted, look again under its name.
+            if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
+                let noted = self.decoder_noted()?;
+                if self.decoder_id()? != noted {
+                    return self.sound_begin(info, rate, from, length, clean);
+                }
+            }
+            job.first = (first_piece + a as i64) * SOUND_PIECE;
+            job.end = job.first + (b - a + 1) as i64 * SOUND_PIECE;
+            job.first_piece = first_piece;
+            job.pieces = pieces;
+        }
+        job.file = self.locate(info)?;
+        let start = job.source_range().0.max(0);
+        job.reader = self.warm.take_sound(&job.media, &job.file, start);
+        // Deep in a source with no decoder going there, a player's sound starts from a seek.
+        let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
+        if seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
+            let a = match resampled {
+                Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(from, from + length).0,
+                None => from,
+            };
+            let run = Run { media: info.hash.clone(), first: a, buf: Vec::new(), exact: seek_exact(info) };
+            return self.run_job(info, job, run);
+        }
+        Ok(Begun::Decode(job))
+    }
+
+    /// A job that reads `run`: the range asked for exactly, nothing cached.
+    fn run_job(&mut self, info: &MediaInfo, mut job: SoundJob, run: Run) -> Result<Begun> {
+        job.first = job.from;
+        job.end = job.from + job.length;
+        job.pieces.clear();
+        if job.file.as_os_str().is_empty() {
+            job.file = self.locate(info)?;
+        }
+        job.seek = seek_of(info);
+        job.reader = self.warm.take_sound(&seek_key(&info.hash), &job.file, run.end());
+        job.run = Some(run);
+        Ok(Begun::Decode(job))
+    }
+
+    /// The second half of [`Workspace::sound`]: the decoded pieces go into
+    /// the cache, the decoder is kept if it has more to give, and the range
+    /// asked for comes back, with true for decoded.
+    fn sound_finish(&mut self, mut job: SoundJob, decoded: Result<Vec<f32>>) -> Result<(Vec<f32>, bool, bool)> {
+        self.sound_starts += u64::from(job.started);
+        let key = if job.run.is_some() { seek_key(&job.media) } else { job.media.clone() };
+        if let Some(reader) = job.reader.take() {
+            self.warm.keep_sound(key, reader);
+        }
+        if let Some(run) = job.run.take() {
+            self.runs.push(run);
+            let extra = self.runs.len().saturating_sub(RUNS);
+            self.runs.drain(..extra);
+            let decoded = decoded?;
+            return Ok((decoded, job.read_new, job.exact));
+        }
+        let decoded = decoded?;
+        if job.pieces.is_empty() {
+            return Ok((decoded, true, true));
+        }
+        let floats = SOUND_PIECE as usize * 2;
+        let a = (job.first / SOUND_PIECE - job.first_piece) as usize;
+        for (i, (key, piece)) in job.pieces.iter_mut().enumerate().skip(a) {
+            if piece.is_none() && (i - a + 1) * floats <= decoded.len() {
+                let p = decoded[(i - a) * floats..(i - a + 1) * floats].to_vec();
+                if let Some(cache) = self.cache.as_mut() {
+                    cache.put_sound(key, &p);
+                }
+                *piece = Some(p);
+            }
+        }
+        Ok((job.assemble(), true, true))
     }
 
     /// Mix output samples `first .. end` to interleaved stereo floats. Each
-    /// clip is a whole-sample copy of its source; overlapping clips are summed
-    /// in timeline order. A sample only one clip touches is that clip's
-    /// sample, bit for bit.
-    fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64) -> Result<(Vec<f32>, Vec<AudioSpan>)> {
-        let spans = timeline::audio_spans(tl, library, first, end)?;
+    /// clip is a whole-sample copy of its source, with its level changes
+    /// applied; overlapping clips are summed in timeline order. A sample only
+    /// one clip touches, outside every level change, is that clip's sample,
+    /// bit for bit.
+    ///
+    /// Every output sample is a function of the timeline and its own index
+    /// alone: nothing carries from one sample to the next, so any range of a
+    /// mix equals the same samples of the whole.
+    fn mix(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, clean: bool) -> Result<Mixed> {
+        let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
+        let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
+        let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
+        // `tracks` narrows the mix; mute decides what is heard among them.
+        let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
+        let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
+        let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);
+        let all = timeline::audio_spans(tl, library, first, end)?;
+        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).collect();
+        silent_tracks.sort();
+        silent_tracks.dedup();
+        let spans: Vec<AudioSpan> = all.into_iter().filter(|s| on(&s.clip)).collect();
+        let gains: Vec<GainTiming> = timeline::gain_timings(tl)?.into_iter().filter(|g| on(&g.clip) && g.first_sample < end && g.end_sample > first).collect();
+        let fades: Vec<FadeTiming> = timeline::fade_timings(tl)?.into_iter().filter(|f| on(&f.clip) && f.first_sample < end && f.end_sample > first).collect();
+        // A duck comes from the timeline alone, whichever tracks were asked for.
+        let ducks: Vec<DuckTiming> = timeline::duck_timings(tl)?
+            .into_iter()
+            .filter(|d| tracks.is_none_or(|t| t.contains(&d.track)) && !unheard.contains(&d.track) && d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first)
+            .collect();
         let count = (end - first).max(0) as usize;
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
-        for span in &spans {
-            let info = &library[&span.media].info;
-            let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
-            // Source positions before the first sample are silence.
+        let (mut reused, mut decoded) = (0, 0);
+        let job = self.job.clone();
+        // Source positions before the first sample are silence.
+        let reach = |span: &AudioSpan| {
             let skip = (-span.source_first_sample).max(0);
-            let length = span.end_sample - span.first_sample - skip;
+            (skip, span.end_sample - span.first_sample - skip)
+        };
+        // The sound of the spans ahead, decoded together.
+        let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
+        let mut exact = true;
+        let (mut heard, mut decoded_clips) = (Vec::new(), Vec::new());
+        for (done, span) in spans.iter().enumerate() {
+            job.check()?;
+            job.progress(done as f64 / spans.len() as f64, "mixing sound");
+            let info = &library[&span.media].info;
+            let (skip, length) = reach(span);
             if length <= 0 {
                 continue;
             }
-            let file = self.locate(info)?;
-            let from = span.source_first_sample + skip;
-            let pcm = media::decode_audio(&file, channels, from, from + length)?;
-            let at = (span.first_sample - first + skip) as usize;
+            if !ahead.contains_key(&done) {
+                let short = |span: &AudioSpan| reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
+                let batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
+                if batch.len() > 1 {
+                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
+                }
+            }
+            let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
+                Some(got) => got,
+                None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
+            };
+            exact &= from_start;
+            heard.push(span.clip.clone());
+            if fresh {
+                decoded += 1;
+                decoded_clips.push(span.clip.clone());
+            } else {
+                reused += 1;
+            }
+            let start = span.first_sample + skip;
+            // Each sample of the clip is multiplied once, by the product of
+            // its fades, of the level change over it, of the clip's own
+            // level times its track's level, and of its track's duck. Where
+            // that is 1 the sample is not touched.
+            let shapes: Vec<audio::Shape> =
+                gains.iter().filter(|g| g.clip == span.clip).map(|g| audio::Shape { first: g.first_sample, end: g.end_sample, factor: audio::amplitude(g.gain_db), ramp: g.ramp_samples, whole: g.whole_first_sample.zip(g.whole_end_sample) }).collect();
+            let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
+            let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
+            // The clip's own level and its track's reach every sample of it.
+            let whole = audio::amplitude(clip_db[span.clip.as_str()]) * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
+            if whole != 1.0 {
+                stretches.push((start, start + length));
+            }
+            stretches.extend(fade.iter().flat_map(|f| f.touched()));
+            // How far down the track is at each sample of the clip: the deepest duck there.
+            let mut down: Vec<f64> = Vec::new();
+            for d in ducks.iter().filter(|d| d.track == track_of[span.clip.as_str()]) {
+                let duck = audio::Duck { first: d.first_sample, end: d.end_sample, factor: audio::amplitude(d.depth_db), attack: d.attack_samples, recovery: d.recovery_samples };
+                let (a, b) = duck.touched();
+                let (a, b) = (a.max(start), b.min(start + length));
+                if a < b {
+                    down.resize(length as usize, 1.0);
+                    for n in a..b {
+                        let at = (n - start) as usize;
+                        down[at] = down[at].min(duck.at(n));
+                    }
+                    stretches.push((a, b));
+                }
+            }
+            stretches.sort();
+            let mut done = start;
+            for (a, b) in stretches {
+                for n in a.max(done)..b.min(start + length) {
+                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * whole * down.get((n - start) as usize).copied().unwrap_or(1.0);
+                    let at = (n - start) as usize * 2;
+                    pcm[at] = audio::scaled(pcm[at], level);
+                    pcm[at + 1] = audio::scaled(pcm[at + 1], level);
+                }
+                done = done.max(b.min(start + length));
+            }
+            let at = (start - first) as usize;
             for (i, frame) in pcm.chunks_exact(2).enumerate() {
                 let o = at + i;
                 if written[o] {
@@ -836,7 +2772,304 @@ impl Workspace {
                 }
             }
         }
-        Ok((out, spans))
+        // The master fader multiplies the sum once.
+        let master = audio::amplitude(tl.master_gain_db);
+        if master != 1.0 {
+            out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
+        }
+        let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
+        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, exact })
+    }
+
+    /// The revision a render reads: the one given, or the tip of the branch
+    /// given, read once so the whole render comes from that one state
+    /// however the branch moves meanwhile. Neither: main's tip.
+    fn pinned(&mut self, project: &str, revision: Option<i64>, branch: Option<&str>) -> Result<Option<i64>> {
+        match (revision, branch) {
+            (Some(_), Some(_)) => Err(Error::new(Code::InvalidRequest, "give revision or branch, not both")),
+            (_, None) => Ok(revision),
+            (None, Some(branch)) => Ok(Some(store::tip(&self.open(project)?, branch)?)),
+        }
+    }
+
+    /// The sample range a request names: the first sample at or after each
+    /// instant, kept inside the timeline. Defaults to everything.
+    fn sample_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
+        let rate = Time::int(tl.audio_rate as i64);
+        let total = timeline::duration(tl)?.times(rate)?.ceil();
+        let at = |t: Option<Time>, default: i64| -> Result<i64> {
+            Ok(match t {
+                Some(t) => t.times(rate)?.ceil().clamp(0, total),
+                None => default,
+            })
+        };
+        let (first, last) = (at(start, 0)?, at(end, total)?);
+        if first >= last {
+            return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no samples; the timeline has {total} samples ({} s)", timeline::duration(tl)?)));
+        }
+        if last - first > MAX_RANGE_SAMPLES {
+            return Err(Error::new(Code::InvalidRequest, format!("a mix is limited to {MAX_RANGE_SAMPLES} samples; choose a shorter range")));
+        }
+        Ok((first, last))
+    }
+
+    /// A range of a mix at one fixed level, the level applied once after the
+    /// project's own master. `render_audio` at a fixed level,
+    /// `audio_measure` and `render_pcm_window` all mix through here, so each
+    /// gives the same samples for the same range.
+    #[allow(clippy::too_many_arguments)]
+    fn mix_fixed(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, master_gain_db: f64, clean: bool) -> Result<Mixed> {
+        let mut mixed = self.mix(tl, library, first, end, tracks, clean)?;
+        let factor = audio::amplitude(master_gain_db);
+        mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
+        Ok(mixed)
+    }
+
+    fn master(options: &MixOptions) -> Result<f64> {
+        let db = options.master_gain_db.unwrap_or(0.0);
+        if !db.is_finite() || db < GAIN_DB.0 || db > GAIN_DB.1 {
+            return Err(Error::new(Code::InvalidRequest, format!("master_gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
+        }
+        Ok(db)
+    }
+
+    /// The files no output of a project may replace: the project itself and
+    /// every source file it links, wherever each is now.
+    fn kept(&self, project: &str, library: &Library) -> Vec<Kept> {
+        let mut kept = Vec::new();
+        if let Ok(file) = self.root.existing(project, "toma") {
+            kept.push(Kept { file, what: "the project file".into() });
+        }
+        for media in library.values() {
+            if let Ok(file) = self.media_file(&media.info) {
+                kept.push(Kept { file, what: format!("{:?}, a source file this project links", media.info.name) });
+            }
+        }
+        kept
+    }
+
+    /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`.
+    ///
+    /// With `master_gain_db` (default 0) the mix is the sources, the level
+    /// changes and that one level, so two renders at the same setting can be
+    /// compared sample for sample. With `loudness_target` the whole programme
+    /// is measured first, whatever range is asked for, and one level is
+    /// chosen for all of it: see [`Normalization`].
+    pub fn render_audio(&mut self, project: &str, output: &str, options: &MixOptions) -> Result<AudioRender> {
+        let out = self.render_audio_staged(project, output, options);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_audio_staged(&mut self, project: &str, output: &str, options: &MixOptions) -> Result<AudioRender> {
+        if !Path::new(output).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+            return Err(Error::new(Code::InvalidRequest, "output must end in .wav"));
+        }
+        if options.loudness_target.is_some() && options.master_gain_db.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "give master_gain_db for a fixed level or loudness_target for a measured one, not both"));
+        }
+        if options.peak_ceiling.is_some() && options.loudness_target.is_none() {
+            return Err(Error::new(Code::InvalidRequest, "peak_ceiling needs loudness_target"));
+        }
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
+        let tl = timeline::of(&state)?;
+        let library = self.library(&conn)?;
+        let (first, end) = Self::sample_range(tl, options.start, options.end)?;
+        let tracks = options.tracks.as_deref();
+        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
+        self.job.stage(0.0, 0.9);
+        let (mixed, master_gain_db, normalization) = match options.loudness_target {
+            None => {
+                let master_gain_db = Self::master(options)?;
+                (self.mix_fixed(tl, &library, first, end, tracks, master_gain_db, options.clean)?, master_gain_db, None)
+            }
+            Some(target) => {
+                let ceiling = options.peak_ceiling.unwrap_or(-1.0);
+                if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
+                    return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
+                }
+                let (whole_first, whole_end) = Self::sample_range(tl, None, None)?;
+                let mut whole = self.mix(tl, &library, whole_first, whole_end, tracks, options.clean)?;
+                let measured = audio::levels(&whole.pcm, tl.audio_rate);
+                let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
+                    return Err(Error::new(Code::InvalidRequest, "the programme is silent or shorter than 400 ms, so it has no loudness to bring to a target; use master_gain_db"));
+                };
+                let mut gain_db = target - loudness;
+                let limited_by_ceiling = peak + gain_db > ceiling;
+                if limited_by_ceiling {
+                    gain_db = ceiling - peak;
+                }
+                // The level is applied to 32-bit samples, so the peak can land a
+                // hair over the ceiling. Measure what was made and step down until it does not.
+                let result = loop {
+                    let factor = audio::amplitude(gain_db);
+                    let levelled: Vec<f32> = whole.pcm.iter().map(|v| audio::scaled(*v, factor)).collect();
+                    let result = audio::levels(&levelled, tl.audio_rate);
+                    match result.true_peak_dbtp {
+                        Some(over) if over > ceiling => gain_db -= (over - ceiling).max(1e-6),
+                        _ => break result,
+                    }
+                };
+                whole.pcm = whole.pcm[(first - whole_first) as usize * 2..(end - whole_first) as usize * 2].to_vec();
+                // The whole programme was mixed; what is reported is the range that was asked for.
+                let (heard, unheard): (Vec<AudioSpan>, Vec<AudioSpan>) = timeline::audio_spans(tl, &library, first, end)?.into_iter().partition(|s| whole.spans.iter().any(|w| w.clip == s.clip));
+                whole.spans = heard;
+                let track_of = |clip: &str| tl.clips.iter().find(|c| c.id == clip).map(|c| c.track);
+                whole.silent_tracks = unheard.iter().filter_map(|s| track_of(&s.clip)).filter(|t| options.tracks.as_ref().is_none_or(|named| named.contains(t))).collect();
+                whole.silent_tracks.sort();
+                whole.silent_tracks.dedup();
+                whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
+                whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
+                whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
+                let factor = audio::amplitude(gain_db);
+                whole.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
+                (whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result }))
+            }
+        };
+        let sample_peak = mixed.pcm.iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
+        self.job.stage(0.9, 1.0);
+        self.job.progress(0.0, "writing the file");
+        let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
+        std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
+        self.job.check()?;
+        let path = pending.commit()?;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
+        Ok(AudioRender {
+            path: path.to_string_lossy().into_owned(),
+            revision,
+            state_hash,
+            audio_rate: tl.audio_rate,
+            first_sample: first,
+            end_sample: end,
+            audio_sha256: sha256_hex(&bytes[audio::WAV_HEADER..]),
+            file_sha256: sha256_hex(&bytes),
+            master_gain_db,
+            sample_peak_dbfs: audio::decibels(sample_peak),
+            tracks: options.tracks.clone(),
+            audio: mixed.spans,
+            gains: mixed.gains,
+            fades: mixed.fades,
+            ducks: mixed.ducks,
+            silent_tracks: mixed.silent_tracks,
+            sources: mixed.sources,
+            normalization,
+        })
+    }
+
+    /// Measure the loudness and peaks of a range of a revision's mix at a
+    /// fixed level. Writes nothing.
+    pub fn audio_measure(&mut self, project: &str, options: &MixOptions) -> Result<Loudness> {
+        if options.loudness_target.is_some() || options.peak_ceiling.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target and peak_ceiling belong to render_audio"));
+        }
+        let master_gain_db = Self::master(options)?;
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
+        let tl = timeline::of(&state)?;
+        let library = self.library(&conn)?;
+        let (first, end) = Self::sample_range(tl, options.start, options.end)?;
+        let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
+        Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
+    }
+
+    /// Samples `start_sample .. start_sample + n_samples` of a pinned
+    /// revision's mix, cut at the end of the timeline, inline in the reply:
+    /// the same samples `render_audio` writes for that range with the same
+    /// `tracks` and `master_gain_db`, with no file. For a player that
+    /// schedules sound on its own clock, one window after another; windows
+    /// joined end to end are the mix of their whole range. A window holds at
+    /// most one second.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_pcm_window(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>, master_gain_db: Option<f64>, clean: bool) -> Result<PcmWindow> {
+        let master_gain_db = Self::master(&MixOptions { master_gain_db, ..MixOptions::default() })?;
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
+        let tl = timeline::of(&state)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let rate = tl.audio_rate as i64;
+        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        if start_sample < 0 || n_samples < 1 || n_samples > rate {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample must be 0 or more and n_samples between 1 and {rate} (one second at the timeline's rate)")));
+        }
+        if start_sample >= total {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
+        }
+        let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
+        // A player's window: deep sound may start from a seek (decision 0047).
+        self.seeking = true;
+        let mixed = self.mix_fixed(tl, &library, start_sample, end, tracks, master_gain_db, clean);
+        self.seeking = false;
+        let mixed = mixed?;
+        let bytes = audio::pcm_bytes(&mixed.pcm);
+        Ok(PcmWindow {
+            revision,
+            state_hash,
+            audio_rate: tl.audio_rate,
+            first_sample: start_sample,
+            end_sample: end,
+            audio_sha256: sha256_hex(&bytes),
+            pcm: audio::base64(&bytes),
+            silent_tracks: mixed.silent_tracks,
+            sources: mixed.sources,
+            exact: mixed.exact,
+        })
+    }
+
+    /// Decode the sound of `start_sample .. start_sample + n_samples` of a
+    /// pinned revision into the cache, for a player about to ask for windows
+    /// of it: a project just opened, a seek that settled, the seconds ahead
+    /// of the playhead. Every heard track, or those of `tracks`. Nothing is
+    /// mixed or returned. Decoders are left waiting at the end of the range,
+    /// so the next range reads on. Like a render it can be cancelled, and
+    /// stops at the next clip.
+    pub fn audio_prewarm(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>) -> Result<Prewarm> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
+        let tl = timeline::of(&state)?;
+        let library = self.library(&conn)?;
+        drop(conn);
+        let rate = tl.audio_rate as i64;
+        let total = timeline::duration(tl)?.times(Time::int(rate))?.ceil();
+        if start_sample < 0 || n_samples < 1 || n_samples > PREWARM_SECONDS * rate {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample must be 0 or more and n_samples between 1 and {} ({PREWARM_SECONDS} seconds at the timeline's rate)", PREWARM_SECONDS * rate)));
+        }
+        if start_sample >= total {
+            return Err(Error::new(Code::InvalidRequest, format!("start_sample {start_sample} is at or after the end of the timeline, which has {total} samples")));
+        }
+        let end = start_sample.checked_add(n_samples).map_or(total, |e| e.min(total));
+        // In chunks of one piece of decoded sound, so a window a player asks
+        // for meanwhile waits for one chunk at most: the server sets the
+        // job's yield when one arrives, and the prewarm stops there.
+        let (mut at, mut yielded, mut exact) = (start_sample, false, true);
+        let (mut heard, mut decoded) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let mut mode = self.mode(false);
+        self.seeking = true;
+        let done = (|| -> Result<()> {
+            while at < end {
+                if at > start_sample && self.job.yielding() {
+                    yielded = true;
+                    return Ok(());
+                }
+                let to = ((at / SOUND_PIECE + 1) * SOUND_PIECE).min(end);
+                let share = |s: i64| (s - start_sample) as f64 / (end - start_sample) as f64;
+                self.job.stage(share(at), share(to));
+                let mixed = self.mix(tl, &library, at, to, tracks, false)?;
+                mode = mixed.sources.mode;
+                heard.extend(mixed.heard);
+                decoded.extend(mixed.decoded_clips);
+                exact &= mixed.exact;
+                at = to;
+            }
+            Ok(())
+        })();
+        self.seeking = false;
+        self.job.stage(0.0, 1.0);
+        done?;
+        let sources = AudioReuse { mode, reused: (heard.len() - decoded.len()) as i64, decoded: decoded.len() as i64 };
+        Ok(Prewarm { revision, state_hash, audio_rate: tl.audio_rate, first_sample: start_sample, end_sample: at, cached: self.cache.is_some(), sources, exact, yielded })
     }
 
     /// Resolve a revision's timeline without rendering: where every clip
@@ -846,14 +3079,26 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let frames = timeline::frames(tl)?;
         let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(tl, start, end)? };
-        let shown = timeline::video(tl, &library, first_frame, end_frame)?;
-        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        let video = timeline::video_spans(tl, &timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?, first_frame)?;
         let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(tl)?;
+        let mut warnings = timeline::warnings(tl, &library, &clips, &video);
+        let mut cues = Vec::new();
+        for cue in tl.captions.iter().flat_map(|c| &c.cues) {
+            let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
+            if a < b && a < end_frame && b > first_frame {
+                cues.push(CueTiming { id: cue.id.clone(), start: cue.start, end: cue.end, first_frame: a, end_frame: b });
+            }
+            if a >= b {
+                warnings.push(format!("cue {} is shorter than a frame and is never shown", cue.id));
+            } else if b > frames {
+                warnings.push(format!("cue {} runs past the last clip, at frame {frames}; frames after it are not drawn", cue.id));
+            }
+        }
         Ok(TimelineInspection {
             revision,
             state_hash,
@@ -864,10 +3109,15 @@ impl Workspace {
             samples: duration.times(Time::int(tl.audio_rate as i64))?.ceil(),
             first_frame,
             end_frame,
-            warnings: timeline::warnings(tl, &library, &clips, &video),
+            warnings,
             clips,
             video,
             audio,
+            gains: timeline::gain_timings(tl)?,
+            fades: timeline::fade_timings(tl)?,
+            ducks: timeline::duck_timings(tl)?,
+            tracks: timeline::tracks(tl),
+            cues,
         })
     }
 
@@ -889,6 +3139,14 @@ impl Workspace {
 
     #[allow(clippy::too_many_arguments)]
     fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+        let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    /// Every staged call puts the stage back to the whole call when it ends, failed or not.
+    #[allow(clippy::too_many_arguments)]
+    fn render_range_staged(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
             Some("mp4") => Format::Mp4,
@@ -897,7 +3155,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
@@ -907,14 +3165,17 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
-        let pending = self.root.begin(output, format.extension(), overwrite)?;
-        let (pcm, audio) = self.mix(tl, &library, first_sample, end_sample)?;
+        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
+        // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
+        self.job.stage(0.0, 0.05);
+        let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
         let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
         let mut all = Sha256::new();
         let mut each = frame_hashes.then(Vec::new);
+        self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
             all.update(rgb);
             if let Some(each) = each.as_mut() {
@@ -922,11 +3183,19 @@ impl Workspace {
             }
             encoder.frame(rgb)
         })?;
+        self.job.stage(0.97, 1.0);
+        self.job.progress(0.0, "finishing the file");
+        self.job.check()?;
         encoder.finish()?;
-        let Pass { shown, composited, how, .. } = pass;
+        let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
+        // Cancelled while the file was finished: it is removed, not published.
+        self.job.progress(0.5, "writing the file");
+        self.job.check()?;
         let path = pending.commit()?;
-        let video = timeline::video_spans(tl, &shown, first_frame)?;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
+        let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),
@@ -946,6 +3215,7 @@ impl Workspace {
             audio_sha256: sha256_hex(&pcm),
             frame_hashes: each,
             file_sha256,
+            silent_tracks,
             warnings: timeline::warnings(tl, &library, &clips, &video),
             video,
             audio,
@@ -959,21 +3229,29 @@ impl Workspace {
     /// differ are reported and their cache entries deleted. Nothing is
     /// written to the workspace.
     pub fn render_verify(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
+        let out = self.render_verify_staged(project, revision, start, end);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_verify_staged(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(tl, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a verification is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
         let (mut all, mut each) = (Sha256::new(), Vec::<[u8; 32]>::new());
+        self.job.stage(0.0, 0.5);
         let incremental = self.frames(&conn, &state, &library, first_frame, end_frame, false, |_, rgb| {
             all.update(rgb);
             each.push(Sha256::digest(rgb).into());
             Ok(())
         })?;
         let (mut clean_all, mut differs) = (Sha256::new(), Vec::<bool>::new());
+        self.job.stage(0.5, 1.0);
         self.frames(&conn, &state, &library, first_frame, end_frame, true, |_, rgb| {
             clean_all.update(rgb);
             let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(rgb)[..]);
@@ -985,6 +3263,8 @@ impl Workspace {
                 cache.purge(key);
             }
         }
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         Ok(Verification {
             revision,
             state_hash,
@@ -1014,36 +3294,74 @@ impl Workspace {
     }
 
     fn render_compare_as(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
+        let out = self.render_compare_staged(project, a, b, start, end, clean);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn render_compare_staged(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
         let conn = self.open(project)?;
         let (_, state_a, _) = store::replay(&conn, Some(a))?;
         let (_, state_b, _) = store::replay(&conn, Some(b))?;
         let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
-        let library = store::media_library(&conn)?;
+        let library = self.library(&conn)?;
         // The range covers whichever version is longer.
         let longer = if timeline::frames(tl_a)? >= timeline::frames(tl_b)? { tl_a } else { tl_b };
         let (first_frame, end_frame) = timeline::frame_range(longer, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
             return Err(Error::new(Code::InvalidRequest, format!("a comparison is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
-        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Shown>, Vec<[u8; 32]>, Reuse)> {
+        let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Stack>, Vec<[u8; 32]>, Reuse)> {
             let mut hashes = Vec::new();
             let pass = ws.frames(&conn, state, &library, first_frame, end_frame, clean, |_, rgb| {
                 hashes.push(Sha256::digest(rgb).into());
                 Ok(())
             })?;
-            Ok((pass.shown, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
+            Ok((pass.stacks, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
         };
+        self.job.stage(0.0, 0.45);
         let (shown_a, pixels_a, a_reuse) = render(self, &state_a)?;
+        self.job.stage(0.45, 0.9);
         let (shown_b, pixels_b, b_reuse) = render(self, &state_b)?;
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
-        // What a frame draws from: its media and source frame, not the clip id.
-        let source = |tl: &Timeline, s: &Shown| s.map(|(clip, frame)| (tl.clips[clip].media.clone(), frame));
+        // What a frame draws from: the media, source frame, transform, effects and keys of each of its
+        // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
+        let on_source = |c: &Clip| -> Vec<(Animated, Option<String>, Vec<(Option<Time>, KeyValue, KeyEase)>)> {
+            c.keyframes.iter().map(|l| (l.property, l.effect.clone(), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+        };
+        // A keyed clip's values are read at the frame's exact time, finer than its source frame: that counts too.
+        let source = |tl: &Timeline, s: &Stack, k: i64| {
+            s.iter()
+                .map(|(clip, frame)| {
+                    let c = &tl.clips[*clip];
+                    let exact = (!c.keyframes.is_empty()).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    // How strongly a dissolve draws it, by the bits of the weight.
+                    let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
+                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, dissolve)
+                })
+                .collect::<Vec<_>>()
+        };
         let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
-        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).map(|(x, y)| scene_differs || source(tl_a, x) != source(tl_b, y)).collect();
+        // The cue a frame shows, by its text and resolved style.
+        type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
+        let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
+            let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
+            track.cues.iter().map(|c| Ok((timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.end)?, (c.text.clone(), crate::captions::style_of(&track.style, c), crate::captions::fonts_of(&track.style, c))))).collect()
+        };
+        let (cues_a, cues_b) = (shown_cues(tl_a)?, shown_cues(tl_b)?);
+        fn cue_at(cues: &[Shown], k: i64) -> Option<&(String, CaptionStyle, Vec<String>)> {
+            let i = cues.partition_point(|c| c.0 <= k);
+            i.checked_sub(1).map(|i| &cues[i]).filter(|c| k < c.1).map(|c| &c.2)
+        }
+        let affected: Vec<bool> = shown_a.iter().zip(&shown_b).enumerate().map(|(offset, (x, y))| { let k = first_frame + offset as i64; scene_differs || source(tl_a, x, k) != source(tl_b, y, k) || cue_at(&cues_a, k) != cue_at(&cues_b, k) }).collect();
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
-        let (pcm_a, _) = self.mix(tl_a, &library, first_sample, end_sample)?;
-        let (pcm_b, _) = self.mix(tl_b, &library, first_sample, end_sample)?;
+        self.job.stage(0.9, 0.95);
+        let pcm_a = self.mix(tl_a, &library, first_sample, end_sample, None, true)?.pcm;
+        self.job.stage(0.95, 1.0);
+        let pcm_b = self.mix(tl_b, &library, first_sample, end_sample, None, true)?.pcm;
+        self.job.progress(1.0, "done");
+        self.job.stage(0.0, 1.0);
         let differs = |i: usize| pcm_a[i * 2].to_bits() != pcm_b[i * 2].to_bits() || pcm_a[i * 2 + 1].to_bits() != pcm_b[i * 2 + 1].to_bits();
         let samples = pcm_a.len() / 2;
         let first_differing = (0..samples).find(|i| differs(*i));
@@ -1074,18 +3392,18 @@ impl Workspace {
     pub fn timeline_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, absolute_media_paths: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
-        let library = store::media_library(&conn)?;
-        let pending = self.root.begin(output, "otio", overwrite)?;
+        let library = self.library(&conn)?;
+        let pending = self.root.begin(output, "otio", overwrite, &self.kept(project, &library))?;
         let root = self.root.path().to_path_buf();
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
         let url = |m: &MediaInfo| {
             let file = root.join(&m.path);
-            if absolute_media_paths {
-                let encoded: String = file.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-                return format!("file://{encoded}");
-            }
             let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), file.components().collect());
             let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            // Nothing shared means another disk: no relative path leads there.
+            if absolute_media_paths || shared == 0 {
+                return file_url(&file.to_string_lossy(), cfg!(windows));
+            }
             let up = std::iter::repeat_n("..".to_string(), a.len() - shared);
             up.chain(b[shared..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/")
         };
@@ -1095,6 +3413,9 @@ impl Workspace {
         used.sort_by(|a, b| a.hash.cmp(&b.hash));
         for m in used {
             if let Err(e) = self.locate(m) {
+                if e.code == Code::Cancelled {
+                    return Err(e);
+                }
                 report.dropped.push(ExportNote { item: m.hash.clone(), note: format!("the link will not resolve: {}", e.message) });
             }
         }
@@ -1102,6 +3423,140 @@ impl Workspace {
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
         let path = pending.commit()?;
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format: "otio".into(), file_sha256: sha256_hex(&bytes), report })
+    }
+
+    /// Write the caption track of a revision as an `.srt` or `.vtt` subtitle
+    /// file, chosen by the extension of `output`. Cue times round outward to
+    /// whole milliseconds without overlapping; styles are not carried. The
+    /// project and its history are not touched.
+    pub fn captions_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Export> {
+        let conn = self.open(project)?;
+        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let format = match Path::new(output).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) {
+            Some(e) if e == "srt" || e == "vtt" => e,
+            _ => return Err(Error::new(Code::InvalidRequest, format!("{output:?} must end in .srt or .vtt"))),
+        };
+        let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| Error::new(Code::InvalidRequest, format!("revision {revision} has no captions to export")))?;
+        let text = crate::captions::sidecar(track, format == "vtt")?;
+        let library = self.library(&conn)?;
+        let pending = self.root.begin(output, &format, overwrite, &self.kept(project, &library))?;
+        std::fs::write(pending.tmp(), text.as_bytes()).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        let path = pending.commit()?;
+        let mut report = ExportReport::default();
+        let count = track.cues.len();
+        report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
+        if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position and background) are not part of a subtitle file; the player draws the cues its own way".into() });
+        }
+        if track.hidden {
+            report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
+        }
+        Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format, file_sha256: sha256_hex(text.as_bytes()), report })
+    }
+
+    /// Copy a project, with its whole history and every branch, and the
+    /// original of every media it links into a new folder: `<folder>.toma`
+    /// and `media/`. The copy finds its media from its own folder, so the
+    /// folder can be moved, sent and edited anywhere. Every file is checked
+    /// against its content hash as it is copied. An original that a branch
+    /// uses at its tip and that is missing or changed refuses the export; one
+    /// that none does is left out and listed. The folder appears only once
+    /// it is complete, and the project itself is not changed.
+    pub fn project_export(&mut self, project: &str, output: &str) -> Result<ProjectExport> {
+        let out = self.project_export_staged(project, output);
+        self.job.stage(0.0, 1.0);
+        out
+    }
+
+    fn project_export_staged(&mut self, project: &str, output: &str) -> Result<ProjectExport> {
+        let conn = self.open(project)?;
+        let pending = self.root.begin_folder(output)?;
+        self.job.progress(0.0, "preparing");
+        let folder = pending.target().file_name().unwrap().to_string_lossy().into_owned();
+        let name = format!("{folder}.toma");
+        let file = pending.tmp().join(&name);
+        // The new disk's room, asked again below once the media are known.
+        let size = conn.path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+        room_for(pending.tmp(), size)?;
+        store::copy_to(&conn, &file)?;
+        // From here on the copy says what the project is; the project itself may move on.
+        let mut copy = store::open(&file)?;
+        let mut used = HashSet::new();
+        for branch in store::branches(&copy)? {
+            let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
+            used.extend(state.timeline.into_iter().flat_map(|tl| tl.clips).map(|c| c.media));
+        }
+        // What `library` readies for `locate`, without reading any frame index.
+        self.stamps = (conn.path().filter(|p| !p.is_empty()).map(PathBuf::from), store::media_stamps(&conn)?);
+        let mut media = store::media_infos(&copy)?;
+        media.sort_by(|a, b| (&a.name, &a.hash).cmp(&(&b.name, &b.hash)));
+        let (mut found, mut left_out, mut lacking, mut paths, mut taken) = (Vec::new(), Vec::new(), Vec::new(), HashMap::new(), HashSet::new());
+        let gone = |e: &Error| matches!(e.code, Code::NotFound | Code::UnsafePath);
+        for info in &mut media {
+            self.job.check()?;
+            self.place(&conn, info);
+            let named = package_name(&info.name, &mut taken);
+            paths.insert(info.hash.clone(), format!("./media/{named}"));
+            match self.locate(info) {
+                Ok(from) => found.push((info.clone(), from, named)),
+                Err(e) if gone(&e) && used.contains(&info.hash) => lacking.push(e.message),
+                Err(e) if gone(&e) => left_out.push(LeftOut { hash: info.hash.clone(), name: info.name.clone(), reason: e.message }),
+                Err(e) => return Err(e),
+            }
+        }
+        if !lacking.is_empty() {
+            return Err(Error::new(Code::NotFound, format!("the copy needs every original in use, and {} cannot be copied: {}", lacking.len(), lacking.join("; "))));
+        }
+        let total = found.iter().map(|(_, from, _)| Ok(Self::size_and_time(from)?.0)).sum::<Result<u64>>()?;
+        room_for(pending.tmp(), total)?;
+        store::move_media(&mut copy, &paths)?;
+        let dir = pending.tmp().join("media");
+        std::fs::create_dir(&dir).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        let mut bytes = 0;
+        for (info, from, named) in &found {
+            let to = dir.join(named);
+            let hash = self.copy_file(from, &to, bytes, total.max(1))?;
+            if hash != info.hash {
+                return Err(Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported (sha256 is now {hash}); media {:?} (sha256 {}) is needed and a different file is never used in its place", info.path, info.name, info.hash)));
+            }
+            let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", to.display()));
+            let (size, modified) = Self::size_and_time(&to)?;
+            store::set_media_stamp(&copy, hash.as_str(), &store::Stamp { size, modified_ns: nanos(modified), sample: media::sampled_fingerprint(&to, size).map_err(io)? })?;
+            bytes += size;
+        }
+        self.job.check()?;
+        let revision = store::head(&copy)?;
+        copy.close().map_err(|(_, e)| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        bytes += Self::size_and_time(&file)?.0;
+        let path = pending.commit()?;
+        self.job.progress_done();
+        Ok(ProjectExport { project: path.join(name).to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), revision, media: found.len(), bytes, left_out })
+    }
+
+    /// Copy a file with its modified time and return the SHA-256 of what was
+    /// written. `done` of `total` bytes were copied before it.
+    fn copy_file(&self, from: &Path, to: &Path, mut done: u64, total: u64) -> Result<String> {
+        let reading = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", from.display()));
+        let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {}: {e}", to.display()));
+        let mut source = std::fs::File::open(from).map_err(reading)?;
+        let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(writing)?;
+        let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 1 << 20]);
+        loop {
+            self.job.check()?;
+            let n = source.read(&mut buf).map_err(reading)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            target.write_all(&buf[..n]).map_err(writing)?;
+            done += n as u64;
+            self.job.progress(done as f64 / total as f64, "copying media");
+        }
+        if let Ok(modified) = source.metadata().and_then(|m| m.modified()) {
+            let _ = target.set_modified(modified);
+        }
+        target.sync_all().map_err(writing)?;
+        Ok(hex(&hasher.finalize()))
     }
 
     /// Render a revision (head when `None`) to packed RGB8 without touching disk.
@@ -1117,7 +3572,8 @@ impl Workspace {
     pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, false)?.0))
+        let library = self.library(&conn)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb))
     }
 
     /// [`Workspace::render_frame_pixels`] drawn from the project alone,
@@ -1125,7 +3581,8 @@ impl Workspace {
     pub fn render_frame_pixels_clean(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, frame, true)?.0))
+        let library = self.library(&conn)?;
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb))
     }
 
     /// Every layer at rest, over the still background.
@@ -1147,23 +3604,51 @@ impl Workspace {
     fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, clean: bool) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let library = self.library(&conn)?;
         // Layers at rest are one still and are always drawn.
-        let (rgb, reuse) = match frame {
-            Some(frame) => self.frame_rgb(&conn, &state, frame, clean).map(|(rgb, reuse)| (rgb, Some(reuse)))?,
-            None => (self.draw(&conn, &state)?, None),
+        let (rgb, reuse, drawn, key) = match frame {
+            Some(frame) => {
+                let one = self.frame_rgb(&conn, &state, &library, frame, clean)?;
+                (one.rgb, Some(one.reuse), one.composited, one.key)
+            }
+            None => (self.draw(&conn, &state)?, None, true, None),
         };
         let Canvas { width, height } = state.canvas;
-        let png = image::encode_png(width, height, &rgb)?;
-        let path = self.root.write_png(output, &png, overwrite)?;
+        let clock = timing::start();
+        // The same frame as the last PNG: its bytes and hashes are already made.
+        let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k) && m.rgb == rgb);
+        let (png, pixels_sha256, file_sha256) = match memo {
+            Some(m) => {
+                self.png_memo_hits += 1;
+                (m.png, m.pixels_sha256, m.file_sha256)
+            }
+            None => {
+                let png = image::encode_png(width, height, &rgb, frame.is_some())?;
+                let clock = timing::add("output: encode the PNG", clock);
+                let hashes = (sha256_hex(&rgb), sha256_hex(&png));
+                timing::add("output: hash pixels and file", clock);
+                (png, hashes.0, hashes.1)
+            }
+        };
+        let clock = timing::start();
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let clock = timing::add("output: write the PNG", clock);
+        if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
+            self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
+        }
+        // Named only when the GPU drew the picture, now or when it was cached.
+        let adapter = if drawn { Some(self.renderer()?.adapter().clone()) } else { None };
+        timing::add("output: name the adapter", clock);
+        timing::report("png", 1);
         Ok(Render {
             path: path.to_string_lossy().into_owned(),
             revision,
             state_hash,
             width,
             height,
-            pixels_sha256: sha256_hex(&rgb),
-            file_sha256: sha256_hex(&png),
-            adapter: self.renderer()?.adapter().clone(),
+            pixels_sha256,
+            file_sha256,
+            adapter,
             frame,
             reuse,
         })
@@ -1388,25 +3873,61 @@ impl Workspace {
                 None if audio_rate.is_some() => Err(Error::new(Code::InvalidRequest, "audio_rate needs frame_rate")),
                 None => out(self.project_create(&project, width, height)?),
             },
-            Request::ProjectStatus { project, revision } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: Some(StatusDetail::Full) } => out(self.project_status(&project, revision)?),
+            Request::ProjectStatus { project, revision, detail: None } => self.status_summary(&project, revision),
             Request::AssetImport { project, path, kind } => out(self.asset_import(&project, &path, kind)?),
             Request::MediaImport { project, path } => out(self.media_import(&project, &path)?),
+            Request::MediaImportMany { project, paths } => out(self.media_import_many(&project, &paths)?),
+            Request::MediaVerify { project, media } => out(self.media_verify(&project, media.as_deref())?),
+            Request::MediaPeaks { project, media, start_s, end_s, columns, format } => out(self.media_peaks(&project, &media, start_s, end_s, columns, format)?),
+            Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
             Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, start, end, overwrite, frame_hashes, clean } => out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?),
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
+                let revision = self.pinned(&project, revision, branch.as_deref())?;
+                out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?)
+            }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
+            Request::AppSession {} => out(self.app_session()),
+            Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
+            Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
+            Request::TimelineDiff { project, from_revision, to_revision } => out(self.timeline_diff(&project, from_revision, to_revision)?),
             Request::CacheClear {} => out(self.cache_clear()),
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
+            Request::ProjectExport { project, output } => out(self.project_export(&project, &output)?),
+            Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
             Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
+            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
+                let revision = self.pinned(&project, revision, branch.as_deref())?;
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean })?)
+            }
+            Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
+                out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
+            }
+            Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
+            Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
+                out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
+            }
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // Let a GPU still starting finish: a process that ends while the
+        // driver is part-way through starting it can crash on the way out.
+        if let Some(starting) = self.gpu_starting.take() {
+            let _ = starting.join();
         }
     }
 }

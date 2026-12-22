@@ -1,0 +1,24 @@
+name: Bug report
+description: Report an edit, render or integration that behaves unexpectedly.
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal command or sequence of edits. Remove private media, paths and credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: For timing issues, include frame and sample rates and where the difference begins.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the commit, OS and any relevant FFmpeg, GPU or MCP client details.
+    validations:
+      required: true

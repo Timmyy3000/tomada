@@ -1,0 +1,174 @@
+# Driving the engine from an app
+
+A desktop app, a script or an agent host all use the engine the same way: start one `tomada-mcp` process for a workspace directory and talk to it over its standard input and output. There is no network listener and no second implementation of edits; the process holds the only truth about a project.
+
+`scripts/engine_smoke.py` is a complete client in about 170 lines of standard-library Python. It is written to run on Linux, macOS and Windows, and has been run on Linux and on Windows 11, and is the quickest way to see whether an engine build works on a machine:
+
+```
+cargo build --release --bin tomada-mcp
+python3 scripts/engine_smoke.py --server target/release/tomada-mcp --root out/smoke
+```
+
+On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root out\smoke`. It makes a three-second MP4 with sound, creates a project, places the picture with its sound, previews a frame, a second of video and half a second of sound, moves and trims both clips, undoes, cuts and redoes, mixes a 44.1 kHz and a 96 kHz sound and checks the result against the hash every platform must give, restarts the server and checks that the project reopens to the same state and the same frame. Pass `--keep` to look at the files afterwards.
+
+## Starting and stopping
+
+```
+tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+```
+
+- One process serves one workspace: one or more root directories. Projects, media and outputs stay inside them. `--root` may be given more than once, and relative paths start at the first. Without `--root` the roots are the app's project folders (see [The app beside the server](#the-app-beside-the-server)), or the current directory when there are none. The cache is in `.tomada-cache` inside the first root unless `--cache-dir` names another place, which may be anywhere.
+- It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
+- `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render that drew a frame. A preview frame shown as the source frame it is draws nothing, so its result has no `adapter`.
+- The server starts the GPU on a background thread as it starts, so the first drawn frame does not wait for it. `TOMADA_GPU_EARLY=0` turns that off: the GPU then starts when a frame is first drawn. A source frame already in the frame cache is found without the GPU or running FFmpeg: the FFmpeg build that decoded it is noted beside the cache, checked against the FFmpeg program file, and FFmpeg itself is asked only before decoding. A drawn frame's key names the adapter and driver the GPU reports, so finding one waits for the GPU.
+- Composited frames and decoded sound are kept in the cache, up to 2 GiB unless `--cache-max-bytes` says otherwise; `--no-cache` turns it off.
+- To stop it, close its input. It finishes and exits with 0.
+
+## Messages
+
+- Input and output carry one JSON-RPC 2.0 object per line, in UTF-8, ended by a newline. There are no length headers. A carriage return before the newline is accepted.
+- The error stream carries lines for people, each starting with `[tomada]`. Read it so it cannot fill up; do not parse it.
+- One request at a time. Replies come in the order of the requests. Between them the server may send notifications, which have a `method` and no `id`: after `project_watch`, and for a call that asked for progress, never inside another message. A client that never watches and never asks for progress never receives one. A render does not return until its file is written; follow it with progress, stop it with a cancel (below), or run it on a second server so the first stays free for edits. The one exception to waiting is a player's sound: a `render_pcm_window` that arrives while an `audio_prewarm` runs makes the prewarm stop at its next chunk of about 1.4 s and answer first, with `yielded: true`, so the window waits for that chunk at most.
+
+The handshake is two lines:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"my-app","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+```
+
+The reply to `initialize` has `serverInfo.contract`, the version of the operations this build speaks (`CONTRACT_VERSION` in `src/contract.rs`). Check it at startup. `tools/list` returns every operation with a JSON schema of its arguments.
+
+Every operation is a `tools/call`:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_status","arguments":{"project":"demo.toma"}}}
+```
+
+In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
+
+From contract 0.28.0, `project_status` defaults to a summary. It returns `contract`, `revision`, `state_hash`, `name`, `canvas` and `timeline` (rates, master gain, target duration and clip count, or null). The current project supplies `head_revision`, `main.can_undo`, `main.can_redo`, `embedded_bytes` and counts of branches, media and assets. The layer count is for the requested revision.
+
+For a complete read, including the `state` object, pass `"detail":"full"` in the arguments. Engines from 0.24.0 accept this option. The Rust SDK method `Workspace::project_status` always returns the complete project status.
+
+## Progress and cancel
+
+A long render can be followed and stopped. Both are standard MCP.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"render_range","arguments":{"project":"film.toma","output":"cut.mp4","branch":"main"},"_meta":{"progressToken":"export-7"}}}
+{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"export-7","progress":42.5,"total":100,"message":"drawing frames"}}
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"the user pressed cancel"}}
+```
+
+- **Progress.** A `tools/call` with `_meta.progressToken` is sent `notifications/progress` while it runs, at most every 100 ms, always before its reply. `progress` rises from 0 to 100 of `total` 100 and never goes back; the last is 100. `message` says what it is doing: `mixing sound`, `drawing frames`, `finishing the file`, `writing the file`, `done`. `render_range`, `render_audio`, `render_verify` and `render_compare` report through their whole run; any other call that mixes sound or draws frames reports while it does. `media_peaks` and `media_silences` report `reading sound` while they decode a file's sound the first time, and nothing when its levels are already kept. `project_export` reports `preparing` and `copying media`, and a cancel stops it within a megabyte and removes the folder it had started. A call that succeeds always ends with 100; one that fails or is cancelled does not.
+- **Cancel.** `notifications/cancelled` with the call's `requestId` stops a render at its next frame or clip, or before its file is published, and a first `media_peaks` or `media_silences` within a fraction of a second, keeping nothing. The call is then answered with the error `cancelled`; MCP lets a client ignore that reply, and the server sends it so a client that waits for every reply is never left waiting. The file the render had started is removed and nothing else changes. A cancel that comes before its call is answered the same way without running it. A call with nothing to stop part-way, such as an edit, runs to its end once started.
+- **Which revision.** `render_range` and `render_audio` take `branch` as well as `revision`, not both. The branch's tip is read once when the call starts, so an export made while editing goes on is wholly of that one revision, which its result names.
+
+## Watching a project
+
+An app that shows a project wants to know when someone else edits it. `project_watch {project, branch?}` starts that, `project_unwatch {project}` stops it, and closing the server stops everything.
+
+While a project is watched, the server sends one line per event:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/tomada/revision","params":{"project":"film.toma","branch":"main","revision":13,"state_hash":"...","previous_revision":12,"can_undo":true,"can_redo":false,"undo_label":"Tighten the intro","author":"an agent","own":false}}
+{"jsonrpc":"2.0","method":"notifications/tomada/media","params":{"project":"film.toma","added":[{"hash":"...","name":"take2.mp4"}],"removed":[]}}
+{"jsonrpc":"2.0","method":"notifications/tomada/watch_ended","params":{"project":"film.toma","reason":"..."}}
+```
+
+- **`revision`** is sent when the tip of the watched branch moves: an edit, an undo or a redo, by any process. A commit made through this server is reported too, with `own: true`, so a client has one path for "the timeline changed" and skips a revision it has already applied. `author` is the name the committing MCP client gave in `initialize`, when the file records one; `history_list` shows it per revision. It is kept beside the history and is no part of the state or its hash.
+- Commits that land between two looks at the file arrive as one notification. `previous_revision` is the tip this watch last reported. When it is not the revision the client last applied, the client asks for the diff from the one it did apply.
+- **`media`** is sent when a file is linked or relinked. An import makes no revision, so it has its own notification; `added` holds whole media records.
+- **`watch_ended`** is sent once if the file can no longer be read, and the watch is gone.
+- Watching one project again moves its watch to the branch named. A watch follows one branch of one project.
+
+To apply a change, call `timeline_diff {project, from_revision, to_revision}`. It returns whole clips in `clips.added` and `clips.changed` as they are at `to_revision`, ids in `clips.removed`, track settings in `audio_tracks`, the highest track with a clip per stream in `tracks`, and in `sections` the names of other parts that differ and are read again with `project_status` using `detail: "full"`. The two revisions may be any distance apart, in either order, on any branches. `state_hash` is that of `to_revision`. A `from_revision` the file does not hold gives `{"reset": true}`: read `project_status` with `detail: "full"`.
+
+How it works, and what it costs:
+
+- Filesystem events prompt an immediate check of SQLite’s data version. A 50 ms file size and timestamp check and a once-per-second SQLite check cover missed events and unavailable watchers. Only a changed data version triggers a read of the tip and media.
+- With nothing watched the server does not look at all. `project_watch` starts the looking at once, so the first commit after it is seen as fast as any later one.
+- A watch keeps the project file open. On Windows an open file cannot be renamed, moved or deleted, so stop watching before doing any of those to a project.
+- `scripts/perf.py --only live` measures it with two servers on one project: the time from a commit in one to the notification in the other, a diff one revision apart on 200 clips, and the processor time of the watching server over five quiet seconds. The budgets are 100 ms, 20 ms and 0.1% of one core.
+
+## The app beside the server
+
+An agent's own server and the desktop app are two programs. So that "edit the project I have open" works, the app leaves two small records in the per-user Tomada folder and the server reads them. The server never writes those records. The only thing it may write in that folder is a `models` folder of speech models, and only when `TOMADA_MODELS` is unset and a call asks for a download (on macOS, or with `TOMADA_HOME` set; see [captions.md](captions.md)).
+
+The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on macOS, and `$XDG_CONFIG_HOME/tomada` (or `~/.config/tomada`) elsewhere. The environment variable `TOMADA_HOME` names another.
+
+- `roots.json` holds the app's project folders, the default first: `{"version": 1, "roots": ["<absolute folder>", ...]}`. A server started without `--root` uses the ones that exist. It is read once, at startup.
+- `sessions/<pid>.json` is written by each running app:
+
+```json
+{ "version": 1, "pid": 4242, "app_version": "0.9.0", "started": "2026-12-20T10:00:00Z", "updated": "2026-12-20T10:00:30Z",
+  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }] }
+```
+
+The app writes it to a temporary file and renames it, rewrites it when a project is opened or closed or its branch or revision changes and at least every 30 seconds, and deletes it on a clean exit. The server goes by the file's modified time: a record not written for 90 seconds is passed over, which is how the record of an app that crashed stops counting. It does not look at `pid`, and it ignores fields it does not know. `path` must be absolute.
+
+What the server does with them:
+
+- The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
+- `app_session` returns the roots and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
+
+Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
+
+## Paths
+
+- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
+- File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
+
+## Rules a client has to follow
+
+- **Times are exact.** A time is an integer or a fraction of seconds as a string, such as `"7/10"`. A JSON number with a decimal point is refused. A frame is `1/frame_rate` seconds; `delta_frames` takes whole frames where an operation offers it. Results give times as strings.
+- **A project from a newer engine is not a damaged project.** A call that fails with `newer_format` means the file holds something only a newer engine writes; the message names that engine's contract. Tell the user to update. `corrupt` means the file failed verification.
+- **Every edit names the revision it was made against.** `edit_apply` and `edit_undo` take `expected_revision`, the tip the client last saw. If the project has moved on, the call is refused with `stale_revision` and the current tip. A `batch_id` makes a retry after a lost reply safe: the same id with the same content returns the first result.
+- **A batch is all or nothing.** The `ops` of one `edit_apply` become one revision or none, and one undo reverses them all. This is how a picture and its sound move or trim together: one operation per clip in the same batch. The engine does not store which clips belong together.
+- **The engine refuses; it does not adjust.** A move onto an occupied place, a trim past the source: each is refused with `invalid_op` and nothing changes. A client that drags should keep the drag inside the same bounds and still expect a refusal. The one adjustment is a trim's: level changes and fades it cuts into are shortened, and the commit's `notes` list them.
+- **Undo adds a revision.** History only grows. `edit_undo` reverses the newest edit on the branch that has not been undone. `edit_redo` makes the last undone edit again, also as a new revision, with the same operations and the same state hash as the edit had. It works while the undos are the last thing on the branch: after a new edit it fails with `nothing_to_redo`, which is the cue to disable a redo control. Each branch has its own undos and redos. Every entry of `branches` in full `project_status` says what the two would do: `can_undo`, `can_redo`, and `undo_label` and `redo_label` with the label of the edit each would act on, when it has one.
+- **Tracks are numbers.** Video and audio tracks are numbered separately from 0; audio goes to 63. A higher video track covers a lower one.
+
+## The operations a timeline needs first
+
+| To do this | Call |
+| --- | --- |
+| Make or open a project | `project_create`, then `project_status` with `detail: "full"` for the state at any time |
+| Bring in a file | `media_import` with a path inside the root; clips refer to the returned `hash` |
+| Bring in many files | `media_import_many` with every path in one call: several are read at once |
+| Place a clip | `edit_apply` with `add_clip` (`stream` is `video` or `audio`; picture and sound are separate clips). Sound at another rate than the timeline's is resampled by the engine; sound with more than two channels is refused |
+| Move it, or change its track | `move_clip` with `start` or `delta_frames`, and `track` |
+| Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
+| Cut it in two | `split_clip` with `at` or `frame`, and `new_id` for the second half |
+| Heal a cut | `join_clips` with `id` and `next` |
+| Scale, turn, place or fade a picture | `set_transform` with any of `x`, `y`, `scale`, `rotation`, `opacity` |
+| Remove it | `remove_clip` |
+| Mute, label or set the level of a track | `set_track` |
+| Set the master level of the mix | `set_master_gain` |
+| Reorder tracks | `move_track` with `stream`, `from` and `to` |
+| Blur a clip | `add_effect` with `effect: "blur"` and `radius`; `update_effect` and `remove_effect` by its `id` |
+| Animate a clip | `set_keyframe` with `property` (`position`, `scale`, `rotation`, `opacity`, or `effect` with `effect` and `param`), `at`, `value` and `ease`; `move_keyframe`, `remove_keyframe`, `clear_keyframes`, `set_keyframes` |
+| Dissolve between two clips | `add_transition` with `transition: "dissolve"`, `from`, `to`, `before` and `after`; `update_transition` and `remove_transition` by its `id` |
+| Change the canvas size | `set_canvas` with `width` and `height` |
+| Change the frame rate or sample rate | `set_timeline_rates` with `frame_rate`, `audio_rate` or both |
+| Set how long the piece should be | `set_target_duration` with `duration` or `frames` |
+| Name the project | `set_project_name` |
+| Step back | `edit_undo` |
+| Step forward again | `edit_redo` |
+| Read exact boundaries | `timeline_inspect` |
+| Show a frame | `render_png` with `frame` |
+| Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
+| Feed a player its sound, window by window | `render_pcm_window` on one pinned revision |
+| Decode a player's sound ahead of it | `audio_prewarm` on the same revision |
+| List what happened | `history_list` |
+
+`scripts/perf.py` measures the paths a client waits on (imports, a preview frame anywhere in a long file, reads and edits on a 200-clip project, 1080p render) against the budgets in `perf/baseline.json`; run it with `--check --machine <name>` before pushing a change to any of them.
+
+The README lists every operation. `scripts/engine_smoke.py` shows these in order with real arguments.
+
+## Windows
+
+The engine is built and tested on Linux. On Windows it has been built with the MSVC toolchain and the smoke test above has passed twice, on Windows 11 with a discrete NVIDIA GPU and FFmpeg on `PATH`: all 25 checks at contract 0.10.0, and all 32 at contract 0.12.0, which adds the cut, join and redo checks. Those runs confirmed three things: result paths take the long `\\?\` form and open normally; FFmpeg is found on `PATH` without configuration; and the discrete GPU is picked. It was picked through Vulkan, not DX12: both are built in on Windows, and adapters are tried discrete first, in the order the system lists them. Set `TOMADA_ADAPTER` to part of an adapter's name to choose another. Not yet tried on Windows: a parent app with no console (the engine starts FFmpeg without a console window, so none should flash), paths with spaces or non-ASCII characters, and a machine with only an integrated GPU.

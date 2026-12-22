@@ -1,5 +1,7 @@
 //! The frame cache: composited frames on disk, named by a hash of everything
-//! that decides their pixels. It holds nothing a render cannot make again.
+//! that decides their pixels, and decoded sound, named by a hash of
+//! everything that decides its samples. It holds nothing a render cannot
+//! make again.
 //!
 //! An entry is found by its key alone, so the same picture is reused whatever
 //! revision, branch, range or output frame asks for it. A changed input gives
@@ -33,6 +35,14 @@ pub const DEFAULT_DIR: &str = ".tomada-cache";
 const MAGIC: &[u8; 8] = b"TOMAFRM1";
 const HEADER: usize = 8 + 32 + 4 + 4 + 32;
 const EXTENSION: &str = "frame";
+/// Decoded sound: the same header with a count of floats where a frame has
+/// its size, then the floats themselves, little-endian.
+const SOUND_MAGIC: &[u8; 8] = b"TOMASND1";
+const SOUND_EXTENSION: &str = "sound";
+/// Waveform peaks of a media file's sound: the same header with a count of
+/// 16-bit levels, then the levels, little-endian.
+const PEAKS_MAGIC: &[u8; 8] = b"TOMAPKS1";
+const PEAKS_EXTENSION: &str = "peaks";
 /// Eviction stops this far below the limit, so a full cache does not evict on every write.
 const LOW_WATER: (u64, u64) = (9, 10);
 /// A temporary file this old was left by a process that died.
@@ -43,7 +53,7 @@ fn hex(key: &Key) -> String {
 }
 
 fn key_of(name: &str) -> Option<Key> {
-    let stem = name.strip_suffix(".frame")?;
+    let stem = name.strip_suffix(".frame").or_else(|| name.strip_suffix(".sound")).or_else(|| name.strip_suffix(".peaks"))?;
     if stem.len() != 64 {
         return None;
     }
@@ -97,11 +107,15 @@ pub struct FrameCache {
     bytes: u64,
     /// Entries the render in progress plans to read. They are not evicted.
     claimed: HashSet<Key>,
+    /// How many of the entries, and of the bytes, are decoded sound.
+    sound: (u64, u64),
+    /// Whether the directory has been read, so `bytes` is its whole size.
+    read: bool,
     session: Session,
 }
 
 impl FrameCache {
-    /// Open or create a cache directory and bring it under its limit.
+    /// Open or create a cache directory.
     pub fn open(dir: &Path, max_bytes: u64) -> std::io::Result<FrameCache> {
         fs::create_dir_all(dir)?;
         let dir = fs::canonicalize(dir)?;
@@ -109,9 +123,10 @@ impl FrameCache {
         if !tag.exists() {
             fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n# Frames drawn by Tomada. Safe to delete; they are drawn again when needed.\n")?;
         }
-        let mut cache = FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), session: Session::default() };
-        cache.evict(None);
-        Ok(cache)
+        // The directory is not read here: opening costs the same however full
+        // it is. It is read, and brought under its limit, before the first
+        // entry is stored and whenever its size is asked for.
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default() })
     }
 
     pub fn dir(&self) -> &Path {
@@ -119,8 +134,12 @@ impl FrameCache {
     }
 
     fn path(&self, key: &Key) -> PathBuf {
+        self.file(key, EXTENSION)
+    }
+
+    fn file(&self, key: &Key, extension: &str) -> PathBuf {
         let name = hex(key);
-        self.dir.join(&name[..2]).join(format!("{name}.{EXTENSION}"))
+        self.dir.join(&name[..2]).join(format!("{name}.{extension}"))
     }
 
     /// Every entry on disk with its size and when it was last used, and the
@@ -163,8 +182,11 @@ impl FrameCache {
             found.retain(|(key, path, size, _)| total <= floor || new == Some(key) || self.claimed.contains(key) || remove(&mut total, path, *size));
             found.retain(|(key, path, size, _)| total <= self.max_bytes || new != Some(key) || remove(&mut total, path, *size));
         }
+        self.read = true;
         self.known = found.iter().map(|f| (f.0, f.2)).collect();
         self.bytes = found.iter().map(|f| f.2).sum();
+        let sound = || found.iter().filter(|f| f.1.extension().is_some_and(|e| e == SOUND_EXTENSION));
+        self.sound = (sound().count() as u64, sound().map(|f| f.2).sum());
     }
 
     /// Whether an entry is there to be read. A cheap look that does not
@@ -226,11 +248,13 @@ impl FrameCache {
     pub fn get(&mut self, key: &Key, width: u32, height: u32) -> Option<Vec<u8>> {
         let path = self.path(key);
         let mut bytes = Vec::new();
+        let clock = crate::timing::start();
         if fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_err() {
             self.forget(key);
             self.session.misses += 1;
             return None;
         }
+        let clock = crate::timing::add("cache: read a frame", clock);
         let sound = || -> Option<Vec<u8>> {
             let head = bytes.get(..HEADER)?;
             let size = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap());
@@ -238,7 +262,10 @@ impl FrameCache {
                 return None;
             }
             let rgb = unpack(&bytes[HEADER..], width, height)?;
-            (Sha256::digest(&rgb)[..] == head[48..80]).then_some(rgb)
+            let clock = crate::timing::add("cache: unpack a frame", clock);
+            let sound = Sha256::digest(&rgb)[..] == head[48..80];
+            crate::timing::add("cache: check a frame", clock);
+            sound.then_some(rgb)
         };
         match sound() {
             Some(rgb) => {
@@ -260,23 +287,33 @@ impl FrameCache {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
+        let clock = crate::timing::start();
         let Some(packed) = pack(width, height, rgb) else { return };
-        let size = (HEADER + packed.len()) as u64;
-        if size > self.max_bytes {
+        let clock = crate::timing::add("cache: pack a frame", clock);
+        if (HEADER + packed.len()) as u64 > self.max_bytes {
             return;
         }
-        let path = self.path(key);
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(MAGIC);
+        head.extend(key);
+        head.extend(width.to_le_bytes());
+        head.extend(height.to_le_bytes());
+        head.extend(Sha256::digest(rgb));
+        let clock = crate::timing::add("cache: hash a frame", clock);
+        self.store(key, self.path(key), &head, &packed);
+        crate::timing::add("cache: write a frame", clock);
+    }
+
+    /// Write an entry as a new file renamed into place, and make room for it.
+    fn store(&mut self, key: &Key, path: PathBuf, head: &[u8], body: &[u8]) {
+        let size = (head.len() + body.len()) as u64;
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(path.parent().unwrap())?;
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            file.write_all(MAGIC)?;
-            file.write_all(key)?;
-            file.write_all(&width.to_le_bytes())?;
-            file.write_all(&height.to_le_bytes())?;
-            file.write_all(&Sha256::digest(rgb))?;
-            file.write_all(&packed)?;
+            file.write_all(head)?;
+            file.write_all(body)?;
             drop(file);
             fs::rename(&tmp, &path)
         };
@@ -289,9 +326,104 @@ impl FrameCache {
         }
         self.bytes += size;
         self.session.stored += 1;
-        if self.bytes > self.max_bytes {
+        if !self.read || self.bytes > self.max_bytes {
             self.evict(Some(key));
         }
+    }
+
+    /// The decoded sound stored under `key`, exactly `floats` samples long,
+    /// or `None` when there is no entry. An entry that fails any check is
+    /// deleted, as a frame is.
+    pub fn get_sound(&mut self, key: &Key, floats: usize) -> Option<Vec<f32>> {
+        let path = self.file(key, SOUND_EXTENSION);
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let sound = || -> Option<Vec<f32>> {
+            let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
+            if &head[..8] != SOUND_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != floats as u64 || data.len() != floats * 4 {
+                return None;
+            }
+            (Sha256::digest(data)[..] == head[48..80]).then(|| data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+        };
+        let found = if read { sound() } else { None };
+        match &found {
+            Some(_) => {
+                if let Ok(file) = fs::File::options().append(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                self.session.hits += 1;
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                if let Some(size) = self.known.remove(key) {
+                    self.bytes -= size.min(self.bytes);
+                }
+                self.session.rejected += read as u64;
+                self.session.misses += 1;
+            }
+        }
+        found
+    }
+
+    /// Store decoded sound. Failing to store is never an error.
+    pub fn put_sound(&mut self, key: &Key, pcm: &[f32]) {
+        if (HEADER + pcm.len() * 4) as u64 > self.max_bytes {
+            return;
+        }
+        let body: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(SOUND_MAGIC);
+        head.extend(key);
+        head.extend((pcm.len() as u64).to_le_bytes());
+        head.extend(Sha256::digest(&body));
+        self.store(key, self.file(key, SOUND_EXTENSION), &head, &body);
+    }
+
+    /// The peak levels stored under `key`, or `None` when there is no entry.
+    /// An entry that fails its check is deleted.
+    pub fn get_peaks(&mut self, key: &Key) -> Option<Vec<i16>> {
+        let path = self.file(key, PEAKS_EXTENSION);
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let peaks = || -> Option<Vec<i16>> {
+            let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
+            if &head[..8] != PEAKS_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != (data.len() / 2) as u64 || data.len() % 2 != 0 {
+                return None;
+            }
+            (Sha256::digest(data)[..] == head[48..80]).then(|| data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+        };
+        let found = if read { peaks() } else { None };
+        match &found {
+            Some(_) => {
+                if let Ok(file) = fs::File::options().append(true).open(&path) {
+                    let _ = file.set_modified(SystemTime::now());
+                }
+                self.session.hits += 1;
+            }
+            None => {
+                let _ = fs::remove_file(&path);
+                if let Some(size) = self.known.remove(key) {
+                    self.bytes -= size.min(self.bytes);
+                }
+                self.session.rejected += read as u64;
+                self.session.misses += 1;
+            }
+        }
+        found
+    }
+
+    /// Store peak levels. Failing to store is never an error.
+    pub fn put_peaks(&mut self, key: &Key, peaks: &[i16]) {
+        if (HEADER + peaks.len() * 2) as u64 > self.max_bytes {
+            return;
+        }
+        let body: Vec<u8> = peaks.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut head = Vec::with_capacity(HEADER);
+        head.extend(PEAKS_MAGIC);
+        head.extend(key);
+        head.extend((peaks.len() as u64).to_le_bytes());
+        head.extend(Sha256::digest(&body));
+        self.store(key, self.file(key, PEAKS_EXTENSION), &head, &body);
     }
 
     /// Delete every entry.
@@ -322,6 +454,8 @@ impl FrameCache {
             stored: s.stored,
             evicted: s.evicted,
             rejected: s.rejected,
+            audio_entries: self.sound.0,
+            audio_bytes: self.sound.1,
             note: None,
         }
     }
@@ -346,6 +480,29 @@ mod tests {
                 (state >> 24) as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn stored_peaks_read_back_and_damaged_ones_are_dropped() {
+        let dir = dir("peaks");
+        let mut cache = FrameCache::open(&dir, 1 << 20).unwrap();
+        let (key, peaks) = ([9u8; 32], (0..3000).map(|i| (i * 11 % 32768) as i16).collect::<Vec<i16>>());
+        assert!(cache.get_peaks(&key).is_none());
+        cache.put_peaks(&key, &peaks);
+        assert_eq!(cache.get_peaks(&key), Some(peaks.clone()));
+        let path = cache.file(&key, PEAKS_EXTENSION);
+        for at in [0, 12, 44, 60, HEADER + 7] {
+            cache.put_peaks(&key, &peaks);
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[at] ^= 0x10;
+            fs::write(&path, &bytes).unwrap();
+            assert!(cache.get_peaks(&key).is_none(), "byte {at}");
+            assert!(!path.exists(), "byte {at}: the entry is deleted");
+        }
+        cache.put_peaks(&key, &peaks);
+        assert_eq!(cache.clear().entries, 1);
+        assert!(cache.get_peaks(&key).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

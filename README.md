@@ -1,238 +1,90 @@
-# Tomada
+![Tomada](docs/tomada.png)
 
-A headless editing engine that agents drive directly. **M0, "hello frame"**, placed a title on a still. **M1, "first cut"**, added moving pictures and sound: a timeline of clips at exact times, versions you can branch, previews of a time range, and a cuts-only export for another editor. **M2a, "editable type"**, added shaped multilingual text with named ranges and SVG layers whose paths can be edited one at a time. **M2b, "motion"**, lets those layers move: depth, squash, tracking, a camera and strokes drawn by length, rendered into complete sequences in which any frame can be reached directly. **M2c, "incremental rendering"**, reuses frames across revisions, ranges and restarts, so an edit redraws only the frames it changed, and adds a blur. No UI, transitions or plugins yet.
+<p align="center">
+  <a href="https://tomada.video/">Website</a> ·
+  <a href="https://tomada.video/#demo">Watch the demo</a> ·
+  <a href="docs/examples.md">Examples</a> ·
+  <a href="docs/reference.md">Engine reference</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-What works today:
+# Video editing for AI agents
 
-- a `.toma` project: one SQLite file holding embedded assets, links to media and every committed edit
-- a timeline of video and audio clips timed with exact fractions, so 24000/1001 fps footage, a 30 fps timeline and 48 kHz sound never drift
-- decoding and encoding through FFmpeg, with the engine choosing every source frame and sample itself
-- versions: branch from any saved revision and edit it without touching the others
-- range renders with sound, lossless for checking or H.264 for viewing, and a frame-by-frame, sample-by-sample comparison of two revisions
-- a cuts-only OpenTimelineIO export with a report of what survived, what was approximated and what was dropped
-- text shaped with the font's own rules, in any direction: joining scripts, ligatures, kerning, combining accents and font fallback, with named character ranges that survive edits to the wording
-- SVG layers: filled and stroked paths, each selectable by id and editable on its own
-- motion on text and vector layers, authored as channels of eased tracks and evaluated from the frame's time alone, so a seek, a replay and a restart give the same frame
-- incremental rendering: composited frames are cached by what they show and reused across revisions, branches, undo, ranges, seeks and restarts, within a size limit; any render can be drawn clean, and the engine can check one against the other
-- a Gaussian blur of a text or vector layer, as a motion channel
-- a Rust/wgpu renderer for stills, text, vector paths and scaling, and inspection that measures where ink actually landed
-- an MCP server on stdio (`tomada-mcp`) and a typed Rust SDK (`tomada::Workspace`) over the same operations
-- grouped edits that commit completely or not at all, stale-write checks, retry keys, undo
-- replay: the state at any revision is rebuilt from stored operations and checked against its hash
+Tomada gives an AI agent a timeline it can edit. It can cut footage, mix audio, animate titles and render a preview. Each edit stays in the project, so you can change your mind without starting over.
 
-## Build and test
+> Show the screen recording six frames earlier. Keep the interview audio exactly where it is. Save both cuts so I can compare them.
 
-Needs Rust 1.91.1 (picked up from `rust-toolchain.toml`), a C compiler for the bundled SQLite, and a Vulkan, DX12 or Metal adapter. A software adapter such as Mesa llvmpipe is enough. Video and audio need the `ffmpeg` and `ffprobe` programs on `PATH`, or named by `TOMADA_FFMPEG` and `TOMADA_FFPROBE`, built with libx264, FFV1 and AAC. Tested with FFmpeg 6.1.
+That’s the edit in the [first cut example](scripts/first_cut.py). Tomada branches from the original cut, moves the insert and checks that the audio in both versions matches sample for sample.
 
-```
-cargo test
-```
+This repository contains the **editing engine**, a local **MCP server** and a **Rust SDK**. The desktop app is developed separately.
 
-The tests start the real `tomada-mcp` binary and talk MCP to it.
+## Try it locally
 
-`tests/e2e.rs` covers stills: initialize, tool listing and calls; placing, editing and undoing a title; ink bounds checked against the PNG on disk; a failed batch leaving nothing behind; stale revisions; output path safety; a server restart; and replay through the SDK with identical state and pixels on the same adapter.
+The example generates its own footage and drives the engine over the Model Context Protocol (MCP). You can run it without an AI account or your own media.
 
-`tests/first_cut.rs` covers the first cut. It generates synthetic media, lays a founder's dialogue under a muted screen insert, branches, and moves the insert six frames earlier. The test works out the expected result on its own: it picks each source frame with its own arithmetic and decodes the sources and the rendered files with FFmpeg directly. It checks that
+You’ll need Rust 1.91.1, a C compiler, Python 3, FFmpeg and ffprobe, plus a graphics adapter that supports Vulkan, DX12 or Metal. A software adapter such as Mesa llvmpipe works too. See [build requirements](docs/development.md#build-and-test) for codec details.
 
-- both boundaries of the insert move by exactly six frames, with its source in-point and duration unchanged
-- every frame of both versions is the right source frame, and the two versions differ only inside the union of the two insert ranges
-- the dialogue is sample-identical between the versions and to the source, and the insert's own sound never leaks
-- a retried request applies once, and a stale one is refused
-- a range preview holds the same frames and samples as the full render
-- both versions survive a server restart and replay through the SDK to the same states and the same bytes
-- missing or changed media is named by hash and never replaced by another file
-- the exported timeline has the same cut points, links that resolve, and a report that lists every loss
-
-It also covers a 30000/1001 fps timeline with clips that fall between frames, a clip smaller than the canvas, a title over moving video, and opening an M0 project.
-
-`tests/editable_type.rs` covers editable type. Over MCP alone, an agent lays out a logo, a headline and a right-to-left line, replaces one word of the headline and edits one path of the logo. The test checks that
-
-- the named ranges before the edit keep their numbers, their text and their exact pixels; the one after it still selects the same word
-- the other layers and the other paths report the same shaping, bounds and measured ink, and no pixel changes outside the edited word or path
-- an edit that would cut through a named range is refused and says which
-- undo restores each state and each frame byte for byte, and after a restart every revision replays through the SDK to the same pixels
-
-The SDK tests check combining accents (composed and decomposed spellings give the same ink; stacked marks sit over their letter), ligatures (one cluster, one glyph, and off under tracking), kerning, Arabic joining forms and right-to-left order, a mixed-direction line with font fallback, that rendered ink matches the outlines edge for edge with nothing clipped, that a missing glyph is an error, how ranges follow insertions and deletions, exact placement of SVG paths, even-odd fill, every refusal of the SVG subset, and every stated limit.
-
-`tests/motion.rs` covers motion on a quarter-size canvas. Over MCP alone, an agent builds a sequence with a headline that lands out of depth, squashes, opens its tracking and lets a camera through its first O, over a rule drawn by length; then changes MOTION to MOTIONLAB. The test checks that
-
-- single frames asked for in a shuffled order, for both headlines, are the frames that played, and still are after a restart
-- from some frame on the O's outline holds the whole canvas, the headline leaves no ink, and the frame equals the frame of a revision without the headline, pixel for pixel
-- the two headlines differ only while the headline is on screen, and the sound not at all
-
-The SDK tests work out every channel of every letter at every frame with their own arithmetic, and where depth, squash, tracking and the camera put each letter; check that a stroke grows from its start by the trimmed length; that removing, replacing and undoing a motion restore states and pixels; and every refusal, such as a camera target that no longer exists or depth behind the viewer.
-
-`tests/incremental.rs` covers incremental rendering on a quarter-size canvas: two shots with a headline that lands out of a blur, a drawn rule, a second blurred line and a translucent layer overlapping both. Every incremental render in it is compared frame for frame with a clean one. The test checks that
-
-- an edit to a layer of one shot draws exactly that layer's frames and takes the other shot from the cache, also over MCP and after a restart
-- moving a clip, changing its source in-point and changing the sound never serve a frame or a sample from before the edit
-- ranges, single frames, branches and undo share frames, and a clean render neither reads nor fills the cache
-- the cache stays within its limit while a render runs, and truncated or altered entries are dropped and redrawn
-- a blurred layer is the Gaussian of the sharp one, worked out separately, on black and over a picture, up to the canvas edge
-
-## Try it
-
-Stills:
-
-```
-cargo build
-python3 scripts/demo.py --server target/debug/tomada-mcp --root out/demo
-cargo run --example replay -- out/demo hello.toma frame-sdk-replay.png
-cmp out/demo/frame-3-undone.png out/demo/frame-sdk-replay.png
+```sh
+git clone https://github.com/Timmyy3000/tomada.git
+cd tomada
+cargo build --locked --bin tomada-mcp --example make_media
+python3 scripts/first_cut.py --server target/debug/tomada-mcp \
+  --make-media target/debug/examples/make_media --root out/first-cut
 ```
 
-`demo.py` is a standard-library MCP client. It places a title on the synthetic still, renders, inspects, edits, undoes, and prints the PNG paths and hashes. `replay` then reopens the project in a new process through the SDK, verifies the history and renders the head; `cmp` shows the two files are the same bytes.
+<details>
+<summary>Windows PowerShell</summary>
 
-The first cut:
+After the Cargo build, run the example with the Windows executable names.
 
-```
-cargo build --examples
-python3 scripts/first_cut.py --server target/debug/tomada-mcp --make-media target/debug/examples/make_media --root out/first-cut
-```
-
-`first_cut.py` generates the synthetic media, builds both versions over MCP, and leaves them in `out/first-cut`: `v1.mp4` and `v2.mp4` to watch, `v1-cut.mp4` and `v2-cut.mp4` as previews around the cut, lossless `.mkv` files, and `v2.otio` with `v2.report.json`. To read the export back with the OpenTimelineIO reference library:
-
-```
-uv run --with opentimelineio python scripts/check_otio.py out/first-cut/v2.otio
+```powershell
+py scripts\first_cut.py --server .\target\debug\tomada-mcp.exe --make-media .\target\debug\examples\make_media.exe --root out\first-cut
 ```
 
-**Kdenlive OTIO compatibility warning.** In 25.12.3, 26.08.3 and 26.12.0, saving the imported example lost the insert’s half-second source offset. The initial preview in 26.12.0 looked correct. Check the saved render at timeline frame 39. The insert should show source frame 30 (0.500 s). If it shows frame 0, the trim has been lost. In 26.08.3, manually trimming the insert back to the intended source range survived a save and reopen. Check audio and video grouping before moving clips.
+</details>
 
-To skip that import, `scripts/otio_to_kdenlive.py` writes a Kdenlive project straight from the export, with the trims in place. It is optional and checked with Kdenlive 26.08.3 only. See [scripts/otio_to_kdenlive.md](scripts/otio_to_kdenlive.md) for what it carries, what it refuses and how to render.
+Open `v1.mp4` and `v2.mp4` in `out/first-cut` to compare the cuts. Both versions live in `cut.toma`. Use a fresh output directory to run the example again.
 
-```
-python3 scripts/otio_to_kdenlive.py out/first-cut/v2.otio out/first-cut/v2.kdenlive
-```
+## Connect your agent
 
-Editable type:
-
-```
-python3 scripts/editable_type.py --server target/debug/tomada-mcp --root out/editable-type --check docs/editable-type
-```
-
-`editable_type.py` builds a card with a logo, a headline and an Arabic line over MCP, replaces one word, edits one path, undoes both, and compares its four PNGs with the ones in `docs/editable-type`. [docs/editable-type.md](docs/editable-type.md) explains text layers, ranges, vector layers, the SVG subset and the limits.
-
-Motion:
-
-```
-python3 scripts/motion.py --server target/debug/tomada-mcp --make-media target/debug/examples/make_media --root out/motion
-```
-
-`motion.py` generates a ten-second plate, builds the sequence over MCP, changes the headline from MOTION to MOTIONLAB, renders both to `out/motion`, and checks seeks, a restart and the camera's pass through the O. [docs/motion.md](docs/motion.md) explains channels, tracks, the camera, strokes and the limits.
-
-Incremental rendering:
-
-```
-cargo build --release --examples
-python3 scripts/incremental.py --server target/release/tomada-mcp --make-media target/release/examples/make_media --root out/incremental
-```
-
-`incremental.py` renders a two-shot 1920 × 1080 sequence with an empty cache, a full one and none, edits one shot, and prints the times and what each render reused. [docs/incremental-rendering.md](docs/incremental-rendering.md) explains what is reused, clean renders, the cache, blur, the measurements and the limits. The other stories run with `--no-cache`, so each of their frames is drawn.
-
-To connect an agent, register the server with a workspace directory:
+Create a workspace folder for your projects and media. Add the following server entry to your MCP client, replacing both paths with absolute paths on your machine.
 
 ```json
-{ "command": "/path/to/tomada-mcp", "args": ["--root", "/path/to/workspace"] }
+{
+  "mcpServers": {
+    "tomada": {
+      "command": "/absolute/path/to/tomada/target/debug/tomada-mcp",
+      "args": ["--root", "/absolute/path/to/workspace"]
+    }
+  }
+}
 ```
 
-The server keeps composited frames in `.tomada-cache` inside the root, up to 2 GiB. `--cache-dir <dir>` and `--cache-max-bytes <n>` change that; `--no-cache` turns it off.
+The server communicates over standard input and output. On Windows, use `tomada-mcp.exe`. For clients with a different configuration format, see [connecting to the engine](docs/engine-process.md).
 
-## Operations
+## What you can edit
 
-Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`. Paths are relative to the workspace root.
-
-| Tool | What it does |
+| Task | How Tomada handles it |
 | --- | --- |
-| `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
-| `project_status` | The state at a revision, its hash, branches, embedded assets and linked media. |
-| `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
-| `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
-| `edit_apply` | Commit a batch as one revision on a branch: `set_background`, `add_title`, `update_title`, `add_text`, `update_text`, `edit_text`, `set_range`, `remove_range`, `add_vector`, `update_vector`, `update_path`, `set_motion`, `remove_layer`, `add_clip`, `move_clip`, `remove_clip`. |
-| `edit_undo` | Undo the newest edit on a branch not yet undone, as a new revision. |
-| `branch_create` | Start a named version at any saved revision. |
-| `history_list` | Every revision with its parent and stored operations, and every branch. |
-| `timeline_inspect` | Where each clip lands on the output grid and which source frames and samples each run uses. No rendering. |
-| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. |
-| `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. |
-| `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
-| `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
-| `cache_status` | The frame cache: directory, limit, size and counts since the server started. |
-| `cache_clear` | Delete every cached frame. |
-| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame and every evaluated motion value. |
-| `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
-| `project_replay` | Rebuild from stored operations and verify every hash on every branch. |
+| Cut a conversation | Find quiet stretches, trim clips and keep dialogue in sync across cuts. [Audio guide](docs/audio.md) |
+| Mix a soundtrack | Lower music under speech, adjust a single word or measure loudness across the full mix. [Mixing and levels](docs/audio.md) |
+| Animate a shot | Set keyframes for framing, rotation, opacity or blur. Add a dissolve across a cut. [Effects and transitions](docs/effects-keyframes-transitions.md) |
+| Caption a video | Add and style cues, burn them into the picture, export SRT or WebVTT. [Captions](docs/captions.md) |
+| Build titles | Edit [multilingual text and SVG paths](docs/editable-type.md), then [animate individual letters or strokes](docs/motion.md). |
+| Review another cut | Branch from a saved revision, compare frames and audio, or undo a batch of edits. [Project history](docs/history.md) |
+| Hand off an edit | Render a video or export a cuts-only OpenTimelineIO timeline with a report of what changed or was omitted. [Export limitations](docs/reference.md#export) |
 
-Rules worth knowing:
+## Working with projects
 
-- **Revisions.** Every edit names `expected_revision`, the tip of the branch it edits. If the tip has moved the edit is refused with `stale_revision` and the current tip.
-- **Versions.** History is a tree. A branch is a named pointer to a tip; `main` exists from the start. To edit from an older revision, create a branch there. Other branches are never changed. There is no merge.
-- **Atomic batches.** Operations are validated in order. If one fails, none are stored.
-- **Retries.** A repeated `batch_id` returns the first result. The same id with different content is refused.
-- **History.** Nothing is deleted. Undo appends a revision holding the inverse operations.
-- **Paths.** Projects, imports and outputs must stay inside the workspace root after symlinks are resolved. Outputs must end in `.png`, are written to a temporary file and renamed, and replace an existing file only with `overwrite: true` when that file is a plain PNG.
+A `.toma` file is a SQLite database containing the timeline, edit history and embedded assets. Video and audio stay in their original files. **Keep linked media with the project when moving it.** Tomada checks file contents so it can flag missing or changed footage.
 
-## Timing
+For integration work, start with the [MCP tools and Rust SDK](docs/reference.md#operations). For development, see the [test guide](docs/development.md), [rendering and caching](docs/incremental-rendering.md) and [fixture credits and licences](docs/development.md#fixtures-and-licences).
 
-- **Exact time.** Times are seconds as a fraction of two integers. In JSON a time is an integer or a string such as `"3/2"`; frame rates are written the same way (`30`, `"30000/1001"`). Floats are refused.
-- **Half-open clips.** A clip owns `start .. start + duration` and not the end instant. Output frame `k` is the instant `k / frame_rate`, so a clip covers frames `ceil(start × rate) .. ceil(end × rate)`. Sound follows the same rule on the sample grid. Rounding happens only there.
-- **Source frames.** Each output frame shows the source frame whose own presentation timestamp is the latest one not after the source time. Frames are repeated or skipped to bridge frame rates, never blended.
-- **Picture.** The highest video track with a clip at a given time fills the canvas, stretched if its size differs. With no clip, the still background or black shows.
-- **Sound.** Picture and sound are separate clips. All audio tracks are summed into 32-bit float stereo. A clip is a whole-sample copy of its source, so a sample only one clip touches is that clip's sample, bit for bit. For a muted insert, add no audio clip.
-- **Moves.** `move_clip` changes `start` only. `delta_frames: -6` is six timeline frames earlier; the stored operation holds the resolved time.
-- **Ranges.** A requested range is widened to whole frames. Its sound starts at the first sample at or after its first frame, so adjacent ranges meet exactly.
-- **Media.** A clip refers to media by SHA-256. Before every use the file is checked against that hash. A missing or changed file is an error naming the hash; importing the file again from its new place relinks it.
+## Community
 
-## Export
+See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit or send a pull request. Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [security policy](SECURITY.md).
 
-`timeline_export` writes OpenTimelineIO: one track per video and audio track, clips and gaps on the timeline's frame grid, and links to the original media, relative to the exported file unless `absolute_media_paths` is set. Each clip also carries its exact times in `metadata.tomada`. The report has four lists:
+## License
 
-- `survived`: written with exact timing
-- `approximated`: written, but the target may read it differently, such as a clip whose frame rate differs from the timeline's or whose times fall between frames
-- `baked`: rendered into pixels or samples. A cuts-only export bakes nothing.
-- `dropped`: not in the file, such as titles, the still background, scaling to the canvas and the canvas size
-
-The export has been read back with the OpenTimelineIO 0.18 reference library. It has not yet been opened in an editing application.
-
-## Rendering profile
-
-- 8-bit sRGB-encoded values, straight-alpha source-over, no linearisation.
-- The still is stretched to the canvas with exact bilinear weights. At equal size it is copied unchanged.
-- Glyph outlines are flattened to 0.02 px and filled by exact area coverage. No hinting, no gamma adjustment. Each glyph is rasterised relative to its own tile, so moving a title by whole pixels changes no pixel values.
-- Titles (`add_title`) use the character map and advance widths only: one line, no shaping. They render exactly as in M0, and refuse text that needs shaping.
-- Text layers (`add_text`) are ordered by the Unicode bidirectional algorithm and shaped by HarfRust 0.16.2 with each font's default OpenType features. Positions stay in f64 until rasterising; there is no hinting and no pixel snapping.
-- Vector paths are flattened to the same 0.02 px and filled by the same area coverage. Non-zero fills clamp the winding sum to one; even-odd fills fold it to parity. Each path is one tile, so a path's pixels do not depend on the other paths.
-- Video is converted to RGB8 by FFmpeg with `scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24`, using the file's own colour tags. Rotation tags and non-square pixels are ignored and reported at import.
-- Strokes are outlined (butt caps, mitre joins) and filled like any other path.
-- A layer with a motion is posed for each frame from that frame's time alone and composited on every frame it is on screen.
-- A video frame the size of the canvas with no title over it is passed through unchanged, without the compositor.
-- A blurred layer is drawn alone into a 16-bit float layer, blurred in two passes with a Gaussian reaching three standard deviations, and laid over the picture.
-- A composited frame may come from the frame cache. The cache is keyed by everything that decides the pixels, including the engine build and the adapter, and a cached frame is the frame a clean render draws.
-- Lossless renders are Matroska with FFV1 and 32-bit float PCM. Matroska stores timestamps in milliseconds; frame order and count are exact. Viewing renders are H.264 (CRF 18, 4:2:0) with AAC.
-- State and replay are exact everywhere. Pixel identity is promised for the same adapter and driver; each render reports the adapter it used. `TOMADA_ADAPTER=<name substring>` picks one.
-
-## Limits
-
-- The SDK is the Rust crate, used in-process. There is no client SDK in another language and no long-running shared server; SQLite's write lock keeps concurrent writers consistent.
-- No redo and no merging of versions.
-- Cuts only: no transitions, fades, gain, speed changes, crops or picture-in-picture. The one effect is a blur of a text or vector layer. Titles stay on screen for the whole timeline and do not move; text and vector layers move only through the channels in [docs/motion.md](docs/motion.md), and the timeline still ends with its last clip.
-- Text is one line per layer, up to 512 characters, with no line breaking. SVG is filled and stroked paths only. [docs/editable-type.md](docs/editable-type.md) lists every limit.
-- M0, M1, M2a and M2b projects open unchanged and render the same pixels. A project that uses motion, strokes or blur needs a build that knows them.
-- Reuse is by whole frame, sound is never cached, and cached frames are per adapter. [docs/incremental-rendering.md](docs/incremental-rendering.md) lists every limit.
-- A clip's audio must be mono or stereo at the timeline's sample rate. There is no resampling yet.
-- Decoding starts from the beginning of a file for every run of frames, so a cut deep into a long file is slow to reach. Each render mixes its whole audio range in memory.
-- Media with video timestamps that do not increase is refused.
-- FFmpeg is used as an installed program, not bundled.
-- Embedded assets are limited to 16 MB each and 64 MB per project. Canvas sides are 16 to 4096 pixels. A render is limited to 216,000 frames.
-- Asset and media imports are not part of the edit history.
-- Every read replays history from the first revision. There are no snapshots yet.
-- Tested on Linux with Mesa llvmpipe only. Windows and macOS are untested.
-
-## Fixtures and licences
-
-- `fixtures/still.png` is synthetic, generated by `examples/make_fixture.rs`.
-- No video or audio is checked in. `examples/make_media.rs` generates the test media from FFmpeg's built-in test patterns and tone generators, with the same bytes on every run of one FFmpeg build.
-- `fixtures/mark.svg` and `fixtures/underline.svg` are synthetic and written by hand for the tests.
-- `fixtures/fonts/Inter-Bold.otf` is Inter 4.1 by The Inter Project Authors, from <https://github.com/rsms/inter/releases/tag/v4.1>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-Inter.txt`.
-- `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
-- `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.
-- The fonts are unmodified. Shaping uses [HarfRust](https://github.com/harfbuzz/harfrust) (MIT), with `unicode-bidi`, `unicode-script` and `unicode-segmentation` (MIT or Apache-2.0); SVG is read with `roxmltree` (MIT or Apache-2.0).
+Tomada is available under the [MIT License](LICENSE). The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.

@@ -3,8 +3,9 @@ name = "tomada"
 version = "0.0.1"
 edition = "2021"
 publish = false
+license = "MIT"
 rust-version = "1.91"
-description = "Headless editing engine with an MCP service and a typed SDK. M2c: incremental rendering with a frame cache, and blur."
+description = "Local video editing engine with an MCP server and a typed Rust SDK."
 
 [[bin]]
 name = "tomada-mcp"
@@ -25,6 +26,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.17"
 sha2 = "0.10"
+notify = "=8.2.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [profile.dev]
 opt-level = 1

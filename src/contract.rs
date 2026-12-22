@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.5.0";
+pub const CONTRACT_VERSION: &str = "0.37.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -21,12 +21,18 @@ pub enum Code {
     /// The same `batch_id` was committed earlier with different content.
     BatchConflict,
     NothingToUndo,
+    /// No undo is waiting to be taken back: there never was one, each has
+    /// been redone, or an edit has been made since.
+    NothingToRedo,
     NotFound,
     /// A path leaves the workspace root or would replace something unsafe.
     UnsafePath,
     InvalidRequest,
     /// The project file failed verification.
     Corrupt,
+    /// The project file holds something this engine does not know and was
+    /// last written by a newer one. The file is sound; a newer engine opens it.
+    NewerFormat,
     Io,
     Render,
     /// FFmpeg is missing or could not read or write a media file.
@@ -34,6 +40,12 @@ pub enum Code {
     /// The input uses something this build does not draw, such as an SVG
     /// stroke or gradient. The message names it. Nothing was changed.
     Unsupported,
+    /// The call was cancelled before it finished. Any file it had started
+    /// was removed; nothing else changed.
+    Cancelled,
+    /// The disk has too little free space for what the call would write.
+    /// The message says how much it needs. Nothing was left behind.
+    NoSpace,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -380,6 +392,10 @@ impl<'de> Deserialize<'de> for Layer {
 /// into `state_hash`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct State {
+    /// The project's display name, set with [`Op::SetProjectName`]. The file
+    /// keeps its own name. Absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub canvas: Canvas,
     /// SHA-256 of an embedded image asset, stretched to the canvas.
     pub background: Option<String>,
@@ -406,15 +422,323 @@ pub struct Clip {
     /// SHA-256 of an imported media file.
     pub media: String,
     pub stream: Stream,
-    /// Video: the highest track with a clip at a given time is shown, filling
-    /// the canvas. Audio: all tracks are summed.
+    /// Video: the highest track with a clip at a given time is on top. It
+    /// fills the canvas and hides the tracks below unless it has a
+    /// [`Transform`]. Audio: all heard tracks are summed; see [`AudioTrack`].
     pub track: u32,
     /// Timeline seconds.
     pub start: Time,
     /// Source seconds, on the media file's own clock.
     pub source_in: Time,
     pub duration: Time,
+    /// Level changes over parts of an audio clip, sorted by `offset`. They
+    /// never overlap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gains: Vec<Gain>,
+    /// Audio clips: the level of the whole clip in decibels, however it is
+    /// later trimmed, cut or moved. 0, which is never stored, leaves every
+    /// sample as it is. See [`Op::SetClipGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
+    /// Audio clips: how long the clip takes to come up from silence at its
+    /// start, and to go down to silence at its end. See [`Op::SetFade`].
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub fade_in: Time,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub fade_out: Time,
+    /// Audio clips whose source is not at the timeline's sample rate: the
+    /// filter that converts it, by name and version (`"tomada-sinc 1"`). The
+    /// engine sets it; a clip at the timeline's rate has none. It is part of
+    /// the state, so a project always says how its sound was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resampler: Option<String>,
+    /// Video clips: where and how the picture is drawn. Absent: it is
+    /// centred on the canvas at the size its framing gives, opaque. See
+    /// [`Op::SetTransform`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Transform>,
+    /// Video clips: how the picture is sized to the canvas. Absent:
+    /// `stretch`, which is never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<Framing>,
+    /// Video clips: picture effects, applied in order to the picture as its
+    /// framing sizes it, before the transform. See [`Effect`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    /// Video clips: properties that take their values from keys, one lane
+    /// each, in the order of [`Animated`] and then of the effect stack. See
+    /// [`Keyframes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Keyframes>,
 }
+
+/// A property of a video clip that keys can set.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Animated {
+    /// `{ "x", "y" }`: [`Transform::x`] and [`Transform::y`] together.
+    Position,
+    Scale,
+    Rotation,
+    Opacity,
+    /// A parameter of one effect of the clip, named by `effect` and `param`.
+    Effect,
+}
+
+/// A parameter of an effect that keys can set.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectParam {
+    Radius,
+}
+
+/// How a value changes on its way into a key, over the progress `p` from 0
+/// at the key before to 1 at this key.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyEase {
+    /// `p`
+    #[default]
+    Linear,
+    /// `p²`
+    EaseIn,
+    /// `1 − (1 − p)²`
+    EaseOut,
+    /// `3p² − 2p³`
+    Smooth,
+}
+
+impl KeyEase {
+    pub fn weight(self, p: f64) -> f64 {
+        match self {
+            KeyEase::Linear => p,
+            KeyEase::EaseIn => p * p,
+            KeyEase::EaseOut => 1.0 - (1.0 - p) * (1.0 - p),
+            KeyEase::Smooth => p * p * (3.0 - 2.0 * p),
+        }
+    }
+}
+
+/// A key's value: a number, or a point for `position`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum KeyValue {
+    Number(f64),
+    Point { x: f64, y: f64 },
+}
+
+/// One key of a lane.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframe {
+    /// Seconds on the clip from its first frame, like a gain's `offset`, so
+    /// a key stays on the same picture when the clip moves. Trimming the
+    /// clip's start shifts its keys to keep them on their source frames; a
+    /// key that ends up outside the clip is kept and still shapes the
+    /// values inside it.
+    pub at: Time,
+    pub value: KeyValue,
+    /// The easing into this key from the one before. A first key's is kept
+    /// and unused.
+    pub ease: KeyEase,
+}
+
+/// The keys of one property of a clip, sorted by `at`, never two at one
+/// time. While a property has keys its static value (the transform field,
+/// or the effect's parameter) is not used. Before the first key the
+/// property holds the first key's value, after the last the last's; a frame
+/// takes the value at its own time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframes {
+    pub property: Animated,
+    /// The effect's id, for `property: "effect"` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<EffectParam>,
+    pub keys: Vec<Keyframe>,
+}
+
+/// Keys one clip may hold in all its lanes.
+pub const MAX_KEYS: usize = 4096;
+
+/// One effect in a video clip's stack. Its id is the clip's own name for it
+/// and stays the same while it exists.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Effect {
+    pub id: String,
+    pub effect: EffectKind,
+    /// `blur`: canvas pixels at the size the clip's framing gives
+    /// (transform scale 1), inside [`BLUR_RADIUS`]. A Gaussian with
+    /// σ = radius / 3, with the picture's edge pixels repeated past its
+    /// edge. Two blurs in one stack draw as one with σ = √(σ₁² + σ₂²).
+    pub radius: f64,
+    /// Kept with its values and skipped when drawing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    Blur,
+}
+
+/// The radius a blur may have, in pixels.
+pub const BLUR_RADIUS: (f64, f64) = (0.0, 100.0);
+/// The most one clip's blurs may add up to, as one radius √(r₁² + r₂² + …),
+/// bypassed ones included: σ 64, the widest the compositor draws.
+pub const MAX_STACKED_BLUR: f64 = 192.0;
+/// Effects one clip may hold.
+pub const MAX_EFFECTS: usize = 32;
+
+/// How a video clip's picture is sized to the canvas before any
+/// [`Transform`]. In every case the picture is centred on the canvas.
+///
+/// - `stretch`: scaled to the canvas in each direction separately, so a
+///   source of another shape is distorted. What every clip did before
+///   framing existed, and what a clip without the field does.
+/// - `fit`: scaled by one factor so that the whole picture is inside the
+///   canvas and touches two of its edges. A source of another shape leaves
+///   bars, where the video tracks below show, then the still background,
+///   then black.
+/// - `fill`: scaled by one factor so that the picture covers the canvas. A
+///   source of another shape overflows two edges; what is outside the
+///   canvas is not drawn.
+///
+/// When the source has the shape of the canvas the three are one picture.
+/// Framing only sets the size a transform starts from: nothing is cut off
+/// before the transform, only at the edge of the canvas after it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Framing {
+    Fit,
+    Fill,
+    Stretch,
+}
+
+impl Framing {
+    /// The size in canvas pixels of a `width` x `height` source framed this
+    /// way on `canvas`, before any transform.
+    pub fn size(self, width: u32, height: u32, canvas: Canvas) -> (f64, f64) {
+        let (cw, ch, w, h) = (canvas.width as f64, canvas.height as f64, width as f64, height as f64);
+        // The same shape: every framing is the canvas, exactly.
+        if width as u64 * canvas.height as u64 == height as u64 * canvas.width as u64 {
+            return (cw, ch);
+        }
+        let by = match self {
+            Framing::Stretch => return (cw, ch),
+            Framing::Fit => (cw / w).min(ch / h),
+            Framing::Fill => (cw / w).max(ch / h),
+        };
+        (w * by, h * by)
+    }
+}
+
+/// Where a video clip's picture is drawn on the canvas, and how strongly.
+///
+/// Without one, the picture sits centred at the size its [`Framing`] gives:
+/// the whole canvas unless the clip is framed `fit` or `fill`. A transform
+/// starts from that picture: it is scaled by `scale` and turned by
+/// `rotation` about its own centre, and its centre is put `x`, `y` pixels
+/// from the centre of the canvas. `opacity` then mixes it over what is
+/// below: the clips on lower video tracks, then the still background, then
+/// black.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    /// Canvas pixels to the right of the canvas centre.
+    #[serde(default)]
+    pub x: f64,
+    /// Canvas pixels below the canvas centre.
+    #[serde(default)]
+    pub y: f64,
+    /// The same in both directions; 1 is the size the clip's framing gives.
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Degrees clockwise.
+    #[serde(default)]
+    pub rotation: f64,
+    /// 0 (not drawn) to 1 (hides what it covers).
+    #[serde(default = "one")]
+    pub opacity: f64,
+}
+
+/// Where a layer was, for the inverse of [`Op::SetCanvas`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPlace {
+    pub layer: String,
+    pub x: f64,
+    pub y: f64,
+    /// A text motion's vanishing point, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vanish_y: Option<f64>,
+}
+
+/// An audio clip's resampler, for [`Op::SetTimelineRates`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ClipResampler {
+    pub clip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resampler: Option<String>,
+}
+
+/// Largest and smallest `scale` of a [`Transform`].
+pub const MAX_SCALE: f64 = 100.0;
+pub const MIN_SCALE: f64 = 0.01;
+/// Farthest a [`Transform`] puts a clip from the canvas centre, in pixels each way.
+pub const MAX_OFFSET: f64 = 65536.0;
+/// Most degrees of `rotation` either way.
+pub const MAX_ROTATION: f64 = 36000.0;
+
+impl Transform {
+    pub const NONE: Transform = Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0 };
+}
+
+/// A change of level over part of an audio clip. It belongs to the clip and
+/// moves with it. It covers the clip's seconds `offset .. offset + duration`
+/// (end exclusive), which land on output samples by the rule clips follow:
+/// the first sample at or after each instant.
+///
+/// Inside, every sample of the clip is multiplied by `10^(gain_db / 20)`.
+/// With a `ramp`, the level moves there in a straight line of amplitude over
+/// that long at the start and back over that long at the end; both ramps are
+/// inside the interval, so no sample outside it changes.
+/// The level is held at `gain_db` between the ramps; when the two ramps fill
+/// the interval they meet before reaching it.
+///
+/// A clip that starts between samples plays, at each of its output samples,
+/// the source sample at or before that instant.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Gain {
+    pub id: String,
+    /// Seconds from the start of the clip.
+    pub offset: Time,
+    pub duration: Time,
+    /// Decibels, from -120 to 24. 0 changes nothing.
+    pub gain_db: f64,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub ramp: Time,
+    /// Seconds of the level change that lie before `offset` and after the
+    /// end of the interval, outside this clip: a `split_clip` across a ramped
+    /// change leaves one part in each clip, and each part keeps the shape of
+    /// the whole, its ramps measured from the whole change's ends. 0 for a
+    /// change that is whole. Only a change with a ramp has them.
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub cut_before: Time,
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub cut_after: Time,
+}
+
+/// Most level changes one clip holds.
+pub const MAX_GAINS: usize = 256;
+/// The range of `gain_db`.
+pub const GAIN_DB: (f64, f64) = (-120.0, 24.0);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Timeline {
@@ -424,6 +748,278 @@ pub struct Timeline {
     pub audio_rate: u32,
     /// Sorted by stream, track, start, id.
     pub clips: Vec<Clip>,
+    /// What is set on audio tracks, sorted by track. A track with nothing
+    /// set has no entry, and a timeline with none has no field at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_tracks: Vec<AudioTrack>,
+    /// The level of the whole mix in decibels, between [`GAIN_DB`]: the
+    /// master fader. Applied to the sum of the heard tracks in every mix,
+    /// render and export. 0, which is never stored, changes nothing. See
+    /// [`Op::SetMasterGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub master_gain_db: f64,
+    /// How long the finished piece should be, in seconds: a goal for agents
+    /// and the app to read, set with [`Op::SetTargetDuration`]. It changes
+    /// nothing that is drawn or heard. Absent until one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_duration: Option<Time>,
+    /// Transitions on cuts between video clips, in timeline order. See
+    /// [`Transition`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
+    /// The caption track, when there is one. See [`Captions`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<Captions>,
+}
+
+/// The timeline's caption track: cues on timeline time, in time order and
+/// never overlapping, drawn over everything else unless `hidden`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Captions {
+    #[serde(default)]
+    pub cues: Vec<Cue>,
+    #[serde(default)]
+    pub style: CaptionStyle,
+    /// Kept, and left out of renders. Sidecar files still hold the cues.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Every cue edit, style edit and `set_captions` is refused until it is unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// The audio track a transcription came from, and what it played then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CaptionSource>,
+}
+
+/// One caption: shown from `start` (inclusive) to `end` (exclusive), in
+/// timeline seconds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Cue {
+    /// Unique in the track. In `set_captions` a cue may leave it out, and
+    /// takes one.
+    #[serde(default)]
+    pub id: String,
+    pub start: Time,
+    pub end: Time,
+    /// What is shown. Line breaks (`\n`) are kept.
+    pub text: String,
+    /// What recognition heard, kept apart from corrections. Never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+    /// This cue's own style fields, over the track's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CueStyle>,
+}
+
+/// How captions look. Sizes are pixels at the canvas size.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptionStyle {
+    /// An imported font's media hash, drawn as it is. Absent: the bundled
+    /// DM Sans at `weight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// 400, 500, 600 or 700: the weight of the bundled DM Sans.
+    pub weight: u16,
+    pub size: f64,
+    pub position: CaptionPosition,
+    pub background: CaptionBackground,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> CaptionStyle {
+        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None }
+    }
+}
+
+/// A cue's own style: each field given replaces the track's.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct CueStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<CaptionPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<CaptionBackground>,
+}
+
+/// A caption style field, as `set_caption_style` names one to clear.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionStyleField {
+    Font,
+    Weight,
+    Size,
+    Position,
+    Background,
+}
+
+/// A field that may be absent (unchanged), `null` (cleared) or a value.
+fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionPosition {
+    Bottom,
+    Middle,
+    Top,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionBackground {
+    /// The text with a soft shadow.
+    None,
+    /// The text on a dark backing.
+    Box,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionSource {
+    /// An audio track.
+    pub track: u32,
+    pub stamp: String,
+}
+
+/// Most cues a caption track holds.
+pub const MAX_CUES: usize = 20_000;
+/// Most characters in one cue's text.
+pub const MAX_CUE_TEXT: usize = 1000;
+/// Latest a cue may start or end, in timeline seconds, and the finest
+/// fraction of a second its times may use: so that the frame and
+/// millisecond arithmetic of every cue stays exact.
+pub const MAX_CUE_TIME: i64 = 1_000_000;
+/// The range of a caption's `size`, in pixels.
+pub const CAPTION_SIZE: (f64, f64) = (8.0, 400.0);
+
+/// A transition on a cut: two video clips on one track where `from` ends
+/// exactly where `to` starts. It runs over `cut − before .. cut + after`;
+/// the cut and both clips' timing stay as they are, and sound is not
+/// touched.
+///
+/// `dissolve`: at output time t, `to` is drawn over `from` with opacity
+/// w = clamp((t − (cut − before)) / (before + after), 0, 1), each with its
+/// own effects, keys and transform. Past the cut `from` shows its source
+/// after its out point and before the cut `to` its source before its in
+/// point; where a source has no frames there, it holds its last or first.
+///
+/// An edit that moves, trims, splits or removes a clip so that the two no
+/// longer meet removes the transition in the same commit, and a side that no
+/// longer fits its clip is shortened to fit; the commit's notes say so, and
+/// undo puts it back.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub id: String,
+    pub transition: TransitionKind,
+    pub from: String,
+    pub to: String,
+    /// Seconds before the cut, on `from`.
+    pub before: Time,
+    /// Seconds after the cut, on `to`.
+    pub after: Time,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    Dissolve,
+}
+
+/// What an audio track is for. A label: it never changes a sample.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Dialogue,
+    Voiceover,
+    Music,
+    Effects,
+    /// Nothing in particular. What a track is until it is told otherwise.
+    #[default]
+    Audio,
+}
+
+/// One end of a clip.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    Start,
+    End,
+}
+
+/// What is set on one audio track. A track is a number; it needs no clips to
+/// have settings and keeps them when its clips go.
+///
+/// A track is heard when it is not muted. This holds for every mix, render
+/// and export, whichever tracks a request names. `solo` is only a solo an
+/// engine older than contract 0.17.0 stored; it changes nothing.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioTrack {
+    pub track: u32,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    /// The level of the track in decibels, between [`GAIN_DB`]: its fader.
+    /// Every sample of every clip on it is multiplied by it, together with
+    /// the clip's own level. 0, which is never stored, changes nothing.
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
+}
+
+/// The longest attack or recovery of a duck, in seconds.
+pub const MAX_DUCK_RAMP: i64 = 10;
+
+/// Makes a track quieter while other tracks play: music under a voice.
+///
+/// A duck is a rule for a whole track. It answers to every clip on tracks
+/// with the roles it names, including clips added later, and cannot be
+/// pointed at one clip; a level change on the ducking track's own clip
+/// ([`Op::SetGain`]) is the way to go down under a single chosen clip.
+///
+/// The track ducks under every clip on another audio track whose role is in
+/// `by`, if that track is heard. It is placement that counts, not what the
+/// clip sounds like: a silent stretch inside such a clip still holds the
+/// track down. For each of those clips the track
+///
+/// - falls over the `attack` before the clip's first sample, so it is
+///   already down when the clip starts,
+/// - stays `depth_db` down for as long as the clip lasts, and
+/// - comes back over the `recovery` after the clip's last sample.
+///
+/// The fall and the return are straight lines of amplitude, like the ramps
+/// of a level change: over `r` samples the change comes in `r + 1` equal
+/// steps. Where several clips reach the same sample the deepest wins; ducks
+/// do not add up, so two clips closer together than a recovery and an attack
+/// leave the track part of the way down between them.
+///
+/// A duck depends on the timeline alone, never on which tracks a mix was
+/// asked for, so a track rendered alone is ducked exactly as in the full mix.
+/// Muting the tracks it ducks under ends the duck with them. `timeline_inspect` lists every duck with its samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Duck {
+    /// The roles of the tracks to duck under. Sorted, each once.
+    pub by: Vec<Role>,
+    /// How far down, in decibels: below 0, no lower than the lowest gain.
+    pub depth_db: f64,
+    /// Seconds the fall takes, ending where the clip starts. 0 is a step.
+    pub attack: Time,
+    /// Seconds the return takes, starting where the clip ends. 0 is a step.
+    pub recovery: Time,
 }
 
 // ------------------------------------------------------------------ edit operations
@@ -434,11 +1030,21 @@ fn white() -> String {
 fn one() -> f64 {
     1.0
 }
+fn is_zero_db(db: &f64) -> bool {
+    *db == 0.0
+}
+
 fn zero() -> Time {
     Time::ZERO
 }
 fn one_scale() -> f64 {
     1.0
+}
+fn duck_attack() -> Time {
+    Time::new(1, 5).expect("a fifth of a second")
+}
+fn duck_recovery() -> Time {
+    Time::new(1, 2).expect("half a second")
 }
 
 /// Tells an absent field (leave it) from `null` (clear it).
@@ -513,9 +1119,415 @@ pub enum Op {
         #[serde(default = "zero")]
         source_in: Time,
         duration: Time,
+        /// Level changes the clip starts with. Audio clips only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gains: Vec<Gain>,
+        /// Leave this out. The engine fills it in when the source is not at
+        /// the timeline's sample rate; see [`Clip::resampler`]. Given, it
+        /// must name the filter this engine has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resampler: Option<String>,
+        /// How a video clip's picture is sized to the canvas. Default
+        /// `stretch`, which the stored form leaves out. See [`Framing`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        framing: Option<Framing>,
     },
-    /// Moves a clip on the timeline. Its source in-point and duration do not
-    /// change. Give `start` or `delta_frames`; the stored form has `start`.
+    /// Sets the level of part of an audio clip, or replaces the level change
+    /// that has this `id`. Give the interval on the timeline (`start`, `end`)
+    /// or on the clip (`offset`, `duration`); the stored form has the latter,
+    /// so the change stays on the same sound when the clip moves.
+    SetGain {
+        clip: String,
+        /// Assigned by the engine when omitted.
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        gain_db: f64,
+        /// Default 0: the level steps at both ends.
+        #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+        ramp: Time,
+    },
+    RemoveGain {
+        clip: String,
+        id: String,
+    },
+    /// Puts a level change back on a clip exactly as it was, in place of the
+    /// one with its id if there is one. What the engine stores to undo an edit
+    /// of part of a divided ramped change; leave it to the engine.
+    RestoreGain {
+        clip: String,
+        gain: Gain,
+    },
+    /// Sets the level of a whole audio clip, between [`GAIN_DB`]. 0 puts it
+    /// back to its source level.
+    ///
+    /// It belongs to the clip, not to an interval: trimming, moving or
+    /// cutting the clip leaves it as it is, and both parts of a cut clip
+    /// keep it. Every sample of the clip is multiplied by it, together with
+    /// the clip's fades, its level changes and its track's duck, once.
+    SetClipGain {
+        clip: String,
+        gain_db: f64,
+    },
+    /// Sets how an audio clip comes up from silence at its start and goes
+    /// down to silence at its end. Only the fields given change; 0 removes a fade.
+    ///
+    /// A fade of `n` whole samples (`floor(seconds * audio_rate)`) is a
+    /// straight line of amplitude in `n + 1` equal steps: the clip's first
+    /// sample is at `1 / (n + 1)` of its level and sample `n` is the first at
+    /// full level; the end mirrors it, so the clip's last sample is at
+    /// `1 / (n + 1)`. No sample of the clip is silenced outright and no
+    /// sample outside the fades changes. The two fades must fit in the clip.
+    /// A fade shorter than one sample is kept as given and changes nothing.
+    /// A fade and a level change over the same sample multiply.
+    ///
+    /// Two clips cannot overlap on one track, so a crossfade is a clip fading
+    /// out on one track under a clip fading in on another.
+    SetFade {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_in: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_out: Option<Time>,
+    },
+    /// Sets where a video clip's picture is drawn and how strongly: see
+    /// [`Transform`]. Only the fields given change, starting from a clip that
+    /// fills the canvas (`x` 0, `y` 0, `scale` 1, `rotation` 0, `opacity` 1).
+    /// Setting every field back to those removes the transform, and the
+    /// clip is stored as if it never had one.
+    ///
+    /// A clip with a transform no longer hides the video tracks below it;
+    /// neither does a clip framed `fit` whose source leaves bars.
+    /// The clip keeps its transform when it is moved or trimmed.
+    ///
+    /// `framing` changes how the picture is sized to the canvas before the
+    /// rest applies: see [`Framing`]. It can be given alone.
+    ///
+    /// The stored form has all six fields.
+    SetTransform {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rotation: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opacity: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        framing: Option<Framing>,
+    },
+    /// Adds an effect to a video clip's stack, at `index` (default: the end,
+    /// where it applies last). `id` is assigned when omitted and must be
+    /// new in the clip. The stored form has `id` and `index`.
+    AddEffect {
+        clip: String,
+        effect: EffectKind,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bypass: bool,
+        /// The effect's lanes of keys. Set by the engine when it undoes
+        /// `remove_effect`; leave it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keyframes: Vec<Keyframes>,
+    },
+    /// Changes an effect of a clip: its value, its bypass, or its place in
+    /// the stack. Only the fields given change. The stored form has all three.
+    UpdateEffect {
+        clip: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypass: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Removes an effect from a clip, with its lanes of keys.
+    RemoveEffect {
+        clip: String,
+        id: String,
+    },
+    /// Adds a key to a property of a video clip at `at`, or changes the key
+    /// already there. Only the fields given change; a new key needs `value`
+    /// and takes `linear` easing unless `ease` is given, and must be on the
+    /// clip (`0 ≤ at ≤ duration`). The stored form has both.
+    SetKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        at: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<KeyValue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ease: Option<KeyEase>,
+    },
+    /// Moves a key to another time on the clip, keeping its value and
+    /// easing. Refused when `to` already has a key.
+    MoveKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        from: Time,
+        to: Time,
+    },
+    RemoveKeyframe {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        at: Time,
+    },
+    /// Removes every key of one property: its static value is used again.
+    ClearKeyframes {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+    },
+    /// Replaces every key of one property at once; empty clears it. Keys may
+    /// be anywhere, also outside the clip, as status shows them.
+    SetKeyframes {
+        clip: String,
+        property: Animated,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<EffectParam>,
+        keys: Vec<Keyframe>,
+    },
+    /// Puts a transition on the cut where video clip `from` ends and `to`
+    /// starts on the same track. See [`Transition`]. `id` is assigned when
+    /// omitted. Refused when either side is negative, both are 0, `before`
+    /// is longer than `from` or `after` than `to`, the cut already has one,
+    /// or a clip between two transitions would not hold the `after` of the
+    /// one into it and the `before` of the one out of it.
+    AddTransition {
+        transition: TransitionKind,
+        from: String,
+        to: String,
+        before: Time,
+        after: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Changes one or both sides of a transition. Only the fields given change.
+    UpdateTransition {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Time>,
+    },
+    RemoveTransition {
+        id: String,
+    },
+    /// Replaces the caption track whole, or removes it with `null`. Refused
+    /// while the track is locked. See [`Captions`].
+    SetCaptions {
+        captions: Option<Captions>,
+    },
+    /// Adds a cue, and the caption track in the default style when there is
+    /// none. `id` is assigned when omitted.
+    AddCue {
+        start: Time,
+        end: Time,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Changes a cue's times or text. Only the fields given change.
+    UpdateCue {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// Removes a cue; it leaves a gap.
+    RemoveCue {
+        id: String,
+    },
+    /// Sets style fields for every cue, or with `cue` for that cue's own
+    /// style. `reset` puts that scope back first: the track's style to the
+    /// defaults, or the cue's own style removed.
+    ///
+    /// A field given as `null` clears that override, so the next level
+    /// shows: a cue's field inherits the track's, a track's field goes back
+    /// to its default (the bundled DM Sans for `font`). The stored operation
+    /// lists cleared fields in `clear` rather than as nulls, so an engine
+    /// that predates clearing refuses it as newer instead of misreading it.
+    SetCaptionStyle {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cue: Option<String>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        font: Option<Option<String>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        weight: Option<Option<u16>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        size: Option<Option<f64>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        position: Option<Option<CaptionPosition>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        background: Option<Option<CaptionBackground>>,
+        /// Fields whose override is cleared, as a `null` does.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clear: Vec<CaptionStyleField>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+    },
+    /// The caption track's eye and lock. Works while locked.
+    SetCaptionTrack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+    },
+    /// What the engine stores to undo an edit that removed or shortened
+    /// transitions: `then` is undone, and the transitions are put back as
+    /// they were. Leave it to the engine.
+    RestoreTransitions {
+        transitions: Vec<Transition>,
+        then: Box<Op>,
+    },
+    /// Sets the role, the mute or the level of an audio track. Only the
+    /// fields given change. See [`AudioTrack`] for which tracks are then heard.
+    SetTrack {
+        track: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
+        /// The track's level in decibels, between [`GAIN_DB`]. 0 puts it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain_db: Option<f64>,
+        /// Only `false`, to clear a solo an engine older than contract
+        /// 0.17.0 stored. Solo is for listening in the app: to hear some
+        /// tracks alone, pass `tracks` to `render_audio`, `render_range` or
+        /// `audio_measure`. A new `true` is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solo: Option<bool>,
+    },
+    /// Moves a track to another place among the tracks of its kind, as a
+    /// list is reordered: the track at `from` goes to `to`, and the tracks
+    /// between shift by one to make room. Its clips, with everything they
+    /// hold, and an audio track's settings (role, mute, level, duck) go with
+    /// it. For video the higher track is drawn on top, so this changes what
+    /// covers what; for audio it changes only the numbering.
+    MoveTrack {
+        stream: Stream,
+        from: u32,
+        to: u32,
+    },
+    /// Changes the canvas size, each side 16 to 4096 pixels. Video clips
+    /// are framed afresh on the new canvas, and their transforms, measured
+    /// from its centre, stay as they are. Titles, text and vector layers keep
+    /// their size in pixels and their offset from the centre: every position,
+    /// and a text motion's vanishing point, moves by half the change in width
+    /// and height. See decision 0048.
+    SetCanvas {
+        width: u32,
+        height: u32,
+        /// Set by the engine in the inverse it stores, so an undo puts every
+        /// layer back exactly where it was. Leave out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        places: Vec<LayerPlace>,
+    },
+    /// Changes the timeline's frame rate, audio rate or both. No time is
+    /// moved: clip, gain, fade and motion times are exact seconds, and each
+    /// frame and sample belongs to the clip whose half-open interval holds
+    /// its start, at whatever rate. Refused if a clip that holds at least
+    /// one frame (video) or sample (audio) would hold none. See decision 0048.
+    SetTimelineRates {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_rate: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_rate: Option<u32>,
+        /// Set by the engine: each audio clip's resampler at the new rate,
+        /// as `add_clip` sets it. Leave out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resamplers: Vec<ClipResampler>,
+    },
+    /// Sets or clears how long the finished piece should be: `duration` in
+    /// seconds or `frames` at the timeline's frame rate, or neither to clear.
+    /// See [`Timeline::target_duration`].
+    SetTargetDuration {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frames: Option<i64>,
+    },
+    /// Sets the project's display name, 1 to 200 characters with no control
+    /// characters, or clears it when left out. The file is not renamed.
+    SetProjectName {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Sets the level of the whole mix, between [`GAIN_DB`]: the master
+    /// fader, stored in the project. 0 puts it back. See [`Timeline::master_gain_db`].
+    SetMasterGain {
+        gain_db: f64,
+    },
+    /// Makes an audio track duck under the clips of other tracks, or changes
+    /// how it does. See [`Duck`]. `attack` defaults to 1/5 s and `recovery`
+    /// to 1/2 s.
+    SetDuck {
+        track: u32,
+        by: Vec<Role>,
+        depth_db: f64,
+        #[serde(default = "duck_attack")]
+        attack: Time,
+        #[serde(default = "duck_recovery")]
+        recovery: Time,
+    },
+    /// Stops an audio track ducking.
+    RemoveDuck {
+        track: u32,
+    },
+    /// Puts a clip back exactly as it was, with everything it held. This is
+    /// what undoing `remove_clip` stores; `add_clip` is the way to make one.
+    RestoreClip {
+        clip: Clip,
+    },
+    /// Moves a clip in time, to another track of its own kind, or both at
+    /// once. The clip stays the same clip: its id, source in-point,
+    /// duration, level changes and fades do not change. Give `start` or
+    /// `delta_frames` to move it in time and `track` to change its track; at
+    /// least one of the three. Where it lands must be free on that track, or
+    /// nothing moves.
+    ///
+    /// A track's role, mute and duck belong to the track, not to its
+    /// clips: a clip that changes track is heard, or ducked under, as its
+    /// new track is.
+    ///
+    /// The stored form has the resolved `start`. It has `track` only when
+    /// the request gave one, so a move in time alone is stored as it always
+    /// was.
     MoveClip {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +1535,114 @@ pub enum Op {
         /// Timeline frames; negative is earlier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+        /// The track to move to: a video track for a video clip, an audio
+        /// track for an audio clip.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
+    },
+    /// Moves one edge of a clip and leaves the rest where it is: the clip
+    /// gets shorter or longer at that end, and everything it still plays
+    /// stays at the same time on the timeline, from the same place in the
+    /// source. Give `to`, the edge's new time on the timeline, or
+    /// `delta_frames`; the stored form has `to`.
+    ///
+    /// - `start`: the clip's `start` and `source_in` move by the same
+    ///   amount and its duration by the opposite. Its level changes keep
+    ///   their place on the timeline, so their offsets from the clip's
+    ///   start move too.
+    /// - `end`: only the duration changes.
+    ///
+    /// The clip keeps its id, track and fades. A fade belongs to an edge, so
+    /// a fade at the trimmed edge is the same length at the new edge; no
+    /// sample outside the old and the new fade changes.
+    ///
+    /// A level change the new edge cuts into is shortened to the clip, and
+    /// removed when nothing of it is left; its ramps are shortened to fit
+    /// if they must. Fades that no longer fit are shortened, the one at the
+    /// trimmed edge first. The commit's `notes` say what changed, and an
+    /// undo puts it all back exactly.
+    ///
+    /// Refused, with nothing changed, when the trim would leave no clip,
+    /// reach before the start of the timeline or outside the source, or
+    /// overlap another clip on the track.
+    ///
+    /// To trim a picture with its sound, put one `trim_clip` for each clip in
+    /// the same batch: both happen or neither does, and one undo reverses both.
+    TrimClip {
+        id: String,
+        edge: Edge,
+        /// Where the edge goes, in timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Time>,
+        /// Timeline frames to move the edge by; negative is earlier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
+        /// Set by the engine in the inverse it stores when the trim shortened
+        /// level changes or fades: the clip as it was. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<Clip>>,
+        /// Set by the engine on the stored trim when it shortened level
+        /// changes or fades, so an engine older than contract 0.25.0, which
+        /// refused such a trim, reports the project as newer rather than
+        /// damaged when it reads or replays it. (Asked to undo that trim,
+        /// such an engine still calls it damaged; from 0.25.0 on, an
+        /// unreadable stored inverse is reported as newer.) Leave out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shortens: bool,
+    },
+    /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
+    /// heard changes: the two clips together play exactly what the one
+    /// played, every frame and every sample from the same place in the
+    /// source.
+    ///
+    /// Give `at`, a time strictly inside the clip, or `frame`, a timeline
+    /// frame number; the stored form has `at`. The first clip keeps the id
+    /// and ends at `at`. The second starts there and takes `new_id`, or a
+    /// generated id that the stored form reports.
+    ///
+    /// Each clip keeps what lies on its side: the fade in stays with the
+    /// first and the fade out with the second, and neither gets a fade at
+    /// the cut. A level change goes to the clip it lies in. A level change
+    /// the cut crosses is divided at the cut, one part in each clip under
+    /// the same id, which multiplies the same samples by the same level. A
+    /// part of a change with a ramp keeps the shape of the whole: its
+    /// [`Gain::cut_before`] and [`Gain::cut_after`] hold the seconds of the
+    /// change that lie outside its clip, and its ramps are measured from the
+    /// whole change's ends.
+    ///
+    /// Refused, with nothing changed, when the cut is not inside the clip or
+    /// falls inside one of its fades. Change the fade first.
+    ///
+    /// To cut a picture with its sound, put one `split_clip` for each clip
+    /// in the same batch: both happen or neither does, and one undo
+    /// reverses both. Undo stores [`Op::JoinClips`].
+    SplitClip {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_id: Option<String>,
+    },
+    /// Makes one clip of two that a cut separates: `next` must start where
+    /// `id` ends, on the same track, from the same media, and go on in the
+    /// source exactly where `id` stops. The result keeps `id`, the fade in
+    /// of `id` and the fade out of `next`, and every level change of both
+    /// at the same place on the timeline. Nothing that is seen or heard
+    /// changes. It is what undo stores for [`Op::SplitClip`], and
+    /// `split_clip` at the same time with `next` as `new_id` reverses it.
+    /// Two parts of one ramped level change that a cut divided, with
+    /// `cut_after` of the first and `cut_before` of the second as the cut
+    /// left them, become that one change again.
+    ///
+    /// Refused, with nothing changed, when the two do not meet like that,
+    /// when there is a fade at the cut (`id` fades out or `next` fades in),
+    /// or when both hold a level change under one id that is not one level
+    /// change divided by the cut.
+    JoinClips {
+        id: String,
+        next: String,
     },
     RemoveClip {
         id: String,
@@ -661,7 +1781,7 @@ pub enum Op {
     },
     /// Gives a text or vector layer a motion, replaces the one it has, or
     /// with `null` removes it. The whole motion is replaced: read it from
-    /// `project_status`, change it and send it back.
+    /// `project_status` with `detail: "full"`, change it and send it back.
     SetMotion {
         layer: String,
         motion: Option<Motion>,
@@ -699,9 +1819,58 @@ pub enum Request {
         project: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Omit for a summary. Ask for `full` for the whole state and library.
+        #[serde(default)]
+        detail: Option<StatusDetail>,
     },
     AssetImport { project: String, path: String, kind: AssetKind },
     MediaImport { project: String, path: String },
+    /// Import many files in one call, several read at once.
+    MediaImportMany { project: String, paths: Vec<String> },
+    /// Read the whole of each media file and check it is the content
+    /// imported (decision 0044): what an ordinary use checks only by size,
+    /// modified time and a sampled fingerprint.
+    MediaVerify {
+        project: String,
+        /// Hashes to check. Default every media of the project.
+        #[serde(default)]
+        media: Option<Vec<String>>,
+    },
+    /// A media file's sound as peak levels, one per millisecond, for a
+    /// waveform or for an agent to see where the sound is. Reads only.
+    MediaPeaks {
+        project: String,
+        /// The media's SHA-256, or its file name when one media has it.
+        media: String,
+        /// Seconds from the sound's first sample. Default 0.
+        #[serde(default)]
+        start_s: Option<f64>,
+        /// Seconds from the sound's first sample, exclusive. Default its end.
+        #[serde(default)]
+        end_s: Option<f64>,
+        /// Fewer values: the range in this many even shares, the largest
+        /// level of each. Default one value per millisecond.
+        #[serde(default)]
+        columns: Option<u32>,
+        /// Default `base64`.
+        #[serde(default)]
+        format: Option<PeaksFormat>,
+    },
+    /// The quiet stretches of a media file's sound, from its peak levels.
+    MediaSilences {
+        project: String,
+        media: String,
+        #[serde(default)]
+        start_s: Option<f64>,
+        #[serde(default)]
+        end_s: Option<f64>,
+        /// A millisecond whose peak is at or under this many dBFS is quiet. Default -40.
+        #[serde(default)]
+        threshold_db: Option<f64>,
+        /// The shortest quiet stretch reported, in seconds. Default 0.3.
+        #[serde(default)]
+        min_duration_s: Option<f64>,
+    },
     BranchCreate { project: String, name: String, revision: i64 },
     EditApply {
         project: String,
@@ -716,6 +1885,12 @@ pub enum Request {
         branch: Option<String>,
     },
     EditUndo {
+        project: String,
+        expected_revision: i64,
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    EditRedo {
         project: String,
         expected_revision: i64,
         #[serde(default)]
@@ -767,6 +1942,9 @@ pub enum Request {
         output: String,
         #[serde(default)]
         revision: Option<i64>,
+        /// Render the tip of this branch. Not with `revision`. Default: main's tip.
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         start: Option<Time>,
         #[serde(default)]
@@ -791,6 +1969,21 @@ pub enum Request {
         end: Option<Time>,
     },
     CacheStatus {},
+    AppSession {},
+    ProjectWatch {
+        project: String,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    ProjectUnwatch {
+        project: String,
+    },
+    TimelineDiff {
+        project: String,
+        from_revision: i64,
+        to_revision: i64,
+    },
     CacheClear {},
     RenderCompare {
         project: String,
@@ -814,6 +2007,99 @@ pub enum Request {
         #[serde(default)]
         absolute_media_paths: bool,
     },
+    /// Write the caption track as an `.srt` or `.vtt` subtitle file.
+    CaptionsExport {
+        project: String,
+        output: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// Copy a project and its original media into a new folder that can be
+    /// moved, handed to someone else and edited there.
+    ProjectExport {
+        project: String,
+        output: String,
+    },
+    /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`,
+    /// cut at exact samples.
+    RenderAudio {
+        project: String,
+        output: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        /// Mix the tip of this branch. Not with `revision`. Default: main's tip.
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// Mix only the clips on these audio tracks. Absent: every track.
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        /// A fixed level for the whole mix, in decibels. Default 0.
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        /// Instead of a fixed level: measure the whole programme and set the
+        /// one level that brings it to this integrated loudness, in LUFS.
+        #[serde(default)]
+        loudness_target: Option<f64>,
+        /// With `loudness_target`: the true peak the result must stay under,
+        /// in dBTP. Default -1. The level is lowered when the target would pass it.
+        #[serde(default)]
+        peak_ceiling: Option<f64>,
+        #[serde(default)]
+        overwrite: bool,
+        /// Decode every source for this mix, neither reading nor filling the cache.
+        #[serde(default)]
+        clean: bool,
+    },
+    /// A window of a pinned revision's mix as raw samples in the reply, for
+    /// a player that schedules sound itself. See [`PcmWindow`].
+    RenderPcmWindow {
+        project: String,
+        /// Required: a player pins one revision and never follows the head per window.
+        revision: i64,
+        /// The first output sample (a stereo frame) of the window.
+        start_sample: i64,
+        /// How many samples, 1 to one second at the timeline's rate. Cut at the end of the timeline.
+        n_samples: i64,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        #[serde(default)]
+        clean: bool,
+    },
+    /// Decode ahead of a player: the sound of a range of a pinned revision,
+    /// into the cache, so windows of it are read and not decoded.
+    AudioPrewarm {
+        project: String,
+        revision: i64,
+        start_sample: i64,
+        /// How many samples, 1 to 30 seconds at the timeline's rate. Cut at the end of the timeline.
+        n_samples: i64,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+    },
+    /// Measure the loudness and peaks of a range of a revision's mix.
+    AudioMeasure {
+        project: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        #[serde(default)]
+        tracks: Option<Vec<u32>>,
+        #[serde(default)]
+        master_gain_db: Option<f64>,
+        #[serde(default)]
+        clean: bool,
+    },
 }
 
 /// MCP tool names, one per [`Request`] variant, in listing order.
@@ -823,19 +2109,34 @@ pub const TOOLS: &[&str] = &[
     "asset_import",
     "edit_apply",
     "edit_undo",
+    "edit_redo",
     "history_list",
     "render_png",
     "layer_inspect",
     "project_replay",
     "media_import",
+    "media_import_many",
+    "media_verify",
+    "media_peaks",
+    "media_silences",
     "branch_create",
     "timeline_inspect",
     "render_range",
     "render_compare",
     "timeline_export",
+    "captions_export",
+    "project_export",
     "render_verify",
     "cache_status",
     "cache_clear",
+    "render_audio",
+    "audio_measure",
+    "render_pcm_window",
+    "audio_prewarm",
+    "app_session",
+    "project_watch",
+    "project_unwatch",
+    "timeline_diff",
 ];
 
 // ------------------------------------------------------------------ results
@@ -882,7 +2183,9 @@ pub struct AudioInfo {
 pub struct MediaInfo {
     pub hash: String,
     pub name: String,
-    /// Where the file was last seen, relative to the workspace root.
+    /// Where the file was last seen, relative to the workspace root. In a
+    /// project `project_export` made, the file stores it as `./media/…`,
+    /// from the project's own folder; every reply gives it from the root.
     pub path: String,
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -902,6 +2205,18 @@ pub struct Branch {
     /// The revision the branch was created from.
     pub origin: i64,
     pub state_hash: String,
+    /// True when `edit_undo` on this branch has an edit to take back.
+    #[serde(default)]
+    pub can_undo: bool,
+    /// True when `edit_redo` on this branch has an undo to take back.
+    #[serde(default)]
+    pub can_redo: bool,
+    /// The label of the edit `edit_undo` would take back, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    /// The label of the edit `edit_redo` would make again, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -928,6 +2243,10 @@ pub struct Commit {
     pub ops: Vec<Op>,
     /// True when this `batch_id` was already committed and nothing new was written.
     pub retried: bool,
+    /// What the edit changed beyond what was asked, such as a level change
+    /// a trim shortened. Empty for most edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -937,12 +2256,23 @@ pub struct Undo {
     pub state_hash: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Redo {
+    pub revision: i64,
+    /// The edit that was made again.
+    pub redone_revision: i64,
+    pub state_hash: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RevisionKind {
     Create,
     Edit,
     Undo,
+    /// An edit made again after it was undone. It holds the edit's
+    /// operations and can itself be undone.
+    Redo,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -952,12 +2282,20 @@ pub struct Revision {
     pub kind: RevisionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undoes: Option<i64>,
+    /// A redo: the undo it takes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redoes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub ops: Vec<Op>,
     pub state_hash: String,
+    /// Who made it: the name the MCP client gave, or what an SDK caller set
+    /// with `Workspace::set_author`. Absent for revisions made before
+    /// contract 0.17.0 and by callers that gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -981,7 +2319,10 @@ pub struct Render {
     /// SHA-256 of the packed RGB8 pixels, row by row.
     pub pixels_sha256: String,
     pub file_sha256: String,
-    pub adapter: Adapter,
+    /// The graphics adapter that drew the picture, now or when it was cached.
+    /// Absent for a source frame shown as it is, which no adapter draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<Adapter>,
     /// The output frame rendered, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
@@ -1251,9 +2592,13 @@ pub struct ClipTiming {
     pub end_index: i64,
     /// False when `start` or `end` falls between output frames or samples.
     pub on_grid: bool,
+    /// The level of the whole clip in decibels, when it is not 0. See [`Op::SetClipGain`].
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
 }
 
-/// A run of output frames showing one clip, or nothing when `clip` is absent.
+/// A run of output frames with one clip on top and the same clips under it,
+/// or nothing when `clip` is absent.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VideoSpan {
     pub first_frame: i64,
@@ -1270,6 +2615,10 @@ pub struct VideoSpan {
     /// Source seconds sampled by the first output frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_time: Option<Time>,
+    /// The clips drawn under `clip` in these frames, lowest first. There are
+    /// some only when `clip` has a transform, which lets them show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<String>,
 }
 
 /// A run of output samples one audio clip contributes to.
@@ -1279,8 +2628,401 @@ pub struct AudioSpan {
     pub end_sample: i64,
     pub clip: String,
     pub media: String,
-    /// Zero-based source sample played at `first_sample`.
+    /// Zero-based source sample played at `first_sample`, counted at the
+    /// timeline's sample rate: for a resampled clip this is a sample of the
+    /// converted sound, not of the file.
     pub source_first_sample: i64,
+}
+
+/// Where one level change lands on the output samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GainTiming {
+    pub clip: String,
+    pub id: String,
+    pub track: u32,
+    /// Output samples `first_sample .. end_sample` are the only ones it changes.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// The same interval in timeline seconds, as stored.
+    pub start: Time,
+    pub end: Time,
+    pub gain_db: f64,
+    /// Samples each ramp takes. 0 is a step.
+    pub ramp_samples: i64,
+    /// For part of a level change a cut divided: the output samples
+    /// `whole_first_sample .. whole_end_sample` the whole change would
+    /// cover, which its ramps are measured from. Left out for a whole change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_first_sample: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole_end_sample: Option<i64>,
+}
+
+/// An audio track that has a clip or a setting, and whether it is heard.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TrackState {
+    pub track: u32,
+    pub role: Role,
+    pub muted: bool,
+    /// A solo stored by an engine older than contract 0.17.0. It changes
+    /// nothing; see [`Op::SetTrack`].
+    pub solo: bool,
+    /// False when the track is muted.
+    pub heard: bool,
+    /// The track's level in decibels, when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub gain_db: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<Duck>,
+}
+
+/// One clip a track ducks under, and where that lands on the output samples.
+/// The track falls over `first_sample - attack_samples .. first_sample`, is
+/// `depth_db` down over `first_sample .. end_sample` and comes back over
+/// `end_sample .. end_sample + recovery_samples`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DuckTiming {
+    /// The track that ducks.
+    pub track: u32,
+    /// The clip it ducks under, and that clip's track.
+    pub clip: String,
+    pub clip_track: u32,
+    /// That clip's output samples.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    pub attack_samples: i64,
+    pub recovery_samples: i64,
+    pub depth_db: f64,
+}
+
+/// Where a clip's fades land on the output samples.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FadeTiming {
+    pub clip: String,
+    pub track: u32,
+    /// The clip's output samples, `first_sample .. end_sample`.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// Samples under full level at the start: `first_sample .. first_sample + fade_in_samples`.
+    pub fade_in_samples: i64,
+    /// Samples under full level at the end: `end_sample - fade_out_samples .. end_sample`.
+    pub fade_out_samples: i64,
+}
+
+/// Where the source samples of a mix came from.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioReuse {
+    pub mode: RenderMode,
+    /// Clips whose samples were read from decoded sound kept in the cache.
+    pub reused: i64,
+    /// Clips whose source was decoded for this mix.
+    pub decoded: i64,
+}
+
+/// Samples `first_sample .. end_sample` of a revision's mix at a fixed level:
+/// exactly the samples `render_audio` writes for that range with the same
+/// `tracks` and `master_gain_db`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PcmWindow {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// SHA-256 of the bytes `pcm` decodes to.
+    pub audio_sha256: String,
+    /// Interleaved left, right 32-bit little-endian floats, 8 bytes a
+    /// sample, as standard padded base64 with no line breaks.
+    pub pcm: String,
+    /// Tracks with a clip in the window that mute left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
+    pub sources: AudioReuse,
+    /// True when every sample is exactly what `render_audio` writes. False
+    /// when sound deep in a source was started from a seek to keep playback
+    /// quick (decision 0047): for AAC it can then differ in the bands where
+    /// the encoder substituted noise, by noise of the same level. Windows of
+    /// one play run still join with no seam.
+    pub exact: bool,
+}
+
+/// How much [`Request::ProjectStatus`] returns.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusDetail {
+    /// The whole state, every branch, asset and media.
+    Full,
+}
+
+/// What [`Request::MediaImportMany`] did, one entry per path in the order given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaImports {
+    pub imported: usize,
+    pub failed: usize,
+    /// How many files were read at once.
+    pub jobs: u32,
+    pub results: Vec<MediaImport>,
+}
+
+/// One path of a [`MediaImports`]: the media as `media_import` returns it, or why not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaImport {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
+}
+
+/// What [`Request::ProjectExport`] made.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectExport {
+    /// Absolute path of the new folder.
+    pub path: String,
+    /// Absolute path of the project file in it.
+    pub project: String,
+    /// The tip of `main` in the copy.
+    pub revision: i64,
+    /// How many media files were copied.
+    pub media: usize,
+    /// The size of the whole folder.
+    pub bytes: u64,
+    /// Media no branch uses at its tip whose original is missing or changed:
+    /// listed in the copy, without a file.
+    pub left_out: Vec<LeftOut>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LeftOut {
+    pub hash: String,
+    pub name: String,
+    pub reason: String,
+}
+
+/// What [`Request::MediaVerify`] found, one entry per media checked.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaVerified {
+    pub media: Vec<MediaCheck>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaCheck {
+    pub hash: String,
+    pub name: String,
+    /// Where the project last saw the file, relative to the workspace root.
+    pub path: String,
+    pub status: MediaCheckStatus,
+    /// For a changed file, the SHA-256 it has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found_sha256: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaCheckStatus {
+    /// The whole file is the content imported.
+    Ok,
+    /// No file at the path.
+    Missing,
+    /// A file is there, with other content.
+    Changed,
+}
+
+/// How [`Request::MediaPeaks`] returns its levels.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PeaksFormat {
+    /// `peaks`: 16-bit little-endian signed integers as standard padded
+    /// base64. Compact; left out of the text form of an MCP reply.
+    Base64,
+    /// `values`: a JSON array of integers, readable in the text form. At
+    /// most [`PEAKS_ARRAY_MAX`] values.
+    Array,
+}
+
+/// The most values [`PeaksFormat::Array`] returns.
+pub const PEAKS_ARRAY_MAX: usize = 10_000;
+
+/// A media file's sound as peak levels: mixed to mono at its
+/// own rate, one bin per millisecond, each the largest absolute sample in it
+/// as a level from 0 to 32767. With `columns`, each value is the largest of
+/// an even share of the range's bins.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaPeaks {
+    pub media: String,
+    pub name: String,
+    /// False when the file has no sound; then there are no levels and
+    /// `note` says so.
+    pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u32>,
+    /// The source time of the sound's first sample, as in `MediaInfo`:
+    /// a time `t` here is source time `source_start + t`, the value a
+    /// clip's `source_in` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<Time>,
+    /// Length of the whole sound in seconds.
+    pub duration_s: f64,
+    /// The range the values cover, in seconds from the first sample, on the
+    /// millisecond grid.
+    pub start_s: f64,
+    pub end_s: f64,
+    /// 1000.
+    pub bins_per_second: u32,
+    /// How many values were returned.
+    pub count: usize,
+    /// How long each value covers, in seconds: 0.001 without `columns`.
+    pub seconds_per_value: f64,
+    /// True when the levels were read from the cache, false when the sound
+    /// was decoded for this call.
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peaks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<i16>>,
+}
+
+/// One quiet stretch, in seconds from the sound's first sample, end exclusive.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Silence {
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+/// The quiet stretches of a media file's sound.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaSilences {
+    pub media: String,
+    pub name: String,
+    pub has_audio: bool,
+    /// One plain sentence: how many, how long in all, the longest.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_start: Option<Time>,
+    pub duration_s: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub threshold_db: f64,
+    pub min_duration_s: f64,
+    pub count: usize,
+    pub total_s: f64,
+    pub longest_s: f64,
+    pub silences: Vec<Silence>,
+    pub cached: bool,
+}
+
+/// What [`Request::AudioPrewarm`] did: the range it covered and how many
+/// clips' sound it found already decoded or decoded now.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Prewarm {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// False when the workspace has no cache: then nothing is kept, and
+    /// the call only leaves decoders waiting where the range ended.
+    pub cached: bool,
+    pub sources: AudioReuse,
+    /// As for [`PcmWindow::exact`]: false when deep sound was started from a seek.
+    pub exact: bool,
+    /// True when a window asked for meanwhile made it stop early: then
+    /// `end_sample` is where it got to, and the rest is not decoded yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yielded: bool,
+}
+
+/// Loudness and peaks of a stretch of the mix. Each is absent for silence.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Levels {
+    /// Integrated loudness in LUFS (ITU-R BS.1770-4: K-weighting, 400 ms
+    /// blocks every 100 ms, gates at -70 LUFS and 10 LU under the mean).
+    /// Absent when no block passes the gates, as for less than 400 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrated_lufs: Option<f64>,
+    /// Highest level between samples, in dBTP, estimated at four times the
+    /// sample rate as BS.1770 describes. Between those points the signal can
+    /// be a little higher still: at most 0.7 dB for a tone at half the
+    /// sample rate, and a few hundredths for ordinary programme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_peak_dbtp: Option<f64>,
+    /// Highest sample, in dBFS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_peak_dbfs: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Loudness {
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    pub first_sample: i64,
+    pub end_sample: i64,
+    pub master_gain_db: f64,
+    pub levels: Levels,
+    /// Tracks with a clip in this range that were left out because they are muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
+    pub sources: AudioReuse,
+}
+
+/// How a mix was brought to a loudness target with one level for the whole programme.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Normalization {
+    pub target_lufs: f64,
+    pub peak_ceiling_dbtp: f64,
+    /// The whole programme before the level was applied.
+    pub measured: Levels,
+    /// The level applied, in decibels.
+    pub gain_db: f64,
+    /// True when reaching the target would have passed the ceiling, so the
+    /// level was set by the ceiling and the result is quieter than the target.
+    pub limited_by_ceiling: bool,
+    /// The whole programme measured again after the level was applied.
+    pub result: Levels,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AudioRender {
+    /// Absolute path of the file that was written.
+    pub path: String,
+    pub revision: i64,
+    pub state_hash: String,
+    pub audio_rate: u32,
+    /// Output samples `first_sample .. end_sample`, per channel.
+    pub first_sample: i64,
+    pub end_sample: i64,
+    /// SHA-256 of the stereo PCM as 32-bit little-endian floats: the data of the file.
+    pub audio_sha256: String,
+    pub file_sha256: String,
+    /// The level applied to the whole mix, in decibels.
+    pub master_gain_db: f64,
+    /// Highest sample of this range, in dBFS. Absent for silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_peak_dbfs: Option<f64>,
+    /// Absent: every track was mixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<Vec<u32>>,
+    pub audio: Vec<AudioSpan>,
+    /// Level changes that touch this range.
+    pub gains: Vec<GainTiming>,
+    /// Clips with a fade that are in this range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeTiming>,
+    /// Ducks that reach into this range, on tracks that are in the mix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<DuckTiming>,
+    /// Tracks with a clip in this range that were left out because they are
+    /// muted. Only among `tracks` when that is given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
+    pub sources: AudioReuse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<Normalization>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1299,7 +3041,35 @@ pub struct TimelineInspection {
     pub clips: Vec<ClipTiming>,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
+    /// Every level change of the revision, wherever it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gains: Vec<GainTiming>,
+    /// Every clip that has a fade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fades: Vec<FadeTiming>,
+    /// Every clip a ducking track ducks under, by track and then by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ducks: Vec<DuckTiming>,
+    /// Every audio track that has a clip or a setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<TrackState>,
+    /// The caption cues shown on a frame of the inspected range, in time
+    /// order, hidden track or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<CueTiming>,
     pub warnings: Vec<String>,
+}
+
+/// Where a caption cue lands on the output frames.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CueTiming {
+    pub id: String,
+    pub start: Time,
+    pub end: Time,
+    /// The frames that show it, `first_frame .. end_frame`: each frame whose
+    /// start is in `start .. end`. Empty when the cue is shorter than a frame.
+    pub first_frame: i64,
+    pub end_frame: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1329,6 +3099,10 @@ pub struct RangeRender {
     pub file_sha256: String,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
+    /// Audio tracks with a clip in this range that are not in the sound
+    /// because they are muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silent_tracks: Vec<u32>,
     pub warnings: Vec<String>,
     /// The adapter that drew the composited frames, now or when they were
     /// cached. Absent when no frame needed the compositor.
@@ -1355,13 +3129,15 @@ pub enum RenderMode {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Reuse {
     pub mode: RenderMode,
-    /// Composited frames taken from the frame cache, or repeated from the
-    /// frame before when nothing they show had changed.
+    /// Frames taken from the frame cache, or repeated from the frame before
+    /// when nothing they show had changed. A source frame asked for on its
+    /// own is kept there too, so the same preview again is one of these.
     pub reused: i64,
     /// Frames composited by this render.
     pub rendered: i64,
-    /// Frames that need no compositing and are never cached: a source frame
-    /// the size of the canvas with nothing over it, or black.
+    /// Frames that need no compositing: a source frame the size of the
+    /// canvas with nothing over it, or black. In a range they are never
+    /// cached.
     pub direct: i64,
     pub reused_frames: Vec<[i64; 2]>,
     pub rendered_frames: Vec<[i64; 2]>,
@@ -1409,7 +3185,191 @@ pub struct CacheStatus {
     pub stored: u64,
     pub evicted: u64,
     pub rejected: u64,
+    /// How many of the entries, and of the bytes, are decoded sound rather than frames.
+    #[serde(default)]
+    pub audio_entries: u64,
+    #[serde(default)]
+    pub audio_bytes: u64,
     /// Why the cache is off, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+// ------------------------------------------------------------------ live refresh
+
+/// A project this workspace now watches. See [`Op`] for what moves a
+/// revision; [`RevisionNotice`] and [`MediaNotice`] are what watching sends.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Watching {
+    /// The value the watch was started with, as later notices name it.
+    pub project: String,
+    /// Absolute path of the file.
+    pub path: String,
+    pub branch: String,
+    /// The tip of the branch when watching began: the revision the first
+    /// notice's `previous_revision` will name.
+    pub revision: i64,
+    pub state_hash: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Unwatched {
+    pub project: String,
+    /// False when the project was not being watched.
+    pub was_watching: bool,
+}
+
+/// The tip of a watched branch moved: an edit, undo or redo was committed
+/// by this server or by any other process. Commits that land between two
+/// looks at the file arrive as one notice; when `previous_revision` is not
+/// the last revision the client applied, it asks for the diff from that one.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RevisionNotice {
+    pub project: String,
+    pub branch: String,
+    pub revision: i64,
+    pub state_hash: String,
+    /// The tip this watch last reported.
+    pub previous_revision: i64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
+    /// Who made `revision`, when the file records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// True when `revision` was committed through this workspace.
+    pub own: bool,
+}
+
+/// Media was linked to a watched project, or relinked from a new place.
+/// An import does not make a revision, so it has a notice of its own.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MediaNotice {
+    pub project: String,
+    /// New records, and records whose details changed, such as a relink.
+    pub added: Vec<MediaInfo>,
+    /// Hashes no longer linked.
+    pub removed: Vec<String>,
+}
+
+/// A watch stopped by itself, because the file could no longer be read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WatchEnded {
+    pub project: String,
+    pub reason: String,
+}
+
+/// Anything a watch reports.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum WatchEvent {
+    Revision(RevisionNotice),
+    Media(MediaNotice),
+    Ended(WatchEnded),
+}
+
+/// What changed between two revisions of a project, in the shape
+/// returned by `project_status` with `detail: "full"`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TimelineDiff {
+    pub from: i64,
+    pub to: i64,
+    /// The state hash of `to`. A client that has applied the diff can check
+    /// itself against it.
+    pub state_hash: String,
+    /// True when `from` is not a revision of this file: nothing else is
+    /// filled in. Reload with `project_status` using `detail: "full"`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    pub clips: ClipChanges,
+    pub audio_tracks: AudioTrackChanges,
+    pub tracks: TrackTops,
+    /// Other parts of the state that differ, each to be read again whole:
+    /// `name`, `canvas`, `background`, `layers`, `timeline` (it was added,
+    /// or its frame rate, sample rate, master level or target duration differs),
+    /// `transitions` (read `timeline.transitions` again).
+    pub sections: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ClipChanges {
+    /// Whole clips that are in `to` and not in `from`, in timeline order.
+    pub added: Vec<Clip>,
+    /// Whole clips, as they are in `to`, that are in both and differ.
+    pub changed: Vec<Clip>,
+    /// Ids of clips in `from` that are not in `to`.
+    pub removed: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AudioTrackChanges {
+    /// Track settings, as they are in `to`, that are new or differ.
+    pub changed: Vec<AudioTrack>,
+    /// Tracks that had settings in `from` and have none in `to`: back to
+    /// the defaults (role audio, heard, level 0, no duck).
+    pub removed: Vec<u32>,
+}
+
+/// The highest track that holds a clip, per stream, in `to`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct TrackTops {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_top: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_top: Option<u32>,
+}
+
+/// Where this workspace may read and write, and what the desktop app has
+/// open beside it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppSession {
+    /// Every folder a path may be in, as absolute paths. Relative paths
+    /// start at the first.
+    pub roots: Vec<String>,
+    /// False when this workspace does not look at the app's records.
+    pub following: bool,
+    /// The folder the app's records are read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
+    /// One entry per running app. Empty when none is running.
+    pub apps: Vec<AppInfo>,
+}
+
+/// One running desktop app.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AppInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// When the app last wrote its record, as it wrote it (UTC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// The projects it has open, in the app's own order.
+    pub projects: Vec<OpenProject>,
+}
+
+/// A project open in the desktop app.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct OpenProject {
+    /// Absolute path of the file, as the app wrote it.
+    pub path: String,
+    /// What to pass as `project` to every other tool.
+    pub project: String,
+    /// The branch the app is on. Absent means main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The revision the app says it is showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_revision: Option<i64>,
+    /// The revision at the tip of that branch in the file now: what
+    /// `expected_revision` must be for the next edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+    /// Why the file could not be read, when it could not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

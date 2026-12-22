@@ -68,7 +68,7 @@ def main():
 
     # A new server process still has both versions.
     mcp = Mcp(args.server, str(root))
-    after = mcp.call("project_status", project=p)
+    after = mcp.call("project_status", project=p, detail="full")
     assert [(x["name"], x["tip"]) for x in after["branches"]] == [("main", a), ("earlier", b)]
     again = mcp.call("render_range", project=p, revision=b, output="v2-after-restart.mkv")
     assert again["file_sha256"] == renders["v2"]["file_sha256"], "same revision, same bytes after a restart"

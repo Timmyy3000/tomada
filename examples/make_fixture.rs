@@ -22,6 +22,6 @@ fn main() {
             rgb.extend_from_slice(&px);
         }
     }
-    std::fs::write(&path, tomada::image::encode_png(w, h, &rgb).unwrap()).unwrap();
+    std::fs::write(&path, tomada::image::encode_png(w, h, &rgb, false).unwrap()).unwrap();
     println!("{path}: {w}x{h}");
 }

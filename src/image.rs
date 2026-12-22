@@ -38,18 +38,39 @@ pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
     Ok(Rgba { width, height, data })
 }
 
-/// Encode packed RGB8 as an 8-bit truecolour PNG.
-pub fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>> {
+/// Encode packed RGB8 as an 8-bit truecolour PNG. The bytes are the same on
+/// every run and platform for the same pixels.
+///
+/// `fast` is for frames of a timeline, which are previews: fast compression
+/// with one filter for every row takes milliseconds for a 1080p frame where
+/// the default level takes hundreds, for a larger file. Otherwise, for
+/// stills, the default level with the Paeth filter: smaller, and the bytes
+/// stills have always had.
+pub fn encode_png(width: u32, height: u32, rgb: &[u8], fast: bool) -> Result<Vec<u8>> {
     let err = |e: png::EncodingError| Error::new(Code::Io, format!("PNG encoding failed: {e}"));
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Default);
-    encoder.set_filter(png::FilterType::Paeth);
+    if fast {
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::FilterType::Up);
+    } else {
+        encoder.set_compression(png::Compression::Default);
+        encoder.set_filter(png::FilterType::Paeth);
+    }
     encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
     let mut writer = encoder.write_header().map_err(err)?;
     writer.write_image_data(rgb).map_err(err)?;
     writer.finish().map_err(err)?;
     Ok(out)
+}
+
+/// Packed RGB8 as RGBA8 with every pixel opaque.
+pub fn rgba_of(rgb: &[u8]) -> Vec<u8> {
+    let mut out = vec![255u8; rgb.len() / 3 * 4];
+    for (o, p) in out.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        o[..3].copy_from_slice(p);
+    }
+    out
 }
