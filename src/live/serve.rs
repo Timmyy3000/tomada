@@ -560,9 +560,9 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     // Whether the picture is still to come at the place playing starts from.
     let mut start = true;
     let mut k = frame;
-    // The clock: where it was last, and the furthest it has been.
-    let mut before = opened.way.at(desk);
-    let mut furthest = before;
+    // The furthest the clock has been, and when the last frame was begun.
+    let mut furthest = opened.way.at(desk);
+    let mut before = Instant::now();
     // The last frame clips were looked for ahead from.
     let mut looked: Option<i32> = None;
     // Since when the picture is far behind, and where it will go on instead.
@@ -582,8 +582,9 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             (looked, behind, leap) = (None, None, None);
         }
         furthest = furthest.max(at);
-        let took = at.saturating_sub(before);
-        before = at;
+        // By the time and not by the clock, which may have leapt.
+        let took = (before.elapsed().as_secs_f64() * f64::from(second)) as i32;
+        before = Instant::now();
         if start {
             k = k.max(at);
         } else if at > k {
@@ -642,8 +643,8 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     }
 }
 
-/// How many frames to go on by when the clock is `late` frames ahead and moved `took`
-/// while the last one was drawn. The decoders read past what is left out.
+/// How many frames to go on by when the clock is `late` frames ahead and the last one
+/// took as long as `took` frames last. The decoders read past what is left out.
 fn stride(late: i32, took: i32) -> i32 {
     late.min(took.max(STRIDE))
 }

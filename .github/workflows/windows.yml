@@ -4,7 +4,7 @@ name: Windows check
 on:
   push:
     branches: [main, "ci/**"]
-    paths: ["scripts/tmp_memory.py", "src/**", "tests/**", "examples/**", "build.rs", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+    paths: ["src/**", "tests/**", "examples/**", "build.rs", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,25 +29,29 @@ jobs:
           toolchain: 1.91.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --target x86_64-pc-windows-msvc --all-targets
-  # To be taken out again: what a decoder holds, with the program the app ships.
+  # To be taken out again: what a live preview holds, with the program the app ships.
   memory:
-    strategy:
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/media-tools
-      - if: runner.os == 'Linux'
-        run: python3 scripts/tmp_memory.py ffmpeg
-      - if: runner.os == 'Windows'
-        run: |
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tests
+      - run: |
           curl -sSfL -o f.zip https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip
           echo "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba  f.zip" | sha256sum -c
           7z x -y f.zip > /dev/null
-          python scripts/tmp_memory.py "$(ls -d "$PWD"/ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe | sed 's#^/d/#D:/#')"
+          cygpath -w "$PWD/ffmpeg-9.0.2-essentials_build/bin" >> "$GITHUB_PATH"
+      - run: cargo test --locked --test live_memory -- --nocapture --test-threads=1
+      - if: always()
+        run: cargo test --locked --lib live::

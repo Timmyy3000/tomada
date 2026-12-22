@@ -27,17 +27,22 @@ pub fn limit(memory: Option<u64>) -> u64 {
 }
 
 pub fn shares(limit: u64) -> Shares {
-    let part = limit / 12;
+    let part = limit / 16;
     Shares { decoders: limit - super::MOST_BYTES as u64 - 2 * part, frames: part as usize, copies: part as usize }
 }
 
+/// The program itself, and bytes to a pixel: whatever its threads, and more for each of them.
+/// Counted with H.264 of four pictures to refer to. The first is FFmpeg 9.0.2 as the app
+/// ships it for Windows, the second Ubuntu's 8.0.1, whose pictures take twice the room.
+#[cfg(windows)]
+const TAKES: (u64, u64, u64) = (26 << 20, 36, 3);
+#[cfg(not(windows))]
+const TAKES: (u64, u64, u64) = (60 << 20, 62, 5);
+
 /// What a decoder of pictures of so many pixels takes, its buffer in this process included.
 pub fn decoder(pixels: u64, threads: u32) -> u64 {
-    // The program itself; then pictures as they are decoded, one and a half bytes to a pixel,
-    // and as they are handed on, three.
-    let decoded = pixels * 3 / 2 * (6 + 5 * u64::from(threads) / 2);
-    let handed = pixels * 3 * (3 + u64::from(queue(threads)));
-    (45 << 20) + decoded + handed
+    let (program, pixel, thread) = TAKES;
+    program + pixels * (pixel + thread * u64::from(threads))
 }
 
 /// Finished pictures that wait in FFmpeg for the pipe. It would keep eight.
@@ -80,14 +85,20 @@ mod tests {
         for limit in [LEAST, 700 << 20, MOST] {
             let s = shares(limit);
             assert_eq!(s.decoders + s.frames as u64 + s.copies as u64 + super::super::MOST_BYTES as u64, limit);
-            assert!(s.decoders >= 2 * decoder(1920 * 1080, 1), "{limit}: two of 1080p fit");
+            assert!(s.decoders >= if cfg!(windows) { 2 } else { 1 } * decoder(1920 * 1080, 1), "{limit}");
         }
         #[cfg(any(windows, target_os = "linux"))]
         assert!(memory().is_some_and(|m| m > 1 << 29));
     }
 
     #[test]
-    fn eight_clips_of_1080p_fit() {
-        assert!(8 * decoder(1920 * 1080, 1) <= shares(MOST).decoders, "{} MB each", decoder(1920 * 1080, 1) >> 20);
+    fn as_many_clips_fit_as_the_docs_say() {
+        let most = shares(MOST).decoders;
+        let fit = |pixels: u64, threads: u32| most / decoder(pixels, threads);
+        let (hd, uhd) = (1920 * 1080, 3840 * 2160);
+        match cfg!(windows) {
+            true => assert_eq!((fit(hd, 1), fit(hd, 8), fit(uhd, 4), fit(uhd, 8)), (8, 5, 2, 1)),
+            false => assert_eq!((fit(hd, 1), fit(hd, 8), fit(uhd, 1), fit(uhd, 4)), (4, 3, 1, 1)),
+        }
     }
 }

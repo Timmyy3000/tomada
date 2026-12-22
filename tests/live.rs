@@ -517,7 +517,7 @@ fn a_new_place_far_ahead_is_not_read_up_to() {
     assert_eq!(ws.frame_decoders_started(), 2, "late: read on");
     ws.live_playing(false);
     ws.live_playing(true);
-    ws.live_arrive(&film, 150).unwrap();
-    ws.live_frame(&film, 150, (W, H)).unwrap();
+    ws.live_arrive(&film, 149).unwrap();
+    ws.live_frame(&film, 149, (W, H)).unwrap();
     assert_eq!(ws.frame_decoders_started(), 4, "asked for: opened there");
 }

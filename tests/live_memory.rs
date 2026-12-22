@@ -1,7 +1,7 @@
 //! What a live preview holds in memory while it plays, counted: its decoders,
 //! which are programs of their own, and the frames kept beside them. Prints the
 //! numbers its limit is reckoned with. Needs ffmpeg and a graphics adapter.
-#![cfg(target_os = "linux")]
+#![cfg(any(windows, target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,7 +45,17 @@ impl Drop for Root {
     }
 }
 
+/// Bytes the decoders this program started hold, and how many they are.
+#[cfg(windows)]
+fn programs() -> (u64, usize) {
+    let ask = format!("Get-CimInstance Win32_Process -Filter \"Name='ffmpeg.exe' AND ParentProcessId={}\" | ForEach-Object {{ $_.PrivatePageCount }}", std::process::id());
+    let said = Command::new("powershell").args(["-NoProfile", "-Command", &ask]).output().unwrap().stdout;
+    let each: Vec<u64> = String::from_utf8_lossy(&said).lines().filter_map(|line| line.trim().parse().ok()).collect();
+    (each.iter().sum(), each.len())
+}
+
 /// Bytes the programs this one started hold, each page they share counted once, and how many they are.
+#[cfg(target_os = "linux")]
 fn programs() -> (u64, usize) {
     let me = format!("PPid:\t{}", std::process::id());
     let (mut bytes, mut count) = (0, 0);
