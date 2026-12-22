@@ -1,10 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
-import type { EditorState } from "../../state/store";
+import { MediaPanel } from "../../features/media/MediaPanel";
+import { createEditorStore, StoreContext, type EditorState } from "../../state/store";
 import { App } from "../App";
-import { AppBoundary } from "../Failure";
+import { AppBoundary, PanelBoundary } from "../Failure";
 
 beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
 afterEach(() => vi.restoreAllMocks());
@@ -55,6 +56,9 @@ it("starts the app again when the app itself fails", async () => {
       <Broken />
     </AppBoundary>,
   );
+  // No more than is known: nothing here says that edits are saved, or that the project comes back by itself.
+  expect(screen.getByRole("alert")).toHaveTextContent("Start again, then open your project from the list. Everything saved in it is still there.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/your edits are saved|where you were/i);
   await user().click(screen.getByRole("button", { name: "Start again" }));
   expect(restart).toHaveBeenCalled();
 });
@@ -67,4 +71,25 @@ it("goes to the projects from there, and says why when the project can't be brou
   await user().click(await screen.findByRole("button", { name: "Bring the project back" }));
   expect(await screen.findByText(/didn't open again/)).toBeInTheDocument();
   expect(screen.queryByRole("menubar", { name: "Editor" })).toBeNull();
+});
+
+it("says edits are saved only when they are, and lets a failed panel draw another project", async () => {
+  const client = new FixtureClient();
+  Object.assign(client, { mode: "engine" });
+  const project = await client.openProject("p-walkthrough");
+  const bad = { ...project.media[0]!, id: "bad", duration: 1n as unknown as number };
+  const store = createEditorStore(client, { screen: "editor", project: { ...project, media: [bad] }, saveState: { kind: "unsaved" } });
+  render(
+    <StoreContext.Provider value={store}>
+      <PanelBoundary name="Media">
+        <MediaPanel />
+      </PanelBoundary>
+    </StoreContext.Provider>,
+  );
+  const failed = () => document.querySelector<HTMLElement>("[data-panel-failed]");
+  expect(failed()).toHaveTextContent("Your last edit may not be saved yet.");
+  expect(failed()).not.toHaveTextContent("Your edits are saved");
+  act(() => store.setState({ project: { ...project, id: "another" } }));
+  expect(failed()).toBeNull();
+  expect(screen.getByRole("listbox", { name: "All media" })).toBeInTheDocument();
 });

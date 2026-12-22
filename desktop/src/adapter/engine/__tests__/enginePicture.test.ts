@@ -101,3 +101,31 @@ it("ends the timeline where the engine does: with the last clip or the last laye
   expect(await length([{ id: "a", start: "1/60", duration: "1" }])).toBe(31);
   expect(await length([{ id: "a", start: "9" }, { id: "b", motion: { start: "0", duration: "9" } }, { id: "c" }])).toBe(0);
 });
+
+it("writes a drag's pictures over in turn: however much is selected, there are no more files", async () => {
+  const written: string[] = [];
+  const spawn = async () => {
+    const t = new FakeTransport();
+    t.responder = (m) => {
+      if (m.method === "initialize") return initResult(m.id!, ENGINE_CONTRACT);
+      if (m.method === "tools/list") return { jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "render_png", inputSchema: { properties: { only: {}, without: {} } } }] } };
+      const { name, arguments: args } = m.params as { name: string; arguments: { output: string } };
+      if (name === "layer_inspect") return toolResult(m.id!, { items: [{ clip: "over" }, { layer: "t" }] });
+      written.push(args.output);
+      return toolResult(m.id!, { region: { x0: 1, y0: 2, x1: 3, y1: 4 } });
+    };
+    return t;
+  };
+  const disk = { folder: ".p/run", files: [] as PreviewFile[], remove: async () => {}, bytes: async () => 10, free: async () => null };
+  const client = new EngineClient(transport([]), "/ws", { exportEngine: spawn, previewFolder: async () => disk, mediaUrl: (abs) => `asset://${abs}` });
+  await client.openProject("film.toma");
+  const seen = new Set<string>();
+  for (let frame = 0; frame < 30; frame++) {
+    const { rest, runs } = (await client.frameParts("film.toma", ["t"], frame))!;
+    [rest, ...runs.map((r) => r.url)].forEach((u) => seen.add(u));
+  }
+  // A picture has an address of its own, so an old one is never shown for it; the files are the same few.
+  expect(seen.size).toBe(90);
+  expect(written).toHaveLength(90);
+  expect(new Set(written).size).toBe(6);
+});

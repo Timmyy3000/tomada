@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import { heard } from "../../../domain/mix";
 import { EngineClient } from "../engineClient";
 import type { EngineAudioTrack, EngineClip, EngineStatus } from "../wire";
@@ -13,7 +14,7 @@ function engine(audio: EngineAudioTrack[], clips: EngineClip[]) {
   let undo: (() => void) | null = null;
   const applied: Record<string, unknown>[] = [];
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: state.head,
     head_revision: state.head,
     state_hash: String(state.head),

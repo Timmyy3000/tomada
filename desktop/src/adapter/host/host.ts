@@ -329,6 +329,12 @@ let reports: Promise<void> = Promise.resolve();
 const reportRoots = (roots: string[]) => reportSession("session_roots", { roots });
 const reportProjects = (projects: { path: string; branch: string; revision: number }[]) => reportSession("session_projects", { projects });
 
+/** Before the window closes: `save` gets a few seconds (src-tauri lib.rs, CLOSING), then the engine stops. */
+export async function onClosing(save: () => Promise<void>): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  return listen("tomada://closing", () => void save().finally(() => invoke("ready_to_close").catch(() => {})));
+}
+
 /** The typed surface, for code that wants to take the host as a dependency. */
 export interface Host {
   isTauri(): boolean;

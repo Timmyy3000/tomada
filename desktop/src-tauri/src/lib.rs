@@ -24,6 +24,38 @@ use std::sync::Arc;
 use std::path::Path;
 use tauri::{Manager, RunEvent, WindowEvent};
 
+/// How long the window waits for what is typed and the edits under way to be saved before it closes anyway.
+const CLOSING: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Closing the window ends the engine, so the interface is asked first to save what is typed and to wait for its edits.
+#[derive(Default)]
+struct Closing(std::sync::atomic::AtomicBool);
+
+impl Closing {
+    /// Whether this close has to wait: the first one does, for the interface or until time is up. The next one closes.
+    fn wait_first(&self, window: &tauri::Window) -> bool {
+        use tauri::Emitter;
+        if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) || window.emit("tomada://closing", ()).is_err() {
+            return false;
+        }
+        let window = window.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(CLOSING);
+            let _ = window.close();
+        });
+        true
+    }
+}
+
+/// The interface has nothing left to save: the window can close now.
+#[tauri::command]
+fn ready_to_close(window: tauri::Window, closing: tauri::State<'_, Closing>) -> Result<(), String> {
+    if !closing.0.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("the window isn't closing".into());
+    }
+    window.close().map_err(|e| e.to_string())
+}
+
 /// The webview reports the project it shows (empty on Home), at the revision it shows.
 #[tauri::command]
 fn session_projects(state: tauri::State<'_, Option<Arc<Session>>>, projects: Vec<Project>) -> Result<(), String> {
@@ -240,7 +272,13 @@ pub fn run() {
             }
             Ok(())
         })
+        .manage(Closing::default())
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Closing>().wait_first(window) {
+                    api.prevent_close();
+                }
+            }
             // Heard here, not from the webview: dropping a project is what lets the app open it.
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 projects::dropped(window.app_handle(), paths);
@@ -256,6 +294,7 @@ pub fn run() {
             session_projects,
             session_roots,
             files_on_disk,
+            ready_to_close,
             outside::outside_media,
             outside::answer_outside_media,
             scraps::remove_scrap,

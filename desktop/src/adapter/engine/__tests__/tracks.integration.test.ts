@@ -1,10 +1,11 @@
 import { EngineClient } from "../engineClient";
+import { plainError } from "../errors";
 import { McpClient } from "../mcp";
 import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /*
  * 22H track reorder against the real engine (contract 0.25 move_track): a sound track moves to the top with its
- * clips and role, the settings this client holds (lock) go with it, and undo and redo put them back.
+ * clips and role, what this client holds (a colour) goes with it, a lock stays with its track, and undo and redo put them back.
  * Runs with TOMADA_MCP set and ffmpeg on PATH.
  */
 const BIN = env("TOMADA_MCP");
@@ -52,21 +53,25 @@ describe.skipIf(!BIN)("track reorder against the engine (TOMADA_MCP)", { timeout
       ],
     });
     await client.openProject(created.id);
-    await client.applyEdit(created.id, { type: "track", trackId: "A3", patch: { locked: true } });
+    await client.applyEdit(created.id, { type: "track", trackId: "A1", patch: { locked: true } });
+    await client.applyEdit(created.id, { type: "track", trackId: "A3", patch: { color: "rose" } });
 
-    const view = (seq: { tracks: { id: string; role: string; locked: boolean }[]; clips: { id: string; trackId: string; start: number }[] }) => ({
-      tracks: seq.tracks.filter((t) => t.id.startsWith("A")).map((t) => `${t.id} ${t.role}${t.locked ? " locked" : ""}`),
+    const view = (seq: { tracks: { id: string; role: string; locked: boolean; color: string | null }[]; clips: { id: string; trackId: string; start: number }[] }) => ({
+      tracks: seq.tracks.filter((t) => t.id.startsWith("A")).map((t) => `${t.id} ${t.role}${t.locked ? " locked" : ""}${t.color ? ` ${t.color}` : ""}`),
       whoosh: seq.clips.find((c) => c.id === "whoosh")!.trackId,
     });
     const moved = await client.applyEdit(created.id, { type: "moveTrack", trackId: "A3", to: "A1" }, "Moved Effects track to position 1 of 3");
-    expect(view(moved.sequence)).toEqual({ tracks: ["A1 effects locked", "A2 dialogue", "A3 music"], whoosh: "A1" });
+    expect(view(moved.sequence)).toEqual({ tracks: ["A1 effects rose", "A2 dialogue locked", "A3 music"], whoosh: "A1" });
     expect(moved.sequence.clips.find((c) => c.id === "whoosh")!.start).toBe(15); // timing kept: 1/2 s at 30 fps
 
     const undone = await client.undo(created.id);
-    expect(view(undone!.sequence)).toEqual({ tracks: ["A1 dialogue", "A2 music", "A3 effects locked"], whoosh: "A3" });
+    expect(view(undone!.sequence)).toEqual({ tracks: ["A1 dialogue locked", "A2 music", "A3 effects rose"], whoosh: "A3" });
     const redone = await client.redo(created.id);
-    expect(view(redone!.sequence)).toEqual({ tracks: ["A1 effects locked", "A2 dialogue", "A3 music"], whoosh: "A1" });
+    expect(view(redone!.sequence)).toEqual({ tracks: ["A1 effects rose", "A2 dialogue locked", "A3 music"], whoosh: "A1" });
 
+    // The locked one itself stays, and it is said which that is.
+    const refused = await client.applyEdit(created.id, { type: "moveTrack", trackId: "A2", to: "A1" }).catch((e: unknown) => e);
+    expect(plainError(refused).text).toBe("A2 is locked. Unlock it first.");
     await expect(client.applyEdit(created.id, { type: "moveTrack", trackId: "A1", to: "V1" })).rejects.toMatchObject({ message: "A track moves only among tracks of its kind." });
   });
 });

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -113,5 +113,64 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await act(() => store.getState().edit({ type: "track", trackId: "t-v2", patch: { locked: true } }, "x"));
     expect(field("Scale in percent")).toBeDisabled();
     expect(screen.getAllByText("product.mp4 is on a locked track.").length).toBeGreaterThan(0);
+  });
+
+  it("saves what is typed at the frame it was begun on, wherever the playhead goes before it is saved", async () => {
+    const { store, user } = await setup();
+    const scale = { property: "scale" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: scale, at: 2, set: { value: 100, ease: "linear" } }, "Key")));
+    act(() => store.getState().seek(362));
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "150");
+    // The ruler moves the playhead as it is pressed, before the field is left.
+    act(() => store.getState().seek(386));
+    await user.tab();
+    await waitFor(() => expect(keyframesOf(product(store), scale)).toEqual([{ at: 2, value: 150, ease: "linear" }]));
+    // The blur's radius too.
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: radiusTarget("b1"), at: 26, set: { value: 5, ease: "linear" } }, "Key")));
+    await user.clear(field("Blur radius in pixels"));
+    await user.type(field("Blur radius in pixels"), "9");
+    act(() => store.getState().seek(400));
+    await user.tab();
+    await waitFor(() => expect(keyframesOf(product(store), radiusTarget("b1"))).toMatchObject([{ at: 26, value: 9 }]));
+  });
+
+  it("keeps one decimal, and an input method's Escape is its own", async () => {
+    const { store, user } = await setup();
+    await type(user, "Scale in percent", "33.5");
+    await waitFor(() => expect(product(store).transform?.scale).toBe(33.5));
+    expect(field("Scale in percent")).toHaveValue("33.5");
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "70");
+    fireEvent.keyDown(field("Scale in percent"), { key: "Escape", isComposing: true });
+    expect(field("Scale in percent")).toHaveValue("70");
+    fireEvent.keyDown(field("Scale in percent"), { key: "Escape" });
+    expect(field("Scale in percent")).toHaveValue("33.5");
+  });
+
+  it("keeps what is typed while something is picked for the agent, and saves it into no other project", async () => {
+    const { store, user } = await setup();
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "70");
+    act(() => store.setState({ picking: { kind: "clip" } as never }));
+    await user.tab();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Finish or cancel picking for the agent");
+    expect(field("Scale in percent")).toHaveValue("70");
+    act(() => store.setState({ picking: null }));
+    // Another project that has a clip of the same name.
+    const edits = vi.spyOn(store.getState().client, "applyEdit");
+    const p = store.getState().project!;
+    await act(async () => store.setState({ project: { ...p, id: "another", sequence: { ...p.sequence, clips: [] } } }));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("“70” wasn't saved. Its project was closed first."));
+    expect(edits).not.toHaveBeenCalled();
+  });
+
+  it("saves what is typed, and waits for it, when the app closes", async () => {
+    const { store, user } = await setup();
+    await user.clear(field("Scale in percent"));
+    await user.type(field("Scale in percent"), "70");
+    await act(() => store.getState().settle());
+    expect(product(store).transform?.scale).toBe(70);
   });
 });

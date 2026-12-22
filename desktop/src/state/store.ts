@@ -1,3 +1,6 @@
+import { ROW_SCALE } from "../features/timeline/timelineMath";
+import { HandChanges, type LayerPatch } from "../domain/layerEdits";
+import { tookBack } from "./tookBack";
 import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
@@ -7,7 +10,7 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
-import { follow } from "../domain/layers";
+import { follow, type Layer } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
@@ -52,6 +55,11 @@ const save = (key: string, value: string) => {
   } catch {
     // Storage refused: the choice still applies for this session.
   }
+};
+const ROW_KEY = "tomada.rows.";
+const savedRows = (project: Id) => {
+  const scale = Number(saved(ROW_KEY + project));
+  return scale >= ROW_SCALE.min && scale <= ROW_SCALE.max ? scale : 1;
 };
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
@@ -127,7 +135,9 @@ export interface Toast {
   id: number;
   text: string;
   undoable: boolean;
-  /** The project an undoable status's Undo acts on: it is offered only while that project is open. */
+  /** Offer Redo (after an undo that took a lot away), or to bring back what waited for Redo when this edit was made. */
+  offer?: "redo" | "bringBack";
+  /** The project the status's Undo, or its offer, acts on: it is there only while that project is open. */
   projectId?: Id;
   /** More text behind a Details disclosure: the engine's own words for a refusal, or where an export went. */
   detail?: string;
@@ -170,7 +180,8 @@ export interface EditorState {
   /** The keyboard shortcuts sheet is open (? key, Help menu). */
   shortcuts: boolean;
   /** What Home does once it shows: "open" asks for a project file (File → Open project… in the editor). */
-  homeIntent: "open" | null;
+  /** What Home does once it shows: ask for a project, or open the one chosen. */
+  homeIntent: "open" | { path: string } | null;
   /** The app's own engine: running, stopped on its own (the app says so at once), or starting again. */
   engine: { state: "up" } | { state: "down"; error?: string } | { state: "restarting" };
   /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
@@ -192,6 +203,8 @@ export interface EditorState {
   selectedLayerIds: Id[];
   /** Keys of the layer groups that are open on the timeline. */
   openLayerGroups: string[];
+  /** Counts revealSelection. */
+  reveals: number;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -225,6 +238,8 @@ export interface EditorState {
 
   /* Timeline view */
   zoom: number; // 1 = fit whole cut
+  /** How tall the timeline's rows are, times their usual height. Kept for each project on this computer. */
+  rowScale: number;
   snapping: boolean;
   /** The timeline pointer tool (0045): V selects and moves, C (razor) splits where a clip is clicked. */
   tool: "select" | "razor";
@@ -287,7 +302,9 @@ export interface EditorActions {
   openShortcuts(): void;
   closeShortcuts(): void;
   loadHome(): Promise<void>;
-  goHome(intent?: "open"): void;
+  goHome(intent?: "open" | { path: string }): void;
+  /** File > Open project: asks for the file, and leaves the project shown only once one is chosen. */
+  chooseProject(): Promise<void>;
   openProject(id: Id): Promise<void>;
   /** The open project again from the start, as when it is opened. On Home, with the reason, if it can't be. */
   reopen(): Promise<void>;
@@ -298,7 +315,7 @@ export interface EditorActions {
   /**
    * Desktop app: footage dropped on Home, by path. Creates a project named
    * after the first file in the default folder, imports the files, then places
-   * a single file on the timeline or cues the first video of several as Source.
+   * them on the timeline one after another, in the order given.
    */
   createFromPaths(paths: string[]): Promise<void>;
   removeRecent(id: Id): Promise<void>;
@@ -330,7 +347,18 @@ export interface EditorActions {
    * ("Deleted beach.mov"); `undoLabel` is the imperative name the engine keeps
    * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
    */
-  edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
+  /** `project`: the one it was made in. When that isn't open any more, nothing is changed. */
+  edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
+  /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
+  tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it. */
+  holdDraft(commit: () => Promise<void>): () => void;
+  /** Saves what is typed and waits for every edit under way: the app is closing. */
+  settle(): Promise<void>;
+  /** Edits still on their way to the project file. */
+  editsWaiting(): number;
+  /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
+  layersBack(layers: readonly Layer[]): Record<Id, LayerPatch> | null;
   /**
    * Engine mode: if another client (an agent) changed the open project, show its
    * latest version and say so. Resolves true when it reloaded. See app/externalChanges.ts.
@@ -362,6 +390,8 @@ export interface EditorActions {
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
+  /** Make again what was undone before a later edit ended Redo. */
+  bringBack(): Promise<boolean>;
   dismissToast(): void;
   /**
    * Engine mode: render the whole timeline to an MP4 in the workspace's exports
@@ -381,6 +411,8 @@ export interface EditorActions {
   selectCue(id: Id | null): void;
   selectLayers(ids: Id[]): void;
   toggleLayerGroup(key: string): void;
+  /** The timeline scrolls to what is selected: for a selection made elsewhere, in the viewer. */
+  revealSelection(): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
   /** Make an Editable project copy (20) in a folder of this name. One at a time. */
@@ -390,7 +422,8 @@ export interface EditorActions {
   /** Forget a finished or refused copy; a running one stays. */
   clearProjectCopy(): void;
   /** A plain notice that is not an edit (e.g. why a drop or move was refused). */
-  notify(text: string): void;
+  /** `keep`: it stays until it is dismissed. */
+  notify(text: string, keep?: boolean): void;
 
   selectClips(ids: Id[], additive?: boolean): void;
   selectAsset(id: Id | null): void;
@@ -405,6 +438,7 @@ export interface EditorActions {
   setExpanded(expanded: boolean): void;
 
   setZoom(zoom: number): void;
+  setRowScale(scale: number): void;
   toggleSnapping(): void;
   setTool(tool: EditorState["tool"]): void;
 
@@ -522,6 +556,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      * they can't land in whatever is open when they finish.
      */
     let session = 0;
+    /** Text and graphics as they were before a hand changed them, and how solid each was before all of it was faded out. */
+    const hand = new HandChanges();
+    const solid = new Map<Id, number>();
+    let waiting = 0;
+    let choosing = false;
+    const drafts = new Set<() => Promise<void>>();
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -609,7 +649,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
      * version rather than guess. Anything else is said in plain words
      * (adapter/engine/errors.ts), with the engine's own text under Details.
      */
-    const failed = async (projectId: Id, e: unknown) => {
+    const failed = async (projectId: Id, e: unknown, tell?: (why: string) => void) => {
       const err = e as { code?: string; message?: string };
       console.warn("Tomada: the edit was refused", err.code ?? "", err.message ?? e);
       if (err.code === "stale_revision") {
@@ -618,33 +658,58 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch {
           /* keep what is shown; the message below still applies */
         }
-        set({ toast: { id: ++toastId, text: "This project changed elsewhere. Showing the latest version; your change wasn't applied.", undoable: false } });
+        const why = "This project changed elsewhere. Showing the latest version; your change wasn't applied.";
+        if (tell) tell(why);
+        else set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
       }
       const plain = plainError(e);
+      if (tell) return tell(plain.text);
       set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
-    const runEdit = async (op: EditOp, label: string, undoLabel?: string): Promise<boolean> => {
+    const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void, of?: Id): Promise<boolean> => {
       const p = get().project;
+      if (!p || (of !== undefined && of !== p.id)) {
+        tell?.("Its project was closed first.");
+        return false;
+      }
       // Picking is never an edit; ignore stray edit requests until it ends.
-      if (!p || get().picking) return false;
+      if (get().picking) {
+        tell?.("Finish or cancel picking for the agent, then save it again.");
+        return false;
+      }
+      let op = asked;
+      if (op.type === "layers" && op.act.do === "opacity") {
+        const at = new Set(op.ids);
+        const mine = (p.sequence.layers ?? []).filter((l) => at.has(l.id));
+        if (mine.some((l) => l.opacity > 0)) for (const l of mine) solid.set(l.id, l.opacity);
+        else if (mine.some((l) => solid.has(l.id))) op = { ...op, act: { ...op.act, balance: Object.fromEntries(mine.map((l) => [l.id, solid.get(l.id) ?? 0])) } };
+      }
       // Never pretend: an edit this client can't do is refused with its reason.
       const why = (op.type === "batch" ? op.ops : [op]).map((o) => client.unsupported(o.type)).find((r) => r !== null) ?? get().unsupportedEdit(op);
       if (why) {
-        set({ toast: { id: ++toastId, text: why, undoable: false } });
+        if (tell) tell(why);
+        else set({ toast: { id: ++toastId, text: why, undoable: false } });
         return false;
       }
       const mine = session;
       let r: EditResult;
       try {
-        r = await client.applyEdit(p.id, op, undoLabel);
+        r = await client.applyEdit(p.id, op, undoLabel).catch(async (e: { code?: string }) => {
+          // What a hand does to text and graphics is worked out from how they are: with an agent's change in, once more.
+          if (op.type !== "layers" || e.code !== "stale_revision" || !(await reload(p.id))) throw e;
+          return client.applyEdit(p.id, op, undoLabel);
+        });
       } catch (e) {
-        if (sameSession(mine, p.id)) await failed(p.id, e);
+        if (sameSession(mine, p.id)) await failed(p.id, e, tell);
+        else tell?.("Its project was closed first.");
         return false;
       }
       if (!sameSession(mine, p.id)) return false;
+      if (op.type === "layers") hand.note(get().project?.sequence.layers ?? [], r.sequence.layers ?? [], op.ids);
       if (r.changed === false) {
+        if (tell) return false;
         set({ toast: { id: ++toastId, text: "Nothing to change there", undoable: false } });
         return false;
       }
@@ -658,7 +723,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
         // A trim that shortened a level change or a fade says so under Details, in the engine's words.
-        toast: { id: ++toastId, text: label + note, undoable: true, projectId: p.id, ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
+        toast: { id: ++toastId, text: label + note, undoable: !r.local, projectId: p.id, ...(r.endedRedo ? { offer: "bringBack" as const } : {}), ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
       });
       return true;
     };
@@ -701,10 +766,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) {
-        set({ canUndo: false, undoLabel: null });
+        // Nothing before the opening is taken back: whoever made it, the user hasn't seen it being made.
+        const h = await client.historyState(p.id).catch(() => null);
+        if (!sameSession(mine, p.id)) return false;
+        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That's how it was when you opened it.", undoable: false } });
         return false;
       }
-      applyResult(r, { toast: { id: ++toastId, text: "Undone", undoable: false } });
+      const told = tookBack(get().project?.sequence ?? r.sequence, r);
+      applyResult(r, { toast: { id: ++toastId, text: told ?? "Undone", undoable: false, ...(told ? { offer: "redo" as const, projectId: p.id } : {}) } });
       return true;
     };
     const runRedo = async (): Promise<boolean> => {
@@ -724,8 +793,30 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ canRedo: false });
         return false;
       }
-      applyResult(r);
+      // "Took back …" with its Redo is over, and so is an edit's with its Undo: either would now do another step than it says.
+      const { toast } = get();
+      applyResult(r, toast?.offer || toast?.undoable ? { toast: null } : {});
       return true;
+    };
+    const runBringBack = async (): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking || !client.bringBack) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.bringBack(p.id);
+      } catch (e) {
+        if (!sameSession(mine, p.id)) return false;
+        const why = plainError(e);
+        // An engine that stopped or took too long is another matter than a change in the way.
+        if ((e as { code?: string }).code !== "invalid_op") await failed(p.id, e);
+        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
+      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
+      return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
       const p = get().project;
@@ -829,6 +920,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       if (room) rooms.set(projectId, { ...room, chats: fn(room.chats) });
     };
 
+    /** What Undo and Redo can do is known fully only once the history is read: after the project shows, not before. */
+    const refreshHistory = () => {
+      const p = get().project;
+      const mine = session;
+      if (!p || !client.readHistory) return;
+      void client.readHistory(p.id).then(
+        (h) => sameSession(mine, p.id) && set({ canUndo: h.canUndo, canRedo: h.canRedo, undoLabel: h.undoLabel ?? null }),
+        () => {},
+      );
+    };
+
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
     const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
       const mine = ++session;
@@ -849,6 +951,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const room: AgentRoom = rooms.get(project.id) ?? { chats: [chat], activeChatId: chat.id, modelId: null, effort: null };
       // Shown from here on: the store has it.
       rooms.delete(project.id);
+      hand.clear();
+      solid.clear();
       set({
         screen: "editor",
         project,
@@ -881,6 +985,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         source: null,
         expanded: false,
         zoom: 1,
+        rowScale: savedRows(project.id),
         ...room,
         homeError: null,
         picking: null,
@@ -898,6 +1003,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         loadModels();
       });
       if (lastImport && lastImport.rejected.length > 0) useLayout.getState().focusPanel("media");
+      refreshHistory();
     };
 
     return {
@@ -919,6 +1025,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedCueId: null,
       selectedLayerIds: [],
       openLayerGroups: [],
+      reveals: 0,
       exportProgress: null,
       exportOpen: false,
       lastExport: null,
@@ -938,6 +1045,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       source: null,
       expanded: false,
       zoom: 1,
+      rowScale: 1,
       snapping: true,
       tool: "select",
       railTool: "media",
@@ -1006,6 +1114,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ screen: "home", playing: false, toast: carried(null), homeIntent: intent ?? null });
         void get().loadHome();
       },
+      chooseProject: async () => {
+        // The browser's own dialog (the demo) belongs to Home's file input.
+        if (!client.pickProjectPath) return get().goHome("open");
+        if (choosing || get().busy) return;
+        choosing = true;
+        try {
+          const path = await client.pickProjectPath();
+          if (path) get().goHome({ path });
+        } catch (e) {
+          get().notify(plainError(e).text);
+        } finally {
+          choosing = false;
+        }
+      },
       // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.
       openProject: async (id) => {
         if (get().busy) return;
@@ -1055,9 +1177,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // The new project stays in Recent for later.
           if (mine !== session) return;
           await enterProject(project, result, true);
-          const firstVideo = result.imported.find((a) => a.kind === "video");
-          // Several files: cue the first video as Source and keep the timeline empty.
-          if (files.length > 1 && firstVideo) get().previewSource(firstVideo.id);
+          // One is on the timeline already; several go there one after another, in the order they were chosen.
+          if (files.length > 1 && project.media.length) await get().placeAssets(project.media.map((m) => m.id), 0);
         } catch (e) {
           set({ homeError: (e as Error).message });
         } finally {
@@ -1088,9 +1209,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           await enterProject(project, null, true);
           const result = await get().importDroppedPaths(paths);
           const ids = [...new Set(result?.imported.map((a) => a.id) ?? [])];
-          const firstVideo = result?.imported.find((a) => a.kind === "video");
-          if (ids.length === 1) await get().placeAssets(ids, 0);
-          else if (firstVideo) get().previewSource(firstVideo.id);
+          // One after another, in the order they were chosen.
+          if (ids.length) await get().placeAssets(ids, 0);
         } catch (e) {
           set({ homeError: plainError(e).text });
         } finally {
@@ -1144,8 +1264,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lookAgain: async () => {
         const p = get().project;
         const media = p && (await client.lookAgain?.(p.id).catch(() => null));
-        // Not over media that changed meanwhile.
-        if (media) set((s) => (s.project?.id === p.id && s.project.media === p.media ? { project: { ...s.project, media } } : {}));
+        if (!media) return;
+        const [asked, found] = [new Map(p.media.map((m) => [m.id, m])), new Map(media.map((m) => [m.id, m]))];
+        // Not over a file that changed meanwhile, as one just allowed or relinked; the others have their answer.
+        set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (asked.get(m.id) === m ? (found.get(m.id) ?? m) : m)) } } : {}));
       },
       fixMedia: async (assetId) => {
         const p = get().project;
@@ -1183,7 +1305,23 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: (op, label, undoLabel) => serial(() => runEdit(op, label, undoLabel)),
+      edit: (op, label, undoLabel, project) => ((waiting++), serial(() => runEdit(op, label, undoLabel, undefined, project)).finally(() => waiting--)),
+      tryEdit: async (op, label, undoLabel, project) => {
+        waiting++;
+        let why: string | null = null;
+        await serial(() => runEdit(op, label, undoLabel, (said) => (why = said), project)).finally(() => waiting--);
+        return why;
+      },
+      editsWaiting: () => waiting,
+      holdDraft: (commit) => {
+        drafts.add(commit);
+        return () => void drafts.delete(commit);
+      },
+      settle: async () => {
+        await Promise.all([...drafts].map((commit) => commit()));
+        await serial(async () => {});
+      },
+      layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) =>
         serial(async () => {
           const p = get().project;
@@ -1245,10 +1383,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
               ? {}
               : { toast: { id: ++toastId, text: "Updated from agent", undoable: false } },
           );
+          refreshHistory();
           return true;
         }),
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
+      bringBack: () => serial(runBringBack),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
@@ -1418,13 +1558,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedLayerIds,
           ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
+      revealSelection: () => set((s) => ({ reveals: s.reveals + 1 })),
       toggleLayerGroup: (key) => set((s) => ({ openLayerGroups: s.openLayerGroups.includes(key) ? s.openLayerGroups.filter((k) => k !== key) : [...s.openLayerGroups, key] })),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
         return (p && client.unsupportedEdit?.(op, p.sequence)) ?? null;
       },
-      notify: (text) => set({ toast: { id: ++toastId, text, undoable: false } }),
+      notify: (text, keep) => set({ toast: { id: ++toastId, text, undoable: false, ...(keep ? { keep } : {}) } }),
 
       selectClips: (clipIds, additive = false) =>
         set((s) => ({
@@ -1470,6 +1611,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       backToTimeline: () => set({ playTarget: "timeline", playing: false }),
       setExpanded: (expanded) => set({ expanded }),
 
+      setRowScale: (scale) => {
+        const rowScale = Math.min(Math.max(scale, ROW_SCALE.min), ROW_SCALE.max);
+        set({ rowScale });
+        const id = get().project?.id;
+        if (id) save(ROW_KEY + id, String(rowScale));
+      },
       setZoom: (zoom) => set({ zoom: Math.min(Math.max(zoom, 1), 64) }),
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),

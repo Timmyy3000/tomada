@@ -23,6 +23,14 @@ export interface EditResult {
   canRedo: boolean;
   /** What Undo would take back, when the client knows (the engine's edit label). */
   undoLabel?: string;
+  /** This edit is the one that ended Redo: what waited for it can be brought back (`bringBack`). */
+  endedRedo?: boolean;
+  /** What an undo took back, whether someone else than the person made it, and how many texts and graphics went with it. */
+  undone?: { label?: string; agent: boolean; layers?: number };
+  /** What was brought back, by the name of its step or how many there were. */
+  brought?: string;
+  /** Only this app holds the change: no revision was made, and there is nothing of it to undo. */
+  local?: boolean;
   /** False when the edit changed nothing, so no undo step was recorded. */
   changed?: boolean;
   /** Every asset again, when the frame rate moved: durations are in frames of the sequence's rate. */
@@ -119,6 +127,19 @@ export interface AgentSendResult {
  * that talks to the local app server (same contract the MCP endpoint exposes).
  * UI code must only depend on this interface.
  */
+/** A picture of a part of the frame, and the canvas pixels it covers. */
+export interface FramePart {
+  url: string;
+  region: { x: number; y: number; width: number; height: number };
+}
+/** A frame in parts: laid over each other they are the frame. */
+export interface FrameParts {
+  /** The whole frame without the layers and without all that is drawn over them. */
+  rest: string;
+  /** What goes over it, lowest first, see-through around it: the layers (`moves`), and what lies between and over them. */
+  runs: (FramePart & { moves: boolean })[];
+}
+
 export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
@@ -159,7 +180,13 @@ export interface TomadaClient {
   enginePicture?(projectId: Id): EnginePicture | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
-  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null>;
+  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
+  /** The same for all that shows in a frame, in one question (docs/engine-process.md, Editing by hand): what isn't in it draws nothing there. Null when this engine can't. */
+  layerBoxes?(projectId: Id, frame: number): Promise<Map<Id, { x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } }> | null>;
+  /** A frame taken apart round some layers, so that they can follow a hand before the engine has drawn anything. Null when this engine can't. */
+  frameParts?(projectId: Id, layerIds: Id[], frame: number, signal?: AbortSignal): Promise<FrameParts | null>;
+  /** The point a layer turns about (`mid` of its box), where it rests, in canvas pixels, also while it isn't on screen; null when that isn't known. */
+  layerMiddle?(projectId: Id, layerId: Id): Promise<{ x: number; y: number } | null>;
 
   /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
   allowEffects?(projectId: Id): Promise<void>;
@@ -211,6 +238,10 @@ export interface TomadaClient {
   /** History is owned behind the boundary; Ctrl+Z targets the latest edit regardless of author. Null when there's nothing to step to. */
   undo(projectId: Id): Promise<EditResult | null>;
   redo(projectId: Id): Promise<EditResult | null>;
+  /** historyState once the project's whole history has been read, in the background: more may be left to redo than was known. */
+  readHistory?(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
+  /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
+  bringBack?(projectId: Id): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**
    * Engine mode: whether the project's head moved past what this client last

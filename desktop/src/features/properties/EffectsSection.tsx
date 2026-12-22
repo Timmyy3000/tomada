@@ -6,7 +6,8 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
-import { Diamond, KeyCard } from "./TransformSection";
+import { Diamond, KeyCard, NumberField } from "./TransformSection";
+import type { Began } from "./useDraft";
 import styles from "./PropertiesPanel.module.css";
 
 /**
@@ -57,6 +58,16 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
             disabled={blocked}
             diamond={<Diamond clip={clip} animated={animated} disabled={blocked} />}
             card={<KeyCard clip={clip} animated={animated} fps={fps} disabled={blocked} />}
+            onType={(radius, began) =>
+              api
+                .getState()
+                .tryEdit(
+                  keyed ? { type: "value", clipIds: [clip.id], target, value: radius, frame: began.frame } : { type: "updateEffect", clipId: clip.id, id: e.id, patch: { radius } },
+                  `Set Blur on ${name} to ${radius} px`,
+                  `Set Blur radius on ${name}`,
+                  began.project,
+                )
+            }
             onUpdate={(patch, label, undoLabel) =>
               edit(
                 keyed && patch.radius !== undefined && patch.bypass === undefined
@@ -138,6 +149,7 @@ function BlurRows({
   disabled,
   name,
   onUpdate,
+  onType,
   onRemove,
   onDrag,
   max,
@@ -153,12 +165,12 @@ function BlurRows({
   disabled: string | null;
   name: string;
   onUpdate: (patch: { radius?: number; bypass?: boolean }, label: string, undoLabel: string) => void;
+  onType: (radius: number, began: Began<number>) => Promise<string | null>;
   onRemove: (label: string, undoLabel: string) => void;
   onDrag: (radius: number | null) => void;
 }) {
   // While a drag or a typed value is in progress; saved on release, Enter or leaving the field.
   const [draft, setDraft] = useState<number | null>(null);
-  const [text, setText] = useState<string | null>(null);
   const radius = draft ?? effect.radius;
   const setRadius = (v: number) => {
     const r = clampRadius(v, max);
@@ -220,25 +232,15 @@ function BlurRows({
           onBlur={endDrag}
         />
         <span className={styles.unitField}>
-          <input
-            type="text"
-            inputMode="numeric"
-            aria-label="Blur radius in pixels"
-            value={text ?? String(radius)}
+          <NumberField
+            label="Blur radius in pixels"
+            value={radius}
+            unit="px"
             disabled={!!disabled}
-            onChange={(e) => setText(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") setText(null);
-            }}
-            onBlur={() => {
-              // Blank is no number (Number("") is 0): the old radius comes back, with no edit.
-              const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
-              setText(null);
-              if (Number.isFinite(v)) setRadius(v);
-            }}
+            least={BLUR_RANGE.min}
+            most={max}
+            onCommit={(v, began) => onType(clampRadius(v, max), began)}
           />
-          px
         </span>
         {diamond}
       </div>
