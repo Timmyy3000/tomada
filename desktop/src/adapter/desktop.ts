@@ -58,11 +58,13 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
-    this.liveEngine = liveEngine;
+    this.live = liveEngine && new AheadOfTime(liveEngine);
+    this.liveEngine = this.live && (() => this.live!.take());
     this.agent = new AgentLink(agentHost, (method, params, signal) => this.agentTools(method, params, signal));
   }
 
   readonly liveEngine: ((projectId: string) => Promise<LiveTransport>) | undefined;
+  private readonly live: AheadOfTime | undefined;
   private readonly agent: AgentLink;
 
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
@@ -91,7 +93,15 @@ export class DesktopEngineClient extends EngineClient {
     this.agent.interrupt(chatId);
   }
 
+  /** The live preview's engine starts once this one is there, so that the first picture of a project doesn't wait for it. */
+  override async connect(): ReturnType<EngineClient["connect"]> {
+    const info = await super.connect();
+    this.live?.ready();
+    return info;
+  }
+
   override close(): void {
+    this.live?.close();
     this.agent.close();
     super.close();
   }
@@ -243,6 +253,44 @@ export class DesktopEngineClient extends EngineClient {
     }
     const result = paths.length ? await this.importPaths(projectId, paths) : { imported: [], rejected: [] };
     return { imported: result.imported, rejected: [...rejected, ...result.rejected] };
+  }
+}
+
+/** One live engine, started before it is asked for: the graphics card takes most of a second to start. */
+class AheadOfTime {
+  private waiting: Promise<LiveTransport> | null = null;
+  private taken = false;
+  private closed = false;
+
+  constructor(private readonly start: () => Promise<LiveTransport>) {}
+
+  ready() {
+    if (this.closed || this.waiting || this.taken) return;
+    this.waiting = this.start();
+    // Whoever takes it hears that it couldn't start.
+    this.waiting.catch(() => {});
+  }
+
+  /** The one waiting, or a new one. When it is closed, the next project's gets ready. */
+  async take(): Promise<LiveTransport> {
+    const mine = this.waiting ?? this.start();
+    this.waiting = null;
+    this.taken = true;
+    const engine = await mine;
+    return {
+      ...engine,
+      close: async () => {
+        await engine.close();
+        this.taken = false;
+        this.ready();
+      },
+    };
+  }
+
+  close() {
+    this.closed = true;
+    void this.waiting?.then((engine) => engine.close()).catch(() => {});
+    this.waiting = null;
   }
 }
 

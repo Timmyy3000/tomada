@@ -58,6 +58,31 @@ describe("startClient", () => {
   });
 });
 
+describe("the live preview's engine", () => {
+  it("is started ahead of time, one at a time, and the next when a project is closed", async () => {
+    const engines: { close: ReturnType<typeof vi.fn> }[] = [];
+    const start = vi.fn(async () => {
+      const e = { send: vi.fn(), onLine: vi.fn(), onExit: vi.fn(), open: vi.fn(async () => null), close: vi.fn(async () => {}) };
+      engines.push(e);
+      return e;
+    });
+    const client = new DesktopEngineClient(engine(), ROOT, fakeHost(), undefined, undefined, start);
+    expect(start).not.toHaveBeenCalled();
+    await client.connect();
+    expect(start).toHaveBeenCalledTimes(1);
+    const live = await client.liveEngine!("a.toma");
+    await client.connect(); // every project that is opened asks for the connection
+    expect(start).toHaveBeenCalledTimes(1);
+    await live.close();
+    expect(engines[0]!.close).toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(2);
+    client.close();
+    await vi.waitFor(() => expect(engines[1]!.close).toHaveBeenCalled());
+    await live.close();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("startDesktopEngine", () => {
   it("starts the engine in the default workspace and checks its contract", async () => {
     const os = fakeHost();
