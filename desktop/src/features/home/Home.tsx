@@ -146,10 +146,10 @@ export function Home() {
       if (!client.projectAt) return setNotice(DEMO_OPEN);
       const id = client.projectAt(path);
       if (id !== null) return void api.getState().openProject(id);
-      const showFolder = () => void client.showWorkspace?.().catch(() => setNotice(`The folder didn't open. It's ${client.defaultFolder}.`));
+      const showFolder = () => void client.showWorkspace?.().catch(() => setNotice(`The folder didn’t open. It’s ${client.defaultFolder}.`));
       setNotice(
         <>
-          {path.split(/[\\/]/).pop()} is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into {client.defaultFolder}, then open it from there.{" "}
+          {path.split(/[\\/]/).pop()} is outside your Tomada workspace, so Tomada can’t open it. Move its folder, with the media in it, into {client.defaultFolder}, then open it from there.{" "}
           <Button compact onClick={showFolder}>
             Show folder
           </Button>
@@ -181,7 +181,7 @@ export function Home() {
       try {
         await native();
       } catch (e) {
-        setNotice(`The file dialog didn't open. ${e instanceof Error ? e.message : String(e)}`);
+        setNotice(`The file dialog didn’t open. ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         picking.current = false;
       }
@@ -285,7 +285,7 @@ export function Home() {
   };
 
   const errorText = notice ?? homeError;
-  const remedy = notice ? null : homeError && /any more|couldn't be found/.test(homeError) ? "Use Locate file on it, or remove it from the list." : homeError && !/newer Tomada|can't read/.test(homeError) ? "Try again, or choose different files." : null;
+  const remedy = notice ? null : homeError && /any more|couldn[’']t be found/.test(homeError) ? "Use Locate file on it, or remove it from the list." : homeError && !/newer Tomada|can[’']t read/.test(homeError) ? "Try again, or choose different files." : null;
 
   const actions = {
     open: (r: RecentProject) => void api.getState().openProject(r.id),
@@ -294,7 +294,7 @@ export function Home() {
       ? (r: RecentProject) => {
           api.setState({ homeError: null });
           setNotice(null);
-          void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn't show ${r.name}. It may have been moved or deleted.`));
+          void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn’t show ${r.name}. It may have been moved or deleted.`));
         }
       : undefined,
     locate: (r: RecentProject) => {

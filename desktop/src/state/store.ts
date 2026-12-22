@@ -502,7 +502,7 @@ const COPY_FAILED: Record<string, string> = {
 
 /** Export failures whose generic sentence would describe a frame or an edit instead. */
 const EXPORT_FAILED: Record<string, string> = {
-  render: "Couldn't export. Tomada couldn't render part of the video.",
+  render: "Couldn’t export. Tomada couldn’t render part of the video.",
   timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
   cancelled: "Export cancelled. Nothing was saved.",
 };
@@ -666,7 +666,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch {
           /* keep what is shown; the message below still applies */
         }
-        const why = "This project changed elsewhere. Showing the latest version; your change wasn't applied.";
+        const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
         else set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
@@ -742,7 +742,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const asset = p.media.find((m) => m.id === assetId);
       if (!asset) return false;
       if (asset.status === "missing" || asset.status === "failed") {
-        s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
+        s.notify(`${asset.name} can’t be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn’t be read.")}`);
         return false;
       }
       const sourceIn = at.sourceIn ?? 0;
@@ -777,7 +777,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Nothing before the opening is taken back: whoever made it, the user hasn't seen it being made.
         const h = await client.historyState(p.id).catch(() => null);
         if (!sameSession(mine, p.id)) return false;
-        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That's how it was when you opened it.", undoable: false } });
+        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That’s how it was when you opened it.", undoable: false } });
         return false;
       }
       const told = tookBack(get().project?.sequence ?? r.sequence, r);
@@ -818,11 +818,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = plainError(e);
         // An engine that stopped or took too long is another matter than a change in the way.
         if ((e as { code?: string }).code !== "invalid_op") await failed(p.id, e);
-        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
+        else set({ toast: { id: ++toastId, text: "It doesn’t fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
         return false;
       }
       if (!sameSession(mine, p.id)) return false;
-      if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
+      if (!r) set({ toast: { id: ++toastId, text: "There’s nothing undone left to bring back.", undoable: false } });
       else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
       return !!r;
     };
@@ -1111,7 +1111,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           await enterProject(await client.openProject(shown.id));
         } catch (e) {
-          get().notify(`The engine started again, but ${shown.name} didn't open. ${(e as Error).message}`);
+          get().notify(`The engine started again, but ${shown.name} didn’t open. ${(e as Error).message}`);
         }
         // Only now: the live-refresh watch set up again on this bump needs the project open in the new engine.
         set((s) => ({ engineEpoch: s.engineEpoch + 1 }));
@@ -1147,7 +1147,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch (e) {
           // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
           const unreadable = (e as { code?: unknown }).code === "corrupt";
-          set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
+          set({ homeError: unreadable ? `Tomada can’t read ${id.split("/").pop()}. It isn’t a Tomada project, or it’s damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
         }
@@ -1160,14 +1160,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           void get().lookAgain();
         } catch (e) {
           get().goHome();
-          set({ homeError: `${p.name} didn't open again. ${plainError(e).text}` });
+          set({ homeError: `${p.name} didn’t open again. ${plainError(e).text}` });
         }
       },
       createProject: async (name, folder, settings) => {
         // Errors propagate so the dialog can show them inline and keep the input. One at a time, like
         // every Home entry: the dialog (Ctrl+N) sits outside Home's inert sections, so a create during a
         // slow open would be replaced when the open lands, and left in Recent.
-        if (get().busy) throw new Error("A project is still opening. Try again when it's done.");
+        if (get().busy) throw new Error("A project is still opening. Try again when it’s done.");
         set({ busy: "Creating project…", homeError: null });
         try {
           await enterProject(await client.createProject({ name, folder, ...(settings ? { settings } : {}) }), null, true);
@@ -1292,8 +1292,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
             const known = p.media.some((m) => m.id === fixed.id);
             set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
-            const still = asset.status === "missing" ? "is still missing" : "still can't play here";
-            say(`${fixed.name} isn't the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
+            const still = asset.status === "missing" ? "is still missing" : "still can’t play here";
+            say(`${fixed.name} isn’t the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
             return false;
           }
           set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.id === assetId ? fixed : m)) } } : {}));
@@ -1302,7 +1302,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch (e) {
           console.warn("Tomada: couldn't relink media", e);
           const plain = plainError(e);
-          say(plain.own ? plain.text : `Couldn't relink ${asset.name}. ${plain.text}`, plain.detail);
+          say(plain.own ? plain.text : `Couldn’t relink ${asset.name}. ${plain.text}`, plain.detail);
           return false;
         }
       },
@@ -1367,7 +1367,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (result.imported.length === 0) {
           // The Media panel lists every refusal; say the gist where the drop happened.
           const first = result.rejected[0];
-          get().notify(first ? `Nothing placed: ${first.name} wasn't imported. ${first.reason}` : "Nothing placed: no files were imported.");
+          get().notify(first ? `Nothing placed: ${first.name} wasn’t imported. ${first.reason}` : "Nothing placed: no files were imported.");
           return null;
         }
         // Importing the same bytes twice gives one asset: place it once, in dropped order.
@@ -1423,7 +1423,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         const p = s.project;
         if (!p || s.exporting) return null;
-        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can't export.");
+        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can’t export.");
         if (why) {
           s.notify(why);
           return null;
@@ -1437,8 +1437,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
         exportToast = apart
-          ? { id: ++toastId, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
-          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
+          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
+          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
@@ -1458,7 +1458,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           const code = (e as { code?: unknown } | null)?.code;
           // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
           const words = apart ? EXPORT_FAILED_APART : EXPORT_FAILED;
-          const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn't export. ${plain.text}`;
+          const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn’t export. ${plain.text}`;
           sayOutcome(code === "cancelled" ? "ok" : "failed", p.id, text, code === "cancelled" ? text : `${p.name}: ${text}`, plain.detail ? { detail: plain.detail } : {});
           return null;
         } finally {
@@ -1472,7 +1472,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         const p = s.project;
         if (!p || s.exporting || s.projectCopy?.status === "running") return;
-        const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
+        const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can’t make an editable copy.");
         if (why) return s.notify(why);
         const abort = new AbortController();
         copyAbort = abort;
@@ -1486,7 +1486,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         };
         copyToast = {
           id: ++toastId,
-          text: client.backgroundExport ? `Copying ${p.name}. Later edits won't be included.` : `Copying ${p.name}… Edits wait until it's done.`,
+          text: client.backgroundExport ? `Copying ${p.name}. Later edits won’t be included.` : `Copying ${p.name}… Edits wait until it’s done.`,
           undoable: false,
           startedAt: Date.now(),
           cancellable: true,
@@ -1516,7 +1516,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             why = `${what}. Open Export to ${lost.length ? "find it" : "see which"}.`;
             whyElsewhere = `${what}: ${names}.`;
           }
-          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn't make the editable copy. ${why}`, `Couldn't make the editable copy of ${p.name}. ${whyElsewhere}`);
+          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn’t make the editable copy. ${why}`, `Couldn’t make the editable copy of ${p.name}. ${whyElsewhere}`);
         } finally {
           if (copyAbort === abort) copyAbort = null;
         }
@@ -1528,7 +1528,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = s.project;
         if (!p || s.captionJob?.status === "running") return;
         if (p.sequence.captions?.locked) return s.notify("The captions track is locked.");
-        const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can't make captions.");
+        const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can’t make captions.");
         if (why) return s.notify(why);
         const mine = session;
         const abort = new AbortController();

@@ -11,7 +11,7 @@ function clientWithRejection() {
   const client = new FixtureClient();
   client.createProjectFromFiles = async () => {
     const project = await client.createProject({ name: "clip", folder: "~/Tomada" });
-    return { project, result: { imported: [], rejected: [{ name: "notes.txt", reason: "This isn't a video, audio or image file." }] } };
+    return { project, result: { imported: [], rejected: [{ name: "notes.txt", reason: "This isn’t a video, audio or image file." }] } };
   };
   return client;
 }
@@ -28,10 +28,10 @@ describe("starting a project from files", () => {
     await act(async () => {
       window.dispatchEvent(drop);
     });
-    expect(await screen.findByText(/wasn't imported/)).toHaveTextContent("notes.txt wasn't imported.");
+    expect(await screen.findByText(/wasn’t imported/)).toHaveTextContent("notes.txt wasn’t imported.");
 
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText(/wasn't imported/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/wasn’t imported/)).not.toBeInTheDocument();
   });
   it("reopens a collapsed Media panel to show files rejected on Home", async () => {
     useLayout.getState().setCollapsed("left", true);
@@ -43,7 +43,7 @@ describe("starting a project from files", () => {
     await act(async () => {
       window.dispatchEvent(drop);
     });
-    expect(await screen.findByText(/wasn't imported/)).toBeVisible();
+    expect(await screen.findByText(/wasn’t imported/)).toBeVisible();
     expect(screen.getByRole("region", { name: "Left panels" })).toBeVisible();
   });
   it("refuses a file dropped in the editor outside the Media panel", async () => {

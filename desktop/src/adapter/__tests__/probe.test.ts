@@ -45,7 +45,7 @@ describe("probeFile", () => {
     const pending = probeFile(new File(["x"], "screen.webm", { type: "video/webm" }), 30, "m1");
     Object.defineProperty(made!, "duration", { configurable: true, value: Infinity });
     made!.onloadedmetadata!(new Event("loadedmetadata"));
-    await expect(pending).rejects.toThrow("Its length can't be read");
+    await expect(pending).rejects.toThrow("Its length can’t be read");
   });
 
   it("finds no sound in a silent H.264 file, so inserting it adds no sound clip", async () => {

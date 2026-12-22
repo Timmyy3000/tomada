@@ -166,9 +166,9 @@ describe("Open project in the desktop app", () => {
     expect(os.pickProject).toHaveBeenCalledTimes(1);
     expect(s()).toBe(before);
     // Nor when the file can't be: that is said.
-    os.pickProject.mockRejectedValueOnce(new Error("That isn't a file on this computer."));
+    os.pickProject.mockRejectedValueOnce(new Error("That isn’t a file on this computer."));
     await act(() => s().chooseProject());
-    expect([s().screen, s().project!.id, s().toast?.text]).toEqual(["editor", "cut.toma", "That isn't a file on this computer."]);
+    expect([s().screen, s().project!.id, s().toast?.text]).toEqual(["editor", "cut.toma", "That isn’t a file on this computer."]);
   });
 
   it("opens the project chosen in the editor through Home", async () => {
@@ -208,7 +208,7 @@ describe("Open project in the desktop app", () => {
     const { os, engine, user } = await home();
     os.pickProject.mockResolvedValue("C:\\Users\\ana\\Documents\\Tomada Test\\Cut.toma");
     await user.click(openButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent(`Cut.toma is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into ${ROOT}, then open it from there.`);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Cut.toma is outside your Tomada workspace, so Tomada can’t open it. Move its folder, with the media in it, into ${ROOT}, then open it from there.`);
     expect(ROOT).toBe("C:\\Users\\ana\\Documents\\Tomada");
     expect(engine.t.sent.some((m) => m.params?.name === "project_status")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Show folder" }));
@@ -220,7 +220,7 @@ describe("Open project in the desktop app", () => {
     os.pickProject.mockResolvedValue("D:\\Old work\\Teaser\\Teaser.toma");
     await user.click(openButton());
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(`Teaser.toma is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into ${ROOT}, then open it from there.`);
+    expect(alert).toHaveTextContent(`Teaser.toma is outside your Tomada workspace, so Tomada can’t open it. Move its folder, with the media in it, into ${ROOT}, then open it from there.`);
     expect(engine.t.sent.some((m) => m.params?.name === "project_status")).toBe(false);
     expect(os.ensureInWorkspace).not.toHaveBeenCalled(); // nor copied in
     expect(s().screen).toBe("home");
@@ -229,7 +229,7 @@ describe("Open project in the desktop app", () => {
     // The offer goes with its message.
     os.showWorkspace.mockRejectedValue("no");
     await user.click(screen.getByRole("button", { name: "Show folder" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(`The folder didn't open. It's ${ROOT}.`));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(`The folder didn’t open. It’s ${ROOT}.`));
     expect(screen.queryByRole("button", { name: "Show folder" })).toBeNull();
   });
 
@@ -241,7 +241,7 @@ describe("Open project in the desktop app", () => {
   });
 
   it.each([
-    ["corrupt", "Tomada can't read notes.toma. It isn't a Tomada project, or it's damaged."],
+    ["corrupt", "Tomada can’t read notes.toma. It isn’t a Tomada project, or it’s damaged."],
     ["newer_format", "This project was saved by a newer Tomada. Update to open it."],
   ] as const)("says plainly what is wrong with a %s file", async (how, text) => {
     const { s, os, user } = await home({ "old/notes.toma": how });
@@ -275,7 +275,7 @@ describe("Getting to files in the desktop app", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     os.revealPath.mockRejectedValue("not found");
     await reveal();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Windows couldn't show cut. It may have been moved or deleted.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Windows couldn’t show cut. It may have been moved or deleted.");
   });
 
   it("an exported video plays, and shows in its folder, from the Export dialog", async () => {

@@ -23,7 +23,7 @@ export const ClipFxBadge = memo(function ClipFxBadge({ clip }: { clip: Clip }) {
   return (
     <span className={styles.marks}>
       {moves.length > 0 && (
-        <span className={styles.mark} title={`${moves.join(", ")} animated. Open the track's keyframes to see them.`}>
+        <span className={styles.mark} title={`${moves.join(", ")} animated. Open the track’s keyframes to see them.`}>
           <span className={styles.key} aria-hidden />
           <span className="visually-hidden">{moves.join(", ")}</span>
         </span>

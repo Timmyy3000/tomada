@@ -131,7 +131,7 @@ describe("UI edits -> engine ops", () => {
   it("refuses inserts the engine can't hold", () => {
     const c = ctx([]);
     const clip = { assetId: M, start: 0, sourceIn: 0, duration: 1, trackId: "V1" };
-    expect(() => toEngineOps({ type: "insert", id: "bad.id", clip }, c)).toThrow(/isn't valid/);
+    expect(() => toEngineOps({ type: "insert", id: "bad.id", clip }, c)).toThrow(/isn’t valid/);
     expect(() => toEngineOps({ type: "insert", id: "t", clip: { ...clip, assetId: "" } }, c)).toThrow(expect.objectContaining({ code: "unsupported" }));
     expect(() => toEngineOps({ type: "insert", id: "t", clip: { ...clip, trackId: "t-v1" } }, c)).toThrow(/no track/);
   });
@@ -144,7 +144,7 @@ describe("UI edits -> engine ops", () => {
     ]);
     expect(toEngineOps({ type: "move", clipIds: ["x", "y"], delta: -6 }, c).map((o) => (o as { id: string }).id)).toEqual(["x", "y"]);
     expect(toEngineOps({ type: "move", clipIds: ["x"], delta: 0, tracks: { x: "V2" } }, c)).toEqual([{ op: "move_clip", id: "x", track: 1 }]);
-    expect(() => toEngineOps({ type: "move", clipIds: ["x"], delta: 0, tracks: { x: "A1" } }, c)).toThrow(/can't go on A1/);
+    expect(() => toEngineOps({ type: "move", clipIds: ["x"], delta: 0, tracks: { x: "A1" } }, c)).toThrow(/can’t go on A1/);
     // Each clip can change row on its own; unlisted clips keep theirs.
     expect(toEngineOps({ type: "move", clipIds: ["x", "y"], delta: 6, tracks: { y: "V2" } }, c)).toEqual([
       { op: "move_clip", id: "y", delta_frames: 6, track: 1 },
@@ -368,7 +368,7 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
 
   it("refuses a track between others, with the reason the UI shows", () => {
     const c = ctx(clips);
-    const why = "The engine can't remove a track between others yet";
+    const why = "The engine can’t remove a track between others yet";
     expect(removeTrackUnsupported(c.seq, "V2")).toBe(why);
     expect(removeTrackUnsupported(c.seq, "A1")).toBe(why);
     expect(() => toEngineOps({ type: "removeTrack", trackId: "V2" }, c)).toThrow(why);
@@ -387,8 +387,8 @@ describe("removeTrack (engine tracks are implicit and numbered)", () => {
     const { seq } = ctx(clips);
     expect(client.unsupported("removeTrack")).toBeNull();
     expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V3" }, seq)).toBeNull();
-    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V2" }, seq)).toBe("The engine can't remove a track between others yet");
-    expect(client.unsupportedEdit({ type: "batch", ops: [{ type: "removeTrack", trackId: "A1" }] }, seq)).toBe("The engine can't remove a track between others yet");
+    expect(client.unsupportedEdit({ type: "removeTrack", trackId: "V2" }, seq)).toBe("The engine can’t remove a track between others yet");
+    expect(client.unsupportedEdit({ type: "batch", ops: [{ type: "removeTrack", trackId: "A1" }] }, seq)).toBe("The engine can’t remove a track between others yet");
   });
 
   it("refuses the bottom sound track while the engine holds its settings", () => {
@@ -461,8 +461,8 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
     const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: true });
     expect(a.status).toBe("noPreview");
-    expect(a.statusDetail).toBe("Preview and export in this app can't read files outside C:\\Users\\me\\Tomada. Choose Copy into workspace in Media to use it.");
-    expect(mediaErrorMessage(a)).toBe(`Can't play b.mp4. ${a.statusDetail}`);
+    expect(a.statusDetail).toBe("Preview and export in this app can’t read files outside C:\\Users\\me\\Tomada. Choose Copy into workspace in Media to use it.");
+    expect(mediaErrorMessage(a)).toBe(`Can’t play b.mp4. ${a.statusDetail}`);
     expect(toMediaAsset({ ...m, path: "media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
     // A whole path is outside only when it isn't under the root (another server's extra root can be this one).
     expect(toMediaAsset({ ...m, path: "\\\\?\\C:\\Users\\me\\Tomada\\media\\b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
@@ -576,8 +576,8 @@ describe("effects (group 17 contract preview)", () => {
     const full = { ...clip("p", "video", 0, "0", "1"), effects: [100, 100, 100].map((radius, i) => ({ id: `fx${i + 1}`, effect: "blur" as const, radius, ...(i === 2 ? { bypass: true } : {}) })) };
     const c = ctx([full]);
     expect(toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 80 } }, c)).toEqual([{ op: "add_effect", clip: "p", effect: "blur", radius: 80, id: "fx4" }]);
-    expect(() => toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 92 } }, c)).toThrow("This clip's blur is already at its limit.");
-    expect(() => toEngineOps({ type: "removeEffect", clipId: "p", id: "fx9" }, c)).toThrow(expect.objectContaining({ code: "invalid_op", message: "That effect isn't on this clip any more." }));
+    expect(() => toEngineOps({ type: "addEffect", clipId: "p", effect: { id: "fx4", effect: "blur", radius: 92 } }, c)).toThrow("This clip’s blur is already at its limit.");
+    expect(() => toEngineOps({ type: "removeEffect", clipId: "p", id: "fx9" }, c)).toThrow(expect.objectContaining({ code: "invalid_op", message: "That effect isn’t on this clip any more." }));
   });
 
   it("maps each effect op to its engine op, one to one", () => {
@@ -716,7 +716,7 @@ describe("keyframes (contract 0.31.0)", () => {
     expect(ops({ type: "track", trackId: "A1", patch: { locked: false } })).toEqual([{ op: "set_track", track: 0, locked: false }]);
     expect(ops({ type: "layerState", ids: ["a", "b"], patch: { hidden: true } })).toEqual([{ op: "set_layer", layer: "b", hidden: true }]);
     expect(ops({ type: "track", trackId: "V1", patch: { hidden: true } }, false)).toEqual([]);
-    expect(() => ops({ type: "layerState", ids: ["a"], patch: { hidden: false } }, false)).toThrow("can't hide or lock text and graphics yet");
+    expect(() => ops({ type: "layerState", ids: ["a"], patch: { hidden: false } }, false)).toThrow("can’t hide or lock text and graphics yet");
   });
 });
 

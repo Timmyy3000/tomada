@@ -281,7 +281,7 @@ describe("MediaPanel", () => {
       const p = store.getState().project!;
       store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, codecs: { video: "h264", audio: "dts" } } : m)) } });
     });
-    const mark = within(row("harbor.mp4")).getByRole("img", { name: /^Sound can't play here/ });
+    const mark = within(row("harbor.mp4")).getByRole("img", { name: /^Sound can’t play here/ });
     expect(mark.closest(".visually-hidden")).toBeNull();
     vi.restoreAllMocks();
   });
@@ -437,13 +437,13 @@ describe("MediaPanel: files dropped from the OS (desktop app)", () => {
     expect(importDroppedPaths).toHaveBeenCalledWith("p-walkthrough", paths);
     expect(panel()).not.toHaveAttribute("data-dropping");
     expect(await screen.findByText(/Imported 1 file/)).toBeInTheDocument();
-    expect(screen.getByText(/wasn't imported/)).toHaveTextContent("notes.txt wasn't imported. Only media files can be imported.");
+    expect(screen.getByText(/wasn’t imported/)).toHaveTextContent("notes.txt wasn’t imported. Only media files can be imported.");
     expect(row("broll-1.mp4")).toBeInTheDocument();
   });
 
   it("without the desktop app, dropped paths are refused with a reason", async () => {
     await fileDrag({ type: "drop", paths: ["/tmp/a.mp4"], x: 5, y: 5 }, () => row("product.mp4"));
-    expect(await screen.findByText(/wasn't imported/)).toHaveTextContent("a.mp4 wasn't imported. Dropped files can only be imported in the desktop app.");
+    expect(await screen.findByText(/wasn’t imported/)).toHaveTextContent("a.mp4 wasn’t imported. Dropped files can only be imported in the desktop app.");
   });
 });
 
@@ -539,7 +539,7 @@ describe("MediaPanel: add at the playhead", () => {
     const before = clips().length;
     await user.dblClick(row("harbor.mp4"));
     expect(clips().length).toBe(before);
-    expect(store.getState().toast?.text).toBe("harbor.mp4 can't be added. Not found at media/harbor.mp4.");
+    expect(store.getState().toast?.text).toBe("harbor.mp4 can’t be added. Not found at media/harbor.mp4.");
   });
 
   it("offers Copy into workspace for outside media that previews once it is picked, since export still can't read it", () => {
@@ -590,14 +590,14 @@ describe("MediaPanel: add at the playhead", () => {
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
     await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
-    expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
+    expect(store.getState().toast?.text).toBe("other-take.mp4 isn’t the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
     expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
     expect(row("other-take.mp4")).toBeInTheDocument();
     // Picking it again: it's already there.
     set("m-beach", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
     await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
-    expect(store.getState().toast?.text).toBe("other-take.mp4 isn't the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 is already in Media.");
+    expect(store.getState().toast?.text).toBe("other-take.mp4 isn’t the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 is already in Media.");
     expect(store.getState().project!.media.filter((m) => m.id === "m-other")).toHaveLength(1);
     // A refusal says why, in the app's words.
     locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 is outside the workspace."));
@@ -608,7 +608,7 @@ describe("MediaPanel: add at the playhead", () => {
 
   it("says why media outside the workspace can't be previewed or exported, and still adds it (an agent's engine may)", async () => {
     const user = userEvent.setup();
-    const why = "Preview and export in this app can't read files outside C:\\Tomada. Choose Copy into workspace in Media to use it.";
+    const why = "Preview and export in this app can’t read files outside C:\\Tomada. Choose Copy into workspace in Media to use it.";
     Object.assign(client, { copyMediaIn: vi.fn() });
     act(() => {
       const p = store.getState().project!;
@@ -619,7 +619,7 @@ describe("MediaPanel: add at the playhead", () => {
     expect(within(row("harbor.mp4")).getByText("Outside workspace")).toBeInTheDocument();
     expect(row("harbor.mp4")).toHaveAccessibleDescription(why);
     // Said once: the description isn't also part of the name.
-    expect(row("harbor.mp4")).toHaveAccessibleName(expect.not.stringContaining("can't read files"));
+    expect(row("harbor.mp4")).toHaveAccessibleName(expect.not.stringContaining("can’t read files"));
     // Explained in the one foot before it is picked, as the first that needs help; its button is a Tab away.
     expect(foot()).toHaveTextContent(`harbor.mp4${why}`);
     expect(within(foot()!).getByRole("button", { name: "Copy into workspace" })).toBeInTheDocument();

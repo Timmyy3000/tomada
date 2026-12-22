@@ -152,7 +152,7 @@ export class AgentLink {
     try {
       t = await h.transport;
     } catch (e) {
-      return { delivered: false, reason: `Not sent. The agent couldn't start: ${e instanceof Error ? e.message : String(e)}` };
+      return { delivered: false, reason: `Not sent. The agent couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
     }
     const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}`;
     const session = this.opened.get(chatId);

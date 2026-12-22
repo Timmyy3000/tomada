@@ -78,10 +78,10 @@ describe("effect files (docs/effect-files.md)", () => {
 
   it("say so on the spot when the permission couldn't be saved", async () => {
     const { client, store } = await setup();
-    client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn't save that these effects are allowed."));
+    client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn’t save that these effects are allowed."));
     render(<StoreContext.Provider value={store}><Viewer /></StoreContext.Provider>);
     await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Allow effects" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't save that these effects are allowed");
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t save that these effects are allowed");
     expect(screen.getByRole("button", { name: "Allow effects" })).toBeEnabled();
   });
 });

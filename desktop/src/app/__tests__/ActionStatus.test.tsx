@@ -64,14 +64,14 @@ describe("Action status (decision 0037)", () => {
 
   it("says how an export goes only while its card is closed", async () => {
     const { store } = await setup();
-    const running = { id: 90, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: "p-walkthrough" };
+    const running = { id: 90, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: "p-walkthrough" };
     act(() => store.setState({ toast: running, exportOpen: true }));
     expect(screen.queryByTestId("action-status")).toBeNull();
     // Anything else is still said beside it.
     act(() => store.getState().notify("Can't split there."));
     expect(status()).toHaveTextContent("Can't split there.");
     act(() => store.setState({ toast: running, exportOpen: false }));
-    expect(status()).toHaveTextContent("Later edits won't be included.");
+    expect(status()).toHaveTextContent("Later edits won’t be included.");
   });
 
   it("the Export button says how far the video is, never 100", async () => {
@@ -143,7 +143,7 @@ describe("Action status (decision 0037)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     act(() => void store.getState().exportVideo());
     act(() => client.progress!({ percent: 42, stage: "drawing frames" }));
-    const text = within(status()).getByText("Later edits won't be included.");
+    const text = within(status()).getByText("Later edits won’t be included.");
     expect(text).toHaveAttribute("data-working");
     const progress = screen.getByTestId("export-progress");
     expect(progress.querySelector(".stage")).toHaveTextContent("Drawing frames ·");
@@ -178,7 +178,7 @@ describe("Action status (decision 0037)", () => {
     const user = userEvent.setup({ delay: null });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-street"] }, "Deleted street.mov"));
-    expect(status()).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
+    expect(status()).toHaveTextContent("DocsydeRelaunch.mp4 can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(status()).not.toHaveTextContent(/revision|ops\[/);
     expect(within(status()).queryByRole("button", { name: "Undo" })).toBeNull();
     const details = within(status()).getByRole("button", { name: "Details" });
@@ -187,7 +187,7 @@ describe("Action status (decision 0037)", () => {
     expect(details).toHaveAttribute("aria-expanded", "true");
     const dialog = screen.getByRole("dialog", { name: "Details from the engine" });
     // The whole plain sentence, then the engine's own words.
-    expect(dialog).toHaveTextContent("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
+    expect(dialog).toHaveTextContent("DocsydeRelaunch.mp4 can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(dialog).toHaveTextContent(RAW);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Details from the engine" })).toBeNull();
@@ -258,8 +258,8 @@ describe("Action status (decision 0037)", () => {
 
     it("shows it running, on the Export button too, and cancels it from the status bar", async () => {
       const { client, store, ended } = await start();
-      expect(status()).toHaveTextContent("Copying First walkthrough. Later edits won't be included.");
-      expect(screen.getByRole("button", { name: "Exporting…" })).toHaveAttribute("title", "Making an editable copy. Later edits won't be included.");
+      expect(status()).toHaveTextContent("Copying First walkthrough. Later edits won’t be included.");
+      expect(screen.getByRole("button", { name: "Exporting…" })).toHaveAttribute("title", "Making an editable copy. Later edits won’t be included.");
       act(() => client.copy!({ percent: 41, stage: "copying media" }));
       expect(screen.getByTestId("export-progress")).toHaveTextContent("Copying media · 41%");
       expect(screen.getByRole("progressbar", { name: "Editable copy" })).toHaveAttribute("aria-valuenow", "41");
@@ -299,9 +299,9 @@ describe("Action status (decision 0037)", () => {
     const PRODUCT = { assetId: "m-product", changed: false };
     const STREET = { assetId: "m-street", changed: true };
     it.each([
-      ["missing", [PRODUCT, STREET], "Couldn't make the editable copy. Original media is missing. Open Export to find it.", "Couldn't make the editable copy of First walkthrough. Original media is missing: product.mp4."],
-      ["changed", [STREET], "Couldn't make the editable copy. Original media has changed since it was imported. Open Export to see which.", "Couldn't make the editable copy of First walkthrough. Original media has changed since it was imported: street.mov."],
-      ["refused otherwise", null, "Couldn't make the editable copy. There isn't enough free space on the disk.", "Couldn't make the editable copy of First walkthrough. There isn't enough free space on the disk."],
+      ["missing", [PRODUCT, STREET], "Couldn’t make the editable copy. Original media is missing. Open Export to find it.", "Couldn’t make the editable copy of First walkthrough. Original media is missing: product.mp4."],
+      ["changed", [STREET], "Couldn’t make the editable copy. Original media has changed since it was imported. Open Export to see which.", "Couldn’t make the editable copy of First walkthrough. Original media has changed since it was imported: street.mov."],
+      ["refused otherwise", null, "Couldn’t make the editable copy. There isn’t enough free space on the disk.", "Couldn’t make the editable copy of First walkthrough. There isn’t enough free space on the disk."],
     ] as const)("says why it failed, for this project and from another: %s", async (_, originals, here, elsewhere) => {
       const error = () => (originals ? lacks(...originals) : new EngineError("no_space", "full"));
       const one = await start();

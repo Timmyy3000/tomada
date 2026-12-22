@@ -24,7 +24,7 @@ This repository contains the **editing engine**, a local **MCP server**, a **Rus
 
 The desktop app is in alpha for Windows 11, 64-bit. Windows 10 should work but hasn’t been tested. Get the installer from [Releases](https://github.com/Timmyy3000/tomada/releases), where each version lists what works and its known limits.
 
-You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex: install it, sign in, then connect it in Tomada under **Settings > Providers**. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
+You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex: install it, sign in, then connect it in Tomada under **Settings > Agent**. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
 
 There’s no macOS or Linux app yet.
 

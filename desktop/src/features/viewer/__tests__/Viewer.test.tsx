@@ -124,7 +124,7 @@ describe("Viewer", () => {
     await setup();
     const video = document.querySelector("video")!;
     fireEvent.error(video);
-    expect(screen.getByText("Demo media isn't generated yet. Run bun run fixtures:media.")).toBeInTheDocument();
+    expect(screen.getByText("Demo media isn’t generated yet. Run bun run fixtures:media.")).toBeInTheDocument();
   });
 
   it("shows a neutral empty state with nothing on the timeline", async () => {

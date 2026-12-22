@@ -86,7 +86,7 @@ describe("engine stopped (L16)", () => {
     act(() => client.stop());
     await user.click(screen.getByRole("button", { name: "Restart engine" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/^Couldn't restart the engine/);
+    expect(alert).toHaveTextContent(/^Couldn’t restart the engine/);
     await user.click(screen.getByRole("button", { name: "Details" }));
     expect(alert).toHaveTextContent("tomada-mcp.exe wasn't found.");
     await user.click(screen.getByRole("button", { name: "Try again" }));

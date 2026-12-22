@@ -71,7 +71,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const seconds = sequenceDuration(seq) / seq.fps;
   const folders = client.exportFolders?.(project.id) ?? { video: ["exports"], project: [] };
   const settingsBlocked = api.getState().unsupported("exportSettings");
-  const projectBlocked = api.getState().unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
+  const projectBlocked = api.getState().unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can’t make an editable copy.");
   // One at a time: the status bar shows, and cancels, a single export or copy.
   const exportBlocked = api.getState().unsupported("export") ?? (copying ? "Wait until the editable copy is done, or cancel it." : null);
   // A copy also needs what the engine named: an original another version uses, or one that isn't the same file any more.
@@ -102,7 +102,7 @@ export function ExportDialog({ project }: { project: Project }) {
     if (!exporting && !done) {
       // A cancel says so in the status bar; anything else is why it failed.
       if (toast?.text.startsWith("Export cancelled")) setCancelledElsewhere(true);
-      else setFailed(toast?.text ?? "Couldn't export.");
+      else setFailed(toast?.text ?? "Couldn’t export.");
     }
   }
   if (copyWas !== copy?.status) {
@@ -358,7 +358,7 @@ export function ExportDialog({ project }: { project: Project }) {
       data-export-focus={focus || undefined}
       data-first={focus || undefined}
       disabled={!!exportBlocked || !!nameProblem || seconds === 0}
-      title={exportBlocked ?? (seconds ? undefined : "There's nothing on the timeline to export yet.")}
+      title={exportBlocked ?? (seconds ? undefined : "There’s nothing on the timeline to export yet.")}
       onClick={() => void exportVideo()}
     >
       Export video

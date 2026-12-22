@@ -164,7 +164,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     const edits = vi.spyOn(store.getState().client, "applyEdit");
     const p = store.getState().project!;
     await act(async () => store.setState({ project: { ...p, id: "another", sequence: { ...p.sequence, clips: [] } } }));
-    await waitFor(() => expect(store.getState().toast?.text).toBe("“70” wasn't saved. Its project was closed first."));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("“70” wasn’t saved. Its project was closed first."));
     expect(edits).not.toHaveBeenCalled();
   });
 

@@ -77,7 +77,7 @@ describe("an export or copy seen from Home (20 review)", () => {
 
   const lacks = Object.assign(new EngineError("not_found", "…"), { originals: [{ assetId: "m-product", changed: false }] });
   it.each([
-    ["copy", "fails", lacks, "alert", "Couldn't make the editable copy of First walkthrough. Original media is missing: product.mp4."],
+    ["copy", "fails", lacks, "alert", "Couldn’t make the editable copy of First walkthrough. Original media is missing: product.mp4."],
     ["video", "fails", new EngineError("engine_exited", "gone"), "alert", "First walkthrough: The export stopped before it finished. Nothing was saved. Export again to try once more."],
     ["copy", "is done", COPY, "status", "Made an editable copy of First walkthrough: Hand off."],
     ["video", "is done", VIDEO, "status", "Exported Cut.mp4."],
@@ -106,7 +106,7 @@ describe("an export or copy seen from Home (20 review)", () => {
   it("points to Export only on the project it's from: Home names the files instead", async () => {
     const { client, store, end } = await setup("copy");
     await act(() => store.getState().openProject("p-walkthrough"));
-    expect(screen.getByTestId("action-status")).toHaveTextContent("Copying First walkthrough. Later edits won't be included.");
+    expect(screen.getByTestId("action-status")).toHaveTextContent("Copying First walkthrough. Later edits won’t be included.");
     await end(() => client.fail(lacks));
     expect(screen.getByTestId("action-status")).toHaveTextContent("Original media is missing. Open Export to find it.");
     await act(async () => store.getState().goHome());

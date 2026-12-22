@@ -84,7 +84,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
       await onSubmit({ ...d, name: d.name.trim() });
     } catch (err) {
       const reason = (err as Error).message;
-      setFailure(`${mode === "new" ? "Couldn't create the project." : "Couldn't save changes."}${reason ? ` ${reason}` : ""}`);
+      setFailure(`${mode === "new" ? "Couldn’t create the project." : "Couldn’t save changes."}${reason ? ` ${reason}` : ""}`);
       setPending(false);
     }
   };

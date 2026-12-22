@@ -59,7 +59,7 @@ export type VersionCheck = { ok: true } | { ok: false; reason: string };
  */
 export function checkEngineContract(actual: string | undefined | null, expected: string = EXPECTED_ENGINE_CONTRACT): VersionCheck {
   if (!actual) return { ok: false, reason: `The engine did not report a contract version (expected ${expected}).` };
-  if (!parseVersion(actual)) return { ok: false, reason: `The engine reported an unreadable contract version "${actual}" (expected ${expected}).` };
+  if (!parseVersion(actual)) return { ok: false, reason: `The engine reported an unreadable contract version “${actual}” (expected ${expected}).` };
   if (actual === expected) return { ok: true };
   const order = compareVersions(actual, expected);
   const direction = order < 0 ? "older than" : order > 0 ? "newer than" : "not exactly";

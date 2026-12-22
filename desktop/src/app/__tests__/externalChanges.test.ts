@@ -113,7 +113,7 @@ describe("store.syncExternal", () => {
     const store = createEditorStore(client);
     await store.getState().openProject("p-walkthrough");
     const keep = [
-      { id: 90, text: "Exporting Walkthrough… Edits wait until it's done.", undoable: false, startedAt: 1 },
+      { id: 90, text: "Exporting Walkthrough… Edits wait until it’s done.", undoable: false, startedAt: 1 },
       { id: 91, text: "Exported Walkthrough.mp4.", undoable: false, detail: "exports/Walkthrough.mp4", detailLabel: "Saved to:" },
     ];
     for (const toast of keep) {

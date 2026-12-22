@@ -39,11 +39,11 @@ it("shows what happened instead of a blank window, and brings the project back",
   // Something the editor's own frame can't draw.
   show(client, { project: { ...project, name: {} as string }, playing: true });
   const alert = await screen.findByRole("alert");
-  expect(within(alert).getByRole("heading")).toHaveTextContent(/couldn't be shown$/);
+  expect(within(alert).getByRole("heading")).toHaveTextContent(/couldn’t be shown$/);
   await user().click(within(alert).getByRole("button", { name: "Open it again" }));
   expect(opened).toHaveBeenCalledWith("p-walkthrough", { quick: true });
   expect(await screen.findByRole("menubar", { name: "Editor" })).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: /couldn't be shown$/ })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /couldn’t be shown$/ })).toBeNull();
 });
 
 it("starts the app again when the app itself fails", async () => {
@@ -69,7 +69,7 @@ it("goes to the projects from there, and says why when the project can't be brou
   show(client, { project: { ...project, name: {} as string } });
   client.openProject = async () => Promise.reject(new Error("The disk is gone."));
   await user().click(await screen.findByRole("button", { name: "Open it again" }));
-  expect(await screen.findByText(/didn't open again/)).toBeInTheDocument();
+  expect(await screen.findByText(/didn’t open again/)).toBeInTheDocument();
   expect(screen.queryByRole("menubar", { name: "Editor" })).toBeNull();
 });
 

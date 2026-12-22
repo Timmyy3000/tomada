@@ -120,7 +120,7 @@ const isSoundTrack = (t: Track) => SOUND_ROLES.includes(t.role);
 /** Why a row can't be deleted in any client, or null. A timeline keeps at least one picture and one sound row. */
 export function removeTrackBlocked(seq: Sequence, trackId: Id): string | null {
   const t = seq.tracks.find((x) => x.id === trackId);
-  if (!t) return "That track isn't in the project any more.";
+  if (!t) return "That track isn’t in the project any more.";
   if (t.locked) return `${t.ref} is locked. Unlock it to delete it.`;
   const sound = isSoundTrack(t);
   if (seq.tracks.filter((x) => isSoundTrack(x) === sound).length === 1) {

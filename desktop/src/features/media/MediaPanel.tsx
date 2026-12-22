@@ -606,8 +606,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 }
 
 const hasProblem = (m: MediaAsset) => m.status === "missing" || m.status === "failed" || m.status === "noPreview";
-const shortStatus = (m: MediaAsset) => (m.status === "missing" ? "Moved" : m.asks ? "Not allowed" : m.status === "noPreview" ? "Outside workspace" : "Can't be read");
-const fullStatus = (m: MediaAsset) => m.statusDetail ?? (m.status === "missing" ? "Moved or renamed." : m.asks ? "It is outside the project's folder, and you haven't allowed it." : "Couldn't be read.");
+const shortStatus = (m: MediaAsset) => (m.status === "missing" ? "Moved" : m.asks ? "Not allowed" : m.status === "noPreview" ? "Outside workspace" : "Can’t be read");
+const fullStatus = (m: MediaAsset) => m.statusDetail ?? (m.status === "missing" ? "Moved or renamed." : m.asks ? "It is outside the project’s folder, and you haven’t allowed it." : "Couldn’t be read.");
 
 const FIX = {
   allow: ["Allow", "Let this project use this file"],
@@ -665,7 +665,7 @@ function MediaFoot({
               <li key={`${r.name}-${i}`}>
                 <CircleAlert size={14} aria-hidden />
                 <span>
-                  <strong title={r.name}>{r.name}</strong> wasn't imported. {r.reason}
+                  <strong title={r.name}>{r.name}</strong> wasn’t imported. {r.reason}
                 </span>
               </li>
             ))}
@@ -682,7 +682,7 @@ function MediaFoot({
     <Foot
       tall={fix === "copy"}
       data-media-detail={of.id}
-      title={bad || !cant ? of.name : cant.part === "sound" ? `The sound of ${of.name} can't be played here` : `${of.name} can't be played here`}
+      title={bad || !cant ? of.name : cant.part === "sound" ? `The sound of ${of.name} can’t be played here` : `${of.name} can’t be played here`}
       actions={
         fix && (
           <Button title={FIX[fix][1]} onClick={() => void api.getState().fixMedia(of.id)}>
@@ -691,7 +691,7 @@ function MediaFoot({
         )
       }
     >
-      <p className="selectable">{bad ? fullStatus(of) : cant && of === asset ? `${cant.reason} ${cant.fix}` : "It plays here, but it is outside the workspace, where export can't read it yet."}</p>
+      <p className="selectable">{bad ? fullStatus(of) : cant && of === asset ? `${cant.reason} ${cant.fix}` : "It plays here, but it is outside the workspace, where export can’t read it yet."}</p>
     </Foot>
   );
 }
@@ -735,7 +735,7 @@ function MediaRow({
     ? shortStatus(asset)
     : asset.status === "analyzing"
       ? asset.looking ? "Still looking…" : "Analyzing…"
-      : unseen ? "Can't play" : formatRuler(asset.duration, fps);
+      : unseen ? "Can’t play" : formatRuler(asset.duration, fps);
   return (
     <div
       role="option"

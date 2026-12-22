@@ -265,7 +265,7 @@ export function EditorShell() {
           <Button
             variant="primary"
             disabled={exportBlocked !== null}
-            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : copying ? "Making an editable copy. Later edits won't be included." : "Export a video or an editable copy of the project")}
+            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won’t be included.` : copying ? "Making an editable copy. Later edits won’t be included." : "Export a video or an editable copy of the project")}
             className={styles.export}
             onClick={() => s.openExport()}
           >
