@@ -28,7 +28,7 @@ describe("Pick on timeline (composer)", () => {
   it("arms picking from the @ list, keeping the bare @ and dropping the query", async () => {
     const { store, user, draft, atButton } = await setup();
     await user.type(draft(), "Cut the pause in @pi");
-    const pick = within(screen.getByRole("listbox", { name: "Mention" })).getByRole("option", { name: "Pick on timeline" });
+    const pick = within(screen.getByRole("listbox", { name: "Mention" })).getByRole("option", { name: "Pick on the timeline" });
     await user.click(pick);
 
     expect(store.getState().picking).toEqual({ chatId: store.getState().activeChatId });
@@ -54,7 +54,7 @@ describe("Pick on timeline (composer)", () => {
   it("Esc in the draft cancels picking, keeps the draft and the caret", async () => {
     const { store, user, draft, atButton } = await setup();
     await user.type(draft(), "Trim @");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     await user.type(draft(), " now");
     expect(draft().value).toBe("Trim @ now");
     expect(selectActiveChat(store.getState())!.draftReferences).toHaveLength(0);
@@ -71,42 +71,42 @@ describe("Pick on timeline (composer)", () => {
   it("a completed pick replaces the @ with a chip and refocuses the draft", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Match the pace of @");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     // The timeline takes focus while the user picks.
     draft().blur();
     act(() => store.getState().completePick(productClip));
 
     const refs = selectActiveChat(store.getState())!.draftReferences;
     expect(refs.map((r) => r.target)).toEqual([productClip]);
-    expect(within(screen.getByRole("list", { name: "References" })).getByText("product.mp4 · 0:12–0:20")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "References" })).getByText("product.mp4, 0:12 to 0:20")).toBeInTheDocument();
     expect(draft().value).toBe("Match the pace of ");
     expect(draft()).toHaveFocus();
     expect(draft().selectionStart).toBe("Match the pace of ".length);
-    expect(screen.getByTestId("pick-status")).toHaveTextContent("Added product.mp4 · 0:12–0:20");
+    expect(screen.getByTestId("pick-status")).toHaveTextContent("Added product.mp4, 0:12 to 0:20");
     expect(store.getState().selectedClipIds).toEqual([]);
   });
 
   it("labels picked tracks and ranges", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "@");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     act(() => store.getState().completePick({ kind: "track", trackId: "t-v2", label: "V2" }));
     expect(screen.getByTestId("pick-status")).toHaveTextContent("Added V2, whole track");
     expect(draft().value).toBe("");
 
     await user.type(draft(), "Cut @");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     act(() => store.getState().completePick({ kind: "range", start: 330, end: 420, label: "0:11–0:14" }));
-    expect(screen.getByTestId("pick-status")).toHaveTextContent("Added 0:11–0:14");
+    expect(screen.getByTestId("pick-status")).toHaveTextContent("Added 0:11 to 0:14");
     const chips = within(screen.getByRole("list", { name: "References" })).getAllByRole("listitem");
-    expect(chips.map((c) => c.textContent)).toEqual(["V2, whole track", "0:11–0:14"]);
+    expect(chips.map((c) => c.textContent)).toEqual(["V2, whole track", "0:11 to 0:14"]);
     expect(chips[1]!.querySelector("svg")?.getAttribute("class")).toMatch(/clock/);
   });
 
   it("the @ button cancels while picking and sending cancels first", async () => {
     const { store, user, draft, atButton } = await setup();
     await user.type(draft(), "Go @");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     await user.click(atButton());
     expect(store.getState().picking).toBeNull();
     expect(draft().value).toBe("Go @");
@@ -121,7 +121,7 @@ describe("Pick on timeline (composer)", () => {
     const { store, user, draft, atButton } = await setup();
     const first = store.getState().activeChatId!;
     await user.type(draft(), "@");
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
     expect(atButton()).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "New chat" }));
@@ -137,7 +137,7 @@ describe("Pick on timeline (composer)", () => {
 describe("Pick on timeline: duplicates and edits during a pick", () => {
   const arm = async (user: ReturnType<typeof userEvent.setup>, draft: () => HTMLTextAreaElement, text: string) => {
     await user.type(draft(), text);
-    await user.click(screen.getByRole("option", { name: "Pick on timeline" }));
+    await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
   };
 
   it("says when the picked target is already attached, instead of 'cancelled'", async () => {
@@ -148,7 +148,7 @@ describe("Pick on timeline: duplicates and edits during a pick", () => {
 
     expect(selectActiveChat(store.getState())!.draftReferences).toHaveLength(1);
     expect(store.getState().lastPick?.outcome).toBe("duplicate");
-    expect(screen.getByTestId("pick-status")).toHaveTextContent("Already attached: product.mp4 · 0:12–0:20");
+    expect(screen.getByTestId("pick-status")).toHaveTextContent("Already attached: product.mp4, 0:12 to 0:20");
     expect(screen.getByTestId("pick-status")).not.toHaveTextContent(/cancelled/i);
     // The existing chip stands in for the @, so no orphan is left behind.
     expect(draft().value).toBe("Tighten ");
