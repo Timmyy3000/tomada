@@ -28,7 +28,8 @@ export interface PicturePlan {
   key(from: number, to: number): string;
 }
 
-const EASES = ["linear", "ease_in", "ease_out", "smooth"];
+const EASES = ["linear", "ease_in", "ease_out", "smooth", "back", "spring"];
+const drawsEase = (e: unknown) => EASES.includes(e as string) || only(e, ["cubic_bezier"]);
 const LANES = ["position", "scale", "rotation", "opacity", "effect"];
 
 /** Whether the viewer draws this video clip as the engine does (Viewer's layerStyle and blurFilter). */
@@ -41,7 +42,7 @@ function drawsClip(c: Json): boolean {
     (none(c.keyframes) ||
       (Array.isArray(c.keyframes) &&
         c.keyframes.every(
-          (l) => only(l, ["property", "effect", "param", "keys"]) && LANES.includes(l.property) && (l.param === undefined || l.param === "radius") && Array.isArray(l.keys) && l.keys.every((k: unknown) => only(k, ["at", "value", "ease"]) && EASES.includes((k as Json).ease as string)),
+          (l) => only(l, ["property", "effect", "param", "keys"]) && LANES.includes(l.property) && (l.param === undefined || l.param === "radius") && Array.isArray(l.keys) && l.keys.every((k: unknown) => only(k, ["at", "value", "ease"]) && drawsEase((k as Json).ease)),
         )))
   );
 }
@@ -84,14 +85,14 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const byId = new Map<string, Item>();
   const loose: { item: Item; draws: boolean }[] = [];
 
-  /** On screen for its own start and duration (or end), or its motion's. Unreadable or absent: null. */
+  /** On screen for its own start and duration (or end), or its motion's: without an end, to the last frame. Absent or unreadable: null. */
   const timed = (o: Json): Span | null => {
     for (const t of [o, o.motion]) {
-      if (!isObj(t) || none(t.start) || (none(t.duration) && none(t.end))) continue;
+      if (!isObj(t) || (none(t.start) && none(t.duration) && none(t.end))) continue;
       try {
-        const start = parseTime(t.start as string);
-        const end = none(t.duration) ? parseTime(t.end as string) : add(start, parseTime(t.duration as string));
-        return { from: frameAt(start, fps), to: frameAt(end, fps) };
+        const start = parseTime((t.start ?? 0) as string);
+        const end = !none(t.duration) ? add(start, parseTime(t.duration as string)) : none(t.end) ? null : parseTime(t.end as string);
+        return { from: frameAt(start, fps), to: end ? frameAt(end, fps) : Infinity };
       } catch {
         return null;
       }

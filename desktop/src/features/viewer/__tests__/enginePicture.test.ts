@@ -39,6 +39,19 @@ describe("what only the engine can draw", () => {
     expect([p.engineOnly(0, 120), p.engineOnly(120, 121), p.engineOnly(149, 150), p.engineOnly(150, 300)]).toEqual([false, true, true, false]);
   });
 
+  it("reads a layer's own time: with a duration, to the end without one, and always with neither", () => {
+    const at = (time: object) => [0, 60, 120, 299].map((f) => plan({ layers: [{ id: "t", kind: "vector", ...time }] }).engineOnly(f, f + 1));
+    expect(at({ start: "2", duration: "2" })).toEqual([false, true, false, false]);
+    expect(at({ start: "2" })).toEqual([false, true, true, true]);
+    expect(at({ duration: "2", motion: { trim: {} } })).toEqual([true, false, false, false]);
+    expect(at({ motion: { trim: {} } })).toEqual([true, true, true, true]);
+  });
+
+  it("draws the back, spring and curve easings itself", () => {
+    const keyed = (ease: unknown) => plan({ clips: [clip("a", "0", "10", { keyframes: [{ property: "scale", keys: [{ at: "0", value: 1, ease }] }] })] }).engineOnly(0, 1);
+    expect(["back", "spring", { cubic_bezier: [0, 0, 1, 1] }, "bounce"].map(keyed)).toEqual([false, false, false, true]);
+  });
+
   it("takes anything it has never heard of", () => {
     expect(plan({ clips: [clip("a", "0", "5", { mask: { shape: "oval" } }), clip("b", "5", "5")] }).engineOnly(0, 1)).toBe(true);
     expect(plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5", { effects: [{ id: "e", effect: "glow" }] })] }).engineOnly(0, 150)).toBe(false);
