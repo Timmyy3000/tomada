@@ -222,7 +222,13 @@ def speed(f):
             for k in range(a + 1, a + 61):
                 d.frame(p[k], k)
             js.sort()
-            print(f"{name}: {kind.__name__:6} {threads or 'all':>3} threads: open and first {opened:4.0f} | jump median {st.median(js):5.1f}, 90% {js[35]:5.1f}, worst {js[-1]:5.1f} ms, {st.median(ns):.0f} decoded | reading on {ms(t) / 60:.2f} ms a frame", flush=True)
+            if kind is Helper:
+                m = (C.c_size_t * 10)()  # PROCESS_MEMORY_COUNTERS_EX: PrivateUsage is the last
+                C.windll.psapi.GetProcessMemoryInfo(C.c_void_p(int(d.p._handle)), m, C.sizeof(m))
+                held = f", {m[9] / 1e6:.0f} MB"
+            else:
+                held = ""
+            print(f"{name}: {kind.__name__:6} {threads or 'all':>3} threads: open and first {opened:4.0f} | jump median {st.median(js):5.1f}, 90% {js[35]:5.1f}, worst {js[-1]:5.1f} ms, {st.median(ns):.0f} decoded | reading on {ms(t) / 60:.2f} ms a frame{held}", flush=True)
             d.close()
     js = []
     for k in ks[:15]:
