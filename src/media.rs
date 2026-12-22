@@ -326,6 +326,14 @@ impl Drop for Counting {
     }
 }
 
+/// Whether a stream's pictures have transparency: by the format of their
+/// pixels, or for WebM, whose decoder leaves it out, by its own tag.
+fn clear(s: &Value) -> bool {
+    let format = s["pix_fmt"].as_str().unwrap_or("");
+    let tagged = s["tags"].as_object().is_some_and(|t| t.iter().any(|(k, v)| k.eq_ignore_ascii_case("alpha_mode") && v == "1"));
+    tagged || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "vuya", "ayuv"].iter().any(|with| format.starts_with(with))
+}
+
 /// Read a file's streams and index its video timestamps. The video's frame
 /// times come from its packets when its codec allows (see
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
@@ -381,6 +389,15 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
             }
             if s["sample_aspect_ratio"].as_str().is_some_and(|a| a != "1:1" && a != "0:1") {
                 warnings.push("pixels are not square; the stored pixel grid is used as is".to_string());
+            }
+            if clear(s) {
+                // FFmpeg's own decoders of these two leave the transparency out.
+                let decoder = match s["codec_name"].as_str() {
+                    Some("vp9") => "-c:v libvpx-vp9 ",
+                    Some("vp8") => "-c:v libvpx ",
+                    _ => "",
+                };
+                warnings.push(format!("this video has transparency, which is not drawn: it shows as a whole rectangle. To keep the cutout, write its transparency to a grey video (ffmpeg {decoder}-i {name:?} -vf alphaextract -c:v ffv1 matte.mkv), media_import that too, and give its hash to set_mask as matte"));
             }
             let nominal = nominal.unwrap_or(Time::ZERO);
             let deltas: Vec<i64> = pts.windows(2).map(|w| w[1] - w[0]).collect();

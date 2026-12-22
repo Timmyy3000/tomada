@@ -804,6 +804,20 @@ pub fn view_rect(doc: &Doc, x: f64, y: f64, scale: f64) -> Rect {
 }
 
 /// viewBox units to canvas pixels.
+/// A shape as an SVG file of its own: `d` filled with `fill`, in a viewBox
+/// that is its box. Returns the file and that box's corner.
+pub fn file_of(d: &str, fill: &str) -> Result<(String, (f64, f64))> {
+    let Some([r, g, b]) = parse_fill(fill)? else { return Err(invalid("a path with fill none draws nothing: give it a colour")) };
+    let bounds = shape(&parse_path(d)?, IDENTITY)?.bounds;
+    let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    if !(w > 0.0 && h > 0.0) {
+        return Err(invalid("the path encloses nothing: a fill needs an area, so give a thin shape instead of a line"));
+    }
+    // Checked above, `d` has nothing in it but commands and numbers.
+    let file = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {w} {h}\"><path id=\"path\" d=\"{d}\" fill=\"#{r:02x}{g:02x}{b:02x}\"/></svg>\n", bounds.x0, bounds.y0);
+    Ok((file, (bounds.x0, bounds.y0)))
+}
+
 pub fn placement(doc: &Doc, x: f64, y: f64, scale: f64) -> Affine {
     [scale, 0.0, 0.0, scale, x - doc.view[0] * scale, y - doc.view[1] * scale]
 }

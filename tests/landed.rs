@@ -158,3 +158,47 @@ fn words_and_long_lists() {
     let done = s.edit(json!(many));
     assert_eq!((done["layers"].as_array().unwrap().len(), &done["more_layers"]), (20, &json!(5)));
 }
+
+/// A shape without a file: stored as an SVG of the project, so the op kept is one every engine knows.
+#[test]
+fn a_shape_is_drawn_from_a_path() {
+    let mut s = Studio::new("shape", false);
+    let done = s.edit(json!([
+        { "op": "add_vector", "id": "bar", "path": "M20 30H120V50H20Z", "fill": "#ff8000" },
+        { "op": "add_vector", "id": "dot", "path": "M200 100A50 50 0 1 1 100 100A50 50 0 1 1 200 100Z", "x": 40, "scale": 0.5 },
+    ]));
+    // The path is in canvas pixels, moved by x and y.
+    assert_eq!(done["layers"][0]["bounds"], json!({ "x0": 20.0, "y0": 30.0, "x1": 120.0, "y1": 50.0 }));
+    assert_eq!(done["layers"][1]["bounds"], json!({ "x0": 90.0, "y0": 25.0, "x1": 140.0, "y1": 75.0 }));
+    let kept = &done["ops"][0];
+    assert!(kept.get("path").is_none() && kept.get("fill").is_none() && kept["svg"].as_str().unwrap().len() == 64, "{kept}");
+    assert_eq!((&kept["x"], &kept["y"]), (&json!(20.0), &json!(30.0)));
+    let file = s.call("asset_read", json!({ "asset": kept["svg"] }))["text"].as_str().unwrap().to_string();
+    assert!(file.contains("#ff8000") && file.contains("viewBox=\"20 30 100 20\""), "{file}");
+    // It is a vector layer like any other: its path is named, and can be edited, undone and made again.
+    s.edit(json!([{ "op": "update_path", "layer": "bar", "path": "path", "fill": "#00ff00" }]));
+    for tool in ["edit_undo", "edit_undo", "edit_redo", "edit_redo"] {
+        s.head = s.call(tool, json!({ "expected_revision": s.head }))["revision"].as_i64().unwrap();
+    }
+    s.call("project_replay", json!({}));
+
+    let assets = |s: &mut Studio| s.call("project_status", json!({}))["counts"]["assets"].clone();
+    let before = assets(&mut s);
+    for (op, why) in [
+        (json!({}), "needs path"),
+        (json!({ "path": "M0 0H9V9Z", "svg": s.svg }), "not both"),
+        (json!({ "svg": s.svg, "fill": "#ffffff" }), "fill with path"),
+        (json!({ "path": "M0 0L9 0" }), "encloses nothing"),
+        (json!({ "path": "M0 0H9V9Z", "fill": "none" }), "draws nothing"),
+        (json!({ "path": "M0 0H9V9Z\"/><rect" }), "path data"),
+        // The shape before the refused op is not kept either.
+        (json!({ "path": "M0 0H9V9Z", "id": "bar" }), "bar"),
+    ] {
+        let mut op = op;
+        op["op"] = json!("add_vector");
+        let request: Request = serde_json::from_value(json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": s.head, "ops": [op] } })).unwrap();
+        let e = s.ws.execute(request).unwrap_err();
+        assert!(e.message.contains(why) && e.message.starts_with("ops[0]: "), "{why}: {}", e.message);
+    }
+    assert_eq!(assets(&mut s), before, "nothing refused leaves a file behind");
+}

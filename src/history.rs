@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::contract::{Change, Changes, Clip, Code, Cue, Error, Layer, Result, State, Stream, Timeline, Transition};
+use crate::contract::{Change, Changes, Clip, Code, Cue, Error, Layer, Op, Result, State, Stream, Timeline, Transition};
 
 /// The moment now, as stored: milliseconds since 1970. None before that.
 pub(crate) fn now() -> Option<i64> {
@@ -96,6 +96,36 @@ pub(crate) fn changes(before: &State, after: &State) -> Changes {
         transitions: count(transitions(before), transitions(after)),
         other: other.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name.to_string()).collect(),
     }
+}
+
+/// Most operations named of one step.
+const NAMED: usize = 8;
+
+/// The first operations of a step, each by name with what it was for.
+pub(crate) fn did(ops: &[Op]) -> Vec<String> {
+    let name = |op: &Op| {
+        let v = serde_json::to_value(op).expect("an op serialises");
+        let of = ["layer", "clip", "group", "id", "cue", "track"].iter().find_map(|k| name(&v, k));
+        let op = v["op"].as_str().unwrap_or_default();
+        of.map_or_else(|| op.to_string(), |of| format!("{op} {of}"))
+    };
+    // The keys of one layer are often many ops in a row.
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for op in ops {
+        let name = name(op);
+        if out.last() != Some(&name) {
+            if out.len() == NAMED {
+                break;
+            }
+            out.push(name);
+        }
+        seen += 1;
+    }
+    if seen < ops.len() {
+        out.push(format!("and {} more", ops.len() - seen));
+    }
+    out
 }
 
 /// What turns one value into another, no larger than what differs.

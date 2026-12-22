@@ -2001,8 +2001,20 @@ pub enum Op {
         /// Position in paint order. Top when omitted.
         #[serde(default)]
         index: Option<usize>,
+        /// The hash of an imported SVG. Or, instead of it, `path`.
+        #[serde(default)]
         svg: String,
+        /// SVG path data in canvas pixels, for a shape without a file. It is
+        /// stored as an SVG of the project, and the op with that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// The colour of `path`. Default white.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<String>,
+        /// Where the SVG's top left corner lies; of a `path`, how far it is moved.
+        #[serde(default)]
         x: f64,
+        #[serde(default)]
         y: f64,
         #[serde(default = "one_scale")]
         scale: f64,
@@ -2798,6 +2810,10 @@ pub struct HistoryStep {
     /// Its label; of an undo, that of the edit it took back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Of a step without a label: its first operations, each with what it was
+    /// for, such as `update_text title`; of an undo, those it took back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub did: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// When it was made, in UTC as RFC 3339. Absent for one made before

@@ -10,33 +10,31 @@ use crate::Workspace;
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art, motion and video cuts in a .toma project file. All paths are relative to the workspace root. \
-When the user means the project they have open in the Tomada app and gives no path, call app_session first: it lists the projects open in the app, the value to pass as project for each, and the revision to edit from. \
-Every edit names the revision it expects; on stale_revision read project_status and retry. Before the first edit of a project that exists, project_status with detail=start says in one reply what is in it and what fonts and effects there are. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
-Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png to see it, then layer_inspect to check where the ink landed. \
-Type: add_text needs a font from asset_import: when the user has none, path \"DM Sans\" with kind font gives a bundled one. It shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
-Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
-Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. Paths may be filled and stroked (butt caps, mitre joins). SVG features that cannot be drawn exactly (gradients, dashes, round caps, shapes other than path) are refused by name at import. \
-Motion needs a project with frame_rate. To move, scale, turn or fade a whole graphic or line of text, give it a start and duration (add_text, add_vector or set_layer) and keyframes: set_keyframes with layer, one property at a time, the same as for a video clip. ease spring or back on the last key makes it overshoot and settle. \
-Group: give layers that belong together a group (add_text, add_vector or set_layer), such as page or page/card; then set_group moves, scales, turns, fades, hides or locks them as one, and move_group, trim_group and remove_group edit them as one. A camera over a page of live words is scale and position keys on its group. \
-For letters one by one, and for drawing strokes, set_motion: it gives a text layer channels over time: depth (pixels behind the picture, toward a vanishing point), opacity, squash (vertical scale on the baseline), tracking (extra pixels between clusters) and a camera that zooms the line about one cluster; a vector layer takes trim, the fraction of each stroke that is drawn. Both take blur, a Gaussian blur of the whole layer in pixels. \
-A channel is a base value plus tracks; a track adds amount * ease(progress) over start..start+duration, in exact seconds on the motion's own clock, and stagger delays it per cluster. The layer is on screen only for the motion's start..start+duration. \
-Every frame is a pure function of the project and the frame number: render_png with frame renders one output frame, the same pixels as that frame of render_range (ask for frame_hashes to compare), in any order. layer_inspect with frame returns every channel's value and where the ink lands at that frame. \
-Point a camera at a named range over one letter and it follows that letter through edit_text. \
-Video: project_create with frame_rate, media_import each file, edit_apply with add_clip (picture and sound are separate clips; leave out the audio clip for a muted insert), \
-render_sheet to look over many frames in one call, timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
-To hear where a recording speaks and pauses without listening, media_silences lists its quiet stretches and media_peaks gives its levels (columns 200 for an outline); both read only. \
-Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
-To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
-timeline_export writes a cuts-only timeline for another editor and reports what survived, what was approximated and what was dropped. \
-Captions: add_cue puts a cue of text on timeline time, burned over everything in renders and previews; set_caption_style sets the font, weight, size, position and background of every cue or one; set_caption_track hides or locks the track; captions_export writes the cues as .srt or .vtt. \
-Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
-After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
-Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. set_mask shows only part of a clip, by a shape or a matte; matte_make cuts people out and gives the matte. \
-Effects: add_effect puts one on a video clip or on a text or vector layer: blur, colour_adjust (exposure, temperature, tint, contrast, saturation; for skin or white of the wrong colour), or an effect file by name, which is one drawing function in WGSL with a manifest of its parameters. To make a new look, effect_read template for a commented example, write your own, effect_create to check and store it, effect_test to see it on a sheet and measure it, then add_effect with params; set_keyframe moves any number, colour or point of it. effect_list shows what there is; effect_read gives any effect's source to learn from. \
-Sound: every audio clip is a whole-sample copy of its source and all heard tracks are summed: a track that is muted is left out of every mix, render and export; render_audio, audio_measure and render_range list it in silent_tracks when it has a clip in the range, and render_compare does not report it. set_clip_gain sets the level of a whole clip and stays with it through trims, moves and cuts; set_gain changes the level of part of one clip, such as a single word, by exact timeline seconds; it touches only that clip's samples inside the interval, which timeline_inspect lists under gains. set_fade fades a clip in and out; set_track gives a track a role, mutes it or sets its level (to hear some tracks alone, pass tracks to the render; solo is not stored); set_master_gain sets the level of the whole mix, stored in the project, and timeline_inspect lists every track with whether it is heard; set_duck makes a track such as music go down under every clip placed on tracks with the roles it names, such as voiceover, and timeline_inspect lists each duck with its samples. \
-render_audio writes a range of the mix as a .wav at a fixed master_gain_db (a level for that render, on top of the project's own master level), for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
-Loudness is a separate step for the finished programme: audio_measure reports integrated loudness and true peak, and render_audio with loudness_target sets one level for the whole programme and reports what it measured before and after.";
+/// What a client is told once, when it connects. Claude Code cuts this at
+/// 4,096 characters, so what matters most comes first, and what a tool or an
+/// operation says of itself is not said here.
+const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. \
+Only converting a file to another format needs no project.\n\
+Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
+START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
+media_import video and sound files, asset_import fonts, SVGs and a background PNG. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. \
+Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, 2 or \"3/2\"; a frame is 1/frame_rate.\n\
+LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
+CUTS: add_clip places picture and sound as separate clips: add both to keep the sound. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
+add_transition dissolves over a cut. media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
+PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). \
+set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
+TEXT: add_text needs a font: with none given, asset_import path \"DM Sans\", kind font. It is one line; change its words with edit_text, and name parts with set_range.\n\
+SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
+MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
+set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
+GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer); set_group moves, scales, fades, hides or locks them as one. A camera over a page is scale and position keys on its group.\n\
+EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), or one from effect_list; its numbers take keys. For a new look, effect_read template, then effect_create and effect_test.\n\
+SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
+At the end, audio_measure gives loudness and render_audio with loudness_target sets it.\n\
+CAPTIONS: add_cue and set_caption_style burn them in; captions_export writes .srt or .vtt.\n\
+VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. branch_create tries an alternative beside the original, and render_compare compares two. \
+timeline_export hands a cut to another editor.";
 
 /// Every operation in one line: its name and fields, `?` after an optional
 /// one. Clients that drop large schemas still learn the operations from the
@@ -201,7 +199,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
     let layer_duration = json!({ "type": ["string", "integer"], "description": "How long it stays. Default: to the end of the timeline" });
     let layer_below = json!({ "type": "integer", "minimum": 0, "maximum": 63, "description": "Draw the layer below this video track and over every clip on the tracks under it. Default: over every clip. See set_layer" });
     let motion_ref = json!({ "type": ["object", "null"], "description": "A motion, exactly as set_motion takes it (see set_motion for every channel). Often clearer to add the layer first and give it set_motion." });
-    let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
+    let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in code points, not inside an accented letter" });
     let effect_params = json!({ "type": "object", "description": "Effect files only: values by param name: a number, \"#rrggbb\", { x, y }, true or false, or a choice. One left out has its default", "additionalProperties": true });
     let group_name = json!({ "type": "string", "description": "A group to put it in, such as page, or page/card for one inside another. A group is there as soon as a layer names it; the group ops act on all its layers" });
     let group_path = json!({ "type": "string" });
@@ -447,20 +445,22 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "required": ["op", "layer", "range", "start", "end"], "additionalProperties": false },
             { "type": "object", "properties": { "op": { "const": "remove_range" }, "layer": layer_id("Text layer"), "range": layer_id("Range id") },
               "required": ["op", "layer", "range"], "additionalProperties": false },
-            { "type": "object", "description": "Place an imported SVG. Its paths become selectable by id: the path's own id attribute, or path-N by document order.",
+            { "type": "object", "description": "Place an imported SVG (svg), or a shape of your own (path with fill). Its paths become selectable by id: the path's own id attribute, or path-N by document order; a shape's is path.",
               "properties": { "op": { "const": "add_vector" },
                 "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
                 "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
                 "svg": { "type": "string", "description": "hash of an imported SVG asset" },
-                "x": { "type": "number", "description": "Canvas x of the left edge of the SVG's viewBox" },
-                "y": { "type": "number", "description": "Canvas y of the top edge of the SVG's viewBox" },
+                "path": { "type": "string", "description": "Instead of svg: SVG path data in canvas pixels. A bar is M0 0H400V80H0Z, a circle M200 100A50 50 0 1 1 100 100A50 50 0 1 1 200 100Z" },
+                "fill": { "type": "string", "description": "Of path: #rrggbb. Default white" },
+                "x": { "type": "number", "description": "Canvas x of the left edge of the SVG's viewBox; with path, how far to move it. Default 0" },
+                "y": { "type": "number", "description": "The same for y and the top edge" },
                 "scale": { "type": "number", "exclusiveMinimum": 0, "description": "Canvas pixels per viewBox unit. Default 1." },
                 "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
                 "paths": { "type": "array", "description": "Path edits to start with. Normally omitted; update_path is the way to edit.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "d": { "type": "string" }, "fill": { "type": "string" }, "opacity": { "type": "number" } },
                                "required": ["path"], "additionalProperties": false } },
                 "start": layer_start, "duration": layer_duration, "below_track": layer_below, "group": group_name, "motion": motion_ref },
-              "required": ["op", "svg", "x", "y"], "additionalProperties": false },
+              "required": ["op"], "additionalProperties": false },
             { "type": "object", "description": "Set when a text or vector layer is on screen, which clips it is drawn below, and the point it scales and turns about; hide or lock it. Only the fields given change. A layer without start and duration is there for the whole timeline. Its keys and its motion's clock count from its start, so changing start moves everything it does. If its motion had a start or duration, they become the layer's; from then on leave them out of the motion.",
               "properties": { "op": { "const": "set_layer" }, "layer": layer_id("Text or vector layer"),
                 "start": time("When it appears on the timeline"),
@@ -516,7 +516,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("asset_import", "Embed a PNG, an OTF/TTF font or an SVG from the workspace. For a font, path can name a bundled one, DM Sans or Noto Sans (Greek, Cyrillic, Vietnamese), with a weight (400, 500, 600, 700): DM Sans 700. Returns its hash, which edits refer to. Not an edit. An SVG must be paths only (path and g, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text, is refused.",
             json!({ "project": project, "path": { "type": "string", "description": "Path from the workspace root, or a bundled font's name" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", &format!("Commit ops as one revision, all or none. Returns the revision, the ops as stored (with ids) and notes when an op changed more than asked or was left out as it changed nothing. layers has the box of each changed layer once settled, and canvas edges it leaves. A repeated batch_id gives the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
+        tool("edit_apply", &format!("Commit ops as one revision, all or none. Returns the revision, the ops as stored (with ids) and notes when an op changed more than asked or changed nothing. layers has the box of each changed layer once settled, and canvas edges it leaves. A repeated batch_id gives the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -526,7 +526,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             json!({ "project": project, "expected_revision": expected, "branch": branch, "to": { "type": "integer", "minimum": 0 }, "batch_id": { "type": "string", "description": "With to: optional retry key" } }), &["project", "expected_revision"]),
         tool("edit_redo", "Make again the edit that the newest undo took back, as a new revision. After several undos, call it once for each. After a new edit it fails with nothing_to_redo.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
-        tool("history_list", "The steps of a project. With limit: that many of a branch, newest first, each with parent, kind, label, author, batch_id, at (UTC; absent when the file does not say) and changes, how many clips, layers and cues it added, removed and changed. undoes, redoes and restores name the revision an undo, a redo or a step back is about; undone marks work taken back and not there now. next goes in before for more. Without: every revision with all its operations, which can be megabytes.",
+        tool("history_list", "The steps of a project. With limit: that many of a branch, newest first, each with parent, kind, label, author, batch_id, at (UTC; absent when the file does not say) and changes, how many clips, layers and cues it added, removed and changed; one without a label has did, its first ops and what they were for. undoes, redoes and restores name the revision an undo, a redo or a step back is about; undone marks work taken back and not there now. next goes in before for more. Without: every revision with all its operations, which can be megabytes.",
             json!({ "project": project, "limit": { "type": "integer", "minimum": 1, "maximum": 500 }, "before": { "type": "integer" }, "branch": branch }), &["project"]),
         tool("render_png", "See a revision: the picture comes back in the reply, so there is no file to read. It is halved until its longer side is at most 1000 pixels; for small print or fine edges give region, which comes at full size. picture in the reply says the scale. With output, a full-size PNG is written instead. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns their hash too.",
             json!({ "project": project, "output": { "type": "string", "description": "Only to keep a file: a path in the workspace ending in .png. Its directory must exist." },
@@ -727,7 +727,7 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let outcome = match serde_json::from_value::<Request>(json!({ "tool": name, "args": args })) {
                 Ok(request) => ws.execute(request),
-                Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(&params["arguments"]).unwrap_or_else(|| e.to_string())))),
+                Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(name, &params["arguments"], &e)))),
             };
             call_reply(&id, outcome)
         }
@@ -735,21 +735,45 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
     })
 }
 
-/// Which op of an `edit_apply` does not fit, and which key of it: the words
-/// serde has for the whole request say neither.
-fn misfit(args: &Value) -> Option<String> {
+/// Which argument of a call does not fit, and for an op of `edit_apply` which
+/// op and which of its fields and keys: the words serde has say none of it.
+fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     use crate::contract::{Keyframe, Op};
-    for (i, op) in args.get("ops")?.as_array()?.iter().enumerate() {
+    for (i, op) in args.get("ops").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
         let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
         let keys = op.get("keys").and_then(Value::as_array).into_iter().flatten().enumerate();
         let key = keys.filter_map(|(j, k)| Some((j, serde_json::from_value::<Keyframe>(k.clone()).err()?))).next();
-        return Some(match key {
+        return match key {
             Some((j, e)) => format!("ops[{i}]{name}, keys[{j}]: {e}"),
-            None => format!("ops[{i}]{name}: {e}"),
-        });
+            None => format!("ops[{i}]{name}: {}", at_field(op, &["op"], &e, |op| serde_json::from_value::<Op>(op).err())),
+        };
     }
-    None
+    at_field(args, &[], e, |args| serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).err())
+}
+
+/// `e` with the field of `of` it is about in front, when it does not name one:
+/// the field that alone, beside those of `with`, is refused in the same words.
+fn at_field(of: &Value, with: &[&str], e: &serde_json::Error, refused: impl Fn(Value) -> Option<serde_json::Error>) -> String {
+    let e = e.to_string();
+    let named = |field: &str| e.contains(&format!("`{field}`"));
+    // A field missing beside these is about none of them. One missing inside of one is no field here.
+    if let Some(missing) = e.strip_prefix("missing field `").filter(|_| of.is_object()).and_then(|e| e.split('`').next()) {
+        let mut more = of.clone();
+        more[missing] = Value::Null;
+        if refused(more).is_none_or(|then| then.to_string() != e && !then.to_string().starts_with("unknown field")) {
+            return e;
+        }
+    }
+    let fields = of.as_object().into_iter().flatten().filter(|(k, _)| !with.contains(&k.as_str()));
+    for (field, value) in fields {
+        let mut alone: serde_json::Map<String, Value> = with.iter().filter_map(|k| Some((k.to_string(), of.get(k)?.clone()))).collect();
+        alone.insert(field.clone(), value.clone());
+        if refused(Value::Object(alone)).is_some_and(|one| one.to_string() == e) {
+            return if named(field) { e } else { format!("{field}: {e}") };
+        }
+    }
+    e
 }
 
 /// The reply to a tool call: the result, or the error as a tool error.
@@ -972,6 +996,47 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
 mod tests {
     use super::*;
     use crate::contract::TOOLS;
+
+    /// Claude Code cuts them at 4,096 characters without a word.
+    #[test]
+    fn the_instructions_arrive_whole() {
+        assert!(INSTRUCTIONS.chars().count() <= 4_096, "{} characters", INSTRUCTIONS.chars().count());
+        assert!(INSTRUCTIONS.starts_with("To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file."));
+        // Every tool and operation they send a reader to is there.
+        let listed = tools();
+        let ops = &listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"];
+        let ops: Vec<&str> = ops.as_array().unwrap().iter().map(|o| o["properties"]["op"]["const"].as_str().unwrap()).collect();
+        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "loudness_target"];
+        for word in INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| w.contains('_')) {
+            assert!(TOOLS.contains(&word) || ops.contains(&word) || known.contains(&word), "{word} is no tool or operation");
+        }
+        for word in ["set_mask", "add_effect", "set_duck", "loudness", "add_cue", "set_group"] {
+            assert!(INSTRUCTIONS.contains(word), "{word} is told of");
+        }
+    }
+
+    #[test]
+    fn a_wrong_argument_is_named() {
+        let said = |tool: &str, args: Value| {
+            let e = serde_json::from_value::<Request>(json!({ "tool": tool, "args": args.clone() })).unwrap_err();
+            misfit(tool, &args, &e)
+        };
+        let ops = |op: Value| json!({ "project": "p", "expected_revision": 0, "ops": [{ "op": "remove_layer", "id": "a" }, op] });
+        let track = said("edit_apply", ops(json!({ "op": "add_clip", "media": "m", "stream": "video", "track": "V1", "start": 0, "duration": 1 })));
+        assert_eq!(track, "ops[1] (add_clip): track: invalid type: string \"V1\", expected u32");
+        // One that names the field already says it once, and a key its place.
+        assert!(said("edit_apply", ops(json!({ "op": "remove_layer", "layer": "a" }))).starts_with("ops[1] (remove_layer): unknown field `layer`"));
+        assert_eq!(said("edit_apply", ops(json!({ "op": "remove_layer" }))), "ops[1] (remove_layer): missing field `id`");
+        assert_eq!(said("edit_apply", ops(json!({ "op": "add_text", "text": "a" }))), "ops[1] (add_text): missing field `font`");
+        let track = json!({ "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1 }] });
+        assert_eq!(said("edit_apply", ops(json!({ "op": "set_motion", "layer": "a", "motion": { "opacity": track } }))), "ops[1] (set_motion): motion: missing field `ease`");
+        let key = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": "x", "value": 1 }] })));
+        assert!(key.starts_with("ops[1] (set_keyframes), keys[1]: "), "{key}");
+        // And of any other tool.
+        assert_eq!(said("render_png", json!({ "project": "p", "frame": "ten" })), "frame: invalid type: string \"ten\", expected i64");
+        assert_eq!(said("render_png", json!({ "frame": 1 })), "missing field `project`");
+        assert!(said("edit_apply", json!({ "project": "p", "expected_revision": "head", "ops": [] })).starts_with("expected_revision: "));
+    }
 
     /// tools/list is read into every agent's context, so it stays small.
     /// Codex compacts any input schema over 5,000 bytes, dropping every field

@@ -157,7 +157,7 @@ fn a_list_says_who_when_what_and_how_much() {
     );
     assert_eq!(
         steps[4],
-        json!({ "revision": 3, "parent": 2, "kind": "edit", "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
+        json!({ "revision": 3, "parent": 2, "kind": "edit", "did": ["update_vector a", "remove_layer b", "split_clip v0", "set_project_name"], "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
     );
     assert_eq!(steps[7], json!({ "revision": 0, "kind": "create", "changes": {} }));
     assert!(list.to_string().len() < 3000, "{} bytes", list.to_string().len());
@@ -494,4 +494,20 @@ fn a_step_that_cannot_be_made_again_hides_no_row() {
         all["steps"].as_array().unwrap().iter().filter(|s| s.get("changes").is_none()).count() as i64,
         snap - 9
     );
+}
+
+#[test]
+fn a_step_without_a_label_says_what_it_did() {
+    let root = Root::new("did");
+    let mut s = Studio::new(&root);
+    let (_, svg) = film(&mut s);
+    s.edit(None, json!([{ "op": "add_vector", "id": "a", "svg": svg, "x": 1, "y": 2 }, { "op": "update_vector", "id": "a", "x": 3 }, { "op": "update_vector", "id": "a", "y": 3 }, { "op": "set_track", "track": 1, "muted": true }, { "op": "set_project_name", "name": "n" }]));
+    s.edit(None, (0..12).map(|i| json!({ "op": "remove_clip", "id": format!("s{i}") })).collect());
+    s.go("edit_undo", json!({}));
+    let steps = s.page(json!({ "limit": 10 }))["steps"].clone();
+    let many = json!(["remove_clip s0", "remove_clip s1", "remove_clip s2", "remove_clip s3", "remove_clip s4", "remove_clip s5", "remove_clip s6", "remove_clip s7", "and 4 more"]);
+    assert_eq!((&steps[0]["did"], &steps[1]["did"]), (&many, &many), "an undo says what it took back");
+    assert_eq!(steps[2]["did"], json!(["add_vector a", "update_vector a", "set_track 1", "set_project_name"]));
+    // One with a label has that, and the first step did nothing.
+    assert!(steps[3].get("did").is_none() && steps[4].get("did").is_none());
 }
