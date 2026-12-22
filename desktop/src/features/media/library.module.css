@@ -1,0 +1,15 @@
+/* What Media, Captions, Effects, Transitions and Motion share: their buttons, their empty states and their foot. */
+.head { display: flex; align-items: center; justify-content: flex-end; flex: none; padding: var(--space-8) var(--space-8) 0; }
+
+.blank { display: flex; flex-direction: column; gap: 6px; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); overflow-wrap: anywhere; }
+.blank p { margin: 0; }
+.title { margin: 0; color: var(--color-text); font-size: 14px; line-height: 20px; font-weight: var(--weight-semibold); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-8); }
+
+.foot { display: flex; align-items: center; gap: var(--space-8); flex: none; min-height: 56px; max-height: 60%; padding: 11px var(--space-12) var(--space-12) var(--space-16); border-top: 1px solid var(--color-rule); }
+.foot[data-tall] { flex-direction: column; align-items: stretch; gap: 10px; }
+.footText { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: 17px; overflow-wrap: anywhere; }
+.foot[data-tall] .footText { flex: 0 1 auto; }
+.footText p { margin: 0; }
+.footText .footTitle { color: var(--color-text); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+.footActions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-4); }

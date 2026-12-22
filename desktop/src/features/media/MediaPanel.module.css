@@ -1,281 +1,117 @@
-.panel {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  height: 100%;
-  padding: var(--space-8);
-  border-radius: var(--radius-panel);
-  background: var(--color-panel);
-  overflow: hidden;
-}
-.dropping { outline: 2px solid var(--color-accent); outline-offset: -2px; }
-.dropHint {
-  position: absolute;
-  inset: auto var(--space-8) var(--space-8);
-  padding: var(--space-8);
-  border-radius: var(--radius-control);
-  background: var(--color-selected);
-  font-size: var(--type-meta-size);
-  font-weight: var(--weight-semibold);
-  text-align: center;
-  pointer-events: none;
-}
+.panel { position: relative; display: flex; flex-direction: column; height: 100%; border-radius: var(--radius-panel); background: var(--color-panel); overflow: hidden; }
+.header { display: flex; align-items: center; justify-content: space-between; flex: none; height: 50px; padding: 0 var(--space-8) 0 var(--space-16); }
+.headerActions { display: flex; align-items: center; }
+.title { margin: 0; font-size: 14px; line-height: 20px; font-weight: var(--weight-semibold); }
+.inline { display: contents; }
+/* Something is left out of the list. */
+.filtered, .filtered:hover { color: var(--color-accent); }
 
-.header { display: flex; align-items: center; justify-content: space-between; height: 32px; padding-left: var(--space-8); flex: none; }
-.headerActions { display: flex; align-items: center; gap: var(--space-4); }
-.title { margin: 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
+.search { display: flex; flex: none; padding: var(--space-4) var(--space-16) var(--space-8); }
+.empty { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-12) var(--space-16); }
 
-.importStatus { flex: none; font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); padding: 0 var(--space-8); }
-.rejections ul { margin: var(--space-4) 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-4); color: var(--color-text); }
-.rejections li { display: flex; gap: var(--space-4); align-items: flex-start; overflow-wrap: anywhere; }
-.errorIcon { color: var(--color-error); flex: none; margin-top: 2px; }
-.rejectActions { display: flex; gap: var(--space-4); }
-
-.search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  height: var(--size-target-standard);
-  padding: 0 var(--space-4) 0 var(--space-12);
-  border-radius: var(--radius-control);
-  background: var(--color-hover);
-  flex: none;
-}
-.searchIcon { color: var(--color-text-muted); flex: none; }
-.search input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: var(--type-ui-size); }
-.search input::placeholder { color: var(--color-text-muted); }
-.search input::-webkit-search-cancel-button { display: none; }
-.clear { width: 28px; height: 28px; color: var(--color-text-muted); }
-
-.filters { display: flex; gap: var(--space-4); flex: none; }
-.dropdown {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  height: 28px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-hover);
-  font-size: var(--type-meta-size);
-}
-.dropdown:hover, .dropdown[aria-expanded="true"] { background: var(--color-pressed); }
-.menu { display: flex; flex-direction: column; min-width: 140px; }
-.menuItem {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  height: 32px;
-  padding: 0 var(--space-8) 0 var(--space-4);
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  font-size: var(--type-meta-size);
-  text-align: left;
-}
-.menuItem:hover { background: var(--color-hover); }
-.menuItem[aria-pressed="true"] { font-weight: var(--weight-semibold); }
-.checkSlot { display: inline-flex; width: 16px; justify-content: center; }
-
-.count { font-size: var(--type-meta-size); color: var(--color-text-muted); white-space: nowrap; }
-.filters { justify-content: space-between; align-items: center; }
-.filterEnd { display: inline-flex; align-items: center; gap: var(--space-4); }
-.dropdownText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The folder menu reads as the list's heading (UX: "All media" with a chevron). */
-.folderMenu { min-width: 0; background: transparent; padding: 0 var(--space-4); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
-.folderMenu:hover, .folderMenu[aria-expanded="true"] { background: var(--color-hover); }
-.dropdown:not(.folderMenu) { background: transparent; color: var(--color-text-muted); }
-.dropdown:not(.folderMenu):hover, .dropdown:not(.folderMenu)[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
-.iconTrigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--color-text-muted);
-}
-.iconTrigger:hover, .iconTrigger[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
-.filtered { color: var(--color-accent); }
-.menuHeading { padding: var(--space-4) var(--space-8) 2px; font-size: var(--type-meta-size); color: var(--color-text-muted); }
-.searchRow { display: flex; align-items: center; gap: var(--space-4); flex: none; }
-.searchRow > .search { flex: 1; min-width: 0; }
-
-.empty { margin: 0; padding: var(--space-8); font-size: var(--type-meta-size); color: var(--color-text-muted); }
+.options { width: 216px; }
+.option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); min-height: 30px; padding: 0 10px; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.optionSize { width: 56px; }
 
 .listWrap { flex: 1; min-height: 0; }
-/* padding-inline-end: room for the 12px overlay scrollbar, so it never covers a tile or a Fix button (UX). */
-.list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-inline-end: 12px; }
+/* The files, as a list: one line each. Its sides leave room for the overlay scrollbar. */
+.list { display: flex; flex-direction: column; height: 100%; padding: 0 var(--space-8) var(--space-8); overflow-y: auto; }
 .row {
   display: flex;
   align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-8);
-  border-radius: var(--radius-control);
-  cursor: default;
-  user-select: none;
-}
-.row:hover { background: var(--color-hover); }
-.row[aria-selected="true"] { background: var(--color-selected); }
-.row { --focus-ring-offset: -2px; }
-.thumb {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 32px;
+  gap: 10px;
   flex: none;
-  border-radius: var(--radius-tag);
-  background: var(--color-pressed);
-  overflow: hidden;
-  color: var(--color-text-muted);
-}
-.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-/* Never a blank tile: a film frame with the duration while the poster is drawn, "No preview" if it can't be. */
-.thumb { position: relative; }
-.thumb[data-state="loading"] > svg { opacity: 0.7; }
-.thumbDuration {
-  position: absolute;
-  right: 2px;
-  bottom: 1px;
-  font-size: 9px;
-  line-height: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-muted);
-}
-.thumb[data-state="failed"] { flex-direction: column; gap: 1px; background: var(--color-hover); }
-.thumbLabel { font-size: 9px; line-height: 10px; white-space: nowrap; }
-.audioThumb { background: var(--color-hover); color: var(--color-text); }
-.rowText { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-/* Long names wrap to two lines, then ellipsise (UX). */
-.rowName {
-  font-size: var(--type-ui-size);
-  font-weight: 500;
-  overflow: hidden;
-  overflow-wrap: break-word;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-/* Below the grid's width: one line, the stem ellipsised and the extension kept (UX). */
-.oneLine { display: flex; min-width: 0; white-space: nowrap; font-size: var(--type-ui-size); font-weight: 500; }
-.stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ext { flex: none; }
-.rowMeta { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
-.rowError { color: var(--color-error); }
-.fix {
-  align-self: flex-start;
-  max-width: 100%;
-  min-height: 24px;
-  padding: 3px 6px; /* 6px sides: "workspace" stays whole on a 220px panel's tile */
-  text-align: start;
-  white-space: normal;
-  overflow-wrap: break-word; /* whole words first; a word breaks only when it can't fit at all */
-  border: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-hover);
-  font-size: var(--type-meta-size);
-  font-weight: var(--weight-semibold);
-}
-.fix:hover { background: var(--color-pressed); }
-/* A recovery state's whole reason (DetailTip): fixed to the window, outside the panel's scroll clip. */
-.detailTip {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-width: min(320px, calc(100vw - 16px));
-  padding: var(--space-8);
+  height: 40px;
+  padding: 0 var(--space-8);
   border-radius: var(--radius-control);
-  background: var(--color-raised);
-  color: var(--color-text);
-  box-shadow: var(--shadow-popover), 0 0 0 1px var(--color-control-border);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-leading);
-  overflow-wrap: anywhere;
-  pointer-events: none;
-}
-.detailTipName { font-weight: var(--weight-semibold); }
-.unplayable { display: inline-flex; color: var(--color-warning, var(--color-error)); }
-.problem .thumb { opacity: 0.5; }
-.used { display: inline-flex; color: var(--color-text-muted); flex: none; }
-
-/* Grid (UX 341683178:3935/3357): 16:9 pictures, the duration on the picture, a check top-left when on the timeline. */
-.grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-12) var(--space-12); padding-inline-end: 12px; }
-/* The room of the items not drawn; it ends where the next one starts, so the gap after it is taken back. */
-.spacer { flex: none; grid-column: 1 / -1; margin-block-end: -2px; }
-.grid > .spacer { margin-block-end: calc(-1 * var(--space-12)); }
-.tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-  padding: 2px;
-  border-radius: var(--radius-control);
+  color: var(--color-text-soft);
   cursor: default;
   user-select: none;
   --focus-ring-offset: -2px;
 }
-.tile:hover .tileThumb { filter: brightness(1.08); }
-.tile[aria-selected="true"] { background: var(--color-selected); }
-.tile .rowText { padding: 0 2px 2px; }
-/* What's wrong with a tile's file: wrapped (a path breaks anywhere), at most three lines, the rest in its tooltip. */
-.tileProblem { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
-.tileProblem > svg { display: inline; vertical-align: -2px; margin-right: var(--space-4); }
-.tileThumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: var(--radius-control); }
-.tileThumb > svg:not(.tileWave) { width: 20px; height: 20px; }
-.waveWait { display: inline-flex; }
-.tileWave { position: absolute; inset: 0; width: 100%; height: 100%; }
-.tileWave path { fill: var(--tint-audio); }
-.durationBadge {
-  position: absolute;
-  right: var(--space-4);
-  bottom: var(--space-4);
-  padding: 1px var(--space-4);
-  border-radius: var(--radius-tag);
-  background: var(--color-picture-tag);
-  color: var(--color-viewer-white);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-leading);
-  font-variant-numeric: tabular-nums;
-}
-.usedBadge {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-tag);
-  background: var(--color-picture-tag);
-  color: var(--color-viewer-white);
-}
+.row:hover { background: var(--color-raised); color: var(--color-text); }
+.row[aria-selected="true"] { background: var(--color-hover); color: var(--color-text); }
+.meta { display: inline-flex; align-items: center; gap: var(--space-4); flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-small-leading); font-variant-numeric: tabular-nums; }
+/* One line, the stem ellipsised and the extension kept (UX). */
+.oneLine { display: flex; flex: 1; min-width: 0; white-space: nowrap; font-size: var(--type-ui-size); }
+.stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ext { flex: none; }
+.unplayable { display: inline-flex; color: var(--color-warning); }
 
-.dragCard {
-  position: fixed;
-  top: -1000px;
-  left: -1000px;
+/* And as pictures. The ring of the picked one stands outside it, so the sides keep room for it. */
+.grid { display: grid; align-content: start; gap: var(--space-8); height: 100%; padding: var(--space-4) var(--space-16) var(--space-16); overflow-y: auto; }
+.tile { position: relative; min-width: 0; border-radius: var(--radius-small); cursor: default; user-select: none; }
+.tile[aria-selected="true"] { box-shadow: 0 0 0 2px var(--color-panel), 0 0 0 3.5px var(--color-accent); --focus-ring-offset: 4px; }
+
+.thumb {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-8);
-  border-radius: var(--radius-control);
+  justify-content: center;
+  flex: none;
+  overflow: hidden;
   background: var(--color-raised);
-  color: var(--color-text);
-  box-shadow: var(--shadow-lift);
-  font-family: var(--font-sans);
+  color: var(--color-text-dim);
 }
-.dragCard img { width: 56px; height: 32px; object-fit: cover; border-radius: var(--radius-tag); }
-.dragCard div { display: flex; flex-direction: column; }
-.dragCard strong { font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
-.dragCard span { font-size: var(--type-meta-size); color: var(--color-text-muted); }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.row .thumb { width: 50px; height: 28px; border-radius: 5px; }
+.tile .thumb { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius-small); }
+.row:is(:hover, [aria-selected="true"]) .thumb { background: var(--color-panel); }
+.thumb.sound { background: var(--clip-audio); color: var(--clip-audio-ink); }
+.thumb[data-state="failed"] { flex-direction: column; gap: 2px; }
+.thumbLabel { font-size: 11px; line-height: 14px; }
+.tile[data-problem] .thumb { padding-bottom: 14px; color: var(--color-warning); }
+/* On the timeline. */
+.used { position: absolute; top: 6px; left: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-viewer-white); box-shadow: 0 0 0 1px var(--color-picture-tag); }
+.row .used { top: 3px; left: 3px; }
+
+/* What a picture is called and how long it is, while it is pointed at, focused or picked. Seen or not, both are read out. */
+.tileName {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 20px 7px 5px;
+  border-radius: 0 0 var(--radius-small) var(--radius-small);
+  background: linear-gradient(to top, color-mix(in srgb, var(--color-viewer-black) 94%, transparent), color-mix(in srgb, var(--color-viewer-black) 88%, transparent) 20px, transparent);
+  color: var(--color-viewer-white);
+  font-size: 11.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.length { position: absolute; top: 5px; right: 5px; padding: 0 5px; border-radius: 5px; background: var(--color-picture-tag); color: var(--color-viewer-white); font-size: 10.5px; line-height: 15px; font-variant-numeric: tabular-nums; }
+.tileName, .length { opacity: 0; }
+.tile:is(:hover, :focus-visible, [aria-selected="true"]) :is(.tileName, .length), .tile[data-problem] .tileName, .grid[data-names] .tileName { opacity: 1; }
+
+/* The room of the items not drawn; it ends where the next one starts, so the gap after it is taken back. */
+.spacer { flex: none; grid-column: 1 / -1; }
+.grid > .spacer { margin-block-end: calc(-1 * var(--space-8)); }
+
+.waveWait { display: inline-flex; }
+.tileWave { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tileWave path { fill: var(--clip-audio-wave); }
+
+.rejected { display: flex; flex-direction: column; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.rejected li { display: flex; gap: 6px; }
+.rejected svg { flex: none; margin-top: 2px; color: var(--color-error); }
+.rejected strong { color: var(--color-text); font-weight: var(--weight-semibold); }
+
+.drop {
+  position: absolute;
+  inset: 0 var(--space-8) var(--space-8);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-control);
+  background: var(--color-selected);
+  box-shadow: inset 0 0 0 1.5px var(--color-accent);
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: var(--weight-semibold);
+  opacity: 0.96;
+  pointer-events: none;
+}

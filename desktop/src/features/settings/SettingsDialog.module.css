@@ -82,7 +82,7 @@
 .providerText { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .providerName { font-weight: var(--weight-semibold); }
 .providerStatus { color: var(--color-text-dim); }
-.providerStatus[data-tone="ok"] { color: var(--meter-ok); }
+.providerStatus[data-tone="ok"] { color: var(--color-ok); }
 .providerStatus[data-tone="warn"] { color: var(--color-warning); }
 .note,
 .lead { color: var(--color-text-dim); }

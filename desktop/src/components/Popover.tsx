@@ -6,7 +6,7 @@ import styles from "./Popover.module.css";
  * A popover attached to the control that opens it. Escape or an outside click
  * closes it and returns focus to the trigger. It renders at the body with fixed positioning,
  * opens on its preferred side, flips to the other side when that has more room, and shifts to
- * stay inside the window.
+ * stay inside the window. A dialog that opens closes it, unless the popover belongs to that dialog.
  */
 export function Popover({
   open,
@@ -74,9 +74,14 @@ export function Popover({
         ref.current?.querySelector<HTMLElement>("[data-popover-trigger]")?.focus();
       }
     };
+    const onDialog = (e: Event) => {
+      if (!(e.target as Node).contains(ref.current)) onClose();
+    };
+    document.addEventListener(DIALOG_OPENED, onDialog);
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey, true);
     return () => {
+      document.removeEventListener(DIALOG_OPENED, onDialog);
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey, true);
     };
@@ -95,6 +100,9 @@ export function Popover({
     </div>
   );
 }
+
+/** What a DialogFrame sends from its box when it opens. */
+export const DIALOG_OPENED = "tomada:dialog-opened";
 
 /** Distance kept from the window edges. */
 const EDGE = 8;

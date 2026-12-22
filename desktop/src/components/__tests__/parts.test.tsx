@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -57,6 +57,8 @@ it("Tabs move and choose with the arrow keys, as tabs or as a value", async () =
   await user.tab();
   await user.keyboard("{End}{ArrowRight}{ArrowRight}");
   expect(screen.getByRole("radio", { name: "b", checked: true })).toHaveFocus();
+  await user.keyboard("{ArrowUp}{ArrowUp}{ArrowDown}{ArrowUp}");
+  expect(screen.getByRole("radio", { name: "c", checked: true })).toHaveFocus();
 });
 
 it("Slider says each step while dragged and saves once, on release, no further than its limit", () => {
@@ -190,6 +192,49 @@ describe("DialogFrame", () => {
     expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
+  it("opened by a key over a popover, closes the popover, has Escape to itself, and gives the focus back to the trigger", async () => {
+    const user = userEvent.setup();
+    function Host() {
+      const [pop, setPop] = useState(false);
+      const [asked, setAsked] = useState(false);
+      useEffect(() => {
+        const onKey = (e: KeyboardEvent) => e.key === "?" && setAsked(true);
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+      }, []);
+      return (
+        <>
+          <Popover
+            open={pop}
+            onClose={() => setPop(false)}
+            label="Model"
+            trigger={
+              <button data-popover-trigger aria-expanded={pop} onClick={() => setPop(true)}>
+                Model
+              </button>
+            }
+          >
+            <button>Opus</button>
+          </Popover>
+          {asked && (
+            <DialogFrame title="Settings" width={300} onClose={() => setAsked(false)}>
+              <button>Save</button>
+            </DialogFrame>
+          )}
+        </>
+      );
+    }
+    render(<Host />);
+    await user.click(screen.getByRole("button", { name: "Model" }));
+    screen.getByRole("button", { name: "Opus" }).focus();
+    await user.keyboard("?");
+    expect(screen.queryByRole("dialog", { name: "Model" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Model" })).toHaveFocus();
   });
 
   function Host({ onClose, alert = false }: { onClose: () => void; alert?: boolean }) {

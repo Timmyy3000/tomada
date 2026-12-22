@@ -3,7 +3,7 @@ import styles from "./Tabs.module.css";
 
 /**
  * A few choices side by side, one of them on: the pages of a panel or dialog, or with `choice` a value (radio
- * buttons). Arrow keys, Home and End move and choose; Tab goes on to what follows. With `id`, a tab is
+ * buttons). Arrow keys (up and down too for a value), Home and End move and choose; Tab goes on to what follows. With `id`, a tab is
  * `<id>-tab-<value>` and names its panel `<id>-panel-<value>`, which the caller gives its role and id.
  */
 export function Tabs<T extends string>({
@@ -29,7 +29,8 @@ export function Tabs<T extends string>({
   const onKeyDown = (e: KeyboardEvent) => {
     const n = options.length;
     const i = options.findIndex((o) => o.value === value);
-    const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 + n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : null;
+    const key = choice ? e.key.replace("Down", "Right").replace("Up", "Left") : e.key;
+    const to = key === "ArrowRight" ? i + 1 : key === "ArrowLeft" ? i - 1 + n : key === "Home" ? 0 : key === "End" ? n - 1 : null;
     if (to === null || disabled) return;
     e.preventDefault();
     onChange(options[to % n]!.value);

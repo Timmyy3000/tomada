@@ -46,8 +46,14 @@ it("Escape allows nothing and doesn't ask again; Media still offers each file", 
   await user.keyboard("{Escape}");
   expect(said).toHaveBeenCalledWith(ids, false);
   expect(dialog()).toBeNull();
-  await user.click(screen.getAllByRole("button", { name: "Allow" })[0]!);
+  // The first that needs help is explained at the foot, and so is any other once it is picked.
+  expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+  act(() => store.getState().selectAsset(ids[0]!));
+  await user.click(screen.getByRole("button", { name: "Allow" }));
   expect(said).toHaveBeenLastCalledWith([ids[0]], true);
+  act(() => store.getState().selectAsset(ids[1]!));
+  await user.click(screen.getByRole("button", { name: "Allow" }));
+  expect(said).toHaveBeenLastCalledWith([ids[1]], true);
   // One added later is asked about on its own.
   const p = store.getState().project!;
   act(() => store.setState({ project: { ...p, media: [...p.media, { ...p.media[0]!, id: "new", status: "noPreview", asks: { path: "D:\\new.mp4", network: false, refused: false } }] } }));
