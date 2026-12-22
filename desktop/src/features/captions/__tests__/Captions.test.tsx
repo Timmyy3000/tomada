@@ -27,34 +27,34 @@ const pick = async (user: ReturnType<typeof userEvent.setup>, field: string, opt
 };
 /** Through setup to a finished transcription of A1. */
 const generate = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-  await pick(user, "Audio source", "A1 · Audio");
+  await user.click(screen.getByRole("button", { name: "Generate" }));
+  await pick(user, "Voices from", "A1 · Audio");
   await user.click(screen.getByRole("button", { name: "Generate captions" }));
 };
 
 describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
-  it("starts empty with Auto captions and Import SRT, Captions selected beside Titles", async () => {
+  it("starts empty with Generate and Import SRT, Captions selected beside Titles", async () => {
     await setup();
     expect(screen.getByRole("tab", { name: "Captions" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tab", { name: "Titles" })).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByRole("heading", { name: "No transcript yet" })).toBeInTheDocument();
-    expect(screen.getByText("Generate captions on this device or import an SRT file.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Auto captions/ })).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "No captions yet" })).toBeInTheDocument();
+    expect(screen.getByText("Tomada can write them from the voices in your film. It runs on this computer, so your audio stays here.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Import SRT" })).toBeEnabled();
   });
 
-  it("keeps Auto captions off without audio, and says why; Import SRT stays", async () => {
+  it("keeps Generate off without audio, and says why; Import SRT stays", async () => {
     const { store } = await setup();
     await act(() => store.getState().edit({ type: "delete", clipIds: ["c-interview-a", "c-music"] }, "x"));
-    expect(screen.getByRole("button", { name: /Auto captions/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
     expect(screen.getByText("Add audio to generate captions.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import SRT" })).toBeEnabled();
   });
 
   it("asks which audio when there are several, and defaults to the selected one", async () => {
     const { store, user, view } = await setup();
-    await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-    expect(screen.getByRole("button", { name: /^Audio source/ })).toHaveTextContent("Choose audio");
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(screen.getByRole("button", { name: /^Voices from/ })).toHaveTextContent("Choose audio");
     expect(screen.getByRole("button", { name: "Generate captions" })).toBeDisabled();
     // The language list waits for the device check, which can be slow on CI.
     await user.click(await screen.findByRole("button", { name: /^Spoken language/ }));
@@ -68,16 +68,16 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
         <TextPanel />
       </StoreContext.Provider>,
     );
-    await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-    expect(screen.getByRole("button", { name: /^Audio source/ })).toHaveTextContent("A1 · Audio");
-    expect(screen.getByRole("button", { name: /^Audio source/ }).textContent).toContain("A1\u2002·\u2002Audio");
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(screen.getByRole("button", { name: /^Voices from/ })).toHaveTextContent("A1 · Audio");
+    expect(screen.getByRole("button", { name: /^Voices from/ }).textContent).toContain("A1\u2002·\u2002Audio");
     expect(screen.getByRole("button", { name: "Generate captions" })).toBeEnabled();
   });
 
   it("tells the model's size before downloading it, shows the bytes, and can cancel", async () => {
     const { user } = await setup(new FixtureClient({ transcribeTick: 20 }));
-    await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-    expect(await screen.findByText("Captions are made on this device with a speech model of 148 MB. Your audio stays here.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByText("This needs a speech model first: 148 MB, once. Your audio stays here.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Generate captions" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Download model" }));
     await waitFor(() => expect(screen.getByText(/of 148 MB$/)).toBeInTheDocument());
@@ -130,8 +130,8 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     const old = captionTrack([{ id: "k", start: 0, end: 30, text: "Kept" }]);
     await act(() => store.getState().edit({ type: "setCaptions", captions: old }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));
-    await user.click(screen.getByRole("menuitem", { name: "Generate captions again" }));
-    await pick(user, "Audio source", "A1 · Audio");
+    await user.click(screen.getByRole("menuitem", { name: "Generate again" }));
+    await pick(user, "Voices from", "A1 · Audio");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
     await user.click(screen.getByRole("button", { name: "Replace" }));
     expect(store.getState().captionJob?.status).toBe("running");
@@ -152,11 +152,11 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
 describe("Text → Captions: when it doesn't work (18I, failure, replace)", () => {
   it("says no speech was detected, and offers another audio source or an SRT", async () => {
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: /Auto captions/ }));
-    await pick(user, "Audio source", "A2 · Music");
+    await user.click(screen.getByRole("button", { name: "Generate" }));
+    await pick(user, "Voices from", "A2 · Music");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
-    expect(await screen.findByRole("heading", { name: "No speech detected" })).toBeInTheDocument();
-    expect(screen.getByText("Try another audio source or import an SRT file.")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "No speech in this audio" })).toBeInTheDocument();
+    expect(screen.getByText("Choose another sound, or import an SRT file.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import SRT" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Choose audio" }));
     expect(screen.getByRole("button", { name: "Generate captions" })).toBeInTheDocument();
@@ -180,22 +180,28 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
     const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "setCaptions", captions: captionTrack([{ id: "k", start: 0, end: 30, text: "Corrected" }]) }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));
-    await user.click(screen.getByRole("menuitem", { name: "Generate captions again" }));
-    await pick(user, "Audio source", "A1 · Audio");
+    await user.click(screen.getByRole("menuitem", { name: "Generate again" }));
+    await pick(user, "Voices from", "A1 · Audio");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
-    expect(screen.getByRole("heading", { name: "Replace existing captions?" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const question = screen.getByRole("alertdialog", { name: "Replace the captions?" });
+    expect(question).toHaveTextContent("New captions take the place of the one line. Undo brings them back.");
+    expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
     expect(store.getState().captionJob).toBeNull();
     expect(cues(store).map((c) => c.text)).toEqual(["Corrected"]);
   });
 
-  it("is unavailable with the reason where the client can't transcribe", async () => {
+  it("offers only what works where the client can't transcribe: an SRT file or the agent", async () => {
     const client = new FixtureClient();
     const real = client.unsupported.bind(client);
     vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "transcribe" ? "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions." : real(cap)));
-    await setup(client);
-    expect(screen.getByRole("button", { name: /Auto captions/ })).toBeDisabled();
-    expect(screen.getByText("Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.")).toBeInTheDocument();
+    const { store, user } = await setup(client);
+    expect(screen.queryByRole("button", { name: "Generate" })).toBeNull();
+    expect(screen.getByText("Import an SRT file, or ask the agent to add captions.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import SRT" })).toBeEnabled();
+    await act(() => store.getState().edit({ type: "setCaptions", captions: captionTrack([{ id: "k", start: 0, end: 30, text: "Kept" }]) }, "x"));
+    await user.click(screen.getByRole("button", { name: "Caption options" }));
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Import SRT", "Style in Properties", "Hide captions"]);
   });
 });
 
@@ -276,6 +282,35 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     expect(store.getState().toast?.text).toBe("Corrected the caption at 0:12");
   });
 
+  it("marks the line being said, shows its style in Properties, and hides the captions from its menu", async () => {
+    const { store, user } = await withCaptions();
+    const line = (name: string) => screen.getByRole("button", { name }).closest("li");
+    act(() => store.getState().seek(500));
+    expect(line("0:16, Let it steep for a minute.")).toHaveAttribute("data-now");
+    act(() => store.getState().seek(300));
+    expect(line("0:16, Let it steep for a minute.")).not.toHaveAttribute("data-now");
+    act(() => store.getState().seek(500));
+    await user.click(screen.getByRole("button", { name: "Caption options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Style in Properties" }));
+    expect(store.getState().selectedCueId).toBe("c");
+    await user.click(screen.getByRole("button", { name: "Caption options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Hide captions" }));
+    expect(store.getState().project!.sequence.captions!.hidden).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Caption options" }));
+    expect(screen.getByRole("menuitem", { name: "Show captions" })).toBeInTheDocument();
+  });
+
+  it("says how to ask for a title, and takes the focus to the agent", async () => {
+    const { user } = await setup();
+    const composer = document.body.appendChild(document.createElement("div"));
+    composer.dataset.testid = "composer";
+    composer.innerHTML = "<textarea></textarea>";
+    await user.click(screen.getByRole("tab", { name: "Titles" }));
+    await user.click(screen.getByRole("button", { name: "Ask the agent" }));
+    await waitFor(() => expect(composer.firstChild).toHaveFocus());
+    composer.remove();
+  });
+
   it("filters lines by search", async () => {
     const { user } = await withCaptions();
     await user.click(screen.getByRole("button", { name: "Search the transcript" }));
@@ -293,15 +328,15 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     await act(() => store.getState().edit({ type: "trim", clipId: "c-interview-a", edge: "end", delta: -30 }, "x"));
     await waitFor(() => expect(cues(store)).toHaveLength(5), { timeout: 5000 });
     expect(audioChanged(store.getState().project!.sequence)).toBe(true);
-    expect(screen.getByText("Audio changed. Generate captions again.")).toBeInTheDocument();
+    expect(screen.getByText("The voices have changed since these lines were written.")).toBeInTheDocument();
   });
 
   it("leaves a locked track alone: no generating or importing over it, with the reason (review)", async () => {
     const { store, user } = await withCaptions();
     await act(() => store.getState().edit({ type: "captionTrack", patch: { locked: true } }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));
-    for (const name of ["Generate captions again", "Import SRT"]) {
-      expect(screen.getByRole("menuitem", { name })).toBeDisabled();
+    for (const name of ["Generate again", "Import SRT"]) {
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
       expect(screen.getByRole("menuitem", { name })).toHaveAttribute("title", "The captions track is locked.");
     }
     await act(() => store.getState().generateCaptions("t-a1", "en"));
@@ -328,8 +363,8 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     const { store, user } = await setup();
     await generate(user);
     await waitFor(() => expect(cues(store)).toHaveLength(5));
-    expect(screen.queryByText("Audio changed. Generate captions again.")).toBeNull();
+    expect(screen.queryByText("The voices have changed since these lines were written.")).toBeNull();
     await act(() => store.getState().edit({ type: "trim", clipId: "c-interview-a", edge: "end", delta: -30 }, "x"));
-    expect(screen.getByText("Audio changed. Generate captions again.")).toBeInTheDocument();
+    expect(screen.getByText("The voices have changed since these lines were written.")).toBeInTheDocument();
   });
 });
