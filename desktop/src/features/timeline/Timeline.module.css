@@ -17,9 +17,10 @@
 .root svg:global(.lucide) { stroke-width: 1.8; }
 .toolbar { container-type: inline-size; display: flex; align-items: center; gap: var(--space-4); height: 42px; padding: 0 10px 0 var(--space-16); flex: none; }
 /* Fit is where most films stand: said by the icon alone, without a box. */
-.toolbar :global(button[aria-pressed="true"]):not(:hover) { background: transparent; }
-.timecode { flex: none; display: flex; gap: 10px; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); white-space: nowrap; }
-.total { color: var(--color-text-dim); font-weight: var(--weight-regular); }
+.toolbar :global(button[aria-pressed="true"]):not(:hover) { background: transparent; color: var(--color-text-muted); }
+.timecode { flex: none; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); white-space: nowrap; }
+/* 10 px from the time, 3 of them the space between the two. */
+.total { margin-left: 6.8px; color: var(--color-text-dim); font-weight: var(--weight-regular); }
 /* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
 .steady { display: inline-grid; }
 .steady > * { grid-area: 1 / 1; }
@@ -128,7 +129,6 @@
 /* With the mixer open: its level after its kind; the row something is selected on has a ground. */
 .header[data-mixer] > .kind { left: 12.5px; }
 .header[data-mixer][data-on]::before { content: ""; position: absolute; inset: 0 8px; border-radius: 10px; background: var(--color-raised); }
-.toolbar[data-mixer] { gap: var(--space-8); }
 /* Names on hover (title) and keyboard focus (this label; clip-path rounds it, so it isn't mistaken for a focus ring). */
 :global(html[data-input="keyboard"]) .kind[data-name]:focus-visible::after {
   content: attr(data-name);
@@ -166,7 +166,7 @@
 .pickHint { flex: 1; min-width: 0; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .root[data-picking] .clip { cursor: default; }
 /* What a press would take: with the razor, or picking. */
-.root:is([data-picking], [data-tool="razor"]) .clip:not([data-selected]):hover::after { content: ""; position: absolute; inset: 0; border: 1.5px solid var(--color-accent); border-radius: inherit; pointer-events: none; }
+.root:is([data-picking], [data-tool="razor"]) .clip:not([data-selected]):hover::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 1.5px var(--color-accent); border-radius: inherit; pointer-events: none; }
 .root[data-picking] .ruler, .root[data-picking] .lane { cursor: default; }
 .pickFill { position: absolute; top: 28px; bottom: 8px; z-index: 2; background: var(--color-accent); opacity: 0.13; pointer-events: none; }
 .pickEdge { position: absolute; top: 28px; bottom: 8px; z-index: 2; width: 1px; background: var(--color-accent); pointer-events: none; }
@@ -219,10 +219,11 @@
 /* Pictures and sound: the name on a row of its own over them. */
 .clip:is([data-audio], [data-film]) { align-items: flex-start; font-size: 11px; }
 .clip[data-audio] { min-width: 16px; }
-.clip[data-selected] { color: var(--clip-selected-ink); }
+.clip[data-selected]:not([data-film]) { color: var(--clip-selected-ink); }
 .clip:is([data-tone="text"], [data-tone="graphic"])[data-selected] { background: var(--clip-selected); }
-/* Over the pictures too, which a shadow of the clip itself would lie under. */
-.clip[data-selected]::after { content: ""; position: absolute; inset: 0; border: 1.5px solid var(--color-accent); border-radius: inherit; pointer-events: none; }
+/* Its edge, and once more over the pictures, which lie on the clip's own. A shadow, since a border of 1.5 px is drawn as 1. */
+.clip[data-selected], .clip[data-selected]::after { box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.clip[data-selected]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .clip[data-locked] { cursor: not-allowed; }
 .clip[draggable="true"] { cursor: copy; }
 /* The pictures, side by side from the clip's start. */
@@ -267,7 +268,7 @@
 /* Where a clip was, and what a trim takes away. */
 .was { position: absolute; border: 1px dashed var(--color-text-dim); border-radius: var(--radius-clip); pointer-events: none; }
 .gone { position: absolute; z-index: 1; border: 1.5px dashed var(--color-text-muted); border-radius: var(--radius-clip); background: color-mix(in srgb, var(--color-panel) 74%, transparent); pointer-events: none; }
-.clip[data-lifted] { z-index: 2; box-shadow: var(--shadow-lift); }
+.clip[data-lifted] { z-index: 2; box-shadow: inset 0 0 0 1.5px var(--color-accent), var(--shadow-lift); }
 /* The razor's cut, over the window: it follows the pointer, not the rows. */
 .cutLine { position: fixed; z-index: 5; width: 0; border-left: 1.5px dashed var(--color-primary); pointer-events: none; }
 
@@ -310,6 +311,9 @@
   .lane { transition: opacity var(--motion-quick); }
 }
 
+/* What a level change does, over the end of its first ramp. Beside the clip, not in it: it stands out over its top. */
+.gainTag { position: absolute; z-index: 2; top: -6px; min-width: 54px; padding: 0 6px; border: 1px solid var(--color-control-border); border-radius: 7px; background: var(--color-hover); color: var(--color-text); font-size: 11.5px; line-height: 20px; text-align: center; white-space: nowrap; pointer-events: none; }
+.clip:active ~ .gainTag { display: none; } /* the readout says it while the line is dragged */
 /* A sound clip's volume, over its waveform. Wide invisible strokes take the drags; the clip's trim zones sit above them
    and win. */
 .gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }

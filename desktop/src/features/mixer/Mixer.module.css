@@ -1,5 +1,6 @@
 /* The mixer in the timeline: each track's level in its own head, 8 px in from both sides. */
 .title { flex: none; margin: 0; font-size: 14px; line-height: 18px; font-weight: var(--weight-semibold); }
+.says[data-count] { color: var(--color-text-dim); }
 .says { flex: 1; min-width: 0; margin-left: 4px; overflow: hidden; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; }
 
 /* In a track's head: after its kind icon, to 16 px from the lanes. */

@@ -35,7 +35,7 @@ const tiles = new WeakMap<Peaks, Map<string, Float32Array>>();
 
 /**
  * Heights (barHeight, 0..1) of the bars `index * TILE` up to the next tile, at `pps` px a second: each the loudest
- * sample in its own PITCH px of time. Cached per decoded sound, zoom and tile, so scrolling reuses them and only a new
+ * sample in its own PITCH px of time, or -1 until something shows it: a short clip needs a few of them. Cached per decoded sound, zoom and tile, so scrolling reuses them and only a new
  * zoom works them out again.
  */
 export function waveTile(peaks: Peaks, pps: number, index: number): Float32Array {
@@ -44,11 +44,7 @@ export function waveTile(peaks: Peaks, pps: number, index: number): Float32Array
   const key = `${pps}:${index}`;
   let t = byKey.get(key);
   if (t) return t;
-  t = new Float32Array(TILE);
-  for (let c = 0; c < TILE; c++) {
-    const j = index * TILE + c;
-    t[c] = barHeight(levelAt(peaks, (j * PITCH) / pps, ((j + 1) * PITCH) / pps));
-  }
+  t = new Float32Array(TILE).fill(-1);
   // ponytail: per-sound FIFO, not a global LRU; a long session of zooming many sounds holds MAX_TILES each.
   if (byKey.size >= MAX_TILES) byKey.delete(byKey.keys().next().value!);
   byKey.set(key, t);
@@ -118,7 +114,9 @@ export const Waveform = memo(function Waveform({
           tile = waveTile(peaks, pps, k);
           tileIndex = k;
         }
-        level = tile![j - k * TILE]!;
+        const c = j - k * TILE;
+        level = tile![c]!;
+        if (level < 0) level = tile![c] = barHeight(levelAt(peaks, a / pps, b / pps));
       }
       // Its place on the grid, but whole inside the clip.
       const x = Math.min(Math.max((j + 0.5) * PITCH - offset, from + BAR / 2), to - BAR / 2);

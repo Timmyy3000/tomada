@@ -29,8 +29,7 @@ describe("Undo in the editor top bar (decision 0037)", () => {
 
     const before = store.getState().project!.sequence.clips.length;
     act(() => store.getState().selectClips(["c-beach"]));
-    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Delete selection" })));
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
     expect(store.getState().project!.sequence.clips.length).toBeLessThan(before);
     expect(undo).toBeEnabled();
     await act(async () => fireEvent.click(undo));

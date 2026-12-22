@@ -10,7 +10,7 @@ import { clipColor, clipTone, colorVar, isAudioTrack } from "./trackStyle";
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
 import { soundLayout, Waveform } from "./Waveform";
-import { GainLine } from "./GainLine";
+import { fmt, GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 import { ClipFxBadge } from "../effects/ClipFxBadge";
 
@@ -129,7 +129,9 @@ export const ClipView = memo(function ClipView({
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
   const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
-  return (
+  const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
+  const pps = (drawW / dur) * fps;
+  const body = (
     <div
       className={styles.clip}
       style={style}
@@ -173,12 +175,12 @@ export const ClipView = memo(function ClipView({
             {name}
           </span>
           {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
-          {(over || selected) && (
+          {levels && (
             <GainLine
               clipId={clip.id}
-              levels={levelsOf(clip, fps, 0)}
+              levels={levels}
               duration={dur / fps}
-              pps={(drawW / dur) * fps}
+              pps={pps}
               width={drawW}
               top={lay.waveTop}
               bottom={height - 3}
@@ -208,6 +210,21 @@ export const ClipView = memo(function ClipView({
         </>
       )}
     </div>
+  );
+  if (!selected || !levels?.gains.length) return body;
+  return (
+    <>
+      {body}
+      {levels.gains.map((g, i) => {
+        // Where the ramp has come to its level; a change too short for it goes without.
+        const at = (g.offset + g.ramp) * pps;
+        return (g.duration - 2 * g.ramp) * pps < 72 ? null : (
+          <span key={g.id ?? i} className={styles.gainTag} style={{ left: timeToX(start, ppf) + at + 14 }} aria-hidden>
+            {fmt(g.gainDb)}
+          </span>
+        );
+      })}
+    </>
   );
 });
 

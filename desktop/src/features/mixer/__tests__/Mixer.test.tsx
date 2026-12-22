@@ -57,6 +57,20 @@ describe("the mixer, in the timeline", () => {
     expect(lane("t-a1")!.style.left).toBe("76px");
   });
 
+  it("shows more sound tracks than fit in slim rows, and no picture row for a film without pictures", async () => {
+    const store = await setup();
+    const p = store.getState().project!;
+    const sound = p.sequence.tracks.find((t) => t.id === "t-a1")!;
+    act(() => {
+      store.setState({ project: { ...p, sequence: { ...p.sequence, tracks: Array.from({ length: 7 }, (_, i) => ({ ...sound, id: `t-a${i + 1}`, ref: `A${i + 1}` })), clips: p.sequence.clips.filter((c) => c.trackId.startsWith("t-a")) } } });
+      store.getState().setMixerOpen(true);
+    });
+    const row = (n: number) => document.querySelector<HTMLElement>(`[data-track-id="t-a${n}"]`)!;
+    expect([row(1).style.height, parseFloat(row(2).style.top) - parseFloat(row(1).style.top)]).toEqual(["30px", 34]);
+    expect(bar()).toHaveTextContent("7 tracks");
+    expect(screen.queryByRole("button", { name: /^Picture/ })).toBeNull();
+  });
+
   it("lists each sound track with mute (saved) and solo (listening only)", async () => {
     const store = await setup();
     act(() => store.getState().setMixerOpen(true));

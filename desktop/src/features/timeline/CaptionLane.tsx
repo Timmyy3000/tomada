@@ -70,7 +70,7 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
 
   return (
     <div className={styles.row} style={{ top, height: CC_LANE }} data-captions="" data-locked={track.locked || undefined}>
-      <div className={styles.header} style={{ height: CC_LANE, width: headerWidth }} data-head data-on={!!selected || undefined}>
+      <div className={styles.header} style={{ height: CC_LANE, width: headerWidth }} data-head>
         <button
           type="button"
           className={styles.kind}

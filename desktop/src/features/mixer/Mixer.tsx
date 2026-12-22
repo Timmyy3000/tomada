@@ -6,7 +6,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { clock } from "../timeline/names";
 import { isAudioTrack } from "../timeline/trackStyle";
 import timeline from "../timeline/Timeline.module.css";
-import { clampDb, dbText, formatDb, soundName, useMeters } from "./levels";
+import { clampDb, dbText, FEW_SOUNDS, formatDb, soundName, useMeters } from "./levels";
 import { Level, Meter } from "./Strip";
 import styles from "./Mixer.module.css";
 
@@ -28,6 +28,7 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
   const names = (of: Track[]) => list(of.map((t) => soundName(t, sound)));
   const alone = sound.filter((t) => t.soloed);
   const muted = sound.filter((t) => t.muted);
+  const many = sound.length > FEW_SOUNDS;
   const master = seq.masterGainDb ?? 0;
   const levelled = sound.filter((t) => (t.gainDb ?? 0) !== 0);
   const edit = api.getState().edit;
@@ -43,17 +44,17 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
   return (
     <div className={timeline.toolbar} role="toolbar" aria-label="Audio mixer" data-mixer>
       <h2 className={styles.title}>Mixer</h2>
-      <span className={styles.says} role="status">
+      <span className={styles.says} role="status" data-count={(many && !loud && !alone.length) || undefined}>
         {loud
           ? `Too loud at ${clock(loud.at, seq.fps)}, by ${loud.by.toFixed(1)} dB. It will crackle.`
           : alone.length
             ? `Playing ${names(alone)} alone. Exports keep every track.`
-            : muted.length
-              ? `${names(muted)} ${muted.length === 1 ? "is" : "are"} muted here and in exports.`
-              : sound.length === 0
-                ? "No sound tracks yet."
-                : sound.length > 5
-                  ? `${sound.length} tracks`
+            : many
+              ? `${sound.length} tracks`
+              : muted.length
+                ? `${names(muted)} ${muted.length === 1 ? "is" : "are"} muted here and in exports.`
+                : sound.length === 0
+                  ? "No sound tracks yet."
                   : null}
       </span>
       {loud ? (

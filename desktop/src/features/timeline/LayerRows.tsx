@@ -6,6 +6,7 @@ import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } f
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { Keep } from "./Keep";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
 import { movedBy, trimmedTo } from "./names";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
@@ -191,37 +192,44 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const { top: down, height } = places.rows[i]!;
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
-        const Icon = row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? Type : Shapes;
+        const Icon = row.layers.every((l) => l.kind === "text") ? Type : Shapes;
         const name = row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`;
         // Its arrow opens every group on it, and closes them once all are open.
         const groups = row.bars.filter((b) => b.items);
         const shut = groups.filter((b) => !open.includes(b.key));
+        const lit = selected.length > 0 && row.bars.some((b) => sameIds(b, selected));
         const group = groups.length ? { open: !shut.length, toggle: () => (shut.length ? shut : groups).forEach((b) => api.getState().toggleLayerGroup(b.key)) } : undefined;
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
-            <div className={styles.header} style={{ height, width: headerWidth }} data-head data-inside={row.inside ? "" : undefined} data-on={(selected.length > 0 && row.bars.some((b) => sameIds(b, selected))) || undefined}>
-              {group && (
-                <button type="button" className={styles.arrow} aria-label={`${group.open ? "Close" : "Open"} ${groups.length === 1 ? groups[0]!.label : `${groups.length} groups`}`} aria-expanded={group.open} onClick={group.toggle}>
-                  <ChevronRight size={12} aria-hidden />
-                </button>
+            {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
+            <Keep deps={[row, open, height, headerWidth, lit, menu]}>
+              {() => (
+                <div className={styles.header} style={{ height, width: headerWidth }} data-head data-inside={row.inside ? "" : undefined} data-on={lit || undefined}>
+                  {group && (
+                    <button type="button" className={styles.arrow} aria-label={`${group.open ? "Close" : "Open"} ${groups.length === 1 ? groups[0]!.label : `${groups.length} groups`}`} aria-expanded={group.open} onClick={group.toggle}>
+                      <ChevronRight size={12} aria-hidden />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.kind}
+                    aria-label={`Row of ${name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menu?.key === row.key}
+                    title={`${name}. Click for its menu.`}
+                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget })}
+                  >
+                    <Icon size={row.inside ? 13 : 15} aria-hidden />
+                  </button>
+                  <HeadSwitch name={name} layers={row.layers} group={row.inside} />
+                </div>
               )}
-              <button
-                type="button"
-                className={styles.kind}
-                aria-label={`Row of ${name}`}
-                aria-haspopup="menu"
-                aria-expanded={menu?.key === row.key}
-                title={`${name}. Click for its menu.`}
-                onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget })}
-              >
-                <Icon size={row.inside ? 13 : 15} aria-hidden />
-              </button>
-              <HeadSwitch name={name} layers={row.layers} group={row.inside} />
-            </div>
+            </Keep>
             <div
               className={styles.lane}
               style={{ left: headerWidth, width }}
               data-inside={row.inside ? "" : undefined}
+              data-dim={stateOf(row.layers, "hidden") === true || undefined}
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget && e.button === 0 && !picking) api.getState().selectClips([]);
               }}
@@ -277,7 +285,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
-      data-tone={bar.layers.some((l) => l.kind === "text") ? "text" : undefined}
+      data-tone={bar.layers.every((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
       data-open={open || undefined}
       data-hidden={hidden === true || undefined}
