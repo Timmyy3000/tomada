@@ -152,9 +152,9 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     };
     let_go(&ws, 20);
     // A machine that stalls for a second right after a preview finds its decoder gone already: try again.
-    let mut at_100 = String::new();
-    let waits = (0..5).any(|_| {
-        at_100 = ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256;
+    // Each time a frame not drawn before: one that was comes from memory and needs no decoder.
+    let waits = (120..125).any(|frame| {
+        ws.render_frame_png(P, "kept.png", None, frame, true).unwrap();
         let kept = ws.kept_decoders();
         assert!(kept <= 1, "one preview keeps one decoder, not {kept}");
         kept == 1
@@ -162,7 +162,7 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     assert!(waits, "a decoder waits after a preview");
     // It goes after about a second; the rest is room for a slow machine.
     let_go(&ws, 5);
-    assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, at_100);
+    assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, kept[0]);
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 101, true).unwrap().pixels_sha256, kept[1]);
 }
 

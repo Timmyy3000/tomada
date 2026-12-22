@@ -64,20 +64,6 @@ fn key_of(name: &str) -> Option<Key> {
     Some(key)
 }
 
-/// Lossless and quick: PNG with fast compression. Decoding checks the
-/// stream's own checksums before the pixel hash is compared.
-fn pack(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(rgb.len() / 3);
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(rgb).ok()?;
-    writer.finish().ok()?;
-    Some(out)
-}
-
 fn unpack(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
     let info = reader.info();
@@ -112,6 +98,8 @@ pub struct FrameCache {
     /// Whether the directory has been read, so `bytes` is its whole size.
     read: bool,
     session: Session,
+    /// The frame stored last: its key, the hash of its pixels and its PNG.
+    last: Option<(Key, [u8; 32], Vec<u8>)>,
 }
 
 impl FrameCache {
@@ -126,7 +114,7 @@ impl FrameCache {
         // The directory is not read here: opening costs the same however full
         // it is. It is read, and brought under its limit, before the first
         // entry is stored and whenever its size is asked for.
-        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default() })
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default(), last: None })
     }
 
     pub fn dir(&self) -> &Path {
@@ -288,7 +276,8 @@ impl FrameCache {
             return;
         }
         let clock = crate::timing::start();
-        let Some(packed) = pack(width, height, rgb) else { return };
+        // The bytes `render_png` writes for this frame.
+        let Ok(packed) = crate::image::encode_png(width, height, rgb, true) else { return };
         let clock = crate::timing::add("cache: pack a frame", clock);
         if (HEADER + packed.len()) as u64 > self.max_bytes {
             return;
@@ -298,10 +287,18 @@ impl FrameCache {
         head.extend(key);
         head.extend(width.to_le_bytes());
         head.extend(height.to_le_bytes());
-        head.extend(Sha256::digest(rgb));
+        let pixels: [u8; 32] = Sha256::digest(rgb).into();
+        head.extend(pixels);
         let clock = crate::timing::add("cache: hash a frame", clock);
         self.store(key, self.path(key), &head, &packed);
+        self.last = Some((*key, pixels, packed));
         crate::timing::add("cache: write a frame", clock);
+    }
+
+    /// The PNG of the frame stored last and the hash of its pixels, if that
+    /// was this one: a preview need not make them again.
+    pub fn take_last(&mut self, key: &Key) -> Option<([u8; 32], Vec<u8>)> {
+        self.last.take().filter(|(of, ..)| of == key).map(|(_, pixels, png)| (pixels, png))
     }
 
     /// Write an entry as a new file renamed into place, and make room for it.
@@ -563,7 +560,7 @@ mod tests {
     #[test]
     fn the_directory_stays_under_its_limit_and_keeps_what_was_used_last() {
         let dir = dir("limit");
-        let one = (HEADER + pack(32, 16, &frame(0)).unwrap().len()) as u64;
+        let one = (HEADER + crate::image::encode_png(32, 16, &frame(0), true).unwrap().len()) as u64;
         let limit = one * 5 + one / 2;
         let mut cache = FrameCache::open(&dir, limit).unwrap();
         for i in 0..5u8 {
