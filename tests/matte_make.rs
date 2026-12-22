@@ -44,6 +44,9 @@ impl Root {
                 &graph,
                 "-fps_mode",
                 "passthrough",
+                // Or some versions round the times to a rate they guess.
+                "-enc_time_base",
+                "demux",
                 "-c:v",
                 "ffv1",
             ])
@@ -356,8 +359,8 @@ fn a_dissolve_plays_on_with_the_matte_past_the_clips_edge() {
 #[test]
 fn uneven_frame_times_keep_the_matte_in_step() {
     let root = Root::new("uneven");
-    // Every third frame comes late, and once two are 8 ms apart.
-    root.film("film.mkv", ",settb=1/1000,setpts='(N*33+12*eq(mod(N\\,3)\\,1)-13*eq(N\\,20))'");
+    // Steady at first; then every third frame comes late, and once two are 8 ms apart.
+    root.film("film.mkv", ",settb=1/1000,setpts='(N*33+gte(N\\,24)*(12*eq(mod(N\\,3)\\,1)-13*eq(N\\,32)))'");
     let mut ws = root.workspace();
     let film = ws.media_import(P, "film.mkv").unwrap();
     assert!(film.warnings.iter().any(|w| w.contains("irregular")), "{:?}", film.warnings);
@@ -488,4 +491,134 @@ fn the_models_are_only_downloaded_when_the_user_agreed() {
         }
     }
     assert!(!root.0.join("models").exists());
+}
+
+/// Nobody from frame 30 on.
+#[derive(Default)]
+struct Leaves(Colours, Vec<i64>, i64);
+
+impl Models for Leaves {
+    fn device(&self) -> String {
+        self.0.device()
+    }
+    fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+        self.1.push(at);
+        self.0.ahead(at, p, low)
+    }
+    fn see(&mut self) -> Result<Vec<f32>> {
+        self.2 = self.1.remove(0);
+        let seen = self.0.see()?;
+        Ok(if self.2 < 30 { seen } else { vec![0.0; seen.len()] })
+    }
+    fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+        if self.2 < 30 {
+            return self.0.pick(ask);
+        }
+        Ok(vec![Candidate {
+            score: 0.1,
+            mask: vec![-8.0; grid::CELLS],
+        }])
+    }
+    fn edges(&mut self, at: i64, part: grid::Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        let seen = self.0.edges(at, part, p, w, h)?;
+        Ok(if at < 30 { seen } else { vec![0.0; seen.len()] })
+    }
+}
+
+#[test]
+fn the_times_someone_was_not_found_can_be_passed_back() {
+    let root = Root::new("leaves");
+    root.film("film.mkv", "");
+    let mut ws = root.workspace();
+    ws.media_import(P, "film.mkv").unwrap();
+    let order = MatteOrder {
+        media: Some("film.mkv".into()),
+        person: on_red(Time::ZERO),
+        ..Default::default()
+    };
+    let made = ws.matte_make_with(P, &order, &mut Leaves::default()).unwrap();
+    let said = made
+        .warnings
+        .iter()
+        .find(|w| w.contains("not found"))
+        .unwrap_or_else(|| panic!("{:?}", made.warnings));
+    let times: Vec<Time> = said.split_whitespace().filter_map(|w| Time::parse(w.trim_end_matches([',', ';']))).collect();
+    assert!(times.len() >= 2 && times[0] > Time::new(9, 10).unwrap() && times[0] < times[1], "{said}");
+    let back = MatteOrder {
+        points: vec![MatteTouch {
+            at: times[0],
+            x: 5.0,
+            y: 5.0,
+            belongs: false,
+        }],
+        ..order
+    };
+    ws.matte_make_with(P, &back, &mut Colours::default()).unwrap();
+}
+
+#[test]
+fn a_clip_within_the_limit_stays_within_it_with_its_dissolves() {
+    let root = Root::new("long");
+    let ok = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x36:r=30:d=126",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(root.0.join("long.mkv"))
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let mut ws = root.workspace();
+    ws.project_create_timeline("long.toma", 64, 36, Time::int(30), None).unwrap();
+    let film = ws.media_import("long.toma", "long.mkv").unwrap().hash;
+    // 3590 frames, and 30 more in the dissolve; and a clip that is too long by itself.
+    let made = json!([
+        { "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": 1, "duration": "359/3" },
+        { "op": "add_clip", "id": "b", "media": film, "stream": "video", "track": 0, "start": "359/3", "source_in": 2, "duration": 5 },
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": 1, "after": 1 },
+        { "op": "add_clip", "id": "c", "media": film, "stream": "video", "track": 1, "start": 0, "source_in": 0, "duration": 125 }]);
+    let head = ws.edit_apply("long.toma", 0, &ops(made), None, None).unwrap().revision;
+    // Stopped before any work: it was not refused for its length.
+    let job = Job::new();
+    job.cancel();
+    ws.set_job(job);
+    let mut ask = |clip: &str| {
+        let order = MatteOrder {
+            clip: Some(clip.into()),
+            ..Default::default()
+        };
+        ws.matte_make_with("long.toma", &order, &mut Colours::default()).unwrap_err()
+    };
+    assert_eq!(ask("a").code, Code::Cancelled);
+    let e = ask("c");
+    assert!(e.code == Code::InvalidRequest && e.message.contains("split_clip"), "{e}");
+    // Nor does the warning recommend a call that is refused.
+    ws.set_job(Job::new());
+    let short = MatteOrder {
+        media: Some("long.mkv".into()),
+        start: Some(Time::ZERO),
+        end: Some(Time::int(1)),
+        ..Default::default()
+    };
+    let short = ws.matte_make_with("long.toma", &short, &mut Colours::default()).unwrap();
+    let masks = json!([{ "op": "set_mask", "clip": "a", "mask": short.mask }, { "op": "set_mask", "clip": "c", "mask": short.mask }]);
+    let head = ws.edit_apply("long.toma", head, &ops(masks), None, None).unwrap().revision;
+    let warnings = ws.timeline_inspect("long.toma", Some(head), None, None).unwrap().warnings;
+    let of = |clip: &str| {
+        warnings
+            .iter()
+            .find(|w| w.contains(&format!("matte of clip {clip}")))
+            .unwrap_or_else(|| panic!("{warnings:?}"))
+    };
+    assert!(of("a").contains("call matte_make with clip a") && !of("a").contains("split_clip"));
+    assert!(of("c").contains("split_clip"));
 }

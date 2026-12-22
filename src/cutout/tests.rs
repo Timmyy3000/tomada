@@ -105,12 +105,17 @@ impl Clip {
     /// Two seconds at 30: red comes from the left and stops touching blue,
     /// who sways. A door stands at the right edge.
     fn new(name: &str) -> Clip {
+        let graph = format!("color=0x202020:s={W}x{H}:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[r];color=0x2828C8:s=60x120:r=30:d=2[b];color=0xC8C83C:s=20x60:r=30:d=2[d];[w][d]overlay=300:60[a];[a][b]overlay='160+4*sin(t*3)':60[c];[c][r]overlay='min(20+t*120,100)':60,format=rgb24");
+        Clip::of(name, &graph)
+    }
+
+    /// Two seconds at 30 of a filter graph.
+    fn of(name: &str, graph: &str) -> Clip {
         let dir = std::env::temp_dir().join(format!("tomada-cutout-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let graph = format!("color=0x202020:s={W}x{H}:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[r];color=0x2828C8:s=60x120:r=30:d=2[b];color=0xC8C83C:s=20x60:r=30:d=2[d];[w][d]overlay=300:60[a];[a][b]overlay='160+4*sin(t*3)':60[c];[c][r]overlay='min(20+t*120,100)':60,format=rgb24");
         let ok = Command::new("ffmpeg")
-            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &graph, "-c:v", "ffv1"])
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", graph, "-c:v", "ffv1"])
             .arg(dir.join("two.mkv"))
             .status()
             .expect("run ffmpeg");
@@ -356,7 +361,7 @@ fn a_point_on_a_wall_takes_writing_with_it_and_leaves_hair() {
         belongs: false,
     };
     let mut alpha = vec![1f32; w * h];
-    Unlike::new(at, &rgb, w).erase(&mut alpha, &rgb, (0, 0, w, h), (w, h), &vec![0.0; CELLS]);
+    Unlike::new(at, &rgb, w).erase(&mut alpha, &rgb, (0, 0, w, h), (w, h), &vec![0.0; CELLS], &vec![0.0; CELLS]);
     let at = |x: usize, y: usize| alpha[y * w + x];
     assert!(at(360, 180) < 0.02 && at(360, 161) < 0.02 && at(380, 195) < 0.02, "wall and writing go");
     assert!(at(360, 201) > 0.98 && at(360, 212) > 0.98, "the head stays to its edge");
@@ -581,13 +586,17 @@ fn a_part_of_a_picture_gives_the_cells_of_the_whole() {
 fn a_part_looked_at_before_does_only_with_the_same_detail() {
     let on = (20, 50, 130, 256);
     let fresh = part_of(on, 720, 404, &[]);
-    assert!(does_for(&fresh, &fresh, on, 720, 404));
+    assert!(does_for(&fresh, &fresh));
     // One drawn for two people holds this one, but shows them smaller.
     let both = part_of((20, 50, 230, 256), 720, 404, &[]);
-    assert!(!does_for(&both, &fresh, on, 720, 404), "{both:?} {fresh:?}");
+    assert!(!does_for(&both, &fresh), "{both:?} {fresh:?}");
+    // One that holds the person but not the room round them would cut hair straight off.
+    let ((x0, y0, x1, y1), net) = fresh;
+    let tight = |by: usize| ((x0, y0 + by, x1, y1), net);
+    assert!(does_for(&tight(0), &fresh) && !does_for(&tight(4), &fresh));
     // One for the other person does not hold this one at all.
     let other = part_of((130, 50, 240, 256), 720, 404, &[]);
-    assert!(!does_for(&other, &fresh, on, 720, 404));
+    assert!(!does_for(&other, &fresh));
     // A size that is ready is taken when it costs no detail, and not otherwise.
     let detail = |p: &(Rect, (usize, usize))| p.1 .0 as f32 / (p.0 .2 - p.0 .0) as f32;
     let used = part_of(on, 720, 404, &[(608, 512)]);
@@ -600,5 +609,234 @@ fn a_part_looked_at_before_does_only_with_the_same_detail() {
             [x0, y0, x1, y1].iter().all(|v| v % 2 == 0) && x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1,
             "{on:?}"
         );
+    }
+}
+
+/// Models that know where the one person is, whatever the picture shows:
+/// for a frame and a place in it, what each of the two says.
+struct Knows<F: Fn(i64, f32, f32) -> (bool, bool)> {
+    who: F,
+    coming: std::collections::VecDeque<i64>,
+    now: i64,
+}
+
+fn knows<F: Fn(i64, f32, f32) -> (bool, bool)>(who: F) -> Knows<F> {
+    Knows {
+        who,
+        coming: Default::default(),
+        now: 0,
+    }
+}
+
+impl<F: Fn(i64, f32, f32) -> (bool, bool)> Models for Knows<F> {
+    fn device(&self) -> String {
+        "stand-in".into()
+    }
+    fn ahead(&mut self, at: i64, _: Vec<f32>, _: Vec<f32>) -> Result<()> {
+        self.coming.push_back(at);
+        Ok(())
+    }
+    fn see(&mut self) -> Result<Vec<f32>> {
+        self.now = self.coming.pop_front().expect("a picture was given first");
+        self.edges(self.now, (0, 0, W, H), Vec::new(), LOW.0, LOW.1)
+    }
+    fn pick(&mut self, _: &Prompt) -> Result<Vec<Candidate>> {
+        let at = |i: usize, size: usize| (i as f32 + 0.5) * size as f32 / G as f32;
+        let mask = (0..CELLS)
+            .map(|i| if (self.who)(self.now, at(i % G, W), at(i / G, H)).0 { 6.0 } else { -6.0 })
+            .collect();
+        Ok(vec![Candidate { score: 0.9, mask }])
+    }
+    fn edges(&mut self, at: i64, (x0, y0, x1, y1): Rect, _: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        let to = |i: usize, n: usize, lo: usize, hi: usize| lo as f32 + (i as f32 + 0.5) * (hi - lo) as f32 / n as f32;
+        Ok((0..w * h)
+            .map(|i| (self.who)(at, to(i % w, w, x0, x1), to(i / w, h, y0, y1)).1 as u8 as f32)
+            .collect())
+    }
+}
+
+/// Fair skin before a wall nearly as light, and a strip of that wall along
+/// the body that both models take for the person.
+const FAIR: &str = "color=0xDACCBC:s=320x180:r=30:d=2[w];color=0xE2C4B0:s=120x120:r=30:d=2[p];[w][p]overlay=100:60,format=rgb24";
+
+/// How far in from the left edge of the body at 100 row `y` was taken away.
+fn bitten(a: &[u8], y: usize) -> usize {
+    (100..220).take_while(|x| a[y * W + x] < 128).count()
+}
+
+#[test]
+fn a_point_beside_someone_the_colour_of_the_wall_takes_little_of_them() {
+    let clip = Clip::of("fair", FAIR);
+    let file = clip.dir.join("two.mkv");
+    let body = |_: i64, x: f32, y: f32| {
+        let on = (100.0..220.0).contains(&x) && y > 60.0;
+        (on, on)
+    };
+    let person = Some(touch(0, 160.0, 120.0, true));
+    let o = Order { person, ..clip.order(&file) };
+    let (before, _) = run(&o, &mut knows(body));
+    let o = Order {
+        touches: vec![touch(30, 90.0, 110.0, false)],
+        ..o
+    };
+    let (made, out) = run(&o, &mut knows(body));
+    let most = out.iter().map(|a| (100..121).map(|y| bitten(a, y)).max().unwrap()).max().unwrap();
+    assert!(most <= 5, "{most} pixels in from the edge, of 320");
+    // What was taken is counted, and said.
+    assert!(
+        made.doubts[0].doubt > before.doubts[0].doubt + 0.005,
+        "{:?} {:?}",
+        made.doubts[0],
+        before.doubts[0]
+    );
+    assert!(made.doubts[0].why.contains("a point"), "{:?}", made.doubts[0]);
+    // A point that says this does belong keeps its surroundings whole.
+    let o = Order {
+        touches: vec![touch(30, 90.0, 110.0, false), touch(30, 104.0, 110.0, true)],
+        ..o
+    };
+    let (_, out) = run(&o, &mut knows(body));
+    let most = out.iter().map(|a| (107..114).map(|y| bitten(a, y)).max().unwrap()).max().unwrap();
+    assert!(most <= 1, "{most} pixels taken beside a point that belongs");
+}
+
+#[test]
+fn wall_that_only_one_model_takes_for_the_person_still_goes() {
+    let clip = Clip::of("strip", FAIR);
+    let file = clip.dir.join("two.mkv");
+    // The person model takes a strip of wall along, ten pixels wide.
+    let who = |_: i64, x: f32, y: f32| {
+        let body = (100.0..220.0).contains(&x) && y > 60.0;
+        (body || (90.0..101.0).contains(&x) && (95.0..125.0).contains(&y), body)
+    };
+    let o = Order {
+        person: Some(touch(0, 160.0, 120.0, true)),
+        ..clip.order(&file)
+    };
+    let strip = |a: &[u8]| (105..116).flat_map(|y| (94..99).map(move |x| a[y * W + x] as u32)).sum::<u32>() / (11 * 5);
+    let (_, with) = run(&o, &mut knows(who));
+    assert!(strip(&with[40]) > 180, "{}", strip(&with[40]));
+    let o = Order {
+        touches: vec![touch(30, 86.0, 110.0, false)],
+        ..o
+    };
+    let (_, out) = run(&o, &mut knows(who));
+    assert!(out.iter().all(|a| strip(a) < 25), "{}", strip(&out[40]));
+}
+
+#[test]
+fn a_dark_sleeve_before_a_dark_wall_stays_filled() {
+    // The sleeve has the wall's own colour, and stands where bare wall was a moment ago.
+    let clip = Clip::of(
+        "dark",
+        "color=0x181818:s=320x180:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[p];[w][p]overlay='60+n':60:eval=frame,format=rgb24",
+    );
+    let file = clip.dir.join("two.mkv");
+    // Body 60 wide and a sleeve of 14 on its right, which the edge model does not see.
+    let who = |at: i64, x: f32, y: f32| {
+        let x = x - 60.0 - at as f32;
+        let sleeve = (59.0..74.0).contains(&x) && (100.0..128.0).contains(&y);
+        let body = (0.0..60.0).contains(&x) && y > 60.0;
+        (body || sleeve, body)
+    };
+    let o = Order {
+        person: Some(touch(0, 90.0, 120.0, true)),
+        ..clip.order(&file)
+    };
+    let (_, out) = run(&o, &mut knows(who));
+    for (f, a) in out.iter().enumerate().skip(12) {
+        let x = 60 + f + 60;
+        let least = (108..120).flat_map(|y| (x + 1..x + 5).map(move |x| a[y * W + x])).min().unwrap();
+        assert!(least > 200, "frame {f}: the sleeve is down to {least} of 255");
+    }
+}
+
+#[test]
+fn a_point_against_one_of_everyone_takes_nothing_of_the_other() {
+    // Two people in the same colour, side by side: one is to go.
+    let clip = Clip::of(
+        "same",
+        "color=0x202020:s=320x180:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[r];color=0xC83C3C:s=60x120:r=30:d=2[b];[w][r]overlay=100:60[a];[a][b]overlay=160:60,format=rgb24",
+    );
+    let file = clip.dir.join("two.mkv");
+    struct Two(Knows<fn(i64, f32, f32) -> (bool, bool)>);
+    impl Models for Two {
+        fn device(&self) -> String {
+            self.0.device()
+        }
+        fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+            self.0.ahead(at, p, low)
+        }
+        fn see(&mut self) -> Result<Vec<f32>> {
+            self.0.see()
+        }
+        fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+            // Whoever most points are on, left or right of the middle.
+            let middle = 160.0 * G as f32 / W as f32;
+            let left = ask.yes.iter().filter(|p| p.0 < middle).count() * 2 >= ask.yes.len();
+            let mut all = self.0.pick(ask)?;
+            for c in &mut all {
+                (0..CELLS).filter(|i| ((i % G) as f32 + 0.5 < middle) != left).for_each(|i| c.mask[i] = -6.0);
+            }
+            Ok(all)
+        }
+        fn edges(&mut self, at: i64, part: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+            self.0.edges(at, part, p, w, h)
+        }
+    }
+    let both: fn(i64, f32, f32) -> (bool, bool) = |_, x, y| {
+        let on = (100.0..220.0).contains(&x) && y > 60.0;
+        (on, on)
+    };
+    // Right beside the line between them.
+    let o = Order {
+        touches: vec![touch(30, 166.0, 110.0, false)],
+        ..clip.order(&file)
+    };
+    let (made, out) = run(&o, &mut Two(knows(both)));
+    assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1, "{:?}", made.people);
+    for (f, a) in out.iter().enumerate() {
+        let kept = (104..116).flat_map(|y| (146..156).map(move |x| a[y * W + x])).min().unwrap();
+        assert!(kept > 200, "frame {f}: {kept} of 255 of the one who stays");
+    }
+}
+
+#[test]
+fn a_person_does_not_become_a_scrap_when_scraps_are_all_the_model_offers() {
+    /// Asked with a point against something, it only answers with bits.
+    struct Scraps(Blocks);
+    impl Models for Scraps {
+        fn device(&self) -> String {
+            self.0.device()
+        }
+        fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+            self.0.ahead(at, p, low)
+        }
+        fn see(&mut self) -> Result<Vec<f32>> {
+            self.0.see()
+        }
+        fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+            let mut all = self.0.pick(ask)?;
+            let against = ask.no.iter().any(|p| p.0 > 0.9 * G as f32);
+            if against {
+                all.truncate(1);
+            }
+            Ok(all)
+        }
+        fn edges(&mut self, at: i64, part: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+            self.0.edges(at, part, p, w, h)
+        }
+    }
+    let clip = Clip::new("scraps");
+    let file = clip.dir.join("two.mkv");
+    let o = Order {
+        person: Some(touch(0, 200.0, 120.0, true)),
+        touches: vec![touch(30, 310.0, 90.0, false)],
+        ..clip.order(&file)
+    };
+    let (made, out) = run(&o, &mut Scraps(Blocks::default()));
+    assert!(made.lost.is_empty());
+    for (f, a) in out.iter().enumerate() {
+        assert!(shown(a, places(f).1) > 0.95, "frame {f}: {} of the person", shown(a, places(f).1));
     }
 }

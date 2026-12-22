@@ -103,6 +103,12 @@ impl Index {
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
     }
 
+    /// The first and last frame on screen from `start` to `end`, exclusive.
+    pub fn shown(&self, start: Time, end: Time) -> Result<(i64, i64)> {
+        let (first, last) = (self.frame_at(start)?, self.frame_at(end)?);
+        Ok((first, if last > first && self.time_of(last)? >= end { last - 1 } else { last }))
+    }
+
     /// The source time of a frame, by its own timestamp.
     pub fn time_of(&self, frame: i64) -> Result<Time> {
         let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
@@ -751,7 +757,10 @@ pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted
         let pick = match seek {
             Some(s) => {
                 c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
-                is("pts", &|f| index.pts[f as usize])
+                // Nothing until the first frame's own timestamp was seen: a seek
+                // that lands after it then gives no frame, not the wrong ones.
+                let pts = |f: i64| index.pts[f as usize];
+                format!("st(0\\,max(ld(0)\\,eq(pts\\,{})))*({})", pts(*first), is("pts", &pts))
             }
             None => is("n", &|f| f),
         };
@@ -825,6 +834,9 @@ impl Encoder {
     pub fn grey(output: &Path, width: u32, height: u32) -> Result<Encoder> {
         let mut c = ffmpeg();
         c.args(["-y", "-f", "matroska", "-i", "-", "-fps_mode", "passthrough"]);
+        // Matroska counts in milliseconds. Left to itself, FFmpeg 6.1 rounds
+        // the times to a frame rate it guesses, passthrough or not.
+        c.args(["-enc_time_base", "1:1000"]);
         c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
@@ -947,7 +959,7 @@ mod probe_tests {
         let dir = std::env::temp_dir().join(format!("tomada-picked-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("film.mp4");
-        let made = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
         assert!(made.success());
         let (_, index) = probe(&file, "", "", "", 0).unwrap();
         let mut whole = FrameReader::open(&file, 160, 90, 0, 89, None).unwrap();
@@ -959,6 +971,23 @@ mod probe_tests {
             for (i, rgb) in got {
                 assert!(rgb == all[wanted[i] as usize], "{wanted:?}: the one at {i}");
             }
+        }
+        // A transport stream has no list of its frames, and a seek in it may land late.
+        let stream = dir.join("film.ts");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-i"]).arg(&file).args(["-c:v", "libx264", "-g", "45", "-bf", "3"]).arg(&stream).status().unwrap();
+        assert!(made.success());
+        let (_, late) = probe(&stream, "", "", "", 0).unwrap();
+        let mut whole = FrameReader::open(&stream, 160, 90, 0, 89, None).unwrap();
+        let of: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
+        for first in [1, 7, 30, 46, 60, 83] {
+            let wanted = [first, first + 3, first + 6];
+            let mut n = 0;
+            picked_frames(&stream, 160, 90, &late, &wanted, |i, rgb| {
+                assert!(rgb == of[wanted[i] as usize], "{wanted:?}: the one at {i}");
+                n += 1;
+                true
+            }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
+            assert_eq!(n, 3, "{wanted:?}");
         }
         let mut n = 0;
         picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
@@ -979,21 +1008,23 @@ mod probe_tests {
         let dir = std::env::temp_dir().join(format!("tomada-grey-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // A phone's: some late, two 8 ms apart, one long gap.
-        let times = [0.0, 0.033, 0.070, 0.078, 0.133, 0.4, 0.433];
+        // Steady at first, which some versions of FFmpeg take for the rate of all of it.
+        let mut times: Vec<f64> = (0..60).map(|i| i as f64 / 30.0).collect();
+        times.extend([0.0, 0.033, 0.070, 0.078, 0.133, 0.4, 0.433, 0.449].map(|t| 2.0 + t));
         let file = dir.join("grey.mkv");
         let mut e = Encoder::grey(&file, 32, 18).unwrap();
         for (i, t) in times.iter().enumerate() {
-            e.grey_frame(*t, &[i as u8 * 40; 32 * 18]).unwrap();
+            e.grey_frame(*t, &[i as u8 * 3; 32 * 18]).unwrap();
         }
         e.finish().unwrap();
         let (info, index) = probe(&file, "", "", "", 0).unwrap();
-        assert_eq!(info.video.unwrap().frames, 7, "each frame once");
+        assert_eq!(info.video.unwrap().frames, times.len() as u64, "each frame once");
         for (i, t) in times.iter().enumerate() {
             assert!((index.time_of(i as i64).unwrap().as_f64() - t).abs() < 0.0011, "frame {i}: {:?}", index);
         }
-        let mut read = FrameReader::open(&file, 32, 18, 0, 6, None).unwrap();
-        for i in 0..7 {
-            assert_eq!(read.frame(i).unwrap()[0], i as u8 * 40, "brightness as given");
+        let mut read = FrameReader::open(&file, 32, 18, 0, times.len() as i64 - 1, None).unwrap();
+        for i in 0..times.len() as i64 {
+            assert_eq!(read.frame(i).unwrap()[0], i as u8 * 3, "brightness as given");
         }
         // Nowhere to write: said while frames are given, not at the end.
         let mut e = Encoder::grey(&dir.join("none").join("grey.mkv"), 320, 180).unwrap();

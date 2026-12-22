@@ -3348,12 +3348,17 @@ impl Workspace {
             let Some(source) = library.get(&c.media) else { continue };
             // The source frames the clip plays, with a dissolve's past its own ends.
             let (start, end) = timeline::plays(tl, c)?;
-            let (a, b) = (source.index.frame_at(start)?, source.index.frame_at(end)?);
-            let b = if b > a && source.index.time_of(b)? >= end { b - 1 } else { b };
+            let (a, b) = source.index.shown(start, end)?;
             // Files round their times, to a millisecond at most.
             let slack = Time::new(1, 500).expect("a time");
             if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
-                warnings.push(format!("the matte of clip {0} covers source times {from} .. {until} s and the clip plays {start} .. {end} s, its transitions included: outside the matte its first or last frame is held, and the cutout falls out of step. For a matte of all of it call matte_make with clip {0} and the same person and points, and set_mask with the mask it gives", c.id));
+                let (first, last) = source.index.shown(c.source_in, c.source_in.plus(c.duration)?)?;
+                let how = if last - first + 1 > cutout::MAX_FRAMES {
+                    format!("It is longer than one matte may be, {} frames: split it with split_clip, then call matte_make and set_mask for each part", cutout::MAX_FRAMES)
+                } else {
+                    format!("For a matte of all of it call matte_make with clip {} and the same person and points, and set_mask with the mask it gives", c.id)
+                };
+                warnings.push(format!("the matte of clip {0} covers source times {from} .. {until} s and the clip plays {start} .. {end} s, its transitions included: outside the matte its first or last frame is held, and the cutout falls out of step. {how}", c.id));
             }
         }
         for layer in state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.timed())) {
@@ -3887,23 +3892,27 @@ impl Workspace {
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
-                (Self::media_named(&library, &clip.media)?, Some(timeline::plays(tl, clip)?))
+                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, (clip.source_in, clip.source_in.plus(clip.duration)?))))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
             _ => return Err(invalid("give clip or media: what to cut out of".into())),
         };
         let video = info.video.clone().ok_or_else(|| invalid(format!("{:?} has no picture", info.name)))?;
         let index = &library[&info.hash].index;
-        let (start, end) = clip.unwrap_or((video.start, video.end));
-        let (start, end) = (order.start.unwrap_or(start).max(video.start), order.end.unwrap_or(end).min(video.end));
+        let ((start, end), own) = clip.unwrap_or(((video.start, video.end), (video.start, video.end)));
+        let given = |(start, end): (Time, Time)| (order.start.unwrap_or(start).max(video.start), order.end.unwrap_or(end).min(video.end));
+        let (start, end) = given((start, end));
         if end <= start {
             return Err(invalid(format!("the range is empty: the picture of {:?} runs from {} to {} s of source time", info.name, video.start, video.end)));
         }
-        let first = index.frame_at(start)?;
-        let last = index.frame_at(end)?;
-        let last = if last > first && index.time_of(last)? >= end { last - 1 } else { last };
-        if last - first + 1 > cutout::MAX_FRAMES {
-            return Err(invalid(format!("one matte covers at most {} frames and this range has {}; make one for each part, each clip taking the matte of its own part", cutout::MAX_FRAMES, last - first + 1)));
+        let (first, last) = index.shown(start, end)?;
+        // What transitions play past a clip's ends comes on top of the limit:
+        // a clip that may have a matte keeps that when it gets a dissolve.
+        let (own_start, own_end) = given(own);
+        let (a, b) = index.shown(own_start, own_end)?;
+        if b - a + 1 > cutout::MAX_FRAMES {
+            let how = if order.clip.is_some() { "split it with split_clip, and make a matte for each part" } else { "make one for each part, each clip taking the matte of its own part" };
+            return Err(invalid(format!("one matte covers at most {} frames and this range has {}; {how}", cutout::MAX_FRAMES, b - a + 1)));
         }
         // Whole frames: every time in the reply, from the first frame's own on, can be passed back.
         let covered = (index.time_of(first)?, if last as usize + 1 < index.pts.len() { index.time_of(last + 1)? } else { video.end });
@@ -4014,7 +4023,10 @@ impl Workspace {
         };
         job.check()?;
         for (a, b) in &made.lost {
-            warnings.push(format!("the person was not found from {} to {} s; if they are there, give a point on them with belongs: true", index.time_of(*a)?.as_f64(), index.time_of(*b)?.as_f64()));
+            warnings.push(format!("the person was not found from {} to {} s; if they are there, give a point on them with belongs: true", index.time_of(*a)?, index.time_of(*b)?));
+        }
+        if let Some((at, share)) = made.taken.filter(|t| t.1 > cutout::MUCH) {
+            warnings.push(format!("points with belongs: false took {:.1}% of the person with them at {} s, where they have the colour of what is behind: look at that frame. To keep them whole there, add a point on them with belongs: true, or move the other point further from them", share * 100.0, index.time_of(at)?));
         }
         self.root.write_png(&sheet, &made.sheet.png(index)?, false, &kept)?;
         pending.commit()?;
