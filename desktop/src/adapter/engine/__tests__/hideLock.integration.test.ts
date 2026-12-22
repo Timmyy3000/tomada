@@ -72,9 +72,11 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.44.0") < 0)
     const again = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1 });
     seq = (await again.openProject(id)).sequence;
     expect([track("V1").hidden, track("A1").locked, seq.layers!.every((l) => l.hidden && l.locked)]).toEqual([true, true, true]);
-    seq = (await again.undo(id))!.sequence;
+    // Opened there, it has nothing to take back; where the edits were made, Undo takes back the lock.
+    expect(await again.undo(id)).toBeNull();
+    seq = (await client.undo(id))!.sequence;
     expect(seq.layers!.map((l) => [!!l.hidden, !!l.locked])).toEqual([[true, false], [true, false]]);
-    seq = (await again.applyEdit(id, { type: "track", trackId: "V1", patch: { hidden: false } })).sequence;
+    seq = (await client.applyEdit(id, { type: "track", trackId: "V1", patch: { hidden: false } })).sequence;
     expect(track("V1").hidden).toBe(false);
     mcp.close();
   });
