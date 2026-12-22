@@ -603,13 +603,13 @@ fn a_part_looked_at_before_does_only_with_the_same_detail() {
     let used = part_of(on, 720, 404, &[(608, 512)]);
     assert!(detail(&used) > 0.93 * detail(&fresh));
     assert_ne!(part_of(on, 720, 404, &[(256, 256)]).1, (256, 256));
-    // Always even, inside the picture, and round the person.
+    // To the last row and column of a picture with odd sides.
+    assert_eq!(part_of((0, 0, 256, 256), 719, 405, &[]).0, (0, 0, 719, 405));
+    // Even corners, inside the picture, and round the person.
     for on in [(0, 0, 256, 256), (3, 7, 9, 11), (251, 250, 256, 256), (100, 20, 141, 201)] {
         let ((x0, y0, x1, y1), _) = part_of(on, 719, 405, &[(608, 512)]);
-        assert!(
-            [x0, y0, x1, y1].iter().all(|v| v % 2 == 0) && x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1,
-            "{on:?}"
-        );
+        assert!(x0 % 2 == 0 && y0 % 2 == 0 && (x1 % 2 == 0 || x1 == 719) && (y1 % 2 == 0 || y1 == 405), "{on:?}");
+        assert!(x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1, "{on:?}");
     }
 }
 
@@ -858,6 +858,128 @@ fn a_person_does_not_become_a_scrap_when_scraps_are_all_the_model_offers() {
     for (f, a) in out.iter().enumerate() {
         assert!(shown(a, places(f).1) > 0.95, "frame {f}: {} of the person", shown(a, places(f).1));
     }
+}
+
+/// [`Blocks`] that keep what they made of the frames, as the real models do.
+struct Remembers {
+    blocks: Blocks,
+    kept: kept::Kept<Vec<f32>>,
+    looked: usize,
+}
+
+impl Remembers {
+    fn new() -> Remembers {
+        Remembers {
+            blocks: Blocks::default(),
+            kept: kept::Kept::new(40, 900),
+            looked: 0,
+        }
+    }
+}
+
+impl Models for Remembers {
+    fn device(&self) -> String {
+        self.blocks.device()
+    }
+    fn begin(&mut self, video: &str, first: i64, last: i64) {
+        self.kept.begin(video, first, last);
+    }
+    fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+        if self.kept.next(at) {
+            self.looked += 1;
+            self.blocks.ahead(at, p, low)?;
+        }
+        Ok(())
+    }
+    fn see(&mut self) -> Result<Vec<f32>> {
+        let blocks = &mut self.blocks;
+        let low = self.kept.go_on(|| {
+            let low = blocks.see()?;
+            Ok((blocks.picture.clone(), low))
+        })?;
+        self.blocks.picture = self.kept.now().expect("just gone on to").clone();
+        Ok(low)
+    }
+    fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+        self.blocks.pick(ask)
+    }
+    fn edges(&mut self, at: i64, part: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        if let Some(kept) = self.kept.outline(at, (part, (w, h))) {
+            return Ok(kept);
+        }
+        let made = self.blocks.outline(p, w, h)?;
+        Ok(self.kept.keep_outline(at, &made))
+    }
+    fn drawn(&self) -> Option<(Rect, (usize, usize))> {
+        self.kept.drawn()
+    }
+}
+
+#[test]
+fn a_matte_from_kept_answers_is_the_one_a_fresh_start_gives() {
+    let clip = Clip::new("kept");
+    let file = clip.dir.join("two.mkv");
+    let blue = Some(touch(0, 200.0, 120.0, true));
+    let red = Some(touch(33, 125.0, 120.0, true));
+    // In the order someone would ask: one person, corrections, everyone, the other, part of it.
+    let order = |person: Option<Touch>, touches: Vec<Touch>| Order {
+        person,
+        touches,
+        ..clip.order(&file)
+    };
+    let orders = [
+        order(blue, vec![]),
+        order(blue, vec![touch(30, 310.0, 90.0, true)]),
+        order(blue, vec![touch(22, 150.0, 30.0, false)]),
+        order(None, vec![]),
+        order(red, vec![]),
+        Order {
+            first: 10,
+            last: 44,
+            ..order(red, vec![])
+        },
+    ];
+    let mut one = Remembers::new();
+    let mut looked = Vec::new();
+    for (i, o) in orders.iter().enumerate() {
+        let before = one.looked;
+        let (kept, a) = run(o, &mut one);
+        looked.push(one.looked - before);
+        let (fresh, b) = run(o, &mut Remembers::new());
+        assert_eq!(kept.people, fresh.people, "request {i}");
+        for (f, (a, b)) in a.iter().zip(&b).enumerate() {
+            // The last asks for less of the video, where a fresh start looks at a
+            // smaller part of the picture. The part kept still does, so its edges
+            // may fall otherwise between pixels, and nothing else may change.
+            let near = |at: usize| {
+                let (x, y) = (at % W, at / W);
+                let round = (y.max(2) - 2..(y + 3).min(H)).flat_map(|y| (x.max(2) - 2..(x + 3).min(W)).map(move |x| b[y * W + x]));
+                round.fold((255, 0), |(lo, hi), v| (v.min(lo), v.max(hi)))
+            };
+            let off = |at: usize| match i {
+                5 => a[at].saturating_add(8) < near(at).0 || a[at] > near(at).1.saturating_add(8),
+                _ => a[at] != b[at],
+            };
+            let off: Vec<_> = (0..W * H).filter(|at| off(*at)).map(|at| (at % W, at / W, a[at], b[at])).collect();
+            assert!(off.is_empty(), "request {i}, frame {f}: {} pixels differ: {:?}", off.len(), &off[..off.len().min(12)]);
+        }
+    }
+    // Every key frame at first, and later only those not asked about before.
+    assert!(looked[0] >= 13 && looked[1..].iter().sum::<usize>() < 13, "{looked:?}");
+    // Another video, by its content, has nothing to do with this one.
+    let before = one.looked;
+    let other = Order {
+        video: "another",
+        ..order(blue, vec![])
+    };
+    run(&other, &mut one);
+    assert!(one.looked - before >= 13);
+}
+
+#[test]
+fn large_pictures_wait_in_shorter_queues() {
+    let of = |w: usize, h: usize| depth(w * h * 3, 60_000_000, 3);
+    assert_eq!([of(720, 404), of(1920, 1080), of(3840, 2160), of(7680, 4320)], [3, 3, 2, 0]);
 }
 
 #[test]
