@@ -6,7 +6,11 @@ export const minus = (n: number) => String(n).replace("-", "\u2212");
 /** What a number field says of a value: to one decimal, or with those that matter for a small one. */
 export const said = (v: number) => (Math.abs(v) >= 1 ? Math.round(v * 10) / 10 : Number(v.toPrecision(2)));
 
-/** A number typed and saved on Enter or leaving the field (useDraft.tsx); left blank, the old value is back. */
+/**
+ * A number typed and saved on Enter or leaving the field (useDraft.tsx); left blank, the old value is back. One outside
+ * `least` and `most` is refused and says so, never saved as another. An angle past half a turn is the same angle, so
+ * 270 is −90.
+ */
 export function NumberField({
   label,
   axis,
@@ -31,14 +35,22 @@ export function NumberField({
 }) {
   const draft = useDraft<number, number>(value, (text, shown) => {
     if (!text.trim()) return null;
-    const v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
+    let v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
     if (!Number.isFinite(v)) return { why: "Type a number." };
-    const to = said(Math.min(most, Math.max(least, v)));
+    if (unit === "°" && (v < least || v > most)) v -= 360 * Math.ceil((v - 180) / 360);
+    if (v < least || v > most) {
+      const name = label.replace(/ in \w+$/, "");
+      return { why: most === Infinity ? `${name} starts at ${minus(least)}.` : `${name} goes from ${minus(least)} to ${minus(most)}.` };
+    }
+    const to = said(v);
     return to === shown ? null : { value: to };
   }, onCommit);
+  const text = draft.text ?? minus(value);
+  // X and Y have no unit, but keep its place, unless the number needs the room.
+  const column = axis && !unit && text.length <= 5;
   return (
     <>
-      <label className={`${styles.field} ${styles.number}`}>
+      <label className={`${styles.field} ${styles.number} ${column ? styles.column : ""}`}>
         {axis && (
           <span className={styles.unit} aria-hidden>
             {axis}
@@ -49,7 +61,7 @@ export function NumberField({
           inputMode="numeric"
           aria-label={label}
           aria-invalid={draft.why ? true : undefined}
-          value={draft.text ?? minus(value)}
+          value={text}
           disabled={disabled}
           onChange={(e) => draft.type(e.currentTarget.value)}
           onKeyDown={(e) => {

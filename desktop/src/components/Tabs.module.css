@@ -4,7 +4,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  flex: 1 1 auto;
+  /* A panel can make them all as wide as each other (--tab-basis: 0px), and give the chosen one another fill. */
+  flex: 1 1 var(--tab-basis, auto);
   height: 28px;
   min-width: 0;
   padding: 0 11px;
@@ -19,5 +20,5 @@
   --focus-ring-offset: calc(-1 * var(--stroke-focus));
 }
 .tab:hover:not(:disabled) { color: var(--color-text); }
-.tab:is([aria-selected="true"], [aria-checked="true"]) { background: var(--color-tab); color: var(--color-text); font-weight: var(--weight-semibold); }
+.tab:is([aria-selected="true"], [aria-checked="true"]) { background: var(--tab-fill, var(--color-tab)); color: var(--color-text); font-weight: var(--weight-semibold); }
 .tab:disabled { color: var(--color-text-off); }

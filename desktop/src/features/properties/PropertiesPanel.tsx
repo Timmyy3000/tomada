@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor } from "../../state/store";
@@ -10,7 +10,7 @@ import { CutProperties } from "./CutProperties";
 import { LayerProperties } from "./LayerProperties";
 import { MultiProperties } from "./MultiProperties";
 import { NothingSelected } from "./NothingSelected";
-import { OpenSection } from "./parts";
+import { OpenSection, useAskedSection } from "./parts";
 import styles from "./PropertiesPanel.module.css";
 
 export function PropertiesPanel() {
@@ -54,6 +54,12 @@ function Panel({ kind, children }: { kind: string; children: ReactNode }) {
   const [left, setLeft] = useState<Record<string, string | null>>({});
   const open = kind in left ? left[kind]! : (FIRST[kind] ?? null);
   const value = useMemo(() => ({ open, setOpen: (id: string | null) => setLeft((l) => ({ ...l, [kind]: id })) }), [open, kind]);
+  const asked = useAskedSection((s) => s.id);
+  useEffect(() => {
+    if (asked === null) return;
+    value.setOpen(asked);
+    useAskedSection.setState({ id: null });
+  }, [asked, value]);
   return (
     <OpenSection value={value}>
       <OverlayScroll className={styles.panel} wrapperClassName={styles.panelWrap}>

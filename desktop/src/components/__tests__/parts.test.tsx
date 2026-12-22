@@ -250,6 +250,7 @@ describe("DialogFrame", () => {
         <button onClick={() => setOpen(true)}>Open</button>
         {open && (
           <DialogFrame title="Export" width={400} alert={alert} onClose={close} actions={<Button>Go</Button>}>
+            <button hidden>Never seen</button>
             <Popover open={pop} onClose={() => setPop(false)} label="More" trigger={<Button onClick={() => setPop(true)}>More</Button>}>
               <Button>Inside</Button>
             </Popover>

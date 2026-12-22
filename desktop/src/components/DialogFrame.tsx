@@ -48,7 +48,7 @@ export function DialogFrame({
   });
   const close = useRef(onClose);
   close.current = onClose;
-  const stops = () => [...box.current!.querySelectorAll<HTMLElement>(STOPS)];
+  const stops = () => [...box.current!.querySelectorAll<HTMLElement>(STOPS)].filter((s) => !s.closest("[hidden]"));
 
   useEffect(() => {
     const el = box.current!;

@@ -3,12 +3,13 @@ import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
 import { useEditor } from "../../state/store";
 import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX, TRACK_AREA_LEFT } from "./timelineMath";
+import { clock } from "./names";
 import styles from "./Timeline.module.css";
 import type { Viewport } from "./viewport";
 import type { Span } from "./useRulerDrag";
 
-/** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
-const PLAYHEAD_TOP = 10;
+/** Top of the playhead shaft in the ruler band; its cap sits 6 px below. */
+const PLAYHEAD_TOP = 4;
 
 /*
  * The playhead moves every frame while playing. Only what shows it reads the frame (the playhead, the timecode, the
@@ -38,7 +39,7 @@ export function Playhead({
   const view = scroller.current?.clientWidth;
   const outside = x < left + TRACK_AREA_LEFT || (view !== undefined && view > 0 && x > left + view);
   return (
-    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x - 1}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
+    <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
       {children}
     </div>
   );
@@ -83,9 +84,10 @@ export function RulerBand({
   onPlayheadPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
-  const steps = rulerSteps(ppf * fps);
+  const steps = rulerSteps(ppf * fps, fps);
   const majorTicks: number[] = [];
-  const minorTicks: number[] = [];
+  // One path for all the small marks: a view can have hundreds, and each on a whole pixel, as the browser puts a box.
+  let marks = "";
   const endSec = width / (ppf * fps);
   const perSec = ppf * fps;
   const firstTick = Math.max(0, Math.floor(view.x0 / perSec / steps.minor));
@@ -93,10 +95,11 @@ export function RulerBand({
   for (let n = firstTick; n * steps.minor <= lastSec; n++) {
     const sec = n * steps.minor;
     const isMajor = Math.abs(sec / steps.major - Math.round(sec / steps.major)) < 1e-6;
-    (isMajor ? majorTicks : minorTicks).push(sec);
+    if (isMajor) majorTicks.push(sec);
+    else if (!empty) marks += `M${Math.round(timeToX(sec * fps, ppf)) + 0.5} 20V24`;
   }
   return (
-    <div className={styles.rulerBand} data-ruler-band>
+    <div className={styles.rulerBand} data-ruler-band data-empty={empty || undefined}>
       <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }} aria-hidden />
       <div
         className={styles.ruler}
@@ -105,15 +108,15 @@ export function RulerBand({
         onPointerDown={onRulerPointerDown}
         aria-hidden
       >
-        {minorTicks.map((sec) => (
-          <span key={`m${sec}`} className={styles.minor} style={{ left: timeToX(sec * fps, ppf) }} />
-        ))}
+        <svg className={styles.minor} width={width} height={24}>
+          <path d={marks} />
+        </svg>
         {majorTicks.map((sec) => {
           const x = timeToX(sec * fps, ppf);
           return (
             <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
               <TickLabel x={x} ppf={ppf} end={width}>
-                {formatRuler(Math.round(sec * fps), fps)}
+                {steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps)}
               </TickLabel>
             </span>
           );

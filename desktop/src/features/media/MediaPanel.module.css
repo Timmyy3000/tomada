@@ -68,6 +68,9 @@
 .thumb:not(:has(img)) .used { background: var(--color-text); }
 .row .used { top: 3px; left: 3px; }
 
+/* Its sound can't play here: beside the dot, where neither the name nor the length comes. */
+.tileMark { position: absolute; top: 5px; left: 15px; display: inline-flex; padding: 2px; border-radius: 5px; background: var(--color-picture-tag); color: var(--color-viewer-label); }
+
 /* What a picture is called and how long it is, while it is pointed at, focused or picked. Seen or not, both are read out. */
 .tileName {
   position: absolute;
