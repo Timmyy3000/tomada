@@ -171,6 +171,7 @@
   --clip-selected-ink: #12204f;
   --clip-audio-wave: #4a907d;
   --clip-music-wave: #a07d2a;
+  --clip-gain: #6b5216;
   --clip-key: #5c5c5a;
   /* The link line at rest: text at 25% light, 34% dark (the chain is 62% in both). */
   --link-rest-opacity: 0.25;
@@ -261,6 +262,7 @@
     --clip-selected-ink: #ffffff;
     --clip-audio-wave: #5f9b8d;
     --clip-music-wave: #a58a55;
+    --clip-gain: #f1dfb4;
     --clip-key: #bdbdbd;
     --link-rest-opacity: 0.34;
     --wave-tint: 52%;
@@ -340,6 +342,7 @@
   --clip-selected-ink: #ffffff;
   --clip-audio-wave: #5f9b8d;
   --clip-music-wave: #a58a55;
+  --clip-gain: #f1dfb4;
   --clip-key: #bdbdbd;
   --link-rest-opacity: 0.34;
   --wave-tint: 52%;

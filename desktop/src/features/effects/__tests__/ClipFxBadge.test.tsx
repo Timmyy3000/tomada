@@ -11,16 +11,16 @@ const clip: Clip = { id: "c", trackId: "t", assetId: "m", start: 0, sourceIn: 0,
 describe("clip fx badge (17B)", () => {
   it("shows while an effect is on, and not for no effects or bypassed ones only", () => {
     const { rerender } = render(<ClipFxBadge clip={clip} />);
-    expect(screen.queryByText("fx")).toBeNull();
+    expect(screen.queryByText("Blur")).toBeNull();
     rerender(<ClipFxBadge clip={{ ...clip, effects: [{ id: "fx1", effect: "blur", radius: 12, bypass: true }] }} />);
-    expect(screen.queryByText("fx")).toBeNull();
+    expect(screen.queryByText("Blur")).toBeNull();
     rerender(<ClipFxBadge clip={{ ...clip, effects: [{ id: "fx1", effect: "blur", radius: 12, bypass: true }, { id: "fx2", effect: "blur", radius: 4 }] }} />);
-    expect(screen.getByText("fx")).toBeInTheDocument();
+    expect(screen.getByText("Blur")).toBeInTheDocument();
   });
 });
 
 describe("ClipFxBadge on the timeline", () => {
-  it("names Blur on a wide clip once it is applied, and goes with Undo", async () => {
+  it("marks a clip once Blur is applied, and goes with Undo", async () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     render(
