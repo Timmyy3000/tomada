@@ -20,6 +20,11 @@ fn item(schema: &str, name: &str, source_range: Value, metadata: Value) -> Value
     json!({ "OTIO_SCHEMA": schema, "name": name, "metadata": metadata, "source_range": source_range, "effects": [], "markers": [] })
 }
 
+/// Whether a clip is on a hidden video track, and so not in the file.
+pub fn left_out(tl: &Timeline, c: &Clip) -> bool {
+    c.stream == Stream::Video && tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden)
+}
+
 /// A cuts-only OpenTimelineIO timeline: one track per video and audio track,
 /// clips and gaps on the timeline's frame grid, media linked by URL. Every
 /// boundary is the frame the engine itself cuts on. `url` maps a media record
@@ -32,8 +37,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     let note = |list: &mut Vec<ExportNote>, item: &str, text: String| list.push(ExportNote { item: item.to_string(), note: text });
 
     let mut tracks: BTreeMap<(Stream, u32), Vec<&Clip>> = BTreeMap::new();
-    let hidden = |c: &Clip| c.stream == Stream::Video && tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
-    for c in tl.clips.iter().filter(|c| !hidden(c)) {
+    // The clips the file has. Of the others the report says only that their track is hidden.
+    let written: Vec<&Clip> = tl.clips.iter().filter(|c| !left_out(tl, c)).collect();
+    for c in &written {
         tracks.entry((c.stream, c.track)).or_default().push(c);
     }
     for t in tl.video_tracks.iter().filter(|t| t.hidden) {
@@ -106,24 +112,24 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     if children.is_empty() {
         return Err(Error::new(Code::InvalidRequest, "the timeline has no clips to export"));
     }
-    for c in tl.clips.iter().filter(|c| !c.gains.is_empty()) {
+    for c in written.iter().filter(|c| !c.gains.is_empty()) {
         let count = c.gains.len();
         note(&mut report.dropped, &c.id, format!("{count} level change{} on this clip {} not part of a cuts-only export; the clip plays at its source level in the receiving editor", if count == 1 { "" } else { "s" }, if count == 1 { "is" } else { "are" }));
     }
-    for c in tl.clips.iter().filter(|c| c.gain_db != 0.0) {
+    for c in written.iter().filter(|c| c.gain_db != 0.0) {
         note(&mut report.dropped, &c.id, format!("the level of this clip ({} dB) is not part of a cuts-only export; the clip plays at its source level in the receiving editor", c.gain_db));
     }
-    for c in tl.clips.iter().filter(|c| c.transform.is_some()) {
+    for c in written.iter().filter(|c| c.transform.is_some()) {
         note(&mut report.dropped, &c.id, "the transform of this clip (its position, scale, rotation and opacity) is not part of a cuts-only export; the receiving editor places the clip its own way".to_string());
     }
-    for c in tl.clips.iter().filter(|c| c.framing.is_some()) {
+    for c in written.iter().filter(|c| c.framing.is_some()) {
         note(&mut report.dropped, &c.id, "the framing of this clip (fit or fill) is not part of a cuts-only export; the receiving editor sizes the picture its own way".to_string());
     }
-    for c in tl.clips.iter().filter(|c| !c.effects.is_empty()) {
+    for c in written.iter().filter(|c| !c.effects.is_empty()) {
         let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
         note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
     }
-    for c in tl.clips.iter().filter(|c| !c.keyframes.is_empty()) {
+    for c in written.iter().filter(|c| !c.keyframes.is_empty()) {
         let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
             Some(id) => format!("{id:?} radius"),
             None if l.property == Animated::Mask => "mask".to_string(),
@@ -131,13 +137,13 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         }).collect();
         note(&mut report.dropped, &c.id, format!("the keyframes of this clip ({}) are not part of a cuts-only export; the receiving editor shows the clip without the animation", lanes.join(", ")));
     }
-    for c in tl.clips.iter().filter(|c| c.mask.is_some()) {
+    for c in written.iter().filter(|c| c.mask.is_some()) {
         note(&mut report.dropped, &c.id, "the mask of this clip is not part of a cuts-only export; the receiving editor shows its whole picture".to_string());
     }
-    for c in tl.clips.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
+    for c in written.iter().filter(|c| !(c.fade_in.is_zero() && c.fade_out.is_zero())) {
         note(&mut report.dropped, &c.id, "the fades of this clip are not part of a cuts-only export; it starts and ends at full level in the receiving editor".to_string());
     }
-    for t in &tl.transitions {
+    for t in tl.transitions.iter().filter(|t| written.iter().any(|c| c.id == t.from)) {
         note(&mut report.dropped, &t.id, format!("the dissolve from \"{}\" to \"{}\" is not part of a cuts-only export; the receiving editor cuts straight between them", t.from, t.to));
     }
     if let Some(c) = tl.captions.as_ref().filter(|c| !c.cues.is_empty()) {
@@ -171,7 +177,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         };
         note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
     }
-    for layer in &state.layers {
+    for layer in state.layers.iter().filter(|l| !crate::order::hidden(l)) {
         let what = match layer {
             Layer::Title(t) => format!("title {:?}", t.text),
             Layer::Text(t) => format!("text {:?}", t.text),

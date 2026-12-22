@@ -2,6 +2,8 @@
 //! vector layer just below the track it names or over every clip, then the
 //! captions. Layers in one place keep their paint order.
 
+use std::borrow::Cow;
+
 use crate::contract::{DrawnItem, DrawnSpan, Layer, Result, State};
 use crate::motion::rig::Span;
 use crate::pose;
@@ -10,6 +12,23 @@ use crate::timeline::{self, Library, Stack};
 /// Whether a layer is left out of every picture.
 pub fn hidden(layer: &Layer) -> bool {
     layer.staging().is_some_and(|s| s.hidden)
+}
+
+/// The state as it is drawn: without its hidden layers.
+pub fn shown(state: &State) -> Cow<'_, State> {
+    if !state.layers.iter().any(hidden) {
+        return Cow::Borrowed(state);
+    }
+    let mut state = state.clone();
+    state.layers.retain(|l| !hidden(l));
+    Cow::Owned(state)
+}
+
+/// A layer by what decides its picture: a lock changes nothing about that.
+pub fn pictured(layer: &Layer) -> Layer {
+    let mut layer = layer.clone();
+    layer.staging_mut().into_iter().for_each(|s| s.locked = false);
+    layer
 }
 
 /// How many pictures of `stack` lie below `layer`, or `None` when it is hidden,

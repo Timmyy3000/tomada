@@ -759,6 +759,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
     let mut nothing = None;
+    let mut held = crate::locks::Held::default();
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
         let transitions = transitions_of(&state);
@@ -766,7 +767,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         };
-        let (s, inv) = match state::apply(&mut state, op, revision, i, Some(&Check(&tx))) {
+        let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
             Ok(done) => done,
             // Asks for what is so already: left out. A refused op may have begun
             // its change, so the state is made again from what came before it.
@@ -790,6 +791,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
         stored.push(s);
         inverse.push(inv);
     }
+    held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     // A batch that changes nothing at all makes no revision, and nothing to undo.
     if let Some(e) = nothing.filter(|_| stored.is_empty()) {

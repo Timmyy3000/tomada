@@ -298,6 +298,13 @@ impl Lane {
     }
 }
 
+fn on_timeline(state: &State, what: &str) -> Result<()> {
+    match &state.timeline {
+        Some(_) => Ok(()),
+        None => Err(invalid(format!("a layer's {what} a timeline, and this project has none. Create the project with frame_rate"))),
+    }
+}
+
 /// The layer an op changes, changed on a copy and put back once it holds.
 fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: impl FnOnce(&mut Layer) -> Result<T>) -> Result<(Layer, T)> {
     let i = crate::state::find(state, id)?;
@@ -305,11 +312,6 @@ fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: 
         return Err(invalid(format!(
             "layer {id:?} is a title, which stays as it is for the whole timeline. Add the line with add_text to give it a time or keyframes"
         )));
-    }
-    if state.timeline.is_none() {
-        return Err(invalid(
-            "a layer's time and keyframes need a timeline, and this project has none. Create the project with frame_rate",
-        ));
     }
     let mut layer = state.layers[i].clone();
     let made = change(&mut layer)?;
@@ -338,6 +340,12 @@ fn on_layer(layer: &Layer, at: Time) -> Result<()> {
 /// `None`: it is some other op.
 pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check.is_some();
+    if let Op::SetKeyframe { layer: Some(id), .. } | Op::MoveKeyframe { layer: Some(id), .. } | Op::RemoveKeyframe { layer: Some(id), .. } | Op::ClearKeyframes { layer: Some(id), .. } | Op::SetKeyframes { layer: Some(id), .. } = op {
+        // A title or a layer that is not there is told so first.
+        if crate::state::find(state, id).is_ok_and(|i| state.layers[i].staging().is_some()) {
+            on_timeline(state, "keyframes need")?;
+        }
+    }
     Ok(Some(match op {
         Op::SetLayer {
             layer: id,
@@ -352,6 +360,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 return Err(invalid("set_layer needs start, duration, anchor, below_track, hidden or locked"));
             }
             let i = crate::state::find(state, id)?;
+            if start.is_some() || duration.is_some() || below_track.is_some() {
+                on_timeline(state, "start, duration and below_track need")?;
+            }
             let (old, _) = edit(state, id, check, |layer| {
                 if start.is_some() || duration.is_some() {
                     let (from, stays) = layer.time().unwrap_or((Time::ZERO, None));

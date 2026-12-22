@@ -2,10 +2,12 @@
 //! and kept in the project; a locked track or layer refuses edits.
 //!
 //! What a lock holds is judged by comparing the state before and after a new
-//! edit, so it holds whichever operation would change it. Undo, redo and
+//! edit, so it holds whichever operation would change it. See [`Held`]. Undo, redo and
 //! replay are not new edits: they go back to states that were there before.
 
-use crate::contract::{Clip, Code, Error, Op, Result, State, Stream, Timeline, Transition, VideoTrack};
+use std::collections::{HashMap, HashSet};
+
+use crate::contract::{Clip, Code, Duck, Error, Layer, Op, Result, Role, State, Stream, Timeline, Transition, VideoTrack};
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -66,61 +68,201 @@ fn locked_tracks(tl: &Timeline) -> impl Iterator<Item = (Stream, u32)> + '_ {
     video.chain(tl.audio_tracks.iter().filter(|t| t.locked).map(|t| (Stream::Audio, t.track)))
 }
 
-/// Whether anything in the state is locked, the caption track aside.
-pub fn any(state: &State) -> bool {
-    state.timeline.as_ref().is_some_and(|tl| locked_tracks(tl).next().is_some()) || state.layers.iter().any(|l| l.staging().is_some_and(|s| s.locked))
+/// Everything set on an audio track but its lock and its mute, which is how it is left out.
+type Settings = (Role, bool, f64, Option<Duck>);
+
+fn settings(tl: &Timeline, stream: Stream, track: u32) -> Option<Settings> {
+    let set = tl.audio_tracks.iter().find(|t| t.track == track).filter(|_| stream == Stream::Audio);
+    set.map(|t| (t.role, t.solo, t.gain_db, t.duck.clone()))
 }
 
-fn on(tl: &Timeline, stream: Stream, track: u32) -> (Vec<&Clip>, Vec<&Transition>) {
-    let clips: Vec<&Clip> = tl.clips.iter().filter(|c| (c.stream, c.track) == (stream, track)).collect();
-    let transitions = tl.transitions.iter().filter(|t| clips.iter().any(|c| c.id == t.from || c.id == t.to)).collect();
-    (clips, transitions)
+/// A locked track as it has to stay.
+struct HeldTrack {
+    stream: Stream,
+    track: u32,
+    clips: Vec<Clip>,
+    ids: HashSet<String>,
+    transitions: Vec<Transition>,
+    settings: Option<Settings>,
 }
 
-/// Refuse `op` when it changed something that was locked before it.
-pub(crate) fn check(op: &Op, before: &State, after: &State) -> Result<()> {
-    let track_locked = |stream: Stream, track: u32| {
-        let kind = if stream == Stream::Video { "video" } else { "audio" };
+impl HeldTrack {
+    fn new(tl: &Timeline, (stream, track): (Stream, u32)) -> HeldTrack {
+        let clips: Vec<Clip> = tl.clips.iter().filter(|c| (c.stream, c.track) == (stream, track)).cloned().collect();
+        let ids: HashSet<String> = clips.iter().map(|c| c.id.clone()).collect();
+        let transitions = tl.transitions.iter().filter(|t| ids.contains(&t.from) || ids.contains(&t.to)).cloned().collect();
+        HeldTrack {
+            stream,
+            track,
+            clips,
+            ids,
+            transitions,
+            settings: settings(tl, stream, track),
+        }
+    }
+
+    fn stays(&self, tl: &Timeline) -> bool {
+        let clips = tl.clips.iter().filter(|c| (c.stream, c.track) == (self.stream, self.track));
+        let transitions = tl.transitions.iter().filter(|t| self.ids.contains(&t.from) || self.ids.contains(&t.to));
+        let set = |s: Option<Settings>| s.unwrap_or_default();
+        clips.eq(&self.clips) && transitions.eq(&self.transitions) && set(settings(tl, self.stream, self.track)) == set(self.settings.clone())
+    }
+
+    fn refusal(&self) -> Error {
+        let (kind, track) = (if self.stream == Stream::Video { "video" } else { "audio" }, self.track);
         invalid(format!(
             "{kind} track {track} is locked; unlock it first with set_track, stream {kind}, track {track}, locked false"
         ))
-    };
-    match op {
-        // A project's size and rates are the whole project's: everything goes along, locked or not.
-        Op::SetCanvas { .. } | Op::SetTimelineRates { .. } => return Ok(()),
-        // A locked track is not taken from its place. One that others pass only gets another number.
-        Op::MoveTrack { stream, from, .. } => {
-            let held = before.timeline.iter().flat_map(locked_tracks).any(|t| t == (*stream, *from));
-            return if held { Err(track_locked(*stream, *from)) } else { Ok(()) };
-        }
-        _ => {}
     }
-    if let (Some(a), Some(b)) = (&before.timeline, &after.timeline) {
-        for (stream, track) in locked_tracks(a) {
-            // Everything set on an audio track but its lock and its mute, which is how it is left out.
-            let settings = |tl: &Timeline| {
-                tl.audio_tracks
-                    .iter()
-                    .find(|t| t.track == track)
-                    .map(|t| (t.role, t.solo, t.gain_db, t.duck.clone()))
-                    .unwrap_or_default()
-            };
-            if on(a, stream, track) != on(b, stream, track) || (stream == Stream::Audio && settings(a) != settings(b)) {
-                return Err(track_locked(stream, track));
+}
+
+/// What an op can change, as far as locks go.
+enum Reach<'a> {
+    /// One layer, by its id.
+    Layer(&'a str),
+    /// The timeline, or a layer that was not there before.
+    Timeline,
+    /// The settings of one track.
+    Track(Stream, u32),
+    /// The place of a track among the others.
+    Order(Stream, u32),
+    /// The whole project's size or rates.
+    Project,
+    /// Not known: everything held is looked at.
+    Anything,
+}
+
+fn reach(op: &Op) -> Reach<'_> {
+    match op {
+        Op::UpdateTitle { id, .. } | Op::RemoveLayer { id } | Op::UpdateText { id, .. } | Op::EditText { id, .. } | Op::UpdateVector { id, .. } => Reach::Layer(id),
+        Op::SetLayer { layer, .. } | Op::SetRange { layer, .. } | Op::RemoveRange { layer, .. } | Op::UpdatePath { layer, .. } | Op::SetMotion { layer, .. } => Reach::Layer(layer),
+        Op::SetKeyframe { layer, .. }
+        | Op::MoveKeyframe { layer, .. }
+        | Op::RemoveKeyframe { layer, .. }
+        | Op::ClearKeyframes { layer, .. }
+        | Op::SetKeyframes { layer, .. } => layer.as_deref().map_or(Reach::Timeline, Reach::Layer),
+        Op::AddTitle { .. } | Op::AddText { .. } | Op::AddVector { .. } => Reach::Timeline,
+        Op::AddClip { .. } | Op::MoveClip { .. } | Op::TrimClip { .. } | Op::SplitClip { .. } | Op::JoinClips { .. } | Op::RemoveClip { .. } => Reach::Timeline,
+        Op::SetGain { .. } | Op::RemoveGain { .. } | Op::SetClipGain { .. } | Op::SetFade { .. } | Op::SetTransform { .. } | Op::SetMask { .. } => Reach::Timeline,
+        Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } => Reach::Timeline,
+        Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } => Reach::Timeline,
+        Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetDuck { .. } | Op::RemoveDuck { .. } => Reach::Timeline,
+        Op::SetTrack { stream, track, .. } => Reach::Track(stream.unwrap_or(Stream::Audio), *track),
+        Op::MoveTrack { stream, from, .. } => Reach::Order(*stream, *from),
+        Op::SetCanvas { .. } | Op::SetTimelineRates { .. } => Reach::Project,
+        _ => Reach::Anything,
+    }
+}
+
+/// What is locked, as it was when it was locked, for the edits of one batch.
+/// Copied once, and again only where an op changes a lock or moves everything:
+/// a batch of hundreds of ops meets hundreds of locked layers.
+#[derive(Default)]
+pub struct Held {
+    kept: Option<Kept>,
+}
+
+struct Kept {
+    tracks: Vec<HeldTrack>,
+    layers: HashMap<String, Layer>,
+}
+
+fn locked(layer: &Layer) -> bool {
+    layer.staging().is_some_and(|s| s.locked)
+}
+
+/// Refuse when `now` is not the locked layer `was`, its hide and lock aside.
+fn layer_stays(was: &Layer, now: Option<&Layer>) -> Result<()> {
+    if now == Some(was) {
+        return Ok(());
+    }
+    let mut now = now.cloned();
+    if let (Some(now), Some(was)) = (now.as_mut().and_then(|l| l.staging_mut()), was.staging()) {
+        (now.hidden, now.locked) = (was.hidden, was.locked);
+    }
+    if now.as_ref() == Some(was) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "layer {:?} is locked; unlock it first with set_layer, locked false, in an op of its own",
+        was.id()
+    )))
+}
+
+impl Held {
+    /// Look at what is locked before an edit, unless that is known.
+    pub(crate) fn see(&mut self, state: &State) {
+        self.kept.get_or_insert_with(|| Kept {
+            tracks: state.timeline.iter().flat_map(|tl| locked_tracks(tl).map(|t| HeldTrack::new(tl, t))).collect(),
+            layers: state.layers.iter().filter(|l| locked(l)).map(|l| (l.id().to_string(), l.clone())).collect(),
+        });
+    }
+
+    /// Refuse `op`, which led to `after`, when it changed something that was
+    /// locked before it. Then hold what is locked now.
+    pub(crate) fn check(&mut self, op: &Op, after: &State) -> Result<()> {
+        let Some(kept) = &mut self.kept else { return Ok(()) };
+        match reach(op) {
+            Reach::Layer(id) => {
+                let relocks = matches!(op, Op::SetLayer { .. });
+                if relocks || kept.layers.contains_key(id) {
+                    let now = after.layers.iter().find(|l| l.id() == id);
+                    if let Some(was) = kept.layers.get(id) {
+                        layer_stays(was, now)?;
+                    }
+                    match now.filter(|l| locked(l)) {
+                        Some(now) => kept.layers.insert(id.to_string(), now.clone()),
+                        None => kept.layers.remove(id),
+                    };
+                }
+            }
+            Reach::Timeline => kept.tracks_stay(after)?,
+            Reach::Track(stream, track) => {
+                kept.tracks_stay(after)?;
+                kept.tracks.retain(|t| (t.stream, t.track) != (stream, track));
+                if let Some(tl) = after.timeline.as_ref().filter(|tl| locked_tracks(tl).any(|t| t == (stream, track))) {
+                    kept.tracks.push(HeldTrack::new(tl, (stream, track)));
+                }
+            }
+            // A locked track is not taken from its place. One that others pass only gets another number.
+            Reach::Order(stream, from) => {
+                if let Some(held) = kept.tracks.iter().find(|t| (t.stream, t.track) == (stream, from)) {
+                    return Err(held.refusal());
+                }
+                self.kept = None;
+            }
+            // Everything goes along, locked or not.
+            Reach::Project => self.kept = None,
+            Reach::Anything => {
+                kept.tracks_stay(after)?;
+                kept.layers_stay(after)?;
+                self.kept = None;
             }
         }
+        Ok(())
     }
-    for layer in before.layers.iter().filter(|l| l.staging().is_some_and(|s| s.locked)) {
-        let mut now = after.layers.iter().find(|l| l.id() == layer.id()).cloned();
-        if let (Some(now), Some(was)) = (now.as_mut().and_then(|l| l.staging_mut()), layer.staging()) {
-            (now.hidden, now.locked) = (was.hidden, was.locked);
-        }
-        if now.as_ref() != Some(layer) {
-            return Err(invalid(format!(
-                "layer {:?} is locked; unlock it first with set_layer, locked false, in an op of its own",
-                layer.id()
-            )));
-        }
+
+    /// Look at everything held once more, after the last op of a batch: no op
+    /// gets round a lock by reaching more than [`reach`] says.
+    pub(crate) fn finish(&self, after: &State) -> Result<()> {
+        self.kept.iter().try_for_each(|kept| {
+            kept.tracks_stay(after)?;
+            kept.layers_stay(after)
+        })
     }
-    Ok(())
+}
+
+impl Kept {
+    fn tracks_stay(&self, after: &State) -> Result<()> {
+        let Some(tl) = &after.timeline else { return Ok(()) };
+        self.tracks.iter().find(|t| !t.stays(tl)).map_or(Ok(()), |t| Err(t.refusal()))
+    }
+
+    fn layers_stay(&self, after: &State) -> Result<()> {
+        if self.layers.is_empty() {
+            return Ok(());
+        }
+        let now: HashMap<&str, &Layer> = after.layers.iter().map(|l| (l.id(), l)).collect();
+        self.layers.iter().try_for_each(|(id, was)| layer_stays(was, now.get(id.as_str()).copied()))
+    }
 }

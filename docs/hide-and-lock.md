@@ -49,3 +49,5 @@ What else can touch something locked:
 `timeline_inspect` lists every video track in `video_tracks` and every audio track in `tracks`, with what is set on them, and the ids in `hidden_layers` and `locked_layers`. Full `project_status` has them on the timeline's `video_tracks` and `audio_tracks` and on each layer. `timeline_diff` names `video_tracks` in `sections` when a video track's hide or lock differs.
 
 Contract 0.41.0. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
+
+Layers of a project without a timeline can be hidden and locked too; only `start`, `duration` and `below_track` need one. Locking redraws nothing: frames in the cache are used as before.

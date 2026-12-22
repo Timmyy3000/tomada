@@ -933,8 +933,8 @@ impl Drawn {
 }
 
 impl Scene {
-    fn moving(&self, layers: &[Layer]) -> bool {
-        self.layers.iter().zip(layers).any(|(l, layer)| !order::hidden(layer) && (l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed())))
+    fn moving(&self) -> bool {
+        self.layers.iter().any(|l| l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -943,7 +943,7 @@ impl Scene {
     }
 
     /// Everything to paint, in drawing order: each layer as made, or at rest,
-    /// over as many pictures as its seat says. A layer without one is hidden.
+    /// over as many pictures as its seat says. A layer without one is behind a clip.
     fn groups<'a>(&'a self, made: &'a [Option<Posed>], seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
@@ -2253,7 +2253,8 @@ impl Workspace {
     fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
-        let json = serde_json::to_vec(layer).expect("a layer serialises");
+        // What names its picture in the cache. A lock changes nothing about that.
+        let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
             Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
@@ -2339,8 +2340,9 @@ impl Workspace {
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
+        let state = &*order::shown(state);
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, &[], &state.layers.iter().map(|l| (!order::hidden(l)).then_some(0)).collect::<Vec<_>>(), None)
+        self.composite(&scene, None, &[], &vec![Some(0); state.layers.len()], None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
@@ -2404,14 +2406,16 @@ impl Workspace {
 
     #[allow(clippy::too_many_arguments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+        // Hidden layers are not even laid out.
+        let state = &*order::shown(state);
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
         let Canvas { width, height } = scene.canvas;
-        let plain = state.layers.iter().all(order::hidden);
+        let plain = state.layers.is_empty();
         // With a motion or captions in the scene every frame is its own picture.
-        let moving = scene.moving(&state.layers) || !scene.captions.is_empty();
+        let moving = scene.moving() || !scene.captions.is_empty();
         let captioned = |k: i64| scene.captions.iter().any(|c| c.covers(k));
         let at = |k: i64| moving.then_some(k);
         let size_of = |clip: usize| -> Result<(u32, u32)> {
@@ -3613,7 +3617,8 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         };
-        let scene_differs = state_a.layers != state_b.layers || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        let drawn = |state: &State| order::shown(state).layers.iter().map(order::pictured).collect::<Vec<_>>();
+        let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
@@ -3683,7 +3688,7 @@ impl Workspace {
         };
         let name = Path::new(project).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let (doc, mut report) = export::otio(&format!("{name} r{revision}"), &state, &library, &url)?;
-        let mut used: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| timeline::of(&state).is_ok_and(|tl| tl.clips.iter().any(|c| c.media == m.hash))).collect();
+        let mut used: Vec<&MediaInfo> = library.values().map(|m| &m.info).filter(|m| timeline::of(&state).is_ok_and(|tl| tl.clips.iter().any(|c| c.media == m.hash && !export::left_out(tl, c)))).collect();
         used.sort_by(|a, b| a.hash.cmp(&b.hash));
         for m in used {
             if let Err(e) = self.locate(m) {

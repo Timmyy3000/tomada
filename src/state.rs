@@ -845,12 +845,19 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// undoes it. `rev` and `index_in_batch` name engine-assigned ids. On error
 /// `state` may be partly changed; callers work on a copy.
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
-    // Only a new edit meets a lock. Judged at the end, when transitions have followed their clips.
-    let held = (check.is_some() && locks::any(state)).then(|| state.clone());
-    let done = apply_whole(state, op, rev, index_in_batch, check)?;
-    if let Some(before) = held {
-        locks::check(op, &before, state)?;
+    match check {
+        Some(check) => apply_new(state, op, rev, index_in_batch, check, &mut locks::Held::default()),
+        None => apply_whole(state, op, rev, index_in_batch, None),
     }
+}
+
+/// [`apply`] for a new edit, the only kind that meets a lock. The ops of one
+/// batch share `held`, which knows what is locked as they go.
+pub fn apply_new(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: &dyn AssetCheck, held: &mut locks::Held) -> Result<(Op, Op)> {
+    held.see(state);
+    let done = apply_whole(state, op, rev, index_in_batch, Some(check))?;
+    // Judged now, when transitions have followed their clips.
+    held.check(op, state)?;
     Ok(done)
 }
 
@@ -1264,23 +1271,12 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         Op::RemoveLayer { id } => {
             let i = find(state, id)?;
             let inverse = match state.layers.remove(i) {
-                Layer::Title(t) => Op::AddTitle {
-                    id: Some(t.id),
-                    index: Some(i),
-                    text: t.text,
-                    font: t.font,
-                    size_px: t.size_px,
-                    x: t.x,
-                    y: t.y,
-                    align: t.align,
-                    color: t.color,
-                    opacity: t.opacity,
-                    tracking_px: t.tracking_px,
-                },
-                // What an add op cannot say is put back whole.
-                layer if layer.staging().is_some_and(|s| s.anchor.is_some() || !s.keyframes.is_empty()) => Op::RestoreLayer { index: i, layer: Box::new(layer) },
-                Layer::Text(t) => add_text_op(&t, i),
-                Layer::Vector(v) => add_vector_op(&v, i),
+                // Its op says all a title has. Taken apart by name, so a new field cannot be missed.
+                Layer::Title(crate::contract::Title { id, text, font, size_px, x, y, align, color, opacity, tracking_px }) => {
+                    Op::AddTitle { id: Some(id), index: Some(i), text, font, size_px, x, y, align, color, opacity, tracking_px }
+                }
+                // The add ops of the others cannot say everything, so they are put back whole.
+                layer => Op::RestoreLayer { index: i, layer: Box::new(layer) },
             };
             Ok((op.clone(), inverse))
         }
@@ -2468,6 +2464,87 @@ mod tests {
         }
         fn place_vector(&self, _: &Vector) -> Result<()> {
             Ok(())
+        }
+    }
+
+    /// Removing a layer and undoing it loses nothing. Every field is written out and none is left at its
+    /// default, so a new one does not compile here until it is given a value too.
+    #[test]
+    fn a_removed_layer_comes_back_with_every_field() {
+        use crate::contract::{Direction, PathEdit, TextKind, TextRange, Title, VectorKind};
+        use crate::staging::Anchor;
+        let staging = || Staging {
+            start: Time::int(2),
+            duration: Some(Time::int(3)),
+            anchor: Some(Anchor { x: 0.0, y: 1.0 }),
+            below_track: Some(2),
+            hidden: true,
+            locked: true,
+            keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default() }] }],
+        };
+        let motion = || serde_json::from_str::<Option<Motion>>(r#"{ "blur": { "base": 3 } }"#).unwrap();
+        let layers = [
+            Layer::Title(Title { id: "a".into(), text: "t".into(), font: "f".into(), size_px: 9.0, x: 1.0, y: 2.0, align: Align::Right, color: "#010203".into(), opacity: 0.5, tracking_px: 4.0 }),
+            Layer::Text(Text {
+                kind: TextKind::Text,
+                id: "b".into(),
+                text: "word".into(),
+                font: "f".into(),
+                fallback: vec!["g".into()],
+                size_px: 9.0,
+                x: 1.0,
+                y: 2.0,
+                align: Align::Right,
+                direction: Direction::Rtl,
+                color: "#010203".into(),
+                opacity: 0.5,
+                tracking_px: 4.0,
+                ranges: vec![TextRange { id: "r".into(), start: 0, end: 2 }],
+                motion: motion(),
+                staging: staging(),
+            }),
+            Layer::Vector(Vector {
+                kind: VectorKind::Vector,
+                id: "c".into(),
+                svg: "s".into(),
+                x: 1.0,
+                y: 2.0,
+                scale: 3.0,
+                opacity: 0.5,
+                paths: vec![PathEdit { path: "p".into(), d: Some("M0 0H1".into()), fill: Some("none".into()), opacity: Some(0.5) }],
+                motion: motion(),
+                staging: staging(),
+            }),
+        ];
+        // Alone, each field of the staging, so none is kept only because another is there.
+        let alone: [fn(&mut Staging, Staging); 7] = [|s, f| s.start = f.start, |s, f| s.duration = f.duration, |s, f| s.anchor = f.anchor, |s, f| s.below_track = f.below_track, |s, f| s.hidden = f.hidden, |s, f| s.locked = f.locked, |s, f| s.keyframes = f.keyframes];
+        let mut cases = vec![layers.to_vec()];
+        for set in alone {
+            cases.push(layers.iter().cloned().map(|mut l| {
+                if let Some(s) = l.staging_mut() {
+                    *s = Staging::default();
+                    set(s, staging());
+                }
+                l
+            }).collect());
+        }
+        for layers in cases {
+            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }) };
+            s.layers = layers;
+            let whole = state_hash(&s);
+            for id in ["a", "b", "c"] {
+                let (_, undo) = apply(&mut s, &Op::RemoveLayer { id: id.into() }, 1, 0, None).unwrap();
+                assert_ne!(state_hash(&s), whole);
+                let undo: Op = serde_json::from_str(&serde_json::to_string(&undo).unwrap()).unwrap();
+                apply(&mut s, &undo, 2, 0, None).unwrap();
+                assert_eq!(state_hash(&s), whole, "layer {id}");
+            }
+            // As older engines stored it for a layer with nothing more: still undone.
+            let Layer::Text(b) = &s.layers[1] else { unreachable!() };
+            let old = add_text_op(b, 1);
+            apply(&mut s, &Op::RemoveLayer { id: "b".into() }, 3, 0, None).unwrap();
+            apply(&mut s, &old, 4, 0, None).unwrap();
+            assert_eq!(s.layers[1].id(), "b");
         }
     }
 

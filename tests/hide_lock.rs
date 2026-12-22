@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tomada::{AssetKind, CacheConfig, Code, Op, Time, Workspace};
@@ -176,6 +177,12 @@ fn what_is_hidden_is_in_no_picture_and_covers_nothing() {
     let written = std::fs::read_to_string(root.0.join("cut.otio")).unwrap();
     assert!(written.contains("\"red\"") && !written.contains("\"blue\""));
     assert!(export.report.dropped.iter().any(|n| n.item == "video track 1" && n.note.contains("hidden")));
+    // Of what is not in the file the report says only that, once.
+    s.edit(json!([{ "op": "set_transform", "clip": "blue", "x": 3 }, { "op": "split_clip", "id": "blue", "at": 1, "new_id": "blue2" },
+        { "op": "add_transition", "id": "tr", "transition": "dissolve", "from": "blue", "to": "blue2", "before": "1/5", "after": "1/5" }, layer(json!({ "hidden": true }))]));
+    let report = serde_json::to_string(&s.ws.timeline_export(P, "cut.otio", Some(s.head), true, false).unwrap().report).unwrap();
+    assert!(!["\"blue", "\"tr\"", "\"dot\""].iter().any(|hidden| report.contains(hidden)) && report.contains("video track 1"), "{report}");
+    s.undo();
     // What is not drawn is not needed.
     std::fs::rename(root.0.join("blue.mkv"), root.0.join("away.mkv")).unwrap();
     assert_eq!(s.look(11), ['w', 'r']);
@@ -189,6 +196,17 @@ fn what_is_hidden_is_in_no_picture_and_covers_nothing() {
     assert_eq!((&seen["frames"], &seen["hidden_layers"]), (&json!(150), &json!(["dot"])));
     let measured = s.ws.layer_inspect_at(P, "dot", Some(s.head), 10).unwrap();
     assert!(measured.hidden && measured.ink_pixels == 100 && measured.order.len() == 1);
+
+    // Below a track as well: hidden there, and then in its place under blue, which fills the canvas.
+    s.edit(json!([layer(json!({ "below_track": 1 }))]));
+    assert_eq!(s.look(10), ['r', 'r']);
+    s.edit(json!([layer(json!({ "hidden": false }))]));
+    assert_eq!(s.look(10), ['w', 'r'], "over red, with blue hidden");
+    s.edit(json!([track("video", 1, json!({ "hidden": false }))]));
+    assert_eq!(s.look(10), ['b', 'b'], "behind blue");
+    s.undo();
+    s.undo();
+    s.undo();
 
     // Both back by undo, as they were.
     s.undo();
@@ -345,4 +363,128 @@ fn what_a_track_cannot_have_is_refused() {
     // A track without clips can be hidden and locked ahead of them.
     s.edit(json!([track("video", 7, json!({ "locked": true }))]));
     s.refused(json!({ "op": "move_clip", "id": "red", "track": 7 }), "video track 7 is locked");
+}
+
+/// A hidden layer that is removed comes back hidden, and the history stays whole.
+#[test]
+fn a_removed_layer_comes_back_as_it_was() {
+    let root = Root::new("removed");
+    let mut s = Studio::new(&root);
+    let mut hashes = vec![s.hash()];
+    s.edit(json!([layer(json!({ "hidden": true }))]));
+    hashes.push(s.hash());
+    s.edit(json!([{ "op": "remove_layer", "id": "dot" }]));
+    hashes.push(s.hash());
+    for want in [1, 0] {
+        s.undo();
+        assert_eq!(s.hash(), hashes[want]);
+    }
+    for want in [1, 2] {
+        s.head = s.ws.edit_redo(P, s.head).unwrap().revision;
+        assert_eq!(s.hash(), hashes[want]);
+    }
+    s.ws.project_replay(P).unwrap();
+}
+
+/// A lock is no part of a picture: what was drawn before it is used after it.
+#[test]
+fn locking_draws_nothing_again() {
+    let root = Root::new("kept");
+    let mut s = Studio::new(&root);
+    let made = |s: &mut Studio, name: &str| {
+        let reuse = s.ws.render_range(P, name, Some(s.head), Some(Time::ZERO), Some(Time::new(1, 3).unwrap()), true, false).unwrap().reuse;
+        (reuse.rendered, reuse.reused)
+    };
+    assert!(made(&mut s, "a.mkv").0 > 0);
+    let from = s.head;
+    for set in [json!({ "locked": true }), json!({ "locked": false })] {
+        s.edit(json!([layer(set.clone()), track("video", 1, set.clone()), track("audio", 0, set)]));
+        assert_eq!(made(&mut s, "b.mkv"), (0, 10));
+        let compared = s.ws.render_compare(P, from, s.head, Some(Time::ZERO), Some(Time::new(1, 3).unwrap())).unwrap();
+        assert!(compared.affected_frames.is_empty(), "{:?}", compared.affected_frames);
+    }
+    s.edit(json!([{ "op": "update_vector", "id": "dot", "x": 21 }]));
+    assert!(made(&mut s, "b.mkv").0 > 0, "a change is drawn");
+}
+
+/// A project without a timeline has layers too. Only what is about time or tracks needs one.
+#[test]
+fn a_still_has_layers_to_hide_and_lock() {
+    let root = Root::new("still");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create("still.toma", W as u32, H as u32).unwrap();
+    let svg = ws.asset_import("still.toma", "dot.svg", AssetKind::Svg).unwrap().hash;
+    let mut head = 0;
+    let mut edit = |ws: &mut Workspace, op: Value| {
+        let ops: Vec<Op> = serde_json::from_value(json!([op])).unwrap();
+        ws.edit_apply("still.toma", head, &ops, None, None).map(|c| head = c.revision)
+    };
+    edit(&mut ws, json!({ "op": "add_vector", "id": "dot", "svg": svg, "x": 20, "y": 10 })).unwrap();
+    let ink = |ws: &mut Workspace| ws.render_pixels("still.toma", None).unwrap().1.iter().filter(|v| **v > 0).count();
+    assert_eq!(ink(&mut ws), 300);
+    edit(&mut ws, layer(json!({ "hidden": true, "locked": true }))).unwrap();
+    assert_eq!(ink(&mut ws), 0);
+    let e = edit(&mut ws, json!({ "op": "update_vector", "id": "dot", "x": 1 })).unwrap_err();
+    assert!(e.message.contains("layer \"dot\" is locked"), "{e}");
+    edit(&mut ws, layer(json!({ "hidden": false, "locked": false }))).unwrap();
+    assert_eq!(ink(&mut ws), 300);
+    for op in [layer(json!({ "start": 1 })), layer(json!({ "duration": 1 })), layer(json!({ "below_track": 1 })), json!({ "op": "set_keyframe", "layer": "dot", "property": "opacity", "at": 0, "value": 0 })] {
+        let e = edit(&mut ws, op.clone()).unwrap_err();
+        assert!(e.message.contains("need a timeline"), "{op}: {e}");
+    }
+    ws.project_replay("still.toma").unwrap();
+}
+
+/// How long this thread has run, where the system says; else the time.
+fn on_cpu() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let ran = std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|s| s.split(' ').next()?.parse().ok());
+    ran.map_or_else(|| BEGAN.get_or_init(std::time::Instant::now).elapsed(), Duration::from_nanos)
+}
+
+/// Hundreds of ops on a large project take as long with everything locked as with nothing locked.
+#[test]
+fn locks_cost_a_large_batch_next_to_nothing() {
+    let root = Root::new("speed");
+    let mut s = Studio::new(&root);
+    let status = serde_json::to_value(s.ws.project_status(P, None).unwrap()).unwrap();
+    let svg = status["state"]["layers"][0]["svg"].clone();
+    let red = s.ws.media_import(P, "red.mkv").unwrap().hash;
+    // 300 clips that meet, so as many cuts, on three tracks; 1,000 layers.
+    let clips = (0..300).map(|i| json!({ "op": "add_clip", "id": format!("c{i}"), "media": red, "stream": "video", "track": 2 + i / 100, "start": i % 100, "duration": 1 }));
+    s.edit(clips.collect());
+    for from in [0, 500] {
+        s.edit((from..from + 500).map(|i| json!({ "op": "add_vector", "id": format!("l{i}"), "svg": svg, "x": i, "y": 10 })).collect());
+    }
+    let nudge = |id: String, x: usize| json!({ "op": "update_vector", "id": id, "x": x });
+    let mut worst = Vec::new();
+    let mut time = |s: &mut Studio, what: &str, ops: Value| {
+        let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+        // On a copy, so each run meets the same history. The best of a few: the machine has other work.
+        let took = (0..6).map(|_| {
+            std::fs::copy(root.0.join(P), root.0.join("run.toma")).unwrap();
+            let began = on_cpu();
+            s.ws.edit_apply("run.toma", s.head, &ops, None, None).unwrap();
+            on_cpu() - began
+        }).min().unwrap();
+        println!("{what}: {took:?}");
+        worst.push((took, what.to_string()));
+    };
+    let layers: Value = (0..500).map(|i| nudge(format!("l{i}"), i + 1)).collect();
+    let moves: Value = (0..500).map(|i| json!({ "op": "set_transform", "clip": format!("c{}", i % 100), "x": i + 1 })).collect();
+    let lock = |ids: std::ops::Range<usize>, on: bool| -> Value { ids.map(|i| json!({ "op": "set_layer", "layer": format!("l{i}"), "locked": on })).collect() };
+    time(&mut s, "layers, nothing locked", layers.clone());
+    time(&mut s, "clips, nothing locked", moves.clone());
+    time(&mut s, "locking 500 layers", lock(0..500, true));
+    s.edit(lock(999..1000, true));
+    time(&mut s, "layers, one layer locked", layers.clone());
+    time(&mut s, "clips, one layer locked", moves.clone());
+    s.edit(lock(500..999, true));
+    s.edit(json!([track("video", 3, json!({ "locked": true })), track("video", 4, json!({ "locked": true }))]));
+    time(&mut s, "layers, 500 others and two tracks locked", layers);
+    s.edit(lock(0..500, true));
+    time(&mut s, "clips, every layer and two tracks locked", moves);
+    time(&mut s, "unlocking 500 layers", lock(0..500, false));
+    let slow: Vec<_> = worst.iter().filter(|(took, _)| took.as_millis() >= 100).collect();
+    assert!(slow.is_empty(), "{slow:?}");
 }
