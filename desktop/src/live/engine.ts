@@ -102,6 +102,13 @@ export class LiveEngine {
     this.changed();
   }
 
+  /** Try again what could not be drawn: what stood in the way is gone. */
+  retry() {
+    this.failures = 0;
+    this.asked = null;
+    this.go();
+  }
+
   /** On every animation frame, with the frame the sound is at. */
   tick(frame: number) {
     const w = this.wanted;

@@ -126,6 +126,11 @@ describe("the live preview's engine", () => {
     e.live.show({ ...place, frame: 11 });
     e.say({ id: e.last().id, failed: { code: "effect_not_allowed", message: "no" } });
     expect(e.live.covers).toBe(false);
+    // Allowed since: the same place once more.
+    const { id } = e.last();
+    e.live.retry();
+    expect(e.last()).toMatchObject({ do: "show", frame: 11 });
+    expect(e.last().id).toBeGreaterThan(id);
     e.live.show({ ...place, revision: 5, frame: 11 });
     e.draw(11, e.last().id, 5);
     e.live.tick(11);

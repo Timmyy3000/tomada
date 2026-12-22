@@ -739,7 +739,7 @@ function ViewerBody({ project }: { project: Project }) {
               <span>{sourceAsset.name}</span>
             </div>
           )}
-          {notAllowed && <AllowEffects projectId={project.id} onAllowed={engine.retry} />}
+          {notAllowed && <AllowEffects projectId={project.id} onAllowed={() => (engine.retry(), live.retry())} />}
           {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
           {failedAsset && !cantShow && !drawn && (
             <div className={styles.placeholder} role="status">

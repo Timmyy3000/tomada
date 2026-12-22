@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import type { Frames, Project } from "../domain/types";
 import { sequenceDuration } from "../domain/edits";
 import { useEditor, useEditorApi } from "../state/store";
@@ -15,6 +15,8 @@ export interface LivePicture {
   covers: boolean;
   /** It is the very frame at the playhead. */
   here: boolean;
+  /** Try again what the engine could not draw. */
+  retry: () => void;
   /** The canvas, for the picture's frame. Null where there is no live preview. */
   canvas: ReactNode;
 }
@@ -87,6 +89,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     live.current?.show(active ? { ...film!, frame: at, playing: playing && frame < total, fps: seq.fps, film: seq.frame, view: size } : null);
   }, [active, film, at, playing, frame < total, seq.fps, seq.frame.width, seq.frame.height, size, start, project.id]);
 
+  const retry = useCallback(() => live.current?.retry(), []);
   const covers = active && !!live.current?.covers;
   const shown = live.current?.shown;
   const [under, setUnder] = useReducer((_: boolean, now: boolean) => now, false);
@@ -97,6 +100,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
   }, [covers]);
   return {
     covers,
+    retry,
     here: covers && shown?.frame === at && shown.revision === film.revision,
     canvas: start ? <canvas ref={canvas} className={styles.live} data-live={covers ? "covers" : under ? "under" : "off"} aria-hidden /> : null,
   };
