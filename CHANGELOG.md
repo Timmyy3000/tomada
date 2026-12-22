@@ -10,6 +10,7 @@
 - Masks on video clips: a shape that can be keyframed, or a matte from a second video, with invert, grow and feather. See [masks](docs/masks.md).
 - A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
+- Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
 - Contract 0.40.0. A project that uses these answers `newer_format` in an older engine.
 
 ## 0.1.0-alpha.1 (22 December 2026)

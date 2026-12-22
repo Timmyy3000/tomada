@@ -3059,17 +3059,12 @@ impl Workspace {
     }
 
     /// The files no output of a project may replace: the project itself and
-    /// every source file it links, wherever each is now.
+    /// every source file it links. Where each is now is looked up only when an
+    /// output would replace something, in one order so that two lists compare.
     fn kept(&self, project: &str, library: &Library) -> Vec<Kept> {
-        let mut kept = Vec::new();
-        if let Ok(file) = self.root.existing(project, "toma") {
-            kept.push(Kept { file, what: "the project file".into() });
-        }
-        for media in library.values() {
-            if let Ok(file) = self.media_file(&media.info) {
-                kept.push(Kept { file, what: format!("{:?}, a source file this project links", media.info.name) });
-            }
-        }
+        let sources = library.values().map(|m| Kept { file: PathBuf::from(&m.info.path), what: format!("{:?}, a source file this project links", m.info.name) });
+        let mut kept: Vec<Kept> = std::iter::once(Kept { file: PathBuf::from(project), what: "the project file".into() }).chain(sources).collect();
+        kept[1..].sort_by(|a, b| (&a.file, &a.what).cmp(&(&b.file, &b.what)));
         kept
     }
 
