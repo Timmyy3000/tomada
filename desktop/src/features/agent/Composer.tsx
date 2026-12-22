@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { ArrowUp, AtSign, Check, MousePointerClick, Paperclip, Plus, Square, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowUp, AtSign, MousePointerClick, Plus } from "lucide-react";
 import { IconButton } from "../../components/Button";
+import { Chip } from "../../components/Chip";
 import { Popover } from "../../components/Popover";
+import { Tabs } from "../../components/Tabs";
 import { useDropZone } from "../../app/dnd/itemDrag";
 import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
-import { focusMenu, onMenuKeyDown } from "../../components/Menu";
+import { Menu, MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
 import { RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -46,7 +48,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
 
   const token = mentionToken(draft, caret);
   const tokenKey = token ? `${chat?.id}:${token.start}:${token.query}` : null;
-  const candidates = useMemo(() => (token && project ? mentionCandidates(project, token.query) : []), [token?.query, project]);
+  const candidates = useMemo(() => (token && project ? mentionCandidates(project, token.query, api.getState().frame) : []), [token?.query, project, api]);
   const menuOpen = token !== null && tokenKey !== dismissed && !picking;
   // The last highlightable row is "Pick on timeline".
   const rowCount = candidates.length + 1;
@@ -249,53 +251,55 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
   const empty = !draft.trim() && refs.length === 0;
   // One turn at a time: while the agent works, the draft can be written and Send becomes Stop.
   const working = useEditor((s) => agentWorking(selectActiveChat(s)?.messages ?? []));
+  const unconnected = useEditor((s) => s.connection?.status === "disconnected");
 
   return (
     <div className={styles.composerWrap}>
-      {selectionTargets.length > 0 && (
-        <div className={styles.suggestions}>
-          <button type="button" className={styles.suggestionChip} onClick={() => selectionTargets.forEach(addTarget)}>
-            <Plus size={14} aria-hidden />
-            <span className={styles.ellipsis}>
-              Add selection{" "}
-              <span className={styles.muted}>
-                {selectionTargets.length === 1 ? describeTarget(selectionTargets[0]!, fps) : `${selectionTargets.length} clips`}
-              </span>
-            </span>
-          </button>
-        </div>
+      {menuOpen && (
+        <MentionMenu
+          id={menuId}
+          candidates={candidates}
+          active={active}
+          onHover={setHighlight}
+          onChoose={choose}
+          onPick={startPick}
+        />
       )}
       <div
         className={[styles.composer, dragging && styles.dropCue].filter(Boolean).join(" ")}
         data-drop-zone="composer"
         data-testid="composer"
+        // The empty part of the box is part of the field.
+        onMouseDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          draftRef.current?.focus();
+        }}
       >
-        {refs.length > 0 && (
-          <ul className={styles.chips} aria-label="References">
-            {refs.map((r) => {
-              const text = describeTarget(r.target, fps);
-              return (
-                <li key={r.id} className={styles.chip} title={text}>
-                  <TargetIcon target={r.target} project={project} />
-                  <span className={styles.ellipsis}>{text}</span>
-                  <IconButton className={styles.chipRemove} label={`Remove ${r.target.label}`} onClick={() => api.getState().removeReference(r.id)}>
-                    <X size={14} />
-                  </IconButton>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-
-        {menuOpen && (
-          <MentionMenu
-            id={menuId}
-            candidates={candidates}
-            active={active}
-            onHover={setHighlight}
-            onChoose={choose}
-            onPick={startPick}
-          />
+        {(refs.length > 0 || selectionTargets.length > 0) && (
+          <div className={styles.chips}>
+            {refs.length > 0 && (
+              <ul className={styles.refs} aria-label="References">
+                {refs.map((r) => {
+                  const text = describeTarget(r.target, fps);
+                  return (
+                    <li key={r.id} title={text}>
+                      <Chip icon={<TargetIcon target={r.target} project={project} size={13} />} removeLabel={`Remove ${r.target.label}`} onRemove={() => api.getState().removeReference(r.id)}>
+                        {text}
+                      </Chip>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {selectionTargets.length > 0 && (
+              <button type="button" className={styles.addSelection} title="Add what is selected on the timeline" onClick={() => selectionTargets.forEach(addTarget)}>
+                <Chip quiet icon={<Plus size={13} aria-hidden />}>
+                  Add {selectionTargets.length === 1 ? describeTarget(selectionTargets[0]!, fps) : `${selectionTargets.length} clips`}
+                </Chip>
+              </button>
+            )}
+          </div>
         )}
 
         <textarea
@@ -303,7 +307,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
           className={styles.draft}
           rows={1}
           aria-label="Request"
-          placeholder={refs.length ? "Add to this request" : "Ask for an edit"}
+          placeholder={unconnected ? "Write now, send once an agent is connected" : working || refs.length ? "Add to this request" : "Ask for an edit"}
           value={draft}
           aria-autocomplete="list"
           aria-controls={menuOpen ? menuId : undefined}
@@ -322,26 +326,22 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
         />
 
         <div className={styles.tools}>
-          <IconButton className={styles.tool} label="Attaching files isn't available yet" disabled>
-            <Paperclip size={16} />
-          </IconButton>
           <IconButton
-            className={[styles.tool, picking && styles.toolActive].filter(Boolean).join(" ")}
+            className={picking ? styles.toolActive : undefined}
             label={picking ? "Picking on the timeline. Press to cancel" : "Point at a clip or range"}
             aria-pressed={menuOpen || picking}
             onClick={toggleMention}
           >
-            <AtSign size={16} />
+            <AtSign size={17} />
           </IconButton>
-          <ModelPicker />
-          <EffortPicker />
+          <ModelAndEffort />
           {working ? (
             <button type="button" className={styles.send} aria-label="Stop" title="Stop" onClick={() => api.getState().stopAgent()}>
-              <Square size={12} fill="currentColor" aria-hidden />
+              <span className={styles.square} aria-hidden />
             </button>
           ) : (
-            <button type="button" className={styles.send} aria-label="Send" title="Send" disabled={empty} onClick={send}>
-              <ArrowUp size={16} aria-hidden />
+            <button type="button" className={styles.send} data-kind="send" aria-label="Send" title={unconnected ? "Connect an agent to send" : "Send"} disabled={empty || unconnected} onClick={send}>
+              <ArrowUp size={17} strokeWidth={2.2} aria-hidden />
             </button>
           )}
         </div>
@@ -352,6 +352,8 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     </div>
   );
 }
+
+const headingOf = (m: Mention) => (m.kind === "range" ? "Range" : m.kind === "track" ? "Tracks" : m.atPlayhead ? "At the playhead" : "On the timeline");
 
 function MentionMenu({
   id,
@@ -369,47 +371,58 @@ function MentionMenu({
   onPick: () => void;
 }) {
   const pickIndex = candidates.length;
+  // The arrow keys go past what the list shows at once.
+  useEffect(() => {
+    // In braces: browsers may answer with a promise, which React would take for the clean-up.
+    document.getElementById(active === pickIndex ? `${id}-pick` : `${id}-${active}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [id, active, pickIndex]);
   return (
     <div id={id} role="listbox" aria-label="Mention" className={styles.mentionMenu}>
       <OverlayScroll as="ul" role="group" aria-label="Clips, tracks and ranges" className={styles.mentionList}>
         {candidates.length === 0 && <li className={styles.mentionEmpty}>No matching clips, tracks or ranges</li>}
         {candidates.map((m, i) => (
-          <li
-            key={m.key}
-            id={`${id}-${i}`}
-            role="option"
-            aria-selected={i === active}
-            className={styles.mentionRow}
-            // Keep focus in the draft while choosing with the pointer.
-            onMouseDown={(e) => e.preventDefault()}
-            onMouseEnter={() => onHover(i)}
-            onClick={() => onChoose(m)}
-          >
-            <span className={styles.mentionThumb} aria-hidden>
-              {m.kind === "clip" && m.thumb ? <Thumb src={m.thumb} /> : m.kind === "range" ? <TargetIcon target={m.target} project={null} size={16} /> : <RoleIcon role={m.kind === "clip" ? m.track?.role : m.track.role} size={16} />}
-            </span>
-            <span className={[styles.mentionName, styles.ellipsis].join(" ")}>
-              {m.name}
-              {m.kind === "clip" && m.track && <span className={styles.mentionTrack}> {m.track.ref}</span>}
-            </span>
-            <span className={styles.mentionDetail}>{m.detail}</span>
-          </li>
+          <Fragment key={m.key}>
+            {headingOf(m) !== (i > 0 ? headingOf(candidates[i - 1]!) : null) && (
+              <li role="presentation" className={styles.mentionHeading}>
+                {headingOf(m)}
+              </li>
+            )}
+            <li
+              id={`${id}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              className={styles.mentionRow}
+              // Keep focus in the draft while choosing with the pointer.
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => onHover(i)}
+              onClick={() => onChoose(m)}
+            >
+              <span className={styles.mentionThumb} aria-hidden>
+                {m.kind === "clip" && m.thumb ? <Thumb src={m.thumb} /> : m.kind === "range" ? <TargetIcon target={m.target} project={null} size={16} /> : <RoleIcon role={m.kind === "clip" ? m.track?.role : m.track.role} size={16} />}
+              </span>
+              <span className={[styles.mentionName, styles.ellipsis].join(" ")}>
+                {m.name}
+                {m.kind === "clip" && m.track && <span className={styles.mentionTrack}> {m.track.ref}</span>}
+              </span>
+              <span className={styles.mentionDetail}>{m.detail}</span>
+            </li>
+          </Fragment>
         ))}
       </OverlayScroll>
       <div className={styles.mentionRule} aria-hidden />
       <div
-      id={`${id}-pick`}
-      role="option"
-      aria-selected={active === pickIndex}
-      className={styles.pickRow}
-      onMouseDown={(e) => e.preventDefault()}
-      onMouseEnter={() => onHover(pickIndex)}
-      onClick={onPick}
-    >
-      <span className={styles.pickIcon} aria-hidden>
-        <MousePointerClick size={16} />
-      </span>
-      Pick on timeline
+        id={`${id}-pick`}
+        role="option"
+        aria-selected={active === pickIndex}
+        className={styles.pickRow}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseEnter={() => onHover(pickIndex)}
+        onClick={onPick}
+      >
+        <span className={styles.pickIcon} aria-hidden>
+          <MousePointerClick size={16} />
+        </span>
+        Pick on the timeline
       </div>
     </div>
   );
@@ -424,130 +437,119 @@ function Thumb({ src }: { src: string }) {
 /** The name on the button: the model's own, or the exact model where the name doesn't say which version it is. */
 const exactName = (m: AgentModel) => (m.detail && !m.isDefault && !/\d/.test(m.label) ? m.detail : m.label);
 
-function ModelPicker() {
+/** An effort level as shown; the provider's own word goes to it. */
+const effortLabel = (level: string) => (level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1));
+/** The value of "whatever the provider runs it at" among the levels. */
+const OWN = "";
+
+/** The model and its effort, named by two buttons that open the same choices, each at its own part. */
+function ModelAndEffort() {
   const api = useEditorApi();
   const models = useEditor((s) => s.connection?.models);
   const modelId = useEditor((s) => s.modelId);
+  const effort = useEditor((s) => s.effort);
   const lists = useEditor((s) => s.modelLists);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"model" | "effort" | null>(null);
   const baseId = useId();
-  const close = useCallback(() => setOpen(false), []);
-  const current = models?.find((m) => m.id === modelId);
+  const close = useCallback(() => setOpen(null), []);
+  const efforts = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open === "effort") efforts.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }, [open]);
   if (!models?.length) return null;
+  const current = models.find((m) => m.id === modelId);
   const providers = [...new Set(models.map((m) => m.provider))];
   const name = current ? exactName(current) : null;
-  return (
-    <Popover
-      open={open}
-      onClose={close}
-      label="Model"
-      trigger={
-        <button
-          type="button"
-          data-popover-trigger
-          className={styles.textTool}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-label={`Model: ${name ?? "None"}`}
-          title={name ?? undefined}
-          onClick={() => {
-            if (!open) api.getState().loadModels();
-            setOpen((o) => !o);
-          }}
-        >
-          {name ?? "Choose model"}
-        </button>
-      }
-    >
-      <div role="menu" aria-label="Model" className={styles.modelMenu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-        {providers.map((provider, i) => {
-          const rows = models.filter((m) => m.provider === provider);
-          const owner = providerOf(rows[0]!.id);
-          const list = owner && lists[owner];
-          return (
-            <div key={provider} role="group" aria-labelledby={`${baseId}-${i}`} className={styles.menuGroup}>
-              <p id={`${baseId}-${i}`} className={styles.menuGroupLabel}>
-                {provider}
-              </p>
-              {rows.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={m.id === modelId}
-                  className={styles.menuRow}
-                  onClick={() => {
-                    api.getState().setModel(m.id);
-                    setOpen(false);
-                  }}
-                >
-                  <span className={styles.checkSlot}>{m.id === modelId && <Check size={14} aria-hidden />}</span>
-                  <span className={[styles.menuName, styles.ellipsis].join(" ")}>{m.label}</span>
-                  {m.detail && <span className={styles.menuDetail}>{m.detail}</span>}
-                </button>
-              ))}
-              {(list === "loading" || list === "failed") && (
-                <p className={styles.menuNote} role="status">
-                  {list === "loading" ? "Loading models…" : "Couldn't get the model list."}
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </Popover>
-  );
-}
-
-/** An effort level as shown; the provider's own word goes to it. */
-const effortLabel = (level: string) => (level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1));
-
-function EffortPicker() {
-  const api = useEditorApi();
-  const model = useEditor((s) => s.connection?.models.find((m) => m.id === s.modelId));
-  const effort = useEditor((s) => s.effort);
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  if (!model?.efforts.length) return null;
   // A provider that doesn't say what it runs the model at: leaving it alone is a choice too.
-  const levels: (string | null)[] = model.defaultEffort ? model.efforts : [null, ...model.efforts];
+  const levels = current?.efforts.length ? (current.defaultEffort ? current.efforts : [OWN, ...current.efforts]) : [];
   const shown = effort === null ? "Default" : effortLabel(effort);
+  const toggle = (part: "model" | "effort") => {
+    if (open === null) api.getState().loadModels();
+    setOpen((o) => (o === part ? null : part));
+  };
   return (
     <Popover
-      open={open}
+      open={open !== null}
       onClose={close}
-      label="Effort"
+      label="Model and effort"
       trigger={
-        <button
-          type="button"
-          data-popover-trigger
-          className={styles.textTool}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-label={`Effort: ${shown}`}
-          onClick={() => setOpen((o) => !o)}
-        >
-          {effort === null ? "Effort" : shown}
-        </button>
+        <>
+          <button
+            type="button"
+            data-popover-trigger={open === "effort" ? undefined : ""}
+            className={styles.textTool}
+            aria-haspopup="dialog"
+            aria-expanded={open === "model"}
+            aria-label={`Model: ${name ?? "None"}`}
+            title={name ?? undefined}
+            onClick={() => toggle("model")}
+          >
+            {name ?? "Choose model"}
+          </button>
+          {levels.length > 0 && (
+            <button
+              type="button"
+              data-popover-trigger={open === "effort" ? "" : undefined}
+              className={styles.textTool}
+              aria-haspopup="dialog"
+              aria-expanded={open === "effort"}
+              aria-label={`Effort: ${shown}`}
+              onClick={() => toggle("effort")}
+            >
+              {effort === null ? "Effort" : shown}
+            </button>
+          )}
+        </>
       }
     >
-      <div role="menu" aria-label="Effort" className={styles.effortMenu} ref={focusMenu} onKeyDown={onMenuKeyDown}>
-        {levels.map((level) => (
-          <button
-            key={level ?? "default"}
-            type="button"
-            role="menuitemradio"
-            aria-checked={level === effort}
-            className={styles.menuRow}
-            onClick={() => {
-              api.getState().setEffort(level);
-              setOpen(false);
-            }}
-          >
-            <span className={styles.checkSlot}>{level === effort && <Check size={14} aria-hidden />}</span>
-            <span className={styles.menuName}>{level === null ? "Default" : effortLabel(level)}</span>
-          </button>
-        ))}
+      <div className={styles.choices}>
+        <OverlayScroll className={styles.models}>
+          <Menu label="Model">
+            {providers.map((provider, i) => {
+              const rows = models.filter((m) => m.provider === provider);
+              const owner = providerOf(rows[0]!.id);
+              const list = owner && lists[owner];
+              return (
+                <div key={provider} role="group" aria-labelledby={`${baseId}-${i}`}>
+                  <MenuHeading id={`${baseId}-${i}`}>{provider}</MenuHeading>
+                  {rows.map((m) => (
+                    <MenuItem
+                      key={m.id}
+                      radio
+                      checked={m.id === modelId}
+                      detail={m.detail}
+                      onClick={() => {
+                        api.getState().setModel(m.id);
+                        close();
+                      }}
+                    >
+                      {m.label}
+                    </MenuItem>
+                  ))}
+                  {(list === "loading" || list === "failed") && (
+                    <p className={styles.menuNote} role="status">
+                      {list === "loading" ? "Loading models…" : "Couldn't get the model list."}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </Menu>
+        </OverlayScroll>
+        {levels.length > 0 && (
+          <div ref={efforts}>
+            <MenuSeparator />
+            <MenuHeading>Effort</MenuHeading>
+            <Tabs
+              choice
+              label="Effort"
+              className={styles.efforts}
+              value={effort ?? OWN}
+              options={levels.map((l) => ({ value: l, label: l === OWN ? "Default" : effortLabel(l) }))}
+              onChange={(l) => api.getState().setEffort(l === OWN ? null : l)}
+            />
+          </div>
+        )}
       </div>
     </Popover>
   );

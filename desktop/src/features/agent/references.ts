@@ -10,19 +10,22 @@ export const toReference = (target: ReferenceTarget): ContextReference => ({ id:
 
 export const formatRange = (start: Frames, end: Frames, fps: number) => `${formatCompact(start, fps)}–${formatCompact(end, fps)}`;
 
+/** The same, to read. The dash stays in the label that goes to the agent, by which two references are told apart. */
+const spoken = (start: Frames, end: Frames, fps: number) => `${formatCompact(start, fps)} to ${formatCompact(end, fps)}`;
+
 /** Short text for a chip or the frozen summary under a sent message. */
 export function describeTarget(t: ReferenceTarget, fps: number): string {
   switch (t.kind) {
     case "clip":
-      return `${t.label} · ${formatRange(t.start, t.end, fps)}`;
+      return `${t.label}, ${spoken(t.start, t.end, fps)}`;
     case "track":
       return `${t.label}, whole track`;
     case "range":
-      return formatRange(t.start, t.end, fps);
+      return spoken(t.start, t.end, fps);
     case "source":
       return t.sourceIn !== undefined && t.sourceOut !== undefined
-        ? `${t.label} · source ${formatRange(t.sourceIn, t.sourceOut, fps)}`
-        : `${t.label} · source`;
+        ? `${t.label}, source ${spoken(t.sourceIn, t.sourceOut, fps)}`
+        : `${t.label}, source`;
   }
 }
 
@@ -32,7 +35,7 @@ export function clipTarget(project: Project, clip: Clip): ReferenceTarget {
 }
 
 export type Mention =
-  | { key: string; kind: "clip"; clip: Clip; track: Track | undefined; thumb: string | undefined; name: string; detail: string; target: ReferenceTarget }
+  | { key: string; kind: "clip"; atPlayhead: boolean; clip: Clip; track: Track | undefined; thumb: string | undefined; name: string; detail: string; target: ReferenceTarget }
   | { key: string; kind: "track"; track: Track; name: string; detail: string; target: ReferenceTarget }
   | { key: string; kind: "range"; name: string; detail: string; target: ReferenceTarget };
 
@@ -55,18 +58,19 @@ export function parseRange(query: string, fps: number): { start: Frames; end: Fr
   return { start, end };
 }
 
-/** Candidates for the @ menu: a typed range first, then clips in timeline order, then tracks. */
-export function mentionCandidates(project: Project, query: string): Mention[] {
+/** Candidates for the @ menu: a typed range first, then the clips at the playhead, the others in timeline order, then tracks. */
+export function mentionCandidates(project: Project, query: string, frame: Frames = -1): Mention[] {
   const { fps, tracks, clips } = project.sequence;
   const q = query.toLowerCase();
   const out: Mention[] = [];
   const range = parseRange(query, fps);
   if (range) {
     const label = formatRange(range.start, range.end, fps);
-    out.push({ key: `range-${range.start}-${range.end}`, kind: "range", name: `Range, ${formatDuration(range.end - range.start, fps)}`, detail: label, target: { kind: "range", ...range, label } });
+    out.push({ key: `range-${range.start}-${range.end}`, kind: "range", name: `Range, ${formatDuration(range.end - range.start, fps)}`, detail: spoken(range.start, range.end, fps), target: { kind: "range", ...range, label } });
   }
   const trackOrder = new Map(tracks.map((t, i) => [t.id, i]));
-  const ordered = [...clips].sort((a, b) => a.start - b.start || (trackOrder.get(a.trackId) ?? 0) - (trackOrder.get(b.trackId) ?? 0));
+  const here = (c: Clip) => c.start <= frame && frame < clipEnd(c);
+  const ordered = [...clips].sort((a, b) => Number(here(b)) - Number(here(a)) || a.start - b.start || (trackOrder.get(a.trackId) ?? 0) - (trackOrder.get(b.trackId) ?? 0));
   for (const clip of range ? [] : ordered) {
     const asset = project.media.find((m) => m.id === clip.assetId);
     const track = tracks.find((t) => t.id === clip.trackId);
@@ -75,11 +79,12 @@ export function mentionCandidates(project: Project, query: string): Mention[] {
     out.push({
       key: `clip-${clip.id}`,
       kind: "clip",
+      atPlayhead: here(clip),
       clip,
       track,
       thumb: posterUrl(asset),
       name,
-      detail: formatRange(clip.start, clipEnd(clip), fps),
+      detail: spoken(clip.start, clipEnd(clip), fps),
       target: clipTarget(project, clip),
     });
   }

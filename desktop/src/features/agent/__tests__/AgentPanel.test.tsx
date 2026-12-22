@@ -128,8 +128,10 @@ describe("Agent panel", () => {
     expect(button()).toHaveTextContent("claude-opus-5-6"); // "Opus" alone doesn't say which
     // Claude doesn't say what it runs at, so its own default can be chosen again.
     await user.click(screen.getByRole("button", { name: "Effort: Default" }));
-    expect(screen.getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["Default", "Low", "Extra high"]);
-    await user.click(screen.getByRole("menuitemradio", { name: "Extra high" }));
+    const efforts = within(screen.getByRole("radiogroup", { name: "Effort" })).getAllByRole("radio");
+    expect(efforts.map((r) => r.textContent)).toEqual(["Default", "Low", "Extra high"]);
+    expect(efforts[0]).toHaveFocus();
+    await user.click(screen.getByRole("radio", { name: "Extra high" }));
     expect(store.getState().effort).toBe("xhigh");
   });
 
@@ -139,7 +141,7 @@ describe("Agent panel", () => {
     const options = mentionOptions();
     expect(options).toHaveLength(1);
     expect(options[0]).toHaveTextContent("product.mp4");
-    expect(options[0]).toHaveTextContent("0:12–0:20");
+    expect(options[0]).toHaveTextContent("0:12 to 0:20");
     await user.keyboard("{Enter}");
 
     expect(screen.queryByRole("listbox", { name: "Mention" })).not.toBeInTheDocument();
@@ -159,12 +161,30 @@ describe("Agent panel", () => {
     expect(store.getState().selectedClipIds).toEqual([]);
   });
 
+  it("keeps the marked row of the @ list in view, also where scrolling answers with a promise", async () => {
+    const seen: Element[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this);
+      return Promise.resolve() as unknown as void;
+    };
+    try {
+      const { user, draft } = await setup();
+      await user.type(draft(), "@");
+      await user.keyboard("{ArrowDown}");
+      expect(seen.at(-1)).toBe(mentionOptions()[1]);
+      await user.keyboard("{Escape}");
+      expect(draft()).toHaveValue("@");
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("turns a typed @0:11-0:14 into a range reference", async () => {
     const { store, user, draft } = await setup();
     await user.type(draft(), "Cut the pause in @0:11-0:14");
     const [option] = mentionOptions();
     expect(option).toHaveTextContent("Range, 3 s");
-    expect(option).toHaveTextContent("0:11–0:14");
+    expect(option).toHaveTextContent("0:11 to 0:14");
     await user.keyboard("{Tab}");
     expect(selectActiveChat(store.getState())!.draftReferences[0]!.target).toEqual({ kind: "range", start: 330, end: 420, label: "0:11–0:14" });
     expect(draft().value).toBe("Cut the pause in ");
@@ -173,8 +193,8 @@ describe("Agent panel", () => {
   it("freezes references on send and shows the not-sent reason honestly", async () => {
     const { store, user, draft } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
-    await user.click(screen.getByRole("button", { name: /Add selection/ }));
-    expect(screen.queryByRole("button", { name: /Add selection/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add product.mp4, 0:12 to 0:20" }));
+    expect(screen.queryByRole("button", { name: "Add product.mp4, 0:12 to 0:20" })).not.toBeInTheDocument();
     await user.type(draft(), "Fade this in{Enter}");
 
     await waitFor(() => expect(screen.getByText("Not sent")).toBeInTheDocument(), { timeout: 5000 });
@@ -187,7 +207,7 @@ describe("Agent panel", () => {
     // The conversation is real content: it stays selectable while the chrome isn't.
     expect(log).toHaveClass("selectable");
     expect(within(log).getByText("Fade this in")).toBeInTheDocument();
-    expect(within(log).getByText("product.mp4 · 0:12–0:20")).toBeInTheDocument();
+    expect(within(log).getByText("product.mp4, 0:12 to 0:20")).toBeInTheDocument();
     expect(within(log).getByRole("status")).toHaveTextContent(/Demo mode has no agent connected/);
     expect(selectActiveChat(store.getState())!.messages.some((m) => m.role === "agent")).toBe(false);
     expect(draft().value).toBe("");
