@@ -355,3 +355,22 @@ describe("Captions: the transcript (18C, 18D)", () => {
     expect(screen.getByText("The voices have changed since these lines were written.")).toBeInTheDocument();
   });
 });
+
+describe("Text", () => {
+  it("says how to ask for a title, and takes the focus to the agent without writing anything", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const composer = document.body.appendChild(document.createElement("div"));
+    composer.dataset.testid = "composer";
+    composer.innerHTML = "<textarea></textarea>";
+    render(
+      <StoreContext.Provider value={store}>
+        <TextPanel />
+      </StoreContext.Provider>,
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Ask the agent" }));
+    await waitFor(() => expect(composer.firstChild).toHaveFocus());
+    expect(composer.firstChild).toHaveValue("");
+    composer.remove();
+  });
+});

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -28,7 +28,7 @@ const tile = (name: string) => screen.getByRole("button", { name: new RegExp(`^$
 describe("Effects: preview and apply a filter (17A/B)", () => {
   it("asks for a clip first, and its tiles do nothing until then", async () => {
     const { store, user } = await setup();
-    expect(screen.getByText("Select a clip on the timeline to try a filter on it.")).toBeInTheDocument();
+    expect(screen.getByText("Select a video clip to add one.")).toBeInTheDocument();
     await user.click(tile("Blur"));
     expect(store.getState().effectPreview).toBeNull();
   });
@@ -86,30 +86,26 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     expect(store.getState().effectPreview).toBeNull();
   });
 
-  it("shows the other looks, transitions and motions as names only, coming soon", async () => {
+  it("offers only what works, and names what is on the clip, the film's own effect files too", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
-    for (const name of ["Warm", "Fade", "Cool", "Soft light", "Plum"]) {
-      expect(tile(name)).toHaveAttribute("aria-disabled", "true");
-      expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
-      expect(within(tile(name)).getByText("Coming soon")).toBeVisible();
-    }
-    await user.click(tile("Warm"));
-    expect(store.getState().effectPreview).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Transitions" }));
-    for (const name of ["Dip to black", "Wipe", "Slide", "Dip to white", "Split"]) expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
+    const tiles = () => screen.getAllByRole("button", { pressed: false }).map((b) => b.textContent);
+    expect(tiles()).toEqual(["Blur"]);
+    expect(screen.queryByText(/coming soon/i)).toBeNull();
+    const p = store.getState().project!;
+    act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => (c.id === "c-product" ? { ...c, effects: [{ id: "fx1", effect: "founder_grade", radius: 0 }, { id: "fx2", effect: "blur", radius: 4, bypass: true as const }] } : c)) } } }));
+    expect(screen.getByText("On this clip.").parentElement).toHaveTextContent("Founder gradeOn this clip.");
     await user.click(screen.getByRole("tab", { name: "Motion" }));
-    // Zoom in is worked out (17E, Motion.test); the rest are names only.
-    for (const name of ["Zoom out", "Rise", "Slide right", "Drop", "Slide left"]) expect(tile(name)).toHaveAccessibleName(`${name}, coming soon`);
+    expect(tiles()).toEqual(["Zoom in"]);
   });
 
   it("filters tiles by name", async () => {
     const { user } = await setup();
-    await user.type(screen.getByRole("searchbox", { name: "Search filters" }), "bl");
+    await user.click(screen.getByRole("button", { name: "Search effects" }));
+    await user.type(screen.getByRole("searchbox", { name: "Search effects" }), "bl");
     expect(tile("Blur")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^Warm/ })).toBeNull();
-    await user.type(screen.getByRole("searchbox", { name: "Search filters" }), "zz");
-    expect(screen.getByText("No filters match “blzz”.")).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Search effects" }), "zz");
+    expect(screen.getByText("No effects match “blzz”.")).toBeInTheDocument();
   });
 
   it("keeps Apply unavailable, with the reason, where effects can't be saved", async () => {
@@ -243,10 +239,13 @@ describe("Properties: a clip's Blur (17B)", () => {
     // Alt-click picks the sound clip alone; it shares its asset (a video) with the picture clip.
     const sound = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-a1" && c.assetId === "m-interview")!;
     act(() => store.getState().selectClips([sound.id]));
-    expect(screen.queryByRole("heading", { name: /^Effects/ })).toBeNull();
-    expect(screen.getByText("Select a clip on the timeline to try a filter on it.")).toBeInTheDocument();
-    await user.click(tile("Blur"));
-    expect(store.getState().effectPreview).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Effects" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Effects work on video clips" })).toBeInTheDocument();
+    expect(screen.getByText("interview-b.mp4 is sound here. Its settings are in Properties.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Blur/ })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    expect(screen.getByRole("heading", { name: "Motion works on video clips" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
   });
 
   it("drops a preview when an added clip takes over as the target, so none shows without Apply or Cancel (review P2)", async () => {
