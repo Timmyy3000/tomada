@@ -83,6 +83,13 @@
   --track-amber: #c9973f;
   --track-rose: #c9708a;
 
+  /* What lies over what, over the whole window. A dialog leaves the window buttons free; a popover opened from it lies over it. */
+  --layer-notice: 90;
+  --layer-dialog: 100;
+  --layer-window: 110;
+  --layer-popover: 120;
+  --layer-pointer: 130;
+
   --motion-quick: 140ms;
   color-scheme: light;
 }

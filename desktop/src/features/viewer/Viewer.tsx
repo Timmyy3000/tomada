@@ -1,20 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, MonitorX, Music, Pause, Play, Volume2, VolumeX } from "lucide-react";
-import { plainError } from "../../adapter/engine/errors";
-import { Button, IconButton } from "../../components/Button";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { clipEnd, sequenceDuration } from "../../domain/edits";
-import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Clip, Effect, Frames, MediaAsset, Project, Sequence } from "../../domain/types";
 import { keyframesOf, placedAt, radiusTarget, valueAt, withTrack } from "../../domain/properties";
 
 const SCALE = { property: "scale" } as const;
 import { useEditor, useEditorApi, type EditorState, type EditorStore } from "../../state/store";
 import { blurOf, effectsOf } from "../../domain/effects";
-import { cutOf, dissolveAt, spanOf } from "../../domain/transitions";
+import { cutOf, dissolveAt } from "../../domain/transitions";
 import type { StoreApi } from "zustand";
-import { formatSeconds } from "../timeline/editMath";
 import { trace, tracing } from "./trace";
-import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, mediaErrorMessage, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, sourceRange, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
+import { LOOKAHEAD_SETTLE_MS, assignElements, continues, isCut, jumpedVoices, LIP_TOLERANCE_FRAMES, MAX_LAYERS, nextPictures, nextVoices, picturesAt, sameMapping, withDissolve, seekTime, shouldSeek, shownOf, STANDBY_PICTURES, STANDBY_VOICES, type Layer, type Shown } from "./playback";
 import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../../domain/mix";
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
@@ -30,21 +25,12 @@ import { posterCache } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
+import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
+import { FrameMessages, StageLabels } from "./ViewerMessages";
+import { addFromSource, markAt } from "./sourceMarks";
 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
-
-/**
- * Add the Source's marked range (the whole file without marks) at the timeline playhead: Add, or `,` (0045).
- * Starts from V1 / A1 and takes the nearest free track, creating one if needed: never stacks. A refusal is said
- * in the action status, like every other edit (decision 0037).
- */
-async function addFromSource(s: EditorStore) {
-  const asset = s.playTarget === "source" && s.source ? s.project?.media.find((m) => m.id === s.source!.assetId) : undefined;
-  if (!asset || !s.source) return;
-  const range = sourceRange(s.source.markIn, s.source.markOut, asset.duration);
-  if (await s.insertMedia(asset.id, { start: s.frame, sourceIn: range.start, duration: range.end - range.start })) s.backToTimeline();
-}
 
 export function Viewer() {
   const project = useEditor((s) => s.project);
@@ -633,12 +619,8 @@ function ViewerBody({ project }: { project: Project }) {
     }
   };
 
-  const seek = (f: Frames) => api.getState().seek(f);
-
-  const add = () => addFromSource(api.getState());
 
   const empty = !isSource && total === 0;
-  const range = isSource ? sourceRange(source.markIn, source.markOut, sourceAsset.duration) : null;
 
   return (
     <div
@@ -654,56 +636,27 @@ function ViewerBody({ project }: { project: Project }) {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
       }}
     >
-      {isSource ? (
-        <div className={styles.sourceHeader}>
-          <span className={styles.tag}>Source</span>
-          <span className={styles.sourceName}>{sourceAsset.name}</span>
-          <span className={styles.flex} />
-          <button type="button" className={styles.back} onClick={() => api.getState().backToTimeline()}>
-            <ArrowLeft size={14} aria-hidden /> Back to timeline · {formatCompact(frame, fps)}
-          </button>
-        </div>
-      ) : null}
+      {isSource && <SourceHeader name={sourceAsset.name} frame={frame} fps={fps} />}
 
       <div className={styles.stage} data-stage="1">
-        {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
-        {!isSource && engine.missing && !notAllowed && (
-          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.message}>
-            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : engine.missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
-          </span>
-        )}
-        {!isSource && loading && !engine.missing && (
-          <span className={`${styles.tag} ${styles.preparing}`} role="status">
-            Loading the picture…
-          </span>
-        )}
-        {!isSource && previewCut && (
-          <Button
-            compact
-            className={styles.playPreview}
-            onClick={() => {
-              // A second ahead of the dissolve, so it is seen coming in; it stops where the dissolve ends.
-              const span = spanOf(previewCut, transitionPreview!);
-              api.getState().seek(Math.max(0, span.start - fps));
-              previewStop.current = span.end;
+        {!isSource && (
+          <StageLabels
+            previewLabel={previewLabel}
+            motionLabel={motionLabel || undefined}
+            motion={motion}
+            motionClip={motionClip || undefined}
+            previewCut={previewCut}
+            transitionPreview={transitionPreview}
+            missing={engine.missing}
+            notAllowed={notAllowed}
+            loading={loading}
+            fps={fps}
+            onPlay={(from, until) => {
+              api.getState().seek(from);
+              previewStop.current = until;
               api.getState().setPlaying(true);
             }}
-          >
-            <Play size={14} aria-hidden /> Play preview
-          </Button>
-        )}
-        {!isSource && motionClip && (
-          <Button
-            compact
-            className={styles.playPreview}
-            onClick={() => {
-              api.getState().seek(motionClip.start + motion.keys[0]!.at);
-              previewStop.current = motionClip.start + motion.keys.at(-1)!.at;
-              api.getState().setPlaying(true);
-            }}
-          >
-            <Play size={14} aria-hidden /> Play preview
-          </Button>
+          />
         )}
         {CaptureControls && scheduled && (
           <Suspense fallback={null}>
@@ -734,51 +687,20 @@ function ViewerBody({ project }: { project: Project }) {
           {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
-          {isSource && sourceAsset.kind === "audio" && (
-            <div className={styles.placeholder}>
-              <Music size={32} aria-hidden />
-              <span>{sourceAsset.name}</span>
-            </div>
-          )}
-          {notAllowed && <AllowEffects projectId={project.id} onAllowed={engine.retry} />}
-          {empty && <div className={styles.placeholder}>Nothing on the timeline yet</div>}
-          {failedAsset && !cantShow && !drawn && (
-            <div className={styles.placeholder} role="status">
-              {mediaErrorMessage(failedAsset)}
-            </div>
-          )}
-          {cantShow && (
-            <div className={styles.placeholder} role="status" data-unplayable={cantShow.problem.part}>
-              <MonitorX size={28} aria-hidden />
-              <strong className={styles.cantTitle}>Can't preview this file here</strong>
-              <span>
-                {cantShow.asset.name}: {cantShow.problem.reason}
-              </span>
-              {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
-              <span>{isSource && api.getState().client.enginePicture ? "It still plays on the timeline and in exports." : cantShow.problem.fix}</span>
-            </div>
-          )}
-          {!cantShow && !engine.whole && hiddenLayers > 0 && (
-            <div className={styles.cantHear} role="status" data-layers-hidden={hiddenLayers}>
-              <span>
-                Preview shows the top {MAX_LAYERS} picture layers here. {hiddenLayers} more {hiddenLayers === 1 ? "is" : "are"} in the export.
-              </span>
-            </div>
-          )}
-          {!cantShow && !cantHear && !hiddenLayers && dropped > 0 && (
-            <div className={styles.cantHear} role="status">
-              <Volume2 size={14} aria-hidden />
-              <span>
-                Preview plays the {MAX_VOICES} loudest sounds here. {dropped} more {dropped === 1 ? "is" : "are"} in the export.
-              </span>
-            </div>
-          )}
-          {!cantShow && cantHear && (
-            <div className={styles.cantHear} role="status" data-unplayable="sound" title={`${cantHear.problem.reason} ${cantHear.problem.fix}`}>
-              <VolumeX size={14} aria-hidden />
-              <span>No sound in preview: {cantHear.asset.name}. {cantHear.problem.reason}</span>
-            </div>
-          )}
+          <FrameMessages
+            source={sourceAsset}
+            projectId={project.id}
+            notAllowed={notAllowed}
+            onAllowed={engine.retry}
+            empty={empty}
+            failedAsset={failedAsset}
+            drawn={drawn}
+            whole={engine.whole}
+            cantShow={cantShow}
+            cantHear={cantHear}
+            hiddenLayers={hiddenLayers}
+            dropped={dropped}
+          />
         </div>
         {slots.map((v, i) => {
           const lip = v && !v.standby ? shownLayers.find((l) => onTimeline(l) && l.asset.kind === "video" && sameMapping(shownOf(l), shownOf(v))) : undefined;
@@ -797,112 +719,18 @@ function ViewerBody({ project }: { project: Project }) {
         })}
       </div>
 
-      <div className={styles.strip}>
-        <div className={styles.transport}>
-          <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" className={styles.wellIcon} onClick={() => api.getState().step(-1)}>
-            <ChevronLeft size={18} />
-          </IconButton>
-          <IconButton
-            label={playing ? "Pause" : "Play"}
-            title={playing ? "Pause  Space" : "Play  Space"}
-            aria-keyshortcuts="Space"
-            className={styles.play}
-            disabled={total <= 0}
-            onClick={() => {
-              setReverse(false);
-              api.getState().togglePlay();
-            }}
-          >
-            {playing ? <Pause size={18} /> : <Play size={18} />}
-          </IconButton>
-          <IconButton label="Next frame" title="Next frame  →" aria-keyshortcuts="ArrowRight" className={styles.wellIcon} onClick={() => api.getState().step(1)}>
-            <ChevronRight size={18} />
-          </IconButton>
-        </div>
-        <span className={styles.time}>
-          {formatCompact(current, fps)} <span className={styles.muted}>/ {formatCompact(total, fps)}</span>
-        </span>
-        <Scrub
-          value={current}
-          max={isSource ? Math.max(0, total - 1) : total}
-          fps={fps}
-          total={total}
-          label={isSource ? "Source position" : "Playhead"}
-          onSeek={seek}
-          {...(isSource
-            ? {
-                marks: {
-                  markIn: source.markIn,
-                  markOut: source.markOut,
-                  onChange: (edge: "in" | "out", f: Frames) => markAt(api.getState(), edge, f),
-                },
-              }
-            : {})}
-        />
-        <IconButton label="Mute preview" aria-pressed={previewMuted} className={styles.wellIcon} onClick={() => setPreviewMuted((m) => !m)}>
-          {previewMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-        </IconButton>
-        <IconButton
-          label="Expand viewer"
-          title={expanded ? "Exit expanded viewer  Esc" : "Expand viewer  F"}
-          aria-pressed={expanded}
-          aria-keyshortcuts="F"
-          className={styles.wellIcon}
-          onClick={() => api.getState().setExpanded(!expanded)}
-        >
-          {expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-        </IconButton>
-      </div>
-
-      {isSource && range && (
-        <div className={styles.readout}>
-          <button type="button" className={styles.mark} aria-keyshortcuts="I" onClick={() => markAt(api.getState(), "in", source.frame)}>
-            Mark start <kbd className={styles.kbd}>I</kbd>
-          </button>
-          <button type="button" className={styles.mark} aria-keyshortcuts="O" onClick={() => markAt(api.getState(), "out", source.frame)}>
-            Mark end <kbd className={styles.kbd}>O</kbd>
-          </button>
-          <span className={styles.rangeText} aria-live="polite">
-            Start {formatCompact(range.start, fps)} · End {formatCompact(range.end, fps)} ·{" "}
-            <span className={styles.strong}>
-              {formatSeconds(range.end - range.start, fps)} selected{source.markIn === null && source.markOut === null ? " (whole file)" : ""}
-            </span>
-          </span>
-          <span className={styles.flex} />
-          <Button variant="primary" compact onClick={() => void add()}>
-            Add {formatSeconds(range.end - range.start, fps)} at {formatCompact(frame, fps)}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Effect files that came with the project run only once the person using this computer says so. */
-function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: () => void }) {
-  const api = useEditorApi();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const allow = async () => {
-    setBusy(true);
-    setFailed(null);
-    try {
-      await api.getState().client.allowEffects?.(projectId);
-      onAllowed();
-    } catch (e) {
-      setFailed(plainError(e).text);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className={styles.placeholder} role="status" data-effects-blocked>
-      <strong className={styles.cantTitle}>This project uses effects made on another computer</strong>
-      <span>Effects are small programs that draw on the picture. They can't open files or use the internet. Allow them if you trust where this project came from.</span>
-      <Button compact disabled={busy} onClick={() => void allow()}>
-        Allow effects
-      </Button>
-      {failed && <span role="alert">{failed}</span>}
+      <ControlBar
+        source={isSource ? source : null}
+        current={current}
+        total={total}
+        fps={fps}
+        playing={playing}
+        expanded={expanded}
+        muted={previewMuted}
+        onForward={() => setReverse(false)}
+        onMute={() => setPreviewMuted((m) => !m)}
+      />
+      {isSource && <SourceRangeBar source={source} asset={sourceAsset} frame={frame} fps={fps} />}
     </div>
   );
 }
@@ -1152,118 +980,4 @@ function SoundSlot({
     if (ref.current) setLevel(ref.current, gain, track);
   }, [gain, track]);
   return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
-}
-
-/** Set an in or out mark; a mark that would invert the range clears the other one. */
-function markAt(s: EditorStore, edge: "in" | "out", f: Frames) {
-  const src = s.source;
-  if (!src) return;
-  if (edge === "in") s.setSource({ markIn: f, ...(src.markOut !== null && src.markOut <= f ? { markOut: null } : {}) });
-  else s.setSource({ markOut: f, ...(src.markIn !== null && src.markIn >= f ? { markIn: null } : {}) });
-}
-
-function Scrub({
-  value,
-  max,
-  total,
-  fps,
-  label,
-  onSeek,
-  marks,
-}: {
-  value: Frames;
-  max: Frames;
-  total: Frames;
-  fps: number;
-  label: string;
-  onSeek: (f: Frames) => void;
-  marks?: { markIn: Frames | null; markOut: Frames | null; onChange: (edge: "in" | "out", f: Frames) => void };
-}) {
-  const trackRef = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<Frames | null>(null);
-  const pct = (f: Frames) => (max > 0 ? (Math.min(Math.max(f, 0), max) / max) * 100 : 0);
-  const frameAt = (clientX: number) => {
-    const r = trackRef.current?.getBoundingClientRect();
-    if (!r || r.width <= 0) return value;
-    return Math.round(Math.min(Math.max((clientX - r.left) / r.width, 0), 1) * max);
-  };
-  const drag = (apply: (f: Frames) => void) => (e: ReactPointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const el = e.currentTarget;
-    el.setPointerCapture?.(e.pointerId);
-    apply(frameAt(e.clientX));
-    const move = (ev: PointerEvent) => apply(frameAt(ev.clientX));
-    const up = () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  };
-  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step: Record<string, Frames> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -fps, PageUp: fps };
-    let next: Frames | null = null;
-    if (e.key in step) next = value + step[e.key]!;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = max;
-    if (next === null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    onSeek(Math.min(Math.max(next, 0), max));
-  };
-  const range = marks && (marks.markIn !== null || marks.markOut !== null) ? sourceRange(marks.markIn, marks.markOut, max + 1) : null;
-
-  return (
-    <div
-      className={styles.scrub}
-      onPointerMove={(e) => setHover(frameAt(e.clientX))}
-      onPointerLeave={() => setHover(null)}
-    >
-      <div
-        ref={trackRef}
-        className={styles.scrubTrack}
-        role="slider"
-        tabIndex={0}
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={max}
-        aria-valuenow={value}
-        aria-valuetext={`${formatCompact(value, fps)} of ${formatCompact(total, fps)}`}
-        onKeyDown={onKey}
-        onPointerDown={drag(onSeek)}
-      >
-        <div className={styles.rail} />
-        <div className={styles.played} style={{ width: `${pct(value)}%` }} />
-        {range && <div className={styles.band} style={{ left: `${pct(range.start)}%`, width: `${pct(range.end) - pct(range.start)}%` }} />}
-        <div className={styles.head} style={{ left: `${pct(value)}%` }} />
-      </div>
-      {marks && marks.markIn !== null && (
-        <span
-          className={styles.handle}
-          style={{ left: `${pct(marks.markIn)}%` }}
-          title="Drag the start mark"
-          aria-hidden
-          onPointerDown={drag((f) => marks.onChange("in", f))}
-        />
-      )}
-      {marks && marks.markOut !== null && (
-        <span
-          className={styles.handle}
-          style={{ left: `${pct(marks.markOut)}%` }}
-          title="Drag the end mark"
-          aria-hidden
-          onPointerDown={drag((f) => marks.onChange("out", f))}
-        />
-      )}
-      {hover !== null && (
-        <span className={styles.hoverTime} style={{ left: `${pct(hover)}%` }} aria-hidden>
-          {formatTimecode(hover, fps)} <span className={styles.muted}>/ {formatTimecode(total, fps)}</span>
-        </span>
-      )}
-    </div>
-  );
 }

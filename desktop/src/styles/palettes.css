@@ -35,7 +35,7 @@
   --color-primary-hover: color-mix(in srgb, var(--color-text) 88%, var(--color-canvas));
   --color-primary-pressed: color-mix(in srgb, var(--color-text) 76%, var(--color-canvas));
   --color-on-primary: var(--color-canvas);
-  --color-error-bg: color-mix(in srgb, var(--color-error) 16%, var(--color-panel));
+  --color-error-bg: color-mix(in srgb, var(--color-error) 9%, var(--color-panel));
   --color-popover: var(--color-raised);
   --color-dialog: var(--color-panel);
   --color-composer: var(--color-raised);

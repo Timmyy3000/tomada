@@ -16,8 +16,9 @@
 .trackName { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: var(--space-8); font-weight: var(--weight-semibold); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .trackName svg { flex: none; color: var(--color-text-muted); }
 .toggle { width: 32px; height: 32px; border-radius: var(--radius-control); background: var(--color-hover); }
-.toggle[aria-pressed="true"] { background: var(--color-accent); color: var(--color-on-accent); }
-.toggle[aria-pressed="true"]:hover { background: var(--color-accent-hover); }
+/* Twice the class: over IconButton's own pressed and hover. */
+.toggle.toggle[aria-pressed="true"] { background: var(--color-accent); color: var(--color-on-accent); }
+.toggle.toggle[aria-pressed="true"]:hover { background: var(--color-accent-hover); color: var(--color-on-accent); }
 /* A stored solo the engine no longer applies: outlined, not filled. */
 .toggle[data-stale] { color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); }
 

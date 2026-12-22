@@ -1,5 +1,7 @@
 /* A field and a list under it, the current option checked. */
-.select { position: relative; flex: 1 1 0; min-width: 0; }
+.select { position: relative; min-width: 0; }
+/* As wide as there is room, unless its caller gives it a width. */
+.grow { flex: 1 1 0; }
 .button {
   display: flex;
   align-items: center;

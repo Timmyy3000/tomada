@@ -148,6 +148,50 @@ it("the readout stays inside the window, on the pointer's other side when it mus
 });
 
 describe("DialogFrame", () => {
+  it("opened from a menu, gives the focus back to what opened the menu", async () => {
+    const user = userEvent.setup();
+    function Host() {
+      const [menu, setMenu] = useState(false);
+      const [asked, setAsked] = useState(false);
+      return (
+        <>
+          <Popover
+            open={menu}
+            onClose={() => setMenu(false)}
+            label="Track"
+            trigger={
+              <button data-popover-trigger aria-expanded={menu} onClick={() => setMenu(true)}>
+                More
+              </button>
+            }
+          >
+            <Menu label="Track">
+              <MenuItem
+                onClick={() => {
+                  setMenu(false);
+                  setAsked(true);
+                }}
+              >
+                Settings…
+              </MenuItem>
+            </Menu>
+          </Popover>
+          {asked && (
+            <DialogFrame title="Settings" width={300} onClose={() => setAsked(false)}>
+              <button>Save</button>
+            </DialogFrame>
+          )}
+        </>
+      );
+    }
+    render(<Host />);
+    await user.click(screen.getByRole("button", { name: "More" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings…" }));
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
   function Host({ onClose, alert = false }: { onClose: () => void; alert?: boolean }) {
     const [open, setOpen] = useState(false);
     const [pop, setPop] = useState(false);

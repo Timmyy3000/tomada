@@ -3,7 +3,7 @@
   position: fixed;
   top: calc(var(--toolbar-height) + var(--space-8));
   left: 50%;
-  z-index: 90;
+  z-index: var(--layer-notice);
   display: flex;
   align-items: center;
   gap: var(--space-12);

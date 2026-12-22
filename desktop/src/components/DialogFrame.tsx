@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { IconButton } from "./Button";
+import { OverlayScroll } from "./OverlayScroll";
 import styles from "./DialogFrame.module.css";
 
 const STOPS =
@@ -38,8 +39,12 @@ export function DialogFrame({
 }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
-  // Read during the first render, before anything in the dialog takes focus.
-  const [returnTo] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  // Read during the first render, before anything in the dialog takes focus. An item of a menu goes with its menu, so
+  // the focus goes back to what opened that: on nothing, the next key would be the timeline's.
+  const [returnTo] = useState(() => {
+    const at = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return (at?.closest('[role="menu"]') && document.querySelector<HTMLElement>('[data-popover-trigger][aria-expanded="true"]')) || at;
+  });
   const close = useRef(onClose);
   close.current = onClose;
   const stops = () => [...box.current!.querySelectorAll<HTMLElement>(STOPS)];
@@ -109,9 +114,9 @@ export function DialogFrame({
                 </IconButton>
               )}
             </div>
-            <div id={`${id}-body`} className={styles.body}>
+            <OverlayScroll id={`${id}-body`} className={styles.body} wrapperClassName={styles.scroll}>
               {children}
-            </div>
+            </OverlayScroll>
             {actions && <div className={styles.actions}>{actions}</div>}
           </>
         )}
