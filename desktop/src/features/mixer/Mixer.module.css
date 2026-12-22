@@ -13,6 +13,8 @@
 
 .strip { container-type: inline-size; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--color-text-muted); }
 .name { flex: none; width: 62px; overflow: hidden; color: var(--color-text); text-overflow: ellipsis; white-space: nowrap; }
+/* "Effects A3": its number tells it from the others, so there is room for it. */
+.name[data-numbered] { width: 78px; }
 /* The fader's line is 3 px, its meters 4 px each under it; together in the row's middle. */
 .fader { position: relative; flex: 1; min-width: 40px; height: 12px; }
 .fader::before, .fader::after { content: ""; position: absolute; top: 0; left: 0; height: 3px; border-radius: 2px; pointer-events: none; }
@@ -39,6 +41,8 @@
 /* Not heard: muted, or another one is alone. */
 .strip[data-quiet] :is(.name, .db) { color: var(--color-text-dim); }
 .strip[data-quiet] .fader::after, .strip[data-quiet] .slider { opacity: 0.4; }
+/* Not through the knob, which is see-through then. */
+.strip[data-quiet] .fader::after { width: calc(var(--at) * 100% - 6px); }
 .strip[data-quiet] .meters { visibility: hidden; }
 
 .master { position: absolute; left: 8px; bottom: 0; z-index: 5; height: 54px; padding: 5px 8px 6px; border-top: 1px solid var(--color-rule); background: var(--color-panel); }

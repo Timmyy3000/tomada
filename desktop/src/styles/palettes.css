@@ -92,6 +92,7 @@
     --meter-ok: #6eba8e;
     --color-tab: var(--color-pressed);
     --color-switch-off: var(--color-pressed);
+    --clip-bed: var(--color-canvas); /* the clips keep their colours: a lighter row would swallow them */
   }
 }
 :root[data-palette][data-theme="dark"] {
@@ -116,6 +117,7 @@
   --meter-ok: #6eba8e;
   --color-tab: var(--color-pressed);
   --color-switch-off: var(--color-pressed);
+  --clip-bed: var(--color-canvas); /* the clips keep their colours: a lighter row would swallow them */
 }
 
 :root[data-palette="ocean"] {

@@ -22,7 +22,7 @@ export function TrackStrip({ seq, track: t }: { seq: Sequence; track: Track }) {
   };
   return (
     <div className={`${styles.strip} ${styles.inHead}`} data-quiet={!isAudible(seq, t.id) || undefined} data-track={t.id}>
-      <span className={styles.name} title={name}>
+      <span className={styles.name} title={name} data-numbered={name.endsWith(t.ref) || undefined}>
         {name}
       </span>
       <Level label={`${name} level`} db={t.gainDb ?? 0} onCommit={(db) => api.getState().edit({ type: "track", trackId: t.id, patch: { gainDb: db } }, `${name} level ${formatDb(db)} dB`, `Set ${name} level`)}>
