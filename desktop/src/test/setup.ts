@@ -4,6 +4,8 @@ import { cleanup, configure } from "@testing-library/react";
 import { useLayout } from "../app/layout/store";
 import { forgetUnplayable } from "../adapter/playability";
 
+// As the app runs (main.tsx).
+configure({ reactStrictMode: true });
 // A loaded CI runner can take over waitFor's default 1 s for an engine answering over a real pipe.
 if ((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.CI) configure({ asyncUtilTimeout: 5000 });
 
