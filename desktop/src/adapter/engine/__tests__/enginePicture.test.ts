@@ -18,7 +18,7 @@ function transport(calls: { name: string; args: Record<string, unknown> }[]) {
 it("hands on the whole state, and draws the shown revision in an engine of its own", async () => {
   const [edits, drawing]: { name: string; args: Record<string, unknown> }[][] = [[], []];
   const spawn = vi.fn(async () => transport(drawing!));
-  const client = new EngineClient(transport(edits!), "/ws", { exportEngine: spawn, previewFolder: async () => ".p/run", mediaUrl: (abs) => `asset://${abs}` });
+  const client = new EngineClient(transport(edits!), "/ws", { exportEngine: spawn, previewFolder: async () => ({ folder: ".p/run", files: ["old.mp4", "f.png"] }), mediaUrl: (abs) => `asset://${abs}` });
   expect(client.enginePicture("film.toma")).toBeNull();
   await client.openProject("film.toma");
   const picture = client.enginePicture("film.toma")!;
@@ -28,6 +28,7 @@ it("hands on the whole state, and draws the shown revision in an engine of its o
   const signal = new AbortController().signal;
   expect(await picture.frame(12, "f", signal)).toBe("asset:///ws/.p/run/f.png");
   expect(await picture.stretch(60, 120, "s", signal)).toBe("asset:///ws/.p/run/s.mp4");
+  expect(await picture.stretch(120, 180, "old", signal)).toBe("asset:///ws/.p/run/old.mp4"); // drawn by an earlier run
   expect(drawing).toEqual([
     { name: "render_png", args: { project: "film.toma", revision: 7, output: ".p/run/f.png", overwrite: true, frame: 12 } },
     { name: "render_range", args: { project: "film.toma", revision: 7, output: ".p/run/s.mp4", overwrite: true, start: "1001/500", end: "1001/250" } },

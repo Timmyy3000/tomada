@@ -3,6 +3,7 @@ import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
+import { ENGINE_BUILD } from "./host/engineVersion";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
@@ -46,7 +47,7 @@ export class DesktopEngineClient extends EngineClient {
       mediaPresent: (abs) => os.fileExists(abs),
       // Outside the workspace: preview gets that one file (export still can't read it, and says so).
       allowMedia: (abs) => os.allowMedia(abs),
-      ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace) } : {}),
+      ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace, ENGINE_BUILD) } : {}),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;

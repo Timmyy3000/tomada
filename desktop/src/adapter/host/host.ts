@@ -164,23 +164,35 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
 }
 
 const PREVIEW_DIR = ".tomada-preview";
-/** Preview pictures are named by what they show, not by who drew them, so another run's are never used again. */
-const PREVIEW_KEPT_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Preview pictures' folder, relative to the root, and the names already in it. */
+export interface PreviewFolder {
+  folder: string;
+  files: string[];
+}
 
 /**
- * A new folder in the workspace for this run's preview pictures, relative to the root: the engine writes only there.
- * Earlier runs' folders go once they are a day old (another window may still play a newer one).
+ * The folder in the workspace for preview pictures drawn by `engine`, made if needed: the engine writes only inside
+ * the root. Stretches are named by what they show, so what an earlier run drew is used again, for a week. Another
+ * engine may draw differently: its folder goes.
  */
-export async function previewFolder(root: string): Promise<string> {
+export async function previewFolder(root: string, engine: string): Promise<PreviewFolder> {
   const all = joinNative(stripVerbatimPrefix(root), PREVIEW_DIR);
-  const now = Date.now();
-  const mine = `run-${now.toString(36)}`;
-  await mkdir(joinNative(all, mine), { recursive: true });
-  for (const e of await readDir(all).catch(() => [])) {
-    const made = /^run-([0-9a-z]+)$/.exec(e.name);
-    if (e.isDirectory && made && now - parseInt(made[1]!, 36) > PREVIEW_KEPT_MS) await remove(joinNative(all, e.name), { recursive: true }).catch(() => {});
+  const name = safeFileName(engine);
+  const mine = joinNative(all, name);
+  await mkdir(mine, { recursive: true });
+  for (const e of await readDir(all).catch(() => [])) if (e.isDirectory && e.name !== name) await remove(joinNative(all, e.name), { recursive: true }).catch(() => {});
+  const files: string[] = [];
+  for (const e of await readDir(mine)) {
+    const path = joinNative(mine, e.name);
+    const made = (await stat(path).catch(() => null))?.mtime?.getTime() ?? 0;
+    // Paused frames are one run's own: another window may still show today's.
+    const kept = e.name.startsWith("part-") ? 7 * DAY_MS : DAY_MS;
+    if (Date.now() - made > kept) await remove(path).catch(() => {});
+    else files.push(e.name);
   }
-  return toEngineRelative(`${PREVIEW_DIR}/${mine}`);
+  return { folder: toEngineRelative(`${PREVIEW_DIR}/${name}`), files };
 }
 
 /** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
@@ -300,7 +312,7 @@ export interface Host {
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
-  previewFolder(root: string): Promise<string>;
+  previewFolder(root: string, engine: string): Promise<PreviewFolder>;
   fileExists(absPath: string): Promise<boolean>;
   allowMedia(absPath: string): Promise<boolean>;
   resolveInWorkspace(root: string, rel: string): string;

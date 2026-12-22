@@ -35,6 +35,8 @@ export class PictureQueue {
   private work: PictureWork | null = null;
   private running: { key: string; still: boolean; stop: AbortController } | null = null;
   private drawn = 0;
+  /** Paused frames' files are this window's own; stretches' are shared. */
+  private readonly mine = Math.random().toString(36).slice(2, 8);
 
   constructor(private readonly changed: () => void) {}
 
@@ -79,7 +81,7 @@ export class PictureQueue {
     this.running = { key: job.key, still: !!still, stop };
     try {
       if (still) {
-        const url = `${await engine.frame(still.frame, `frame-${this.drawn++ % STILLS}`, stop.signal)}?${still.key}`;
+        const url = `${await engine.frame(still.frame, `frame-${this.mine}-${this.drawn++ % STILLS}`, stop.signal)}?${still.key}`;
         await decoded(url);
         this.stills.set(still.key, url);
         if (this.stills.size > STILLS) this.stills.delete(this.stills.keys().next().value!);

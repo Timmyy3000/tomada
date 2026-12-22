@@ -76,7 +76,7 @@ The viewer plays footage itself and can't draw everything the engine can: text a
 - **What needs the engine** is decided from the project's state as the engine reports it (`picturePlan.ts`): that file lists what the viewer can draw, and anything else goes to the engine, along with files this computer can't decode. Add to the list only what the viewer draws exactly as the engine does.
 - **After an edit**, only the stretches where the edited thing shows are drawn again. "Preparing preview…" shows where one isn't ready.
 
-A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, and a run's are deleted after a day; you can delete the folder while the app is closed.
+A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, kept for a week for the engine build that drew them, so a film opened again plays at once; you can delete the folder while the app is closed.
 
 ### Known VPS limitation
 

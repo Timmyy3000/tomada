@@ -77,8 +77,8 @@ export interface EngineClientOptions {
   cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
   removeExportScraps?: (output: string) => Promise<void>;
-  /** A folder of this run's own for preview pictures, made and relative to the root. With exportEngine: enginePicture. */
-  previewFolder?: () => Promise<string>;
+  /** The folder for preview pictures, made and relative to the root, and what is in it. With exportEngine: enginePicture. */
+  previewFolder?: () => Promise<{ folder: string; files: string[] }>;
 }
 
 interface Open {
@@ -117,7 +117,7 @@ export interface EnginePicture {
   fps: Rational;
   /** Draw one timeline frame and give its URL. `file` is a name without an extension; one drawn before is replaced. */
   frame(frame: number, file: string, signal: AbortSignal): Promise<string>;
-  /** Draw frames [from, to) as a video and give its URL. */
+  /** Draw frames [from, to) as a video and give its URL. `file` must name what they show: one drawn before is used again. */
   stretch(from: number, to: number, file: string, signal: AbortSignal): Promise<string>;
 }
 
@@ -318,7 +318,7 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
-  private previewDir: Promise<string> | null = null;
+  private previewDir: Promise<{ folder: string; files: string[] }> | null = null;
 
   /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
   enginePicture(projectId: Id): EnginePicture | null {
@@ -329,11 +329,15 @@ export class EngineClient implements TomadaClient {
     const { rel, head: revision, fps } = o;
     const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
       if (this.closing) throw new EngineError("cancelled", "The client is closed.");
-      const engine = await this.sideEngine("picture", "preview engine")!;
       this.previewDir ??= folder();
       this.previewDir.catch(() => (this.previewDir = null));
-      const output = `${await this.previewDir}/${file}`;
-      await engine.callTool(tool, { project: rel, revision, output, overwrite: true, ...args }, call);
+      const dir = await this.previewDir;
+      const output = `${dir.folder}/${file}`;
+      // A stretch an earlier run drew: its name says what it shows.
+      if (tool !== "render_range" || !dir.files.includes(file)) {
+        const engine = await this.sideEngine("picture", "preview engine")!;
+        await engine.callTool(tool, { project: rel, revision, output, overwrite: true, ...args }, call);
+      }
       const at = url(joinRoot(this.root, output));
       if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
       return at;
