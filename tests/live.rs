@@ -430,3 +430,32 @@ fn shifted(op: Op, by: usize) -> Op {
         op => op,
     }
 }
+
+/// Somebody who connects and says nothing, or says it slowly, does not keep the page waiting.
+#[test]
+fn a_silent_connection_holds_nobody_up() {
+    let root = Root::new("silent");
+    build(&root);
+    let mut live = Live::start(&root);
+    live.say(json!({ "do": "open", "id": 1, "project": P, "width": W, "height": H }));
+    let said = live.hear();
+    let address = said["opened"]["stream"].as_str().unwrap();
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let silent: Vec<TcpStream> = (0..3).map(|_| TcpStream::connect(host).unwrap()).collect();
+    let mut slow = TcpStream::connect(host).unwrap();
+    slow.write_all(b"GET /").unwrap();
+    let began = std::time::Instant::now();
+    let mut page = TcpStream::connect(host).unwrap();
+    write!(page, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut head = [0; 12];
+    page.read_exact(&mut head).unwrap();
+    assert!(&head == b"HTTP/1.1 200" && began.elapsed().as_secs() < 3, "{:?} after {:?}", String::from_utf8_lossy(&head), began.elapsed());
+    // The address works once.
+    if let Ok(mut again) = TcpStream::connect(host) {
+        let _ = write!(again, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let mut said = Vec::new();
+        let _ = again.read_to_end(&mut said);
+        assert!(!said.starts_with(b"HTTP/1.1 200"));
+    }
+    drop((silent, slow));
+}

@@ -5,6 +5,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,8 +21,10 @@ const RESTED: Duration = Duration::from_millis(500);
 /// How long the soft picture of a new place stands before the sharp one is
 /// begun. A dragging hand asks for the next place sooner.
 const SETTLED: Duration = Duration::from_millis(40);
-/// How long the page may take to send the few lines that ask for the stream.
+/// How long the page may take to send the few lines that ask for the stream, all of them together.
 const ASK_WAIT: Duration = Duration::from_secs(5);
+/// Connections listened to at once while the page's is waited for.
+const ASKING: usize = 16;
 /// While the clock is ahead of the picture, the most frames that are left out between two
 /// that are drawn, so that the picture moves while it catches up. More when drawing alone takes longer.
 const STRIDE: i32 = 8;
@@ -51,6 +54,11 @@ struct Asked {
 impl Asked {
     fn past(&self, id: i32) -> bool {
         self.closed || self.open.is_some() || self.newest != id
+    }
+
+    /// Whether the connection of this open is still to come.
+    fn awaits(&self, opens: u32) -> bool {
+        !self.closed && self.opens == opens && self.stream.is_none()
     }
 
     /// End the connection, and with it a write that waits for the page.
@@ -99,7 +107,11 @@ impl Desk {
         match ask {
             Ask::At { frame } => asked.at = frame,
             Ask::Open { .. } => {
-                (asked.open, asked.next) = (Some(ask), None);
+                if let Some(Ask::Open { shared: Some(shared), .. }) = asked.open.replace(ask) {
+                    // Nobody will open that one any more.
+                    drop(Handed(shared));
+                }
+                asked.next = None;
                 asked.hang_up();
             }
             Ask::Show { id, frame, .. } | Ask::Play { id, frame, .. } if id > asked.newest => (asked.newest, asked.at, asked.next) = (id, frame, Some(ask)),
@@ -178,13 +190,28 @@ impl Way {
     }
 }
 
+/// A handle the app made for this process alone. Closed on every way out: once the
+/// memory is mapped, which keeps it, and when it cannot be or nobody wants it any more.
+struct Handed(Shared);
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            let handle = self.0.handle as usize as *mut core::ffi::c_void;
+            // SAFETY: made for this process and closed nowhere else. One that is none is refused by the call.
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+        }
+    }
+}
+
 /// Memory another process made, seen from this one until it is dropped.
 struct Mapped(*mut u8);
 
 #[cfg(windows)]
 impl Mapped {
-    fn new(shared: Shared) -> Result<Mapped> {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    fn new(Handed(shared): &Handed) -> Result<Mapped> {
+        use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Memory::{MapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE};
         let handle = shared.handle as usize as *mut core::ffi::c_void;
         // SAFETY: a handle that is none, or memory smaller than was said, is refused by the call.
@@ -193,8 +220,6 @@ impl Mapped {
             let why = unsafe { GetLastError() };
             return Err(Error::new(Code::InvalidRequest, format!("the shared memory could not be opened (Windows error {why})")));
         }
-        // The view keeps the memory; the handle was made for this process alone.
-        unsafe { CloseHandle(handle) };
         Ok(Mapped(view.Value as *mut u8))
     }
 }
@@ -209,7 +234,7 @@ impl Drop for Mapped {
 
 #[cfg(not(windows))]
 impl Mapped {
-    fn new(_: Shared) -> Result<Mapped> {
+    fn new(_: &Handed) -> Result<Mapped> {
         Err(Error::new(Code::InvalidRequest, "memory is shared with the page only on Windows; open without shared, and read the stream"))
     }
 }
@@ -220,41 +245,75 @@ fn token() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
-/// Wait on this computer alone for the page to ask for `/<token>`, once.
+/// Wait on this computer alone for the page to ask for `/<token>`, once. Whoever
+/// connects is listened to beside the others, so that one who says nothing holds nobody up.
 fn listen(desk: Arc<Desk>, opens: u32) -> Result<String> {
     let io = |e: std::io::Error| Error::new(Code::Io, format!("opening a local connection for the live preview: {e}"));
     let listener = TcpListener::bind("127.0.0.1:0").map_err(io)?;
+    // So that it ends once the page is there, or something else is opened.
+    listener.set_nonblocking(true).map_err(io)?;
     let (port, token) = (listener.local_addr().map_err(io)?.port(), token());
     let address = format!("http://127.0.0.1:{port}/{token}");
-    let wanted = format!("GET /{token} HTTP/1.1");
+    let wanted: Arc<str> = format!("GET /{token} HTTP/1.1").into();
     std::thread::Builder::new()
         .name("tomada-live-stream".into())
         .spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                if !asks(&mut stream, &wanted) {
-                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    continue;
+            let (began, asking) = (Instant::now(), Arc::new(AtomicUsize::new(0)));
+            while desk.look().awaits(opens) {
+                match listener.accept() {
+                    Ok((stream, _)) if asking.load(Ordering::SeqCst) < ASKING => {
+                        let (desk, wanted, here) = (desk.clone(), wanted.clone(), asking.clone());
+                        asking.fetch_add(1, Ordering::SeqCst);
+                        let started = std::thread::Builder::new().name("tomada-live-asked".into()).spawn(move || {
+                            answer(stream, &desk, opens, &wanted);
+                            here.fetch_sub(1, Ordering::SeqCst);
+                        });
+                        if started.is_err() {
+                            asking.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    // Too many: this one is closed.
+                    Ok(_) => {}
+                    // The page comes at once, or not for a long time.
+                    Err(_) => std::thread::sleep(Duration::from_millis(if began.elapsed() < ASK_WAIT { 2 } else { 50 })),
                 }
-                let _ = stream.set_nodelay(true);
-                // The address is the secret, so any page that knows it may read: the app's own has no fixed origin.
-                let said = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
-                let mut asked = desk.look();
-                if said.is_ok() && asked.opens == opens && !asked.closed {
-                    asked.stream = Some(stream);
-                    desk.rung.notify_all();
-                }
-                return;
             }
         })
         .map_err(io)?;
     Ok(address)
 }
 
-/// Whether what comes in is the request `wanted`.
+/// Give the connection to the page if that is who asks, and nothing to anybody else.
+fn answer(mut stream: TcpStream, desk: &Desk, opens: u32, wanted: &str) {
+    // On Windows it takes after the one that listens.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    if asks(&mut stream, wanted) {
+        let _ = stream.set_nodelay(true);
+        let mut asked = desk.look();
+        if asked.awaits(opens) {
+            // The address is the secret, so any page that knows it may read: the app's own has no fixed origin.
+            let said = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            if said.is_ok() {
+                asked.stream = Some(stream);
+                desk.rung.notify_all();
+            }
+            return;
+        }
+    }
+    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+}
+
+/// Whether what comes in is the request `wanted`, whole within [`ASK_WAIT`].
 fn asks(stream: &mut TcpStream, wanted: &str) -> bool {
-    let _ = stream.set_read_timeout(Some(ASK_WAIT));
+    let until = Instant::now() + ASK_WAIT;
     let (mut said, mut some) = (Vec::new(), [0; 1024]);
     while !said.windows(4).any(|w| w == b"\r\n\r\n") {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
         match stream.read(&mut some) {
             Ok(n) if n > 0 && said.len() < 16 << 10 => said.extend_from_slice(&some[..n]),
             _ => return false,
@@ -333,6 +392,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
         match ask {
             Ask::Open { id, project, width, height, shared } => {
                 // What was open is let go of first: its memory may be the app's to free.
+                let shared = shared.map(Handed);
                 if opened.take().is_some_and(|before| before.project != project) {
                     ws.live_closed();
                 }
@@ -362,7 +422,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
     }
 }
 
-fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32), shared: Option<Shared>) -> Result<(Opened, Say, Film)> {
+fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32), shared: Option<Handed>) -> Result<(Opened, Say, Film)> {
     if layout(most.0, most.1).is_none() {
         return Err(Error::new(Code::InvalidRequest, format!("frames of {}x{} are too large for a live preview", most.0, most.1)));
     }
@@ -375,9 +435,9 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
     let film = ws.live_film(&project, None)?;
     let (way, stream) = match shared {
         Some(shared) => {
-            let memory = Mapped::new(shared)?;
+            let memory = Mapped::new(&shared)?;
             // SAFETY: the view is `bytes` long, starts on a page, and is dropped after the ring.
-            (Way::Ring(unsafe { Ring::new(memory.0, shared.bytes as usize, most.0, most.1) }?, memory), None)
+            (Way::Ring(unsafe { Ring::new(memory.0, shared.0.bytes as usize, most.0, most.1) }?, memory), None)
         }
         None => (Way::Stream(None), Some(listen(desk.clone(), opens)?)),
     };
