@@ -22,7 +22,7 @@ use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
 
@@ -933,8 +933,8 @@ impl Drawn {
 }
 
 impl Scene {
-    fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
+    fn moving(&self, layers: &[Layer]) -> bool {
+        self.layers.iter().zip(layers).any(|(l, layer)| !order::hidden(layer) && (l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed())))
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -972,7 +972,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -1004,6 +1004,9 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration));
     if settings(&before.timeline) != settings(&after.timeline) {
         sections.push("timeline".to_string());
+    }
+    if a.video_tracks != b.video_tracks {
+        sections.push("video_tracks".to_string());
     }
     if a.transitions != b.transitions {
         sections.push("transitions".to_string());
@@ -1378,7 +1381,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -2322,7 +2325,7 @@ impl Workspace {
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
         let scene = self.scene(conn, state)?;
-        self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
+        self.composite(&scene, None, &[], &state.layers.iter().map(|l| (!order::hidden(l)).then_some(0)).collect::<Vec<_>>(), None)
     }
 
     /// One output frame of a timeline as packed RGB8: the video under it and
@@ -2391,9 +2394,9 @@ impl Workspace {
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
         let Canvas { width, height } = scene.canvas;
-        let plain = scene.layers.is_empty();
+        let plain = state.layers.iter().all(order::hidden);
         // With a motion or captions in the scene every frame is its own picture.
-        let moving = scene.moving() || !scene.captions.is_empty();
+        let moving = scene.moving(&state.layers) || !scene.captions.is_empty();
         let captioned = |k: i64| scene.captions.iter().any(|c| c.covers(k));
         let at = |k: i64| moving.then_some(k);
         let size_of = |clip: usize| -> Result<(u32, u32)> {
@@ -3361,6 +3364,14 @@ impl Workspace {
             ducks: timeline::duck_timings(tl)?,
             tracks: timeline::tracks(tl),
             cues,
+            video_tracks: {
+                let mut numbers: Vec<u32> = tl.clips.iter().filter(|c| c.stream == Stream::Video).map(|c| c.track).chain(tl.video_tracks.iter().map(|t| t.track)).collect();
+                numbers.sort();
+                numbers.dedup();
+                numbers.into_iter().map(|n| locks::video_track(tl, n)).collect()
+            },
+            hidden_layers: state.layers.iter().filter(|l| order::hidden(l)).map(|l| l.id().to_string()).collect(),
+            locked_layers: state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.locked)).map(|l| l.id().to_string()).collect(),
             order: if state.layers.is_empty() { Vec::new() } else { order::spans(&state, &library, &stacks, first_frame)? },
         })
     }
@@ -3979,6 +3990,8 @@ impl Workspace {
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
+            hidden: order::hidden(found),
+            locked: found.staging().is_some_and(|s| s.locked),
             order: Vec::new(),
         };
         if let Some(k) = frame {

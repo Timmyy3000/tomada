@@ -26,6 +26,14 @@ pub struct Staging {
     /// track when `move_track` renumbers it. Absent: over every clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below_track: Option<u32>,
+    /// Left out of every picture. Kept in the project, and the timeline keeps
+    /// its length.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Edits to the layer are refused until it is unlocked. Hide and lock can
+    /// still be changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Properties that take their values from keys, one lane each, in the
     /// order of [`Animated`]. A key's `at` counts seconds from the moment the
     /// layer appears.
@@ -50,6 +58,8 @@ impl Default for Staging {
             duration: None,
             anchor: None,
             below_track: None,
+            hidden: false,
+            locked: false,
             keyframes: Vec::new(),
         }
     }
@@ -160,7 +170,9 @@ fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
 }
 
 fn no_effects() -> Error {
-    invalid("a layer has no effects and no mask to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur")
+    invalid(
+        "a layer has no effects and no mask to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur",
+    )
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -333,9 +345,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             duration,
             anchor,
             below_track,
+            hidden,
+            locked,
         } => {
-            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor or below_track"));
+            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, hidden or locked"));
             }
             let i = crate::state::find(state, id)?;
             let (old, _) = edit(state, id, check, |layer| {
@@ -354,6 +368,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 if let Some(track) = below_track {
                     layer.staging_mut().expect("not a title").below_track = *track;
                 }
+                let s = layer.staging_mut().expect("not a title");
+                (s.hidden, s.locked) = (hidden.unwrap_or(s.hidden), locked.unwrap_or(s.locked));
                 Ok(())
             })?;
             if old == state.layers[i] {

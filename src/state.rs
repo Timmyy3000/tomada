@@ -7,7 +7,7 @@ use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue,
 use crate::effects::file::Manifest;
 use crate::effects::stored::{self, Asked};
 use crate::motion::rig;
-use crate::mask;
+use crate::{locks, mask};
 use crate::staging::{self, Staging};
 use crate::easing::valid_ease;
 use crate::{shape, svg};
@@ -529,7 +529,7 @@ fn valid_gain(clip: &Clip, g: &Gain) -> Result<()> {
 
 /// What is set on an audio track, or what a track with nothing set has.
 fn audio_track(tl: &Timeline, track: u32) -> AudioTrack {
-    tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, gain_db: 0.0, duck: None })
+    tl.audio_tracks.iter().find(|t| t.track == track).cloned().unwrap_or(AudioTrack { track, role: Role::Audio, muted: false, solo: false, gain_db: 0.0, duck: None, locked: false })
 }
 
 /// Store what is set on an audio track. A track with nothing set has no entry.
@@ -845,6 +845,16 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// undoes it. `rev` and `index_in_batch` name engine-assigned ids. On error
 /// `state` may be partly changed; callers work on a copy.
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    // Only a new edit meets a lock. Judged at the end, when transitions have followed their clips.
+    let held = (check.is_some() && locks::any(state)).then(|| state.clone());
+    let done = apply_whole(state, op, rev, index_in_batch, check)?;
+    if let Some(before) = held {
+        locks::check(op, &before, state)?;
+    }
+    Ok(done)
+}
+
+fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
     if let (Some(check), Some(clip)) = (check, sets_effects(op)) {
@@ -1828,13 +1838,22 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()) }))
         }
-        Op::SetTrack { track, role, muted, gain_db, solo } => {
+        Op::SetTrack { stream, track, role, muted, gain_db, solo, hidden, locked } => {
             let tl = timeline(state)?;
             if *track > MAX_TRACK {
                 return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
             }
-            if role.is_none() && muted.is_none() && gain_db.is_none() && solo.is_none() {
-                return Err(invalid("set_track needs role, muted or gain_db"));
+            if *stream == Some(Stream::Video) {
+                if role.is_some() || muted.is_some() || gain_db.is_some() || solo.is_some() {
+                    return Err(invalid("role, muted, gain_db and solo are for audio tracks; a video track takes hidden and locked"));
+                }
+                return locks::set_video_track(tl, *track, *hidden, *locked);
+            }
+            if hidden.is_some() {
+                return Err(invalid("an audio track is left out with muted; hidden is for a video track (stream video)"));
+            }
+            if role.is_none() && muted.is_none() && gain_db.is_none() && solo.is_none() && locked.is_none() {
+                return Err(invalid("set_track needs role, muted, gain_db or locked, or stream video with hidden or locked"));
             }
             let gain_db = gain_db.map(valid_level).transpose()?;
             // An old history replays as it was written; a new edit cannot store a solo.
@@ -1842,7 +1861,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid("solo is no longer stored: it is for listening in the app, and never changes a mix, render or export. To hear some tracks alone, pass tracks to render_audio, render_range or audio_measure. solo false clears a solo an older Tomada stored"));
             }
             let before = audio_track(tl, *track);
-            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), gain_db: gain_db.unwrap_or(before.gain_db), duck: before.duck.clone() };
+            let after = AudioTrack { track: *track, role: role.unwrap_or(before.role), muted: muted.unwrap_or(before.muted), solo: solo.unwrap_or(before.solo), gain_db: gain_db.unwrap_or(before.gain_db), duck: before.duck.clone(), locked: locked.unwrap_or(before.locked) };
             if after == before {
                 return Err(invalid("set_track changes nothing"));
             }
@@ -1850,7 +1869,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             // The stored form has every field, the level only when either
             // side has one, so a history without levels reads as it always has.
             let leveled = before.gain_db != 0.0 || after.gain_db != 0.0;
-            let whole = |t: AudioTrack| Op::SetTrack { track: t.track, role: Some(t.role), muted: Some(t.muted), gain_db: leveled.then_some(t.gain_db), solo: Some(t.solo) };
+            let latched = before.locked || after.locked;
+            let whole = |t: AudioTrack| Op::SetTrack { stream: None, hidden: None, locked: latched.then_some(t.locked), track: t.track, role: Some(t.role), muted: Some(t.muted), gain_db: leveled.then_some(t.gain_db), solo: Some(t.solo) };
             Ok((whole(after), whole(before)))
         }
         Op::MoveTrack { stream, from, to } => {
@@ -1861,9 +1881,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if from == to {
                 return Err(invalid("move_track changes nothing: from and to are the same track"));
             }
-            let used = tl.clips.iter().any(|c| c.stream == *stream && c.track == *from) || (*stream == Stream::Audio && tl.audio_tracks.iter().any(|t| t.track == *from));
+            let used = tl.clips.iter().any(|c| c.stream == *stream && c.track == *from) || (*stream == Stream::Audio && tl.audio_tracks.iter().any(|t| t.track == *from)) || (*stream == Stream::Video && tl.video_tracks.iter().any(|t| t.track == *from));
             if !used {
-                return Err(invalid(format!("{stream:?} track {from} has no clips{} to move", if *stream == Stream::Audio { " or settings" } else { "" })));
+                return Err(invalid(format!("{stream:?} track {from} has no clips or settings to move")));
             }
             // Where each track of this kind lands: `from` to `to`, the ones between one step toward `from`.
             let (f, t) = (*from, *to);
@@ -1888,6 +1908,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 }
                 tl.audio_tracks.sort_by_key(|s| s.track);
             } else {
+                for s in tl.video_tracks.iter_mut() {
+                    s.track = place(s.track);
+                }
+                tl.video_tracks.sort_by_key(|s| s.track);
                 // A layer stays below the track it was put below.
                 for track in state.layers.iter_mut().filter_map(|l| l.staging_mut()?.below_track.as_mut()) {
                     *track = place(*track);
@@ -2452,7 +2476,7 @@ mod tests {
     /// another part of the track still works.
     #[test]
     fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
-        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None };
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl) };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
         let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None };
@@ -2647,7 +2671,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
         };
         let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();

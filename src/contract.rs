@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.40.0";
+pub const CONTRACT_VERSION: &str = "0.41.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -796,6 +796,10 @@ pub struct Timeline {
     /// set has no entry, and a timeline with none has no field at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_tracks: Vec<AudioTrack>,
+    /// What is set on video tracks, sorted by track, those with nothing set
+    /// left out. See [`VideoTrack`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_tracks: Vec<VideoTrack>,
     /// The level of the whole mix in decibels, between [`GAIN_DB`]: the
     /// master fader. Applied to the sum of the heard tracks in every mix,
     /// render and export. 0, which is never stored, changes nothing. See
@@ -1023,6 +1027,24 @@ pub struct AudioTrack {
     pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
+    /// Edits to the track and its clips are refused until it is unlocked.
+    /// Mute and lock can still be changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// What is set on a video track. Its clips stay in the project, and the
+/// timeline keeps its length, whatever is set.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VideoTrack {
+    pub track: u32,
+    /// Left out of every picture and export. A hidden clip covers nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Edits to its clips are refused until it is unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// The longest attack or recovery of a duck, in seconds.
@@ -1169,6 +1191,10 @@ pub enum Op {
         /// `null`: over every clip.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         below_track: Option<Option<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -1537,8 +1563,19 @@ pub enum Op {
     },
     /// Sets the role, the mute or the level of an audio track. Only the
     /// fields given change. See [`AudioTrack`] for which tracks are then heard.
+    ///
+    /// With `stream` `video` it is a video track's, which takes `hidden` and
+    /// `locked`: see [`VideoTrack`]. An audio track takes `locked` too. Mute,
+    /// hide and lock can be changed while a track is locked.
     SetTrack {
+        /// Default `audio`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<Stream>,
         track: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2766,6 +2803,12 @@ pub struct Inspection {
     /// or keyframes: the layer as a whole at that frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInspection>,
+    /// The layer is left out of every picture. It is measured here all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Edits to the layer are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Present when a `frame` was asked for: everything drawn in it, lowest
     /// first, captions aside. A layer that is not listed is off screen, or
     /// below a clip that fills the canvas.
@@ -2886,6 +2929,9 @@ pub struct TrackState {
     pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
+    /// Edits to the track are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// One clip a track ducks under, and where that lands on the output samples.
@@ -3270,6 +3316,14 @@ pub struct TimelineInspection {
     /// order, hidden track or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CueTiming>,
+    /// Every video track that has a clip or a setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_tracks: Vec<VideoTrack>,
+    /// Text and vector layers that are hidden, and that are locked, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_layers: Vec<String>,
     /// What is drawn over what in the inspected range, for a project with
     /// text or vector layers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

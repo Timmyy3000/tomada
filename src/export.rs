@@ -32,8 +32,12 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     let note = |list: &mut Vec<ExportNote>, item: &str, text: String| list.push(ExportNote { item: item.to_string(), note: text });
 
     let mut tracks: BTreeMap<(Stream, u32), Vec<&Clip>> = BTreeMap::new();
-    for c in &tl.clips {
+    let hidden = |c: &Clip| c.stream == Stream::Video && tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
+    for c in tl.clips.iter().filter(|c| !hidden(c)) {
         tracks.entry((c.stream, c.track)).or_default().push(c);
+    }
+    for t in tl.video_tracks.iter().filter(|t| t.hidden) {
+        note(&mut report.dropped, &format!("video track {}", t.track), "hidden in the project, so its clips are not in the file; show it with set_track to export it".to_string());
     }
     let mut children = Vec::new();
     // What each audio track of the project is called in the exported file.

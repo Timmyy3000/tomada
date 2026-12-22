@@ -582,7 +582,7 @@ fn what_makes_no_sense_is_refused_and_says_why() {
         "a scale key is a number",
     );
     s.refused(json!({ "op": "clear_keyframes", "layer": "v", "property": "scale" }), "has no keys");
-    s.refused(json!({ "op": "set_layer", "layer": "v" }), "needs start, duration, anchor or below_track");
+    s.refused(json!({ "op": "set_layer", "layer": "v" }), "needs start, duration, anchor, below_track, hidden or locked");
     s.refused(json!({ "op": "set_layer", "layer": "v", "duration": 0 }), "greater than 0");
     s.refused(json!({ "op": "set_layer", "layer": "v", "start": -1 }), "between 0 and");
     let layer = serde_json::to_value(s.layer("v")).unwrap();

@@ -119,9 +119,9 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
     let mut ops: Vec<Op> = voices.iter().map(|(id, start, length)| clip(id, &voice, VOICE, *start, *length)).collect();
     ops.push(clip("music", &music, MUSIC, Time::ZERO, Time::int(6)));
     ops.push(clip("hit", &effect, EFFECTS, Time::int(3), t(3, 10)));
-    ops.push(Op::SetTrack { track: VOICE, role: Some(Role::Voiceover), muted: None, gain_db: None, solo: None });
-    ops.push(Op::SetTrack { track: MUSIC, role: Some(Role::Music), muted: None, gain_db: None, solo: None });
-    ops.push(Op::SetTrack { track: EFFECTS, role: Some(Role::Effects), muted: None, gain_db: None, solo: None });
+    ops.push(Op::SetTrack { stream: None, hidden: None, locked: None, track: VOICE, role: Some(Role::Voiceover), muted: None, gain_db: None, solo: None });
+    ops.push(Op::SetTrack { stream: None, hidden: None, locked: None, track: MUSIC, role: Some(Role::Music), muted: None, gain_db: None, solo: None });
+    ops.push(Op::SetTrack { stream: None, hidden: None, locked: None, track: EFFECTS, role: Some(Role::Effects), muted: None, gain_db: None, solo: None });
     let made = ws.edit_apply(P, 0, &ops, None, None).unwrap();
     let raw: Vec<Vec<f32>> = (0..3).map(|n| track(&mut ws, n)).collect();
     let (plain, plain_mix) = mix(&mut ws, MixOptions::default());
@@ -231,8 +231,8 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
 
     // Only heard tracks with a named role count.
     for (ops, why) in [
-        (vec![Op::SetTrack { track: VOICE, role: None, muted: Some(true), gain_db: None, solo: None }], "the voice is muted"),
-        (vec![Op::SetTrack { track: VOICE, role: Some(Role::Effects), muted: None, gain_db: None, solo: None }], "the voice track has another role"),
+        (vec![Op::SetTrack { stream: None, hidden: None, locked: None, track: VOICE, role: None, muted: Some(true), gain_db: None, solo: None }], "the voice is muted"),
+        (vec![Op::SetTrack { stream: None, hidden: None, locked: None, track: VOICE, role: Some(Role::Effects), muted: None, gain_db: None, solo: None }], "the voice track has another role"),
     ] {
         let off = ws.edit_apply(P, head, &ops, None, None).unwrap();
         assert!(same(&track(&mut ws, MUSIC), &raw[1]), "no duck when {why}");

@@ -24,6 +24,7 @@ mod easing;
 pub mod effects;
 pub mod export;
 pub mod image;
+mod locks;
 pub mod mask;
 mod mask_pass;
 pub mod mcp;

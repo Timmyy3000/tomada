@@ -7,10 +7,18 @@ use crate::motion::rig::Span;
 use crate::pose;
 use crate::timeline::{self, Library, Stack};
 
-/// How many pictures of `stack` lie below `layer`, or `None` when a clip that
-/// fills the canvas hides it. `covered` says the lowest picture of the stack
+/// Whether a layer is left out of every picture.
+pub fn hidden(layer: &Layer) -> bool {
+    layer.staging().is_some_and(|s| s.hidden)
+}
+
+/// How many pictures of `stack` lie below `layer`, or `None` when it is hidden,
+/// or behind a clip that fills the canvas. `covered` says the lowest picture of the stack
 /// is such a clip; the stack holds nothing below one.
 pub fn seat(layer: &Layer, tl: &crate::contract::Timeline, stack: &Stack, covered: bool) -> Option<usize> {
+    if hidden(layer) {
+        return None;
+    }
     let Some(track) = layer.staging().and_then(|s| s.below_track) else {
         return Some(stack.len());
     };
@@ -31,7 +39,7 @@ pub fn covered(state: &State, library: &Library, stack: &Stack, k: i64) -> Resul
 pub fn seats(state: &State, library: &Library, stack: &Stack, k: i64) -> Result<Vec<Option<usize>>> {
     let tl = timeline::of(state)?;
     if state.layers.iter().all(|l| l.staging().is_none_or(|s| s.below_track.is_none())) {
-        return Ok(vec![Some(stack.len()); state.layers.len()]);
+        return Ok(state.layers.iter().map(|l| (!hidden(l)).then_some(stack.len())).collect());
     }
     let covered = covered(state, library, stack, k)?;
     Ok(state.layers.iter().map(|l| seat(l, tl, stack, covered)).collect())

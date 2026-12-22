@@ -260,7 +260,9 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
 pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end: i64) -> Result<Vec<Stack>> {
     let windows = windows(tl)?;
     let mut clips = Vec::new();
-    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video) {
+    // A hidden track is as if it were not there: it is not drawn and covers nothing.
+    let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
+    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video && !hidden(c)) {
         let t = clip_timing(tl, c)?;
         // A clip with keys, or one a dissolve brings in, may cover the canvas at some frames and not others.
         let covers = if !varies(tl, i) { Some(placed(c, library, canvas, Time::ZERO)?.covers(canvas)) } else { None };
@@ -400,7 +402,7 @@ pub fn tracks(tl: &Timeline) -> Vec<TrackState> {
         .map(|track| {
             let set = tl.audio_tracks.iter().find(|t| t.track == track);
             let (role, muted, solo, gain_db) = set.map_or((Role::Audio, false, false, 0.0), |t| (t.role, t.muted, t.solo, t.gain_db));
-            TrackState { track, role, muted, solo, heard: !muted, gain_db, duck: set.and_then(|t| t.duck.clone()) }
+            TrackState { track, role, muted, solo, heard: !muted, gain_db, duck: set.and_then(|t| t.duck.clone()), locked: set.is_some_and(|t| t.locked) }
         })
         .collect()
 }
@@ -559,7 +561,7 @@ mod tests {
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
-        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
@@ -589,7 +591,7 @@ mod tests {
     #[test]
     fn ntsc_ranges_tile_the_sample_line() {
         let l = library();
-        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
         // Off the frame grid on purpose: half-open ownership decides each boundary frame.
         tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
         let timing = clip_timing(&tl, &tl.clips[0]).unwrap();
