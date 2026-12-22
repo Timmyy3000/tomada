@@ -26,4 +26,14 @@ describe("keyframe easings", () => {
     expect(valueAt(clip, { property: "opacity" }, 10)).toBe(100);
     expect(valueAt(clip, { property: "opacity" }, 40)).toBe(100);
   });
+
+  it("goes as far as the engine does, past what the sliders reach", () => {
+    const at = (property: "scale" | "rotation", to: number, frame: number, ease: Ease = "linear") => {
+      const keys = [{ at: 0, value: 0, ease: "linear" as Ease }, { at: 40, value: to, ease }];
+      return valueAt({ id: "c", trackId: "t", assetId: "m", start: 0, sourceIn: 0, duration: 80, keyframes: [{ property, keys }] } as Clip, { property }, frame);
+    };
+    expect([at("scale", 4000, 20), at("scale", 2000, 40), at("rotation", 14_400, 20), at("rotation", 7200, 40)]).toEqual([2000, 2000, 7200, 7200]);
+    expect(at("scale", 10_000, 10, "spring")).toBe(10_000);
+    expect(at("rotation", 36_000, 10, "spring")).toBeGreaterThan(36_000);
+  });
 });

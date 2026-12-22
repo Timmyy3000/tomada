@@ -46,7 +46,10 @@ Set-StrictMode -Version 3
 $Config = 'src-tauri/tauri.devapp.conf.json'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 function Full([string]$Path) { return [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/') }
-if (-not $Root) { $Root = Split-Path -Parent $Repo }
+if (-not $Root) {
+  $Root = Split-Path -Parent $Repo
+  if (-not (Test-Path -LiteralPath (Join-Path $Root 'state.json'))) { throw 'Pass -Root, the folder Tomada Dev is kept in. Only the script in <Root>\app finds it by itself.' }
+}
 $Root = Full $Root
 $AppDir = Join-Path $Root 'app'
 $Desktop = Join-Path $AppDir 'desktop'
@@ -178,12 +181,18 @@ function New-Shortcut {
     $link.Save()
   }
 }
+function Same-Pair($A, $B) {
+  if (-not $A -or $A.app -ne $B.app) { return $false }
+  return $A.engine.folder -eq $B.engine.folder -or ($A.engine.commit -eq $B.engine.commit -and -not $A.engine.changed -and -not $B.engine.changed)
+}
 # From $State's current pair to $Next. If $Next doesn't start, the current pair is put back.
 function Switch-To($Next) {
   Assert-CleanApp $Next.app
   $was = $State.current
+  # The same pair again (a new workspace, a restart) is no update: `back` still goes to the one before it.
+  $before = if (Same-Pair $was $Next) { $State.previous } else { $was }
   Stop-App
-  Write-Json $StateFile @{ workspace = $State.workspace; current = $Next; previous = $was }
+  Write-Json $StateFile @{ workspace = $State.workspace; current = $Next; previous = $before }
   New-Shortcut
   try { Enter-Pair $Next } catch {
     $why = $_
@@ -216,6 +225,8 @@ switch ($Command) {
   }
   'update' {
     if (-not $State) {
+      # It moves this folder from commit to commit, so it must be one it made itself.
+      if (Test-Path -LiteralPath $AppDir) { throw "$AppDir is already there, and Tomada Dev didn't make it. Pass another -Root." }
       if (-not $Workspace) { throw 'The first update needs -Workspace, the folder whose projects Tomada Dev opens.' }
       $State = [pscustomobject]@{ workspace = ''; current = $null; previous = $null }
     }
