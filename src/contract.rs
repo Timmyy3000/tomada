@@ -3563,6 +3563,10 @@ pub struct AppSession {
     /// Every folder a path may be in, as absolute paths. Relative paths
     /// start at the first.
     pub roots: Vec<String>,
+    /// Single files that may be read besides, as absolute paths: imported,
+    /// and used where a project links them. Their folders are not open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// False when this workspace does not look at the app's records.
     pub following: bool,
     /// The folder the app's records are read from.

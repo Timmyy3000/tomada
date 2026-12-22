@@ -1301,6 +1301,19 @@ impl Workspace {
         self.root.path()
     }
 
+    /// Let calls read one file outside the roots: import it, and decode it
+    /// where a project links it. Nothing else in its folder is reachable, it is
+    /// never written, and a project is never opened this way.
+    pub fn add_file(&mut self, file: impl AsRef<Path>) -> Result<()> {
+        self.root.add_file(file.as_ref())
+    }
+
+    /// Let calls read the files a list names, as it stands at each call:
+    /// `{"version": 1, "files": ["<absolute file>", ...]}`.
+    pub fn follow_file_list(&mut self, list: impl Into<PathBuf>) {
+        self.root.follow_list(list.into());
+    }
+
     /// Let paths be inside another folder as well as the root. Relative
     /// paths still start at the root the workspace was opened with.
     pub fn add_root(&mut self, dir: impl AsRef<Path>) -> Result<()> {
@@ -1321,6 +1334,7 @@ impl Workspace {
         let apps = self.root.app().map(crate::session::sessions).unwrap_or_default();
         AppSession {
             roots: self.root.all().iter().map(|r| shown(r)).collect(),
+            files: self.root.files().iter().map(|f| shown(f)).collect(),
             following: self.root.app().is_some(),
             home: self.root.app().map(shown),
             apps: apps
@@ -1434,7 +1448,7 @@ impl Workspace {
         if !allowed.contains(&extension.as_str()) {
             return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}")));
         }
-        let file = self.root.existing(path, &extension)?;
+        let file = self.root.readable(path, &extension)?;
         let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         if size > store::MAX_ASSET_BYTES {
             return Err(Error::new(Code::InvalidRequest, format!("{path:?} is {size} bytes; the limit for an embedded asset is {}", store::MAX_ASSET_BYTES)));
@@ -1556,7 +1570,7 @@ impl Workspace {
         if !media::EXTENSIONS.contains(&extension.as_str()) {
             return Err(Error::new(Code::InvalidRequest, format!("media must be one of {:?}", media::EXTENSIONS)));
         }
-        let file = self.root.existing(path, &extension)?;
+        let file = self.root.readable(path, &extension)?;
         Ok(ImportTarget {
             path: path.to_string(),
             relative: self.root.short(&file),
@@ -1989,7 +2003,7 @@ impl Workspace {
             return Err(Error::new(Code::UnsafePath, format!("media {:?} (sha256 {}) has the path {:?}, which leads out of the project's folder; import the file from where it is with media_import", info.name, info.hash, info.path)));
         }
         let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        self.root.existing(&info.path, &extension)
+        self.root.readable(&info.path, &extension)
     }
 
     /// A project's media, with their stamps ready for [`Workspace::locate`].

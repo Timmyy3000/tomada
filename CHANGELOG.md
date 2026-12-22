@@ -9,6 +9,7 @@
 - A film can be graphics alone: the timeline also ends with the last layer that has a duration of its own.
 - Masks on video clips: a shape that can be keyframed, or a matte from a second video, with invert, grow and feather. See [masks](docs/masks.md).
 - A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
+- An engine can be allowed to read single files outside its folders (`--file`, `--file-list`, and `files` in the app's record), so a project that links one clip in Downloads does not open all of Downloads.
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
 - Contract 0.40.0. A project that uses these answers `newer_format` in an older engine.
 

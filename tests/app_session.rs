@@ -316,3 +316,133 @@ fn a_server_told_not_to_follow_the_app_does_not() {
     assert_eq!((refused["isError"].as_bool(), refused["structuredContent"]["error"]["code"].as_str()), (Some(true), Some("unsafe_path")));
     mcp.stop();
 }
+
+/// One file outside the roots, allowed by itself: read, and nothing else.
+/// Needs ffmpeg.
+#[test]
+fn a_single_file_can_be_read_and_nothing_beside_it() {
+    let (root, downloads, list_dir) = (Dir::new("file-root"), Dir::new("file-downloads"), Dir::new("file-list"));
+    make_media::plate(downloads.path(), 64, 36, 1);
+    for name in ["other.mp4", "secret.mp4"] {
+        std::fs::copy(downloads.path().join("plate.mp4"), downloads.path().join(name)).unwrap();
+    }
+    let (clip, other) = (downloads.file("plate.mp4"), downloads.file("other.mp4"));
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    let refused = |e: tomada::Error| assert!(e.code == Code::UnsafePath && e.message.contains("outside the workspace root"), "{e:?}");
+    refused(ws.media_import("p.toma", &clip).unwrap_err());
+
+    ws.add_file(&clip).unwrap();
+    assert_eq!(ws.app_session().files, std::slice::from_ref(&clip));
+    assert_eq!(ws.app_session().roots, [root.path().to_str().unwrap()], "its folder is no root");
+    let media = ws.media_import("p.toma", &clip).unwrap();
+    assert_eq!(media.path, clip, "it is linked by its full path");
+    let add: Vec<Op> = serde_json::from_value(json!([{ "op": "add_clip", "id": "a", "media": media.hash, "stream": "video", "start": 0, "duration": 1 }])).unwrap();
+    let revision = ws.edit_apply("p.toma", 0, &add, None, None).unwrap().revision;
+    let drawn = ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap().1;
+
+    // Nothing beside it, by any spelling; nothing written there; and it is never replaced.
+    refused(ws.media_import("p.toma", &other).unwrap_err());
+    refused(ws.media_import("p.toma", &format!("{}/../{}/other.mp4", downloads.path().display(), downloads.path().file_name().unwrap().to_str().unwrap())).unwrap_err());
+    assert_eq!(ws.media_import("p.toma", &format!("{}/./plate.mp4", downloads.path().display())).unwrap().hash, media.hash, "the same file spelled otherwise");
+    let before = std::fs::read(&clip).unwrap();
+    for out in [clip.as_str(), &downloads.file("new.mp4")] {
+        assert_eq!(ws.render_range("p.toma", out, None, None, None, true, false).unwrap_err().code, Code::UnsafePath, "{out}");
+    }
+    assert!(std::fs::read(&clip).unwrap() == before && !downloads.path().join("new.mp4").exists());
+    assert_eq!(ws.add_file(downloads.path()).unwrap_err().code, Code::NotFound, "a folder is not a file");
+    assert_eq!(ws.add_file(downloads.path().join("missing.mp4")).unwrap_err().code, Code::NotFound);
+    assert!(ws.media_import("p.toma", downloads.path().to_str().unwrap()).is_err());
+
+    // A project is written to, so allowing its file opens nothing.
+    let far = Dir::new("file-project");
+    Workspace::without_cache(far.path()).unwrap().project_create("far.toma", 64, 36).unwrap();
+    ws.add_file(far.path().join("far.toma")).unwrap();
+    assert_eq!(ws.project_status(&far.file("far.toma"), None).unwrap_err().code, Code::UnsafePath);
+    // Assets are read the same way.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mark.svg"), far.path().join("mark.svg")).unwrap();
+    refused(ws.asset_import("p.toma", &far.file("mark.svg"), tomada::AssetKind::Svg).unwrap_err());
+    ws.add_file(far.path().join("mark.svg")).unwrap();
+    ws.asset_import("p.toma", &far.file("mark.svg"), tomada::AssetKind::Svg).unwrap();
+
+    // A list is read at every call: what it stops naming is refused at once, also where a project links it.
+    let list = list_dir.path().join("files.json");
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.follow_file_list(&list);
+    let gone = ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap_err();
+    assert_eq!(gone.code, Code::NotFound, "{gone}");
+    std::fs::write(&list, json!({ "version": 1, "files": [clip, "relative.mp4", downloads.file("missing.mp4")] }).to_string()).unwrap();
+    assert!(ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap().1 == drawn);
+    assert_eq!(ws.app_session().files, std::slice::from_ref(&clip));
+    std::fs::write(&list, "{ not json").unwrap();
+    assert_eq!(ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap_err().code, Code::NotFound);
+
+    // Links are judged by where they lead.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::write(&list, json!({ "files": [clip] }).to_string()).unwrap();
+        // To the allowed file: read as it. From inside the root or outside.
+        symlink(&clip, root.path().join("in.mp4")).unwrap();
+        symlink(&clip, downloads.path().join("beside.mp4")).unwrap();
+        for path in ["in.mp4", &downloads.file("beside.mp4")] {
+            assert_eq!(ws.media_import("p.toma", path).unwrap().path, clip, "{path}");
+        }
+        // To another file: refused, by whatever name, also the allowed one's own.
+        symlink(downloads.path().join("secret.mp4"), root.path().join("trick.mp4")).unwrap();
+        assert_eq!(ws.media_import("p.toma", "trick.mp4").unwrap_err().code, Code::UnsafePath);
+        std::fs::rename(&clip, downloads.path().join("moved.mp4")).unwrap();
+        symlink(downloads.path().join("secret.mp4"), &clip).unwrap();
+        assert!(ws.app_session().files.is_empty(), "a link in the place of the file named is passed over");
+        assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath);
+        // And with a file allowed at the start: what it led to then is what may be read.
+        let mut ws = Workspace::without_cache(root.path()).unwrap();
+        ws.add_file(&clip).unwrap();
+        assert_eq!(ws.app_session().files, [downloads.file("secret.mp4")]);
+        std::fs::remove_file(&clip).unwrap();
+        symlink(&other, &clip).unwrap();
+        assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath, "the link was turned to another file since");
+    }
+}
+
+/// The same through the app's record and the real server's arguments.
+#[test]
+fn a_server_reads_the_files_the_app_and_its_caller_allow() {
+    let (root, home, downloads) = (Dir::new("serve-root"), Dir::new("serve-home"), Dir::new("serve-downloads"));
+    make_media::plate(downloads.path(), 64, 36, 1);
+    let clip = downloads.file("plate.mp4");
+    let write = |files: Value| {
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        std::fs::write(home.path().join("sessions/7.json"), json!({ "version": 1, "projects": [], "files": files }).to_string()).unwrap();
+    };
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    ws.follow_app(home.path());
+    assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath);
+    write(json!([clip]));
+    ws.media_import("p.toma", &clip).unwrap();
+    age(&home.path().join("sessions/7.json"), session::STALE_SECONDS + 5);
+    assert!(ws.app_session().files.is_empty(), "the record of an app that is gone allows nothing");
+
+    let import = |extra: &[&str]| -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+            .args(["--root", root.path().to_str().unwrap(), "--no-app", "--no-cache"])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "media_import", "arguments": { "project": "p.toma", "path": clip } } });
+        writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        child.wait().unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    };
+    let list = home.file("list.json");
+    std::fs::write(&list, json!({ "version": 1, "files": [clip] }).to_string()).unwrap();
+    assert_eq!(import(&[])["structuredContent"]["error"]["code"], "unsafe_path");
+    assert_eq!(import(&["--file", &clip])["isError"], false);
+    assert_eq!(import(&["--file-list", &list])["isError"], false);
+}

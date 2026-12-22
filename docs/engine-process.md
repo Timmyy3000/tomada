@@ -14,10 +14,11 @@ On Windows: `py scripts\engine_smoke.py --server target\release\tomada-mcp.exe -
 ## Starting and stopping
 
 ```
-tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 ```
 
 - One process serves one workspace: one or more root directories. Projects, media and outputs stay inside them. `--root` may be given more than once, and relative paths start at the first. Without `--root` the roots are the app's project folders (see [The app beside the server](#the-app-beside-the-server)), or the current directory when there are none. The cache is in `.tomada-cache` inside the first root unless `--cache-dir` names another place, which may be anywhere.
+- `--file` lets the server read one more file, wherever it is, and may be given more than once. `--file-list` names a JSON file with such files, `{"version": 1, "files": ["<absolute file>", ...]}`, read again on every call, so a caller can allow and withdraw files while the server runs; write it beside and rename it into place. See [Single files](#single-files).
 - It needs the `ffmpeg` and `ffprobe` programs: on `PATH`, or named in full by the environment variables `TOMADA_FFMPEG` and `TOMADA_FFPROBE`. An app that ships its own FFmpeg sets those two.
 - `TOMADA_ADAPTER=<part of a name>` picks the graphics adapter that draws frames. The adapter in use is logged and returned with each render that drew a frame. A preview frame shown as the source frame it is draws nothing, so its result has no `adapter`.
 - The server starts the GPU on a background thread as it starts, so the first drawn frame does not wait for it. `TOMADA_GPU_EARLY=0` turns that off: the GPU then starts when a frame is first drawn. A source frame already in the frame cache is found without the GPU or running FFmpeg: the FFmpeg build that decoded it is noted beside the cache, checked against the FFmpeg program file, and FFmpeg itself is asked only before decoding. A drawn frame's key names the adapter and driver the GPU reports, so finding one waits for the GPU.
@@ -103,7 +104,8 @@ The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Toma
 
 ```json
 { "version": 1, "pid": 4242, "app_version": "0.9.0", "started": "2026-12-20T10:00:00Z", "updated": "2026-12-20T10:00:30Z",
-  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }] }
+  "projects": [{ "path": "C:\\Users\\me\\Tomada\\film.toma", "branch": "main", "revision": 12 }],
+  "files": ["C:\\Users\\me\\Downloads\\clip.mp4"] }
 ```
 
 The app writes it to a temporary file and renames it, rewrites it when a project is opened or closed or its branch or revision changes and at least every 30 seconds, and deletes it on a clean exit. The server goes by the file's modified time: a record not written for 90 seconds is passed over, which is how the record of an app that crashed stops counting. It does not look at `pid`, and it ignores fields it does not know. `path` must be absolute.
@@ -111,14 +113,25 @@ The app writes it to a temporary file and renames it, rewrites it when a project
 What the server does with them:
 
 - The folder of each project in a live record counts as a workspace root for as long as the record lists it (a project at the top of a disk is the exception: the whole disk is never a root). This is read on every call, so a project the app has just opened is reachable at once and one it has closed is not.
-- `app_session` returns the roots and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
+- Each of `files`, which may be left out, can be read for as long as a live record lists it: see [Single files](#single-files).
+- `app_session` returns the roots, the single files and, for each running app, its open projects: `path`, `project` (what to pass to every other tool), `branch`, `shown_revision` (what the app wrote) and `revision` (the tip of that branch in the file now, which is what the next edit must expect). The server's instructions tell an agent to call it first when the user gives no path.
 - `--no-app` turns all of this off: the server reads neither record, and `app_session` reports only its roots.
 
 Anything running as the user can write these records, so they can widen what a server reaches to any folder that user can name. A server that must stay inside the folders it was given is started with `--no-app`. The rules for outputs are the same in every root: no output replaces a project or a source file it links.
 
+## Single files
+
+A project may link media outside its folder, such as one clip in Downloads. Allowing that one file, rather than its folder, lets a server read it and nothing beside it. A file is allowed with `--file`, in the `--file-list`, or in the `files` of an app's record.
+
+- It can be imported (`media_import`, `asset_import`, `effect_create` with `path`) and decoded wherever a project links it. It is named by its absolute path.
+- It is only read. No output goes to its folder or replaces it, and a `.toma` file allowed this way is still not opened: a project is written to, so its folder must be a root.
+- Where a path leads decides, not its name. A link to an allowed file reads that file; a link in the place of an allowed file that leads elsewhere is refused. `--file` allows the file its path leads to when the server starts. In a list or a record the file must be named itself: an entry that is a link is passed over.
+- Withdrawn from the list or the record, or moved, it is refused from the next call on, as media that is missing.
+- No tool allows a file: only who starts the server, or writes the list or record, can.
+
 ## Paths
 
-- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots, or for reading when it leads to a [file allowed by itself](#single-files); anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
 - Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
 - File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
 

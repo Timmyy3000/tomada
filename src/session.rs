@@ -74,6 +74,10 @@ pub struct Session {
     pub updated: Option<String>,
     #[serde(default)]
     pub projects: Vec<Open>,
+    /// Single files the app lets an engine read, wherever they are, such as
+    /// the media its open projects link outside their folders.
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
 }
 
 /// The apps running now: every readable session file written within
@@ -97,6 +101,34 @@ pub fn sessions(home: &Path) -> Vec<Session> {
             s
         })
         .collect()
+}
+
+/// Where a file named in a record is, as a real path: only a regular file
+/// named by its absolute path. A link in the place of the file itself is
+/// passed over, so a record never comes to stand for another file than the one
+/// it was written about; links among its folders are followed.
+fn read_only(file: &Path) -> Option<PathBuf> {
+    let plain = file.is_absolute() && std::fs::symlink_metadata(file).ok()?.is_file();
+    plain.then(|| std::fs::canonicalize(file).ok()).flatten()
+}
+
+/// The single files the running apps let an engine read, as real paths.
+pub fn open_files(home: &Path) -> Vec<PathBuf> {
+    sessions(home).iter().flat_map(|s| &s.files).filter_map(|f| read_only(f)).collect()
+}
+
+#[derive(Deserialize)]
+struct FilesFile {
+    #[serde(default)]
+    files: Vec<PathBuf>,
+}
+
+/// The files a list written for one server names, `{"version": 1, "files":
+/// ["<absolute file>", ...]}`, as real paths. None while it cannot be read.
+pub fn listed_files(list: &Path) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(list) else { return Vec::new() };
+    let Ok(list) = serde_json::from_slice::<FilesFile>(&bytes) else { return Vec::new() };
+    list.files.iter().filter_map(|f| read_only(f)).collect()
 }
 
 /// The folders of every project a running app has open, as real paths. A

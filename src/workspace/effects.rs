@@ -286,7 +286,7 @@ impl Workspace {
         let mut conn = self.open(project)?;
         let source = match (source, path) {
             (Some(source), None) => source.to_string(),
-            (None, Some(path)) => read_effect(&self.root.existing(path, "wgsl")?)?,
+            (None, Some(path)) => read_effect(&self.root.readable(path, "wgsl")?)?,
             _ => return Err(Error::new(Code::InvalidRequest, "give the effect as source or as path, and not both")),
         };
         let file = Arc::new(File::parse(&source)?);

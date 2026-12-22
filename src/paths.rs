@@ -1,6 +1,7 @@
 //! Every path a caller names is confined to the workspace's roots: the one
 //! it was opened with, any added to it, and, when it follows the desktop
-//! app, the folders of the projects that app has open.
+//! app, the folders of the projects that app has open. Single files outside
+//! them can be allowed for reading alone.
 
 use std::fs;
 use std::io::Write;
@@ -23,6 +24,10 @@ pub struct Root {
     main: PathBuf,
     /// Other folders a path may be in.
     extra: Vec<PathBuf>,
+    /// Single files that may be read, by their real paths.
+    files: Vec<PathBuf>,
+    /// A list of more such files, read again at each use.
+    list: Option<PathBuf>,
     /// The per-user Tomada folder, when the app's open projects are followed.
     app: Option<PathBuf>,
 }
@@ -37,7 +42,7 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
 
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
-        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None })
+        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), files: Vec::new(), list: None, app: None })
     }
 
     pub fn path(&self) -> &Path {
@@ -61,6 +66,34 @@ impl Root {
             self.extra.push(dir);
         }
         Ok(())
+    }
+
+    /// Allow one file to be read, wherever it is: the file `file` leads to
+    /// now. Nothing beside it is reachable, and it is never written.
+    pub fn add_file(&mut self, file: &Path) -> Result<()> {
+        let real = fs::canonicalize(file).map_err(|e| Error::new(Code::NotFound, format!("allowed file {}: {e}", file.display())))?;
+        if !real.is_file() {
+            return Err(Error::new(Code::NotFound, format!("allowed file {} is not a regular file", file.display())));
+        }
+        if !self.files.contains(&real) {
+            self.files.push(real);
+        }
+        Ok(())
+    }
+
+    /// Allow the files a list names, as it says at the time of each call.
+    /// See [`crate::session::listed_files`].
+    pub fn follow_list(&mut self, list: PathBuf) {
+        self.list = Some(list);
+    }
+
+    /// Every single file that may be read, now, besides what the roots hold.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let listed = self.list.iter().flat_map(|l| crate::session::listed_files(l));
+        let mut out: Vec<PathBuf> = self.files.iter().cloned().chain(listed).chain(self.app.iter().flat_map(|home| crate::session::open_files(home))).collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Allow paths inside the folder of any project the desktop app has
@@ -133,6 +166,19 @@ impl Root {
             return Err(refuse(format!("{path:?} is not a regular file")));
         }
         Ok(real)
+    }
+
+    /// An existing regular file that will only be read: one inside the roots,
+    /// or one allowed by itself. Where the path leads decides, not its name.
+    pub fn readable(&self, path: &str, extension: &str) -> Result<PathBuf> {
+        let inside = self.existing(path, extension);
+        let Err(Error { code: Code::UnsafePath, .. }) = &inside else { return inside };
+        let named = Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension));
+        // `canonicalize` gives the one real path of a file; the allowed ones are kept by theirs.
+        match fs::canonicalize(self.main.join(path)) {
+            Ok(real) if named && real.is_file() && self.files().contains(&real) => Ok(real),
+            _ => inside,
+        }
     }
 
     /// A path for a new file. Refuses anything already there, including a dangling symlink.
