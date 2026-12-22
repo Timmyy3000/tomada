@@ -46,7 +46,7 @@ Only do this for an installer you downloaded from the project's own Releases pag
 | Your projects | `Documents\Tomada\`, or the folder chosen in **Settings > General**; one opened from elsewhere stays where it is |
 | Which projects outside it you opened | `%APPDATA%\dev.tomada.desktop\projects.json` |
 | Copies of the media you import | `Documents\Tomada\media\` |
-| Exported videos and project copies | `Documents\Tomada\exports\` |
+| Exported videos and project copies | `Documents\Tomada\exports\`; for a project opened from elsewhere, an `exports` folder beside it |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
 | Speech models for captions | `%LOCALAPPDATA%\Tomada\models\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |
