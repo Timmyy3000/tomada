@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Captions, Eye, EyeOff, Lock } from "lucide-react";
 import { MenuItem } from "../../components/Menu";
+import { PointerReadout } from "../../components/PointerReadout";
 import { clampCueEdge, cuesOf, formatTenths } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { Cue, Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { byHow, clock } from "./names";
 import { PlacedMenu, underHead, type MenuPlace } from "./PlacedMenu";
 import { timeToX } from "./timelineMath";
 import styles from "./Timeline.module.css";
@@ -13,7 +15,7 @@ import cc from "./CaptionLane.module.css";
 /** The captions row's height. */
 export const CC_LANE = 24;
 
-type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames };
+type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames; x: number; y: number };
 
 /**
  * 18C/18E: the captions as a lane above the tracks. A click selects a cue and seeks to it; dragging an edge
@@ -53,11 +55,11 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setDrag({ id: c.id, edge, x0: e.clientX, from: c[edge], at: c[edge] });
+    setDrag({ id: c.id, edge, x0: e.clientX, from: c[edge], at: c[edge], x: e.clientX, y: e.clientY });
   };
   const move = (e: ReactPointerEvent) => {
     if (!drag) return;
-    setDrag({ ...drag, at: clampCueEdge(cues, drag.id, drag.edge, drag.from + (e.clientX - drag.x0) / ppf) });
+    setDrag({ ...drag, x: e.clientX, y: e.clientY, at: clampCueEdge(cues, drag.id, drag.edge, drag.from + (e.clientX - drag.x0) / ppf) });
   };
   const drop = () => {
     if (!drag) return;
@@ -124,10 +126,11 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
             </div>
           );
         })}
+        {drag && <span className={cc.line} style={{ left: timeToX(drag.at, ppf) }} aria-hidden />}
         {drag && (
-          <span className={cc.readout} style={{ left: timeToX(drag.at, ppf) }} role="status">
-            {formatTenths(drag.at, fps)}
-          </span>
+          <PointerReadout x={drag.x} y={drag.y} detail={drag.at === drag.from ? undefined : byHow(drag.at - drag.from, fps)}>
+            {drag.edge === "start" ? "Starts" : "Ends"} {clock(drag.at, fps)}
+          </PointerReadout>
         )}
       </div>
     </div>

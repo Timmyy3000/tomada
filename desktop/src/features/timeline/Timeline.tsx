@@ -18,6 +18,7 @@ import { ClipView, TrimGhost, MIN_SOUND_BOX, NO_HANDLERS, NO_HANDLERS_REF, type 
 import { TimelineToolbar } from "./TimelineToolbar";
 import { Playhead, RulerBand } from "./Ruler";
 import { DragReadouts, DragMarks } from "./DragReadouts";
+import { PointedClip } from "./PointedClip";
 import { TrackHead } from "./TrackHead";
 import { isTyping, useTimelineCommands } from "./useTimelineCommands";
 import { useClipDrag, type Drag } from "./useClipDrag";
@@ -206,10 +207,11 @@ function TimelineBody({ project }: { project: Project }) {
     } else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
       const asset = project.media.find((m) => m.id === c.assetId);
       const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);
-      if (drag.edge === "start") {
+      // Made longer it grows; made shorter it stays, and what goes is drawn over it (DragMarks).
+      if (drag.edge === "start" && d < 0) {
         start += d;
         dur -= d;
-      } else dur += d;
+      } else if (drag.edge === "end" && d > 0) dur += d;
     }
     return { start, dur, trackId };
   };
@@ -275,7 +277,7 @@ function TimelineBody({ project }: { project: Project }) {
   }, [reveals]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const moving = useTrackReorder(api, { tracks, isGhost, rowTop, rowHeight, extent });
-  const { reorder, moved, reorderRuleY, reorderTrack } = moving;
+  const { reorder, says, moved, reorderRuleY, reorderTrack } = moving;
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
   const empty = duration === 0 && !preview;
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
@@ -342,17 +344,9 @@ function TimelineBody({ project }: { project: Project }) {
 
   return (
     <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool}>
-      {picking && (
-        <div className={styles.pickHint} role="status">
-          <span>Pick a clip or drag a range · Esc to cancel</span>
-          <button type="button" className={styles.pickCancel} onClick={() => api.getState().cancelPick()}>
-            Cancel
-          </button>
-        </div>
-      )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[canDelete, empty, fps, duration, fit, closest]}>
-        {() => <TimelineToolbar canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
+      <Keep deps={[!!picking, canDelete, empty, fps, duration, fit, closest]}>
+        {() => <TimelineToolbar picking={!!picking} canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
       </Keep>
 
       <OverlayScroll
@@ -380,7 +374,7 @@ function TimelineBody({ project }: { project: Project }) {
             onRulerPointerDown={onRulerPointerDown}
             onPlayheadPointerDown={onPlayheadPointerDown}
           >
-            <DragReadouts project={project} fps={fps} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} slot={slot} fileSlot={fileSlot} pending={pending} />
+            <DragReadouts project={project} fps={fps} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} reorder={reorder && { ...reorder, says }} slot={slot} fileSlot={fileSlot} pending={pending} />
           </RulerBand>
 
           {moved && (
@@ -425,7 +419,9 @@ function TimelineBody({ project }: { project: Project }) {
                     <span className={styles.newTag}>New</span>
                   </div>
                   <div className={styles.lane} style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}>
-                    {slotHere && <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) }} aria-hidden />}
+                    {slotHere && <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) - 2 }} aria-hidden>
+                      {slot.name}
+                    </div>}
                     {rowClips.map((c) => (
                       <ClipView
                         key={c.id}
@@ -441,6 +437,7 @@ function TimelineBody({ project }: { project: Project }) {
                         height={h}
                         selected={selected.includes(c.id)}
                         dimmed={false}
+                        lifted
                         silent={false}
                         picking={false}
                         tool={tool}
@@ -494,7 +491,9 @@ function TimelineBody({ project }: { project: Project }) {
                   }}
                 >
                   {slotHere && (
-                    <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) }} aria-hidden />
+                    <div className={styles.slot} style={{ left: timeToX(slot.start, ppf), width: timeToX(slot.duration, ppf) - 2 }} aria-hidden>
+                      {slot.name}
+                    </div>
                   )}
                   {trimClip && trimAsset && drag?.kind === "trim" && (drag.clipId === trimClip.id ? t.id === trimClip.trackId : false) && (
                     <TrimGhost clip={trimClip} asset={trimAsset} edge={drag.edge} delta={drag.delta} ppf={ppf} />
@@ -514,6 +513,7 @@ function TimelineBody({ project }: { project: Project }) {
                       height={h}
                       selected={selected.includes(c.id)}
                       dimmed={dimmed}
+                      lifted={drag?.kind === "move" && !!drag.plan && drag.ids.includes(c.id)}
                       silent={silent}
                       picking={!!picking}
                       tool={tool}
@@ -528,13 +528,14 @@ function TimelineBody({ project }: { project: Project }) {
             );
           })}
 
-          <DragMarks ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} fileSlot={fileSlot} pending={pending} tracks={tracks} rowTop={rowTop} rowHeight={rowHeight} lastRowBottom={lastRowBottom} />
+          <DragMarks clips={seq.clips} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} fileSlot={fileSlot} pending={pending} tracks={tracks} rowTop={rowTop} rowHeight={rowHeight} lastRowBottom={lastRowBottom} />
           {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
           {!empty && (
             <Playhead ppf={ppf} scroller={scrollerRef} style={{ top: RULER_HEIGHT, bottom: 8 }} data-playhead-line aria-hidden />
           )}
         </div>
       </OverlayScroll>
+      {(picking || tool === "razor") && <PointedClip mode={picking ? "pick" : "razor"} frameAt={frameAtClient} />}
     </div>
   );
 }

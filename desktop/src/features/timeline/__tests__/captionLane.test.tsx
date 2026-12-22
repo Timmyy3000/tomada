@@ -39,9 +39,9 @@ describe("CC lane (18C, 18E)", () => {
     const h = edge(view, 1, "end");
     fireEvent.pointerDown(h, { button: 0, clientX: 100, pointerId: 1 });
     fireEvent.pointerMove(h, { clientX: 90.4, pointerId: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent("0:15.6");
+    expect(screen.getByRole("status")).toHaveTextContent("Ends 0:15.20");
     fireEvent.pointerMove(h, { clientX: 85, pointerId: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent("0:15.5");
+    expect(screen.getByRole("status")).toHaveTextContent("Ends 0:15.15");
     expect(cue(store, "q2").end).toBe(480);
     fireEvent.pointerUp(h, { clientX: 85, pointerId: 1 });
     await act(async () => {});
