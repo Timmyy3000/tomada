@@ -586,7 +586,7 @@ export function ExportDialog({ project }: { project: Project }) {
   }
 
   return (
-    <DialogFrame title="Export" width={920} onClose={close} actions={footer}>
+    <DialogFrame title="Export" width={920} foot={22} onClose={close} actions={footer}>
       <div className={styles.columns} data-export-view>
         <aside className={styles.summary} aria-label="What is exported">
           <div className={styles.poster}>{poster ? <img src={poster} alt="" /> : <Film size={28} strokeWidth={1.4} aria-hidden />}</div>

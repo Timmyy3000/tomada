@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { FieldWhy, isTheirs, useDraft, type Began } from "./useDraft";
 import styles from "./Field.module.css";
 
@@ -50,7 +51,7 @@ export function NumberField({
   const column = axis && !unit && text.length <= 5;
   return (
     <>
-      <label className={`${styles.field} ${styles.number} ${column ? styles.column : ""}`}>
+      <label className={`${styles.field} ${styles.number} ${column ? styles.column : ""}`} style={{ "--long": minus(value).length } as CSSProperties}>
         {axis && (
           <span className={styles.unit} aria-hidden>
             {axis}

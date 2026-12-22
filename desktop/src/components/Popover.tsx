@@ -110,7 +110,7 @@ export const DIALOG_OPENED = "tomada:dialog-opened";
 /** Distance kept from the window edges. */
 const EDGE = 8;
 /** Space between the trigger and the popover (--space-4). */
-const GAP = 4;
+const GAP = 5;
 
 /** How far to move a span [start, end] so it fits inside [EDGE, size - EDGE]; the start wins when it cannot fit. */
 function shift(start: number, end: number, size: number): number {
