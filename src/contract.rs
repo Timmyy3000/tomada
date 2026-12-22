@@ -2194,6 +2194,9 @@ pub enum Request {
         /// new edit.
         #[serde(default)]
         to: Option<i64>,
+        /// With `to`: a retry key, kept with the step, as in `EditApply`.
+        #[serde(default)]
+        batch_id: Option<String>,
     },
     EditRedo {
         project: String,
@@ -2643,7 +2646,11 @@ pub struct Restored {
     pub revision: i64,
     pub restored_revision: i64,
     pub state_hash: String,
-    pub changes: Changes,
+    /// Left out by a retry when the file no longer says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
+    /// True when this `batch_id` was already committed and nothing new was written.
+    pub retried: bool,
 }
 
 /// How many things of one kind a step added, removed and changed.
@@ -2691,6 +2698,9 @@ pub struct Changes {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct HistoryStep {
     pub revision: i64,
+    /// The step before it. Absent for the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<i64>,
     pub kind: RevisionKind,
     /// An undo: the edit it took back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2701,6 +2711,9 @@ pub struct HistoryStep {
     /// An edit that made everything as it was at this revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores: Option<i64>,
+    /// The retry key it was committed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
     /// Its label; of an undo, that of the edit it took back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -2710,10 +2723,14 @@ pub struct HistoryStep {
     /// contract 0.45.0: the file does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
-    /// An edit or redo that was taken back later.
+    /// An edit or redo that an undo took back and whose work is not there at
+    /// the tip of the branch: no redo or step back has made it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undone: bool,
-    pub changes: Changes,
+    /// Absent when the file does not say and the step cannot be made again
+    /// to count it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
 }
 
 /// A page of a branch's history, the newest step first.

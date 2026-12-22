@@ -144,9 +144,20 @@ fn name(v: &Value, by: &str) -> Option<String> {
     }
 }
 
+/// Whether two values are written alike, as the hash of a state sees them:
+/// 0.0 and -0.0 are equal numbers and not the same text.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x == y && x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, x)| y.get(k).is_some_and(|y| same(x, y))),
+        _ => a == b,
+    }
+}
+
 /// What turns `from` into `to`. None: they are the same.
 fn patch(from: &Value, to: &Value) -> Option<Patch> {
-    if from == to {
+    if same(from, to) {
         return None;
     }
     match (from, to) {

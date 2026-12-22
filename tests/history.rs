@@ -149,15 +149,15 @@ fn a_list_says_who_when_what_and_how_much() {
     assert!(ms >= began.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
     assert_eq!(
         steps[0],
-        json!({ "revision": 7, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "author": "the person", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
+        json!({ "revision": 7, "parent": 6, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "author": "the person", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
     );
     assert_eq!(
         steps[2],
-        json!({ "revision": 5, "kind": "undo", "undoes": 2, "label": "a word", "author": "the person", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
+        json!({ "revision": 5, "parent": 4, "kind": "undo", "undoes": 2, "label": "a word", "author": "the person", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
     );
     assert_eq!(
         steps[4],
-        json!({ "revision": 3, "kind": "edit", "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
+        json!({ "revision": 3, "parent": 2, "kind": "edit", "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
     );
     assert_eq!(steps[7], json!({ "revision": 0, "kind": "create", "changes": {} }));
     assert!(list.to_string().len() < 3000, "{} bytes", list.to_string().len());
@@ -291,4 +291,207 @@ fn a_step_back_is_stored_small_and_held_to_its_word() {
         .unwrap();
     assert_eq!(s.ws.project_status(P, None).unwrap_err().code, Code::Corrupt);
     assert_eq!(s.ws.project_replay(P).unwrap_err().code, Code::Corrupt);
+}
+
+fn undone(s: &mut Studio) -> Vec<i64> {
+    let list = s.page(json!({ "limit": 50 }));
+    let mut out: Vec<i64> = list["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["undone"] == json!(true))
+        .map(|s| s["revision"].as_i64().unwrap())
+        .collect();
+    out.reverse();
+    out
+}
+
+/// What the app's Redo does with a step back once another edit has ended the engine's own redo.
+#[test]
+fn an_undone_step_back_is_made_again_under_a_key_after_another_edit() {
+    let root = Root::new("again");
+    let mut s = Studio::new(&root);
+    film(&mut s);
+    let to = s.head;
+    s.edit(None, json!([{ "op": "remove_clip", "id": "s0" }]));
+    let root_step = s.go("edit_undo", json!({ "to": to }))["revision"].clone();
+    s.go("edit_undo", json!({}));
+    s.edit(None, json!([{ "op": "set_track", "track": 9, "muted": true }]));
+    let at = s.head;
+    assert_eq!(
+        s.call("edit_redo", json!({ "expected_revision": at })).unwrap_err().code,
+        Code::NothingToRedo
+    );
+    let key = format!("again-{root_step}-x");
+    let ask = json!({ "expected_revision": at, "to": to, "batch_id": key });
+    let done = s.go("edit_undo", ask.clone());
+    assert_eq!((&done["retried"], s.hash(at + 1)), (&json!(false), s.hash(to)));
+    let step = s.page(json!({ "limit": 1 }))["steps"][0].clone();
+    assert_eq!(
+        (&step["batch_id"], &step["restores"], &step["parent"]),
+        (&json!(key), &json!(to), &json!(at))
+    );
+
+    // Asked again, also after more edits, it is the same step. The key is taken for anything else.
+    s.edit(None, json!([{ "op": "set_project_name", "name": "on" }]));
+    let head = s.head;
+    let mut again = s.call("edit_undo", ask).unwrap();
+    assert_eq!(again["retried"].take(), json!(true));
+    let mut first = done.clone();
+    first["retried"].take();
+    assert_eq!((again, s.ws.project_status(P, None).unwrap().revision), (first, head));
+    for other in [json!({ "expected_revision": at, "to": 0, "batch_id": key }), json!({ "expected_revision": head, "to": to, "batch_id": key })] {
+        assert_eq!(s.call("edit_undo", other).unwrap_err().code, Code::BatchConflict);
+    }
+    let name: Vec<Op> = serde_json::from_value(json!([{ "op": "set_project_name", "name": "x" }])).unwrap();
+    assert_eq!(
+        s.ws.edit_apply(P, head, &name, Some(&key), None).unwrap_err().code,
+        Code::BatchConflict
+    );
+    for bad in [json!({ "expected_revision": head, "batch_id": "k" }), json!({ "expected_revision": head, "to": to, "batch_id": "" })] {
+        assert_eq!(s.call("edit_undo", bad).unwrap_err().code, Code::InvalidRequest);
+    }
+    // Undo takes that step back like any other.
+    s.go("edit_undo", json!({}));
+    s.go("edit_undo", json!({}));
+    assert_eq!(s.hash(s.head), s.hash(at));
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
+fn undone_says_what_is_not_there_now() {
+    let root = Root::new("undone");
+    let mut s = Studio::new(&root);
+    let name = |s: &mut Studio, n: &str| s.edit(None, json!([{ "op": "set_project_name", "name": n }]));
+    name(&mut s, "a");
+    name(&mut s, "b");
+    s.go("edit_undo", json!({})); // 3 takes back 2
+    assert_eq!(undone(&mut s), [2]);
+    s.go("edit_redo", json!({})); // 4 makes it again
+    assert_eq!(undone(&mut s), [0; 0]);
+    s.go("edit_undo", json!({})); // 5 takes back 4, and with it 2
+    assert_eq!(undone(&mut s), [2, 4]);
+    s.go("edit_redo", json!({})); // 6
+    assert_eq!(undone(&mut s), [0; 0]);
+    s.go("edit_undo", json!({})); // 7
+    s.go("edit_undo", json!({})); // 8 takes back 1
+    assert_eq!(undone(&mut s), [1, 2, 4, 6]);
+    s.go("edit_undo", json!({ "to": 2 })); // 9: 1 and 2 are there again
+    assert_eq!(undone(&mut s), [4, 6]);
+    s.go("edit_undo", json!({})); // 10 takes that back
+    assert_eq!(undone(&mut s), [1, 2, 4, 6, 9]);
+}
+
+#[test]
+fn a_step_back_minds_the_sign_of_nothing() {
+    let root = Root::new("zero");
+    let mut s = Studio::new(&root);
+    let (_, svg) = film(&mut s);
+    s.edit(None, json!([{ "op": "add_vector", "id": "a", "svg": svg, "x": 0.0, "y": 2 }]));
+    let plus = s.head;
+    s.edit(None, json!([{ "op": "update_vector", "id": "a", "x": -0.0, "y": 3 }]));
+    let minus = s.head;
+    assert_ne!(s.hash(plus), s.hash(minus), "the hash sees the sign");
+    for to in [plus, minus] {
+        s.go("edit_undo", json!({ "to": to }));
+        assert_eq!(s.hash(s.head), s.hash(to));
+    }
+    s.ws.project_replay(P).unwrap();
+}
+
+/// A file from before counts were noted, with no snapshot to begin at.
+#[test]
+fn paging_back_makes_an_old_history_again_once() {
+    let root = Root::new("once");
+    let mut s = Studio::new(&root);
+    for i in 0..60 {
+        s.edit(None, json!([{ "op": "set_project_name", "name": format!("n{i}") }]));
+    }
+    root.sql().execute_batch("DROP TABLE steps; DROP TABLE snapshots").unwrap();
+    let began = tomada::store::steps();
+    let mut before = json!(null);
+    let mut seen = 0;
+    loop {
+        let page = s.page(json!({ "limit": 7, "before": before }));
+        for step in page["steps"].as_array().unwrap() {
+            let changes = if step["revision"] == json!(0) { json!({}) } else { json!({ "other": ["name"] }) };
+            assert_eq!(step["changes"], changes);
+            seen += 1;
+        }
+        match page.get("next") {
+            Some(next) => before = next.clone(),
+            None => break,
+        }
+    }
+    let made = tomada::store::steps() - began;
+    assert_eq!(seen, 61);
+    assert!(made <= 61, "{made} steps made again to list 61");
+}
+
+/// The history hash of every revision of a project with one line, as the engine makes it.
+fn sums(sql: &rusqlite::Connection) -> Vec<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut q = sql.prepare("SELECT id, parent, ops, state_hash FROM revisions ORDER BY id").unwrap();
+    let rows: Vec<(i64, Option<i64>, String, String)> = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut sum = Sha256::digest(&rows[0].3).to_vec();
+    rows.iter()
+        .map(|(id, parent, ops, hash)| {
+            let mark = Sha256::new()
+                .chain_update(id.to_le_bytes())
+                .chain_update(parent.unwrap_or(-1).to_le_bytes())
+                .chain_update((ops.len() as u64).to_le_bytes())
+                .chain_update(ops)
+                .chain_update(hash)
+                .finalize();
+            sum = Sha256::new().chain_update(&sum).chain_update(mark).finalize().to_vec();
+            sum.clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_step_that_cannot_be_made_again_hides_no_row() {
+    let root = Root::new("broken");
+    let mut s = Studio::new(&root);
+    for i in 0..40 {
+        s.edit(None, json!([{ "op": "set_project_name", "name": format!("n{i}") }]));
+    }
+    // Step 10 no longer leads where it led, as if this engine read it otherwise; the snapshot after it still holds.
+    let sql = root.sql();
+    let snap: i64 = sql.query_row("SELECT min(revision) FROM snapshots", [], |r| r.get(0)).unwrap();
+    assert!((11..40).contains(&snap), "{snap}");
+    sql.execute("UPDATE revisions SET ops = replace(ops, 'n9', 'other') WHERE id = 10", []).unwrap();
+    let sum = sums(&sql)[snap as usize].clone();
+    sql.execute("UPDATE snapshots SET sum = ?2 WHERE revision = ?1", rusqlite::params![snap, sum]).unwrap();
+    sql.execute_batch("DROP TABLE steps").unwrap();
+    s.ws.project_status(P, None).expect("the project opens from its snapshot");
+
+    let mut before = json!(null);
+    let mut uncounted = Vec::new();
+    let mut seen = 0;
+    loop {
+        let page = s.page(json!({ "limit": 9, "before": before }));
+        for step in page["steps"].as_array().unwrap() {
+            seen += 1;
+            if step.get("changes").is_none() {
+                uncounted.push(step["revision"].as_i64().unwrap());
+            }
+        }
+        match page.get("next") {
+            Some(next) => before = next.clone(),
+            None => break,
+        }
+    }
+    uncounted.reverse();
+    assert_eq!((seen, uncounted), (41, (10..=snap).collect::<Vec<_>>()));
+    // And in one page it is the same.
+    let all = s.page(json!({ "limit": 50 }));
+    assert_eq!(
+        all["steps"].as_array().unwrap().iter().filter(|s| s.get("changes").is_none()).count() as i64,
+        snap - 9
+    );
 }

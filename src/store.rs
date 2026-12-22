@@ -385,10 +385,89 @@ fn noted(conn: &Connection, from: i64, to: i64) -> HashMap<i64, Noted> {
     read().unwrap_or_default()
 }
 
-/// Counted steps of files from before they were noted, by what is stored of
-/// each, so that a list is counted once in a process.
-static COUNTED: std::sync::Mutex<Vec<([u8; 32], Changes)>> = std::sync::Mutex::new(Vec::new());
+/// Counted steps of files from before they were noted, by a hash of the
+/// history up to each, so that a list is counted once in a process. None: a
+/// step that cannot be made again.
+type Counted = HashMap<[u8; 32], Option<Changes>>;
+static COUNTED: std::sync::LazyLock<std::sync::Mutex<Counted>> = std::sync::LazyLock::new(Default::default);
 const MOST_COUNTED: usize = 20_000;
+
+/// How much the steps at the places `wanted` of `chain`, in order, did, found
+/// by making them again. Every step passed on the way is counted and kept, so
+/// that paging back through a long history makes it again once, not for every
+/// page. A step that cannot be made again leaves itself and those up to the
+/// next snapshot uncounted, and fails nothing.
+fn count_again(conn: &Connection, all: &[Arc<Revision>], marks: &[[u8; 32]], chain: &[i64], wanted: &[usize]) -> Result<HashMap<usize, Changes>> {
+    let first = initial(conn)?;
+    let sums = sums(&first, chain, marks);
+    let mut out = HashMap::new();
+    let mut open = Vec::new();
+    {
+        let kept = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        for &i in wanted {
+            match kept.get(&sums[i]) {
+                Some(Some(changes)) => drop(out.insert(i, changes.clone())),
+                Some(None) => {}
+                None => open.push(i),
+            }
+        }
+    }
+    let (Some(&low), Some(&high)) = (open.first(), open.last()) else { return Ok(out) };
+    let snaps = snapshots_on(conn, chain, &sums);
+    let held = |i: &usize| snapshot(conn, &all[chain[*i] as usize]).map(|s| (*i + 1, s));
+    let (from, state) = snaps.iter().rev().filter(|i| **i < low).find_map(held).unwrap_or((0, first));
+    let mut state = Some(state);
+    let mut found: Counted = HashMap::new();
+    for i in from..=high {
+        if state.is_none() && i > 0 && snaps.binary_search(&(i - 1)).is_ok() {
+            state = held(&(i - 1)).map(|s| s.1);
+        }
+        let changes = state.take().and_then(|was| {
+            let mut now = was.clone();
+            step(&mut now, &all[chain[i] as usize], all).ok()?;
+            let changes = crate::history::changes(&was, &now);
+            state = Some(now);
+            Some(changes)
+        });
+        if let (Some(changes), Ok(_)) = (&changes, open.binary_search(&i)) {
+            out.insert(i, changes.clone());
+        }
+        found.insert(sums[i], changes);
+    }
+    let mut kept = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() + found.len() > MOST_COUNTED {
+        kept.clear();
+    }
+    kept.extend(found);
+    Ok(out)
+}
+
+/// The edits and redos of a line whose work is there at `tip`. An undo leaves
+/// what was there before the edit it took back, a redo what that edit led to,
+/// and a step back to a revision what was there at that one.
+fn in_place(all: &[Arc<Revision>], tip: i64) -> std::collections::HashSet<i64> {
+    let mut there = std::collections::HashSet::new();
+    let mut at = Some(tip);
+    while let Some(rev) = at.and_then(|id| all.get(id as usize)) {
+        let next = match rev.kind {
+            RevisionKind::Create => None,
+            RevisionKind::Undo => rev.undoes.and_then(|edit| all.get(edit as usize)?.parent),
+            RevisionKind::Redo => rev.redoes.and_then(|undo| all.get(undo as usize)?.undoes),
+            RevisionKind::Edit => goes_back_to(&rev.ops).or(rev.parent),
+        };
+        if rev.kind != RevisionKind::Undo {
+            there.insert(rev.revision);
+        }
+        // Always further back: a damaged row does not send this round in circles.
+        at = next.filter(|id| (0..rev.revision).contains(id));
+    }
+    there
+}
+
+/// The revision a step makes everything as it was at, if it does that.
+fn goes_back_to(ops: &[Op]) -> Option<i64> {
+    ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None })
+}
 
 /// Most steps one page has.
 pub const HISTORY_PAGE: u32 = 500;
@@ -414,49 +493,26 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
         return Ok(HistoryPage { branch: branch.into(), steps: Vec::new(), total: chain.len() as i64, next: None });
     };
     let mut notes = noted(&tx, *first, *last);
-    // What the file does not say is counted: the steps are made again from the one before them.
-    let mut counted: HashMap<[u8; 32], Changes> = COUNTED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-    let key = |i: usize| link(marks[page[i] as usize], if start + i == 0 { [0; 32] } else { marks[chain[start + i - 1] as usize] });
-    let missing = |i: usize, notes: &HashMap<i64, Noted>, counted: &HashMap<[u8; 32], Changes>| !notes.get(&page[i]).is_some_and(|n| n.1.is_some()) && !counted.contains_key(&key(i));
-    let open: Vec<usize> = (0..page.len()).filter(|i| missing(*i, &notes, &counted)).collect();
-    if let (Some(low), Some(high)) = (open.first(), open.last()) {
-        let mut state = match (start + low).checked_sub(1) {
-            Some(i) => rebuild_from(&tx, Some(chain[i]), true, &all, &marks)?.state,
-            None => initial(&tx)?,
-        };
-        let mut found = Vec::new();
-        for i in *low..=*high {
-            let rev = &all[page[i] as usize];
-            let was = state.clone();
-            for (k, op) in rev.ops.iter().enumerate() {
-                state::apply(&mut state, op, rev.revision, k, None).map_err(|e| replay_failed(&tx, corrupt(format!("revision {} does not replay: {}", rev.revision, e.message))))?;
-            }
-            if open.binary_search(&i).is_ok() {
-                found.push((key(i), crate::history::changes(&was, &state)));
-            }
-        }
-        let mut kept = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() + found.len() > MOST_COUNTED {
-            kept.clear();
-        }
-        kept.extend(found.iter().cloned());
-        counted.extend(found);
-    }
-    let undone: std::collections::HashSet<i64> = chain.iter().filter_map(|id| all[*id as usize].undoes).collect();
-    let steps = (0..page.len()).rev().map(|i| {
-        let rev = &all[page[i] as usize];
+    let open: Vec<usize> = (start..end).filter(|i| !notes.get(&chain[*i]).is_some_and(|n| n.1.is_some())).collect();
+    let mut counted = if open.is_empty() { HashMap::new() } else { count_again(&tx, &all, &marks, &chain, &open)? };
+    let taken_back: std::collections::HashSet<i64> = chain.iter().filter_map(|id| all[*id as usize].undoes).collect();
+    let there = in_place(&all, tip);
+    let steps = (start..end).rev().map(|i| {
+        let rev = &all[chain[i] as usize];
         let (at, changes) = notes.remove(&rev.revision).unwrap_or_default();
         HistoryStep {
             revision: rev.revision,
+            parent: rev.parent,
             kind: rev.kind,
             undoes: rev.undoes,
             redoes: rev.redoes,
-            restores: rev.ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None }).filter(|_| rev.kind != RevisionKind::Undo),
-            label: rev.label.clone().or_else(|| all[rev.undoes? as usize].label.clone()),
+            restores: goes_back_to(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo),
+            batch_id: rev.batch_id.clone(),
+            label: rev.label.clone().or_else(|| all.get(rev.undoes? as usize)?.label.clone()),
             author: author(&tx, rev.revision),
             at: at.and_then(crate::history::moment),
-            undone: undone.contains(&rev.revision),
-            changes: changes.or_else(|| counted.get(&key(i)).cloned()).unwrap_or_default(),
+            undone: taken_back.contains(&rev.revision) && !there.contains(&rev.revision),
+            changes: changes.or_else(|| counted.remove(&i)),
         }
     });
     Ok(HistoryPage { branch: branch.into(), steps: steps.collect(), total: chain.len() as i64, next: (start > 0).then_some(*first) })
@@ -464,9 +520,25 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
 
 /// Make everything as it was at revision `to`, as one new edit at the tip of
 /// `branch`: undo takes it back, and nothing that came after `to` is lost.
-/// What is stored is what differs, not a copy.
-pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, author: Option<&str>) -> Result<Restored> {
+/// What is stored is what differs, not a copy. `batch_id` is a retry key as
+/// in [`commit`], and like there it is kept with the revision.
+pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, author: Option<&str>) -> Result<Restored> {
+    if batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
+        return Err(Error::new(Code::InvalidRequest, "batch_id is limited to 1..200 bytes"));
+    }
+    let request_hash = sha256_hex(&serde_json::to_vec(&("restore", branch, expected, to)).unwrap());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    if let Some(batch_id) = batch_id {
+        let prior: Option<(i64, Option<String>, String)> =
+            tx.query_row("SELECT id, request_hash, state_hash FROM revisions WHERE batch_id = ?1", [batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(db)?;
+        if let Some((revision, hash, state_hash)) = prior {
+            if hash.as_deref() != Some(request_hash.as_str()) {
+                return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
+            }
+            let changes = noted(&tx, revision, revision).remove(&revision).and_then(|n| n.1);
+            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true });
+        }
+    }
     let head = tip(&tx, branch)?;
     if expected != head {
         return Err(stale(branch, expected, head));
@@ -492,8 +564,8 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, auth
     }
     let ops_json = serde_json::to_string(&ops).unwrap();
     tx.execute(
-        "INSERT INTO revisions (id, parent, kind, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6)",
-        params![revision, head, format!("As it was at step {to}"), ops_json, serde_json::to_string(&inverse).unwrap(), then.hash],
+        "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![revision, head, batch_id, request_hash, format!("As it was at step {to}"), ops_json, serde_json::to_string(&inverse).unwrap(), then.hash],
     )
     .map_err(db)?;
     advance(&tx, branch, head, revision)?;
@@ -503,7 +575,7 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, auth
     record_step(&tx, revision, &changes)?;
     keep(&tx, &base, revision, &ops_json, &state, &then.hash);
     tx.commit().map_err(db)?;
-    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes })
+    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false })
 }
 
 /// A hash of what decides a revision's state as it is stored.
@@ -637,7 +709,7 @@ fn replay_failed(conn: &Connection, e: Error) -> Error {
 /// does nothing else, the other lies behind it on its own line, and both
 /// committed the same state. What such a patch sets is checked by nothing else.
 fn restores<R: Borrow<Revision>>(ops: &[Op], hash: &str, parent: Option<i64>, all: &[R]) -> Result<()> {
-    let Some(of) = ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None }) else { return Ok(()) };
+    let Some(of) = goes_back_to(ops) else { return Ok(()) };
     let behind = std::iter::successors(parent, |id| all.get(*id as usize)?.borrow().parent).any(|id| id == of);
     if ops.len() == 1 && behind && all.get(of as usize).is_some_and(|r| r.borrow().state_hash == hash) {
         return Ok(());
@@ -694,6 +766,22 @@ fn snapshots(conn: &Connection) -> Vec<(i64, Vec<u8>)> {
         Ok(rows.flatten().collect())
     };
     read().unwrap_or_default()
+}
+
+/// One hash per revision of `chain`, each covering all before it and the
+/// state the project started from.
+fn sums(first: &State, chain: &[i64], marks: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let mut sum: [u8; 32] = Sha256::digest(state_hash(first)).into();
+    let next = |id: &i64| {
+        sum = link(sum, marks[*id as usize]);
+        sum
+    };
+    chain.iter().map(next).collect()
+}
+
+/// The places on `chain` with a snapshot of this very history, oldest first.
+fn snapshots_on(conn: &Connection, chain: &[i64], sums: &[[u8; 32]]) -> Vec<usize> {
+    snapshots(conn).iter().filter_map(|(id, sum)| chain.binary_search(id).ok().filter(|i| sum.as_slice() == sums[*i].as_slice())).collect()
 }
 
 /// The state a snapshot holds, if it is the state that revision committed.
@@ -758,6 +846,7 @@ pub fn forget() {
     CHECKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     ROWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     MEDIA.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    COUNTED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 fn rebuild(conn: &Connection, revision: Option<i64>, shortcuts: bool) -> Result<Rebuilt> {
@@ -814,15 +903,7 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
     }
     let chain = ancestry(all, target);
     let mut state = initial(conn)?;
-    // One hash per revision of the chain, each covering all before it and the starting state.
-    let mut sum: [u8; 32] = Sha256::digest(state_hash(&state)).into();
-    let sums: Vec<[u8; 32]> = chain
-        .iter()
-        .map(|id| {
-            sum = link(sum, marks[*id as usize]);
-            sum
-        })
-        .collect();
+    let sums = sums(&state, &chain, marks);
     let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
     let mut from = 0;
     if let (true, Some(file)) = (shortcuts, &file) {
@@ -836,8 +917,7 @@ fn rebuild_from(conn: &Connection, revision: Option<i64>, shortcuts: bool, all: 
         }
     }
     // Places on the chain with a snapshot of this very history, oldest first.
-    let mut snaps: Vec<usize> =
-        snapshots(conn).iter().filter_map(|(id, sum)| chain.binary_search(id).ok().filter(|i| sum.as_slice() == sums[*i].as_slice())).collect();
+    let mut snaps = snapshots_on(conn, &chain, &sums);
     if shortcuts {
         // Only one that reaches past what the process already holds is worth reading.
         while let Some(&i) = snaps.last().filter(|i| **i >= from) {

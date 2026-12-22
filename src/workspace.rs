@@ -2468,13 +2468,13 @@ impl Workspace {
     }
 
     /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
-    pub fn edit_restore(&mut self, project: &str, expected_revision: i64, to: i64) -> Result<Restored> {
-        self.edit_restore_on(project, store::MAIN, expected_revision, to)
+    pub fn edit_restore(&mut self, project: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
+        self.edit_restore_on(project, store::MAIN, expected_revision, to, batch_id)
     }
 
-    pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64) -> Result<Restored> {
+    pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64, batch_id: Option<&str>) -> Result<Restored> {
         let author = self.author.clone();
-        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, author.as_deref()), |r| r.revision)
+        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, batch_id, author.as_deref()), |r| r.revision)
     }
 
     /// Make again the edit the newest undo took back. See [`store::redo`].
@@ -5145,8 +5145,9 @@ impl Workspace {
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
-            Request::EditUndo { project, expected_revision, branch, to: Some(to) } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to)?),
-            Request::EditUndo { project, expected_revision, branch, to: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
+            Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),
+            Request::EditUndo { project, expected_revision, branch, to: None, batch_id: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
