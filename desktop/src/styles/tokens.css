@@ -75,14 +75,6 @@
   --color-well-rule: #333333;
   --color-well-text-muted: #a8a8a8;
 
-  /* Settings' sketches of light and dark, both shown in either. */
-  --look-light-canvas: #e6e6e5;
-  --look-light-panel: #f8f8f7;
-  --look-light-line: #c9c9c7;
-  --look-dark-canvas: #0d0d0d;
-  --look-dark-panel: #2c2c2c;
-  --look-dark-line: #5c5c5c;
-
   /* Track clip colours: the same in both themes, shown at --tint-opacity over raised clip bodies. */
   --track-teal: #3fa7a0;
   --track-blue: #5b8dd9;
