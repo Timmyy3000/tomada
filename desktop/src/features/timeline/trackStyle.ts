@@ -46,7 +46,11 @@ export const ROLE_COLOR: Record<TrackRole, TrackColor> = {
 
 export const clipColor = (t: Track): TrackColor => t.color ?? ROLE_COLOR[t.role];
 
-/** CSS custom property holding a swatch (defined in Timeline.module.css). */
+/** What a clip looks like while its track has no colour of its own: by what it is. */
+export type ClipTone = "video" | "text" | "graphic" | "audio" | "music";
+export const clipTone = (t: Pick<Track, "role">, text: boolean): ClipTone => (text ? "text" : t.role === "music" ? "music" : isAudioTrack(t) ? "audio" : "video");
+
+/** CSS custom property holding a swatch (tokens.css). */
 export const colorVar = (c: TrackColor) => `var(--track-${c})`;
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

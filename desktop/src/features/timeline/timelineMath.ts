@@ -6,9 +6,11 @@ import type { Frames } from "../../domain/types";
  * is W − 164 (932 at 1096, Fit across 32 s is 29.125 px/s).
  */
 export const TRACK_AREA_LEFT = 144;
-/** Ruler band under the 37 px toolbar: labels at its top, ticks from y 14, rows from 26. */
-export const RULER_HEIGHT = 26;
-export const TRACK_AREA_RIGHT_INSET = 20;
+/** The ruler's band under the 42 px toolbar: 24 px of it, and 4 to the first row. */
+export const RULER_HEIGHT = 28;
+export const TRACK_AREA_RIGHT_INSET = 10;
+/** What a ruler's label needs after its mark, with the time area's right inset to help. */
+const LABEL = 18;
 /** Panel width used before layout is measured (and in jsdom). */
 export const DEFAULT_PANEL_WIDTH = 1096;
 export const MIN_ZOOM = 1;
@@ -31,8 +33,8 @@ export function timelineScale(panelWidth: number, duration: Frames, zoom: number
   const width = Math.floor(panelWidth || DEFAULT_PANEL_WIDTH);
   const usable = Math.max(120, width - TRACK_AREA_LEFT - TRACK_AREA_RIGHT_INSET);
   // Fit ends the time area at the end of the cut, however short (item 31); at
-  // least 1 s so a one-frame cut isn't absurdly zoomed. An empty timeline shows 60 s (10D empty).
-  const fitFrames = duration > 0 ? Math.max(duration, Math.round(fps)) : Math.round(fps * 60);
+  // least 1 s so a one-frame cut isn't absurdly zoomed. An empty timeline shows 60 s, and the whole of its last label.
+  const fitFrames = duration > 0 ? Math.max(duration, Math.round(fps)) : Math.round((fps * 60 * usable) / (usable - LABEL));
   const z = Math.min(Math.max(zoom, MIN_ZOOM), MAX_ZOOM);
   const contentWidth = Math.floor(usable * z);
   return { usable, contentWidth, pxPerFrame: contentWidth / fitFrames, fitFrames };
@@ -50,15 +52,14 @@ export function xToTime(x: number, pxPerFrame: number, max: Frames): Frames {
 /** Snap threshold: 8 px expressed in frames (at least one frame). */
 export const snapThresholdFrames = (pxPerFrame: number, px = 8): Frames => Math.max(1, Math.ceil(px / Math.max(pxPerFrame, 1e-6)));
 
-/** Major (labelled) and minor tick steps in seconds. 4 s / 1 s at Fit on a 32 s cut, 10 s / 5 s on an empty 60 s ruler. */
-export function rulerSteps(pxPerSecond: number): { major: number; minor: number } {
-  const steps = [0.5, 1, 2, 4, 5, 10, 15, 30, 60, 120, 300, 600];
-  const major = steps.find((s) => s * pxPerSecond >= 100) ?? 600;
-  // 10 s majors get 5 s minors (10D empty); 4 s majors get 1 s (10D populated).
-  const div = major === 4 || major === 60 || major === 120 ? 4 : major === 10 ? 2 : major >= 5 && major % 5 === 0 ? 5 : 2;
-  const minor = major / div;
-  // Minor ticks hide below 4 px apart (decision 12).
-  return { major, minor: minor * pxPerSecond >= 4 ? minor : major };
+/** Major (labelled) and minor tick steps in seconds, down to single frames: times at least 70 px apart, those to the frame 150, marks 4. */
+export function rulerSteps(pxPerSecond: number, fps: number): { major: number; minor: number } {
+  const steps: [number, number][] = [
+    ...[1, 2, 5, 10].filter((n) => n < fps).map((n): [number, number] => [n / fps, n]),
+    [1, 4], [2, 4], [5, 5], [10, 5], [15, 3], [30, 3], [60, 4], [120, 4], [300, 5], [600, 5],
+  ];
+  const [major, parts] = steps.find(([s]) => s * pxPerSecond >= (s < 1 ? 150 : 70)) ?? steps.at(-1)!;
+  return { major, minor: (major / parts) * pxPerSecond >= 4 ? major / parts : major };
 }
 
 /** Zoom slider works in log2 space so each step feels the same. */
@@ -90,13 +91,12 @@ export function scrollForZoom(opts: {
 }
 
 /**
- * Label offset from its tick (10D): 4 px right of the tick, 10 px past the
- * playhead when the cap would cover it, and the last label starts 34 px before
- * the end of the time area.
+ * Label offset from its tick: on it, 10 px past the playhead when the cap
+ * would cover it, and the last label no nearer to the end than it has room.
  */
 export function tickLabelLeft(tickX: number, playheadX: number, end: number): number {
-  let left = Math.abs(playheadX - tickX) < 10 ? playheadX - tickX + 10 : 4;
-  if (tickX + left + 34 > end) left = end - 34 - tickX;
+  let left = Math.abs(playheadX - tickX) < 10 ? playheadX - tickX + 10 : 0;
+  if (tickX + left + LABEL > end) left = end - LABEL - tickX;
   return left;
 }
 
@@ -111,7 +111,7 @@ export function trimZoneWidth(clipWidth: number): number {
 
 /** How tall the rows can be made, times their usual height: slim ones still hold their buttons, tall ones a picture strip. */
 export const ROW_SCALE = { min: 0.5, max: 4 };
-const LEAST_ROW = 24;
+const LEAST_ROW = 20;
 /** A row's height at a scale. */
 export const tallRow = (usual: number, scale: number) => Math.max(LEAST_ROW, Math.round(usual * scale));
 /** The scale at which rows of these usual heights fill `room` px, as near as whole px allow without going over. */
