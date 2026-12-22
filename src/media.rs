@@ -17,6 +17,43 @@ use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo
 /// Containers `media_import` accepts, by file extension.
 pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg"];
 
+/// The demuxers a source file may be read with: those of [`EXTENSIONS`], and
+/// no other. FFmpeg goes by a file's content, not its name, and some formats
+/// are lists of other files and addresses it would open in turn: ffconcat,
+/// HLS, DASH and more. A file in one of those is refused before anything it
+/// names is touched.
+const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,wav,mp3,flac,aac,ogg";
+
+/// Name `file` as the input of an FFmpeg or ffprobe command. Every source file
+/// goes through here, so that none is opened without these limits: only the
+/// containers of [`FORMATS`], and only from the disk.
+fn input(c: &mut Command, file: &Path) {
+    c.args(["-format_whitelist", FORMATS, "-protocol_whitelist", "file", "-i"]).arg(file);
+}
+
+/// An ffprobe command that reads `file`.
+fn ffprobe(args: &[&str], file: &Path) -> Command {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error"]).args(args);
+    input(&mut c, file);
+    c
+}
+
+/// What went wrong, in FFmpeg's words, or in ours when the file is not one of
+/// the containers the engine reads.
+fn explain(what: &str, stderr: &[u8]) -> Error {
+    const READS: &str = "The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that";
+    let words = String::from_utf8_lossy(stderr);
+    if words.contains("not on whitelist") {
+        return err(format!("this is not a video or sound file the engine reads. {READS}"));
+    }
+    if words.contains("Invalid data found when processing input") {
+        // Damaged, or of no format at all: FFmpeg's words may say which.
+        return err(format!("{what} failed: {}. {READS}", words.trim()));
+    }
+    err(format!("{what} failed: {}", words.trim()))
+}
+
 /// Colour conversion to RGB8 is part of the rendering profile.
 const TO_RGB: &str = "scale=flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24";
 
@@ -52,7 +89,7 @@ fn output(mut c: Command, what: &str) -> Result<Vec<u8>> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = spawn(c)?.wait_with_output().map_err(|e| err(format!("{what}: {e}")))?;
     if !out.status.success() {
-        return Err(err(format!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(explain(what, &out.stderr));
     }
     Ok(out.stdout)
 }
@@ -137,8 +174,7 @@ const ONE_FRAME_PER_PACKET: &[&str] = &["h264", "hevc", "prores", "ffv1", "mjpeg
 /// decoding every picture.
 #[doc(hidden)]
 pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"]).arg(file);
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"], file);
     let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
     let mut pts = Vec::new();
     for line in listing.lines().map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
@@ -154,8 +190,7 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
 /// same one, or none at all. A demux pass: about a second for ten minutes of 720p.
 #[doc(hidden)]
 pub fn packet_times(file: &Path) -> Result<Option<Vec<i64>>> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0"]).arg(file);
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0"], file);
     let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
     let mut pts = Vec::new();
     for line in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -216,8 +251,7 @@ impl Drop for Counting {
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
 /// decoded to count its samples, side by side with the video.
 pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-show_streams", "-of", "json"]).arg(file);
+    let c = ffprobe(&["-show_streams", "-of", "json"], file);
     let streams: Value = serde_json::from_slice(&output(c, "ffprobe")?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
     let streams = streams["streams"].as_array().cloned().unwrap_or_default();
     let first = |kind: &str| streams.iter().find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1);
@@ -303,7 +337,8 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
 
 fn audio_command(file: &Path, filter: Option<String>) -> Command {
     let mut c = ffmpeg();
-    c.arg("-i").arg(file).args(["-map", "0:a:0"]);
+    input(&mut c, file);
+    c.args(["-map", "0:a:0"]);
     if let Some(filter) = filter {
         c.args(["-af", &filter]);
     }
@@ -346,7 +381,7 @@ fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::Ato
     }
     let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;
     if !out.status.success() {
-        return Err(err(format!("decoding audio failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(explain("decoding audio", &out.stderr));
     }
     Ok(total / (4 * channels as u64))
 }
@@ -483,7 +518,8 @@ impl SoundReader {
         }
         let mut c = ffmpeg();
         // Timestamps as the file has them, so the trim below counts from the stream's own first sample.
-        c.args(["-ss", &format!("{at:.6}"), "-copyts"]).arg("-i").arg(file);
+        c.args(["-ss", &format!("{at:.6}"), "-copyts"]);
+        input(&mut c, file);
         c.args(["-map", "0:a:0", "-af", &format!("atrim=start_pts={}", offset + first), "-f", "f32le", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
@@ -672,7 +708,7 @@ impl FrameReader {
             }
             None => format!("select='between(n\\,{first}\\,{last})'"),
         };
-        c.arg("-i").arg(file);
+        input(&mut c, file);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
@@ -816,6 +852,19 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    /// Every source file is opened by [`input`], with its limits. A new call
+    /// that names one itself is found here: only the encoder, whose two inputs
+    /// are the engine's own and of a format it states, may write `-i`.
+    #[test]
+    fn no_source_file_is_opened_without_limits() {
+        let code = include_str!("media.rs").split("#[cfg(test)]").next().unwrap();
+        let encoder = code.find("impl Encoder").unwrap();
+        assert_eq!(code[..encoder].matches("\"-i\"").count(), 1, "`input` alone");
+        assert_eq!(code[encoder..].matches("\"-i\"").count(), 2);
+        assert_eq!(code[encoder..].matches("\"-f\", \"rawvideo\"").count() + code[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
+        assert_eq!(code.matches("Command::new(").count(), 3, "ffmpeg, ffprobe and the decoder's version");
+    }
 
     #[test]
     fn audio_fields_that_cannot_be_used_are_refused_before_anything_starts() {
