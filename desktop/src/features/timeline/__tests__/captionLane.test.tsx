@@ -82,6 +82,7 @@ describe("CC lane (18C, 18E)", () => {
     expect(view.container.querySelectorAll("[data-edge]")).toHaveLength(6);
     await user.click(screen.getByRole("button", { name: "Captions row" }));
     await user.click(screen.getByRole("menuitem", { name: "Lock" }));
+    expect(screen.getByRole("button", { name: "Captions row" })).toHaveFocus();
     expect(store.getState().project!.sequence.captions!.locked).toBe(true);
     await user.click(screen.getByRole("button", { name: "Unlock captions" }));
     await user.click(screen.getByRole("button", { name: "Hide captions" }));

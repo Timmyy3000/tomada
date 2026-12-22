@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
+import { useItemDrag } from "../../app/dnd/itemDrag";
 import { useEditor, useEditorApi } from "../../state/store";
 import { clampTrim, rowKind, type DragContext } from "./editMath";
 import { DEFAULT_PANEL_WIDTH, MAX_ZOOM, RULER_HEIGHT, scrollForZoom, snapThresholdFrames, timelineScale, timeToX, mixerHeads, TRACK_AREA_LEFT, TRACK_AREA_RIGHT_INSET, xToTime, scrollTo, fitRows, tallRow } from "./timelineMath";
@@ -13,7 +14,7 @@ import { KeyLanes, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
 import { FEW_SOUNDS } from "../mixer/levels";
-import { MasterStrip, MixerBar, type Loud } from "../mixer/Mixer";
+import { MasterStrip, MixerBar, stillLoud, type Loud } from "../mixer/Mixer";
 import { PICTURE_FOLD, PICTURE_FOLD_GAP, PictureFold } from "../mixer/PictureFold";
 import mixerStyles from "../mixer/Mixer.module.css";
 import { Keep } from "./Keep";
@@ -76,7 +77,8 @@ function TimelineBody({ project }: { project: Project }) {
   const mixer = useEditor((s) => s.mixerOpen);
   const [picturesOpen, setPicturesOpen] = useState(false);
   const pictures = seq.tracks.some((t) => !isAudioTrack(t));
-  const [loud, setLoud] = useState<Loud | null>(null);
+  const [measured, setLoud] = useState<Loud | null>(null);
+  const loud = stillLoud(measured, project.id, seq);
   const heads = mixer ? mixerHeads(panelWidth) : TRACK_AREA_LEFT;
   const headsRef = useRef(heads);
   headsRef.current = heads;
@@ -241,8 +243,12 @@ function TimelineBody({ project }: { project: Project }) {
   const slotRows = slot ? Object.values(slot.placement.rows) : [];
   // 18C: captions sit in their own lane above the tracks once there are any.
   const ccLane = !!seq.captions?.cues.length && seq.clips.length > 0;
-  // A picture being dropped in needs its rows to land on.
-  const folded = mixer && !picturesOpen && !slot?.placement.rows.picture;
+  // A picture being dropped in needs its rows to land on, and they stay until it is let go: folding them again would move
+  // the rows under the pointer, and it would be over another one each time.
+  const carrying = useItemDrag((s) => s.item !== null);
+  const landing = useRef(false);
+  landing.current = carrying && (landing.current || !!slot?.placement.rows.picture);
+  const folded = mixer && !picturesOpen && !landing.current;
   const gap = mixer && !manySounds ? MIXER_GAP : ROW_GAP;
   const foldTop = RULER_HEIGHT;
   let y = RULER_HEIGHT + (mixer && pictures ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
@@ -305,7 +311,8 @@ function TimelineBody({ project }: { project: Project }) {
   const moving = useTrackReorder(api, { tracks, isGhost, rowTop, rowHeight, extent });
   const { reorder, says, moved, reorderRuleY, reorderTrack } = moving;
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
-  const empty = duration === 0 && !preview;
+  // With the mixer open the tracks show even without clips: their levels are in their heads.
+  const empty = duration === 0 && !preview && !(mixer && seq.tracks.length > 0);
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
   const linkUp = useMemo(() => {
     const links = new Map<Id, Id>();

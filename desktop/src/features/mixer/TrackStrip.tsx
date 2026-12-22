@@ -25,7 +25,7 @@ export function TrackStrip({ seq, track: t }: { seq: Sequence; track: Track }) {
       <span className={styles.name} title={name}>
         {name}
       </span>
-      <Level label={`${name} level`} db={t.gainDb ?? 0} onCommit={(db) => void api.getState().edit({ type: "track", trackId: t.id, patch: { gainDb: db } }, `${name} level ${formatDb(db)} dB`, `Set ${name} level`)}>
+      <Level label={`${name} level`} db={t.gainDb ?? 0} onCommit={(db) => api.getState().edit({ type: "track", trackId: t.id, patch: { gainDb: db } }, `${name} level ${formatDb(db)} dB`, `Set ${name} level`)}>
         <Meter label={`${name} meter`} of={(r) => r.tracks.get(t.id)} />
       </Level>
       <span className={styles.tools}>

@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { MeterReading } from "../viewer/mixer";
 import { clampDb, dbText, FADER_MAX, FADER_MIN, parseDb, scaleAt, useMeters } from "./levels";
 import styles from "./Mixer.module.css";
@@ -25,20 +25,40 @@ export function Meter({ label, of }: { label: string; of: (r: MeterReading) => n
 
 const STEP_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
+/** A press that didn't move may be the first half of a double-click, which is one edit to 0 dB: it waits this long. */
+const DOUBLE_MS = 300;
+
 /**
  * A level: fader, meters under it and its dB. Dragging moves only this; the level is set, as one undoable edit, when the
  * fader is let go (by the pointer or a step key) or a typed value is entered. Escape and blur drop what isn't set.
  */
-export function Level({ label, db, onCommit, children }: { label: string; db: number; onCommit: (db: number) => void; children: ReactNode }) {
+export function Level({ label, db, onCommit, children }: { label: string; db: number; onCommit: (db: number) => Promise<unknown>; children: ReactNode }) {
   const [draft, setDraft] = useState<number | null>(null);
   const [text, setText] = useState<string | null>(null);
   const shown = draft ?? db;
+  /** On its way to the project: `db` is still the level before it. */
+  const sent = useRef<{ db: number } | null>(null);
+  const press = useRef<number | null>(null);
+  const waiting = useRef<{ timer: ReturnType<typeof setTimeout>; db: number } | null>(null);
+  const forget = () => {
+    clearTimeout(waiting.current?.timer);
+    waiting.current = null;
+  };
   const commit = (v: number | null) => {
+    forget();
     setDraft(null);
     if (v === null) return;
     const next = clampDb(v);
-    if (next !== db) onCommit(next);
+    if (next === (sent.current?.db ?? db)) return;
+    const mine = (sent.current = { db: next });
+    void onCommit(next).finally(() => {
+      if (sent.current === mine) sent.current = null;
+    });
   };
+  /** What waits for a second click is saved now. */
+  const flush = useRef(() => {});
+  flush.current = () => waiting.current && commit(waiting.current.db);
+  useEffect(() => () => flush.current(), []);
   return (
     <>
       <div className={styles.fader} style={{ "--at": scaleAt(shown) } as CSSProperties}>
@@ -53,15 +73,27 @@ export function Level({ label, db, onCommit, children }: { label: string; db: nu
           aria-valuetext={`${dbText(shown)} dB`}
           title="Double-click for 0 dB"
           onChange={(e) => setDraft(Number(e.currentTarget.value))}
-          onPointerUp={() => commit(draft)}
+          onPointerDown={(e) => {
+            clearTimeout(waiting.current?.timer);
+            press.current = e.clientX;
+          }}
+          onPointerUp={(e) => {
+            const still = press.current !== null && Math.abs(e.clientX - press.current) < 3;
+            press.current = null;
+            const v = draft ?? waiting.current?.db ?? null;
+            if (!still || v === null) return commit(v);
+            forget();
+            waiting.current = { db: v, timer: setTimeout(() => flush.current(), DOUBLE_MS) };
+          }}
           onDoubleClick={() => commit(0)}
           onKeyDown={(e) => {
             if (e.key !== "Escape" || draft === null) return;
             e.stopPropagation();
+            forget();
             setDraft(null);
           }}
           onKeyUp={(e) => STEP_KEYS.has(e.key) && commit(draft)}
-          onBlur={() => setDraft(null)}
+          onBlur={() => (waiting.current ? flush.current() : setDraft(null))}
         />
         <div className={styles.meters}>{children}</div>
       </div>

@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "../../components/Button";
-import type { Frames, Sequence, Track } from "../../domain/types";
-import { useEditor, useEditorApi } from "../../state/store";
+import type { Frames, Id, Sequence, Track } from "../../domain/types";
+import { useEditorApi } from "../../state/store";
 import { clock } from "../timeline/names";
 import { isAudioTrack } from "../timeline/trackStyle";
 import timeline from "../timeline/Timeline.module.css";
@@ -13,11 +13,24 @@ import styles from "./Mixer.module.css";
 /** How long the peak holds its highest value before it follows the level down again. */
 const PEAK_HOLD_MS = 1500;
 
-/** The loudest moment past 0 dBFS that was played: where, and by how much. It stays until it is cleared or made to fit. */
+/**
+ * After an edit, or when something else begins to play, the meters still hold the sound of before: their window is 43 ms
+ * long and a level takes a few to settle. What they read this soon says nothing about the film as it is now.
+ */
+const SETTLE_MS = 200;
+
+/** The loudest moment past 0 dBFS that the timeline played: where, by how much, and what of the film it was measured on. */
 export interface Loud {
   at: Frames;
   by: number;
+  project: Id;
+  seq: Sequence;
+  /** The whole film's level then, in dB. */
+  master: number;
 }
+
+/** What was measured, as long as the film is still the one it was measured on: any edit, or another project, ends it. */
+export const stillLoud = (loud: Loud | null, project: Id, seq: Sequence) => (loud && loud.project === project && loud.seq === seq ? loud : null);
 
 const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`);
 
@@ -39,8 +52,19 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
       "Levels reset",
       "Reset levels",
     );
-  // Down to the next half dB that fits.
-  const fitting = loud ? clampDb(Math.floor((master - loud.by) * 2) / 2) : 0;
+  // Down to the next half dB that fits what was measured, and never up.
+  const fitting = loud ? Math.min(master, clampDb(Math.floor((loud.master - loud.by) * 2) / 2)) : 0;
+  const [lowering, setLowering] = useState(false);
+  const lower = async (of: Loud) => {
+    setLowering(true);
+    // Refused, the warning stands: nothing has changed.
+    if (await edit({ type: "master", gainDb: fitting }, `Master level ${formatDb(fitting)} dB`, "Set master level", of.project)) setLoud(null);
+    setLowering(false);
+  };
+  const goTo = (at: Frames) => {
+    if (api.getState().playTarget === "source") api.getState().backToTimeline();
+    api.getState().seek(at);
+  };
   return (
     <div className={timeline.toolbar} role="toolbar" aria-label="Audio mixer" data-mixer>
       <h2 className={styles.title}>Mixer</h2>
@@ -59,15 +83,10 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
       </span>
       {loud ? (
         <>
-          <Button variant="quiet" onClick={() => api.getState().seek(loud.at)}>
+          <Button variant="quiet" onClick={() => goTo(loud.at)}>
             Go there
           </Button>
-          <Button
-            onClick={() => {
-              setLoud(null);
-              void edit({ type: "master", gainDb: fitting }, `Master level ${formatDb(fitting)} dB`, "Set master level");
-            }}
-          >
+          <Button disabled={lowering} onClick={() => void lower(loud)}>
             Lower the film to fit
           </Button>
         </>
@@ -89,9 +108,10 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
 /** The whole film's level, at the foot of the heads: two meters, and the highest peak of the last moments. */
 export function MasterStrip({ seq, width, loud, setLoud }: { seq: Sequence; width: number; loud: Loud | null; setLoud: (loud: Loud | null) => void }) {
   const api = useEditorApi();
-  const playing = useEditor((s) => s.playing);
   const [peak, setPeak] = useState<string | null>(null);
   const held = useRef<{ db: number; at: number } | null>(null);
+  /** What the timeline plays, and since when: null while it doesn't. */
+  const heard = useRef<{ seq: Sequence; since: number } | null>(null);
   useMeters(({ master }) => {
     if (!master.length) return setPeak(null);
     const now = performance.now();
@@ -101,13 +121,19 @@ export function MasterStrip({ seq, width, loud, setLoud }: { seq: Sequence; widt
     // The same text renders nothing.
     setPeak(Number.isFinite(at) ? dbText(Math.round(at * 10) / 10) : null);
     const by = Math.ceil(db * 10) / 10;
-    if (playing && by > 0 && by > (loud?.by ?? 0)) setLoud({ at: api.getState().frame, by });
+    // A file played from Media has nothing to do with the film's level.
+    const s = api.getState();
+    const film = s.playing && s.playTarget === "timeline" ? s.project : null;
+    if (!film) return void (heard.current = null);
+    if (heard.current?.seq !== film.sequence) heard.current = { seq: film.sequence, since: now };
+    if (now - heard.current.since < SETTLE_MS || by <= (stillLoud(loud, film.id, film.sequence)?.by ?? 0)) return;
+    setLoud({ at: s.frame, by, project: film.id, seq: film.sequence, master: film.sequence.masterGainDb ?? 0 });
   });
   return (
     <div className={styles.master} style={{ width: width - 16 }}>
       <div className={styles.strip}>
         <span className={styles.name}>Whole film</span>
-        <Level label="Master level" db={seq.masterGainDb ?? 0} onCommit={(db) => void api.getState().edit({ type: "master", gainDb: db }, `Master level ${formatDb(db)} dB`, "Set master level")}>
+        <Level label="Master level" db={seq.masterGainDb ?? 0} onCommit={(db) => api.getState().edit({ type: "master", gainDb: db }, `Master level ${formatDb(db)} dB`, "Set master level")}>
           <Meter label="Master meter, left" of={(r) => r.master[0]} />
           <Meter label="Master meter, right" of={(r) => r.master[1]} />
         </Level>

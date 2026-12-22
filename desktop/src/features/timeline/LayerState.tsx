@@ -66,10 +66,11 @@ export interface GroupToggle {
 }
 
 /** The menu of a bar or a row: open its group, hide it, lock it. */
-export function LayerMenu({ name, layers, group, at, anchor, onClose }: { name: string; layers: readonly Layer[]; group?: GroupToggle | undefined; at: MenuPlace; anchor?: HTMLElement | null; onClose: () => void }) {
+export function LayerMenu({ name, layers, group, at, anchor, back, onClose }: { name: string; layers: readonly Layer[]; group?: GroupToggle | undefined; at: MenuPlace; anchor?: HTMLElement | null; /** The bar or button it belongs to: focus goes back there. */ back: HTMLElement; onClose: () => void }) {
   const state = useLayerState(name, layers);
   const run = (f: () => void) => () => {
     onClose();
+    back.focus();
     f();
   };
   return (
