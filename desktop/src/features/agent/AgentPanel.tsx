@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Check, CircleAlert, Ellipsis, History, Info, Plus, Search } from "lucide-react";
-import { IconButton } from "../../components/Button";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, History, Info, MessageSquare, Plus, Scissors, Search } from "lucide-react";
+import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import type { ChatMessage } from "../../domain/types";
+import { PROVIDER_LABEL } from "../../adapter/agent";
+import type { AgentConnection, ChatMessage } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { AgentTurn } from "./AgentTurn";
+import { Answer } from "./Answer";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
 import { focusMenu, onMenuKeyDown } from "../../components/Menu";
@@ -138,29 +140,84 @@ export function AgentPanel() {
   return (
     <div className={styles.panel}>
       <ChatTitle key={`title-${chat.id}`} chatId={chat.id} title={chat.title} />
-      <Thread messages={chat.messages} draftRef={draftRef} lead={<ConnectionBanner status={connection?.status} />} />
+      <Thread key={`thread-${chat.id}`} messages={chat.messages} draftRef={draftRef} connection={connection} />
       <Composer key={chat.id} draftRef={draftRef} />
     </div>
   );
 }
 
-/** Connection notice at the top of the thread: it scrolls with the thread, which keeps the title and composer fixed. */
-function ConnectionBanner({ status }: { status: string | undefined }) {
+const DemoNote = () => (
+  <p className={styles.banner} role="note">
+    <Info size={15} aria-hidden />
+    <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude Code or Codex in Settings.</span>
+  </p>
+);
+
+/** An empty chat with no agent: which ones Tomada works with, and the way to connect one. */
+function ConnectAgent() {
+  const api = useEditorApi();
+  const installed = useEditor((s) => s.connection?.installed);
   return (
-    <>
-      {status === "demo" && (
-        <p className={styles.banner} role="note">
-          <Info size={14} aria-hidden />
-          <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude Code or Codex in Settings.</span>
-        </p>
-      )}
-      {status === "disconnected" && (
-        <p className={styles.banner} role="note">
-          <CircleAlert size={14} aria-hidden />
-          <span>No agent is connected. Install Claude Code or Codex, then connect it in Settings.</span>
-        </p>
-      )}
-    </>
+    <div className={styles.start}>
+      <h3 className={styles.startTitle}>Connect an agent</h3>
+      <p className={styles.startText}>Tomada works with an agent on this PC, signed in with your own account. Install one of these, then connect it in Settings.</p>
+      <ul className={styles.agents}>
+        {(["claude", "codex"] as const).map((id) => (
+          <li key={id}>
+            <span>{PROVIDER_LABEL[id]}</span>
+            {/* Unknown until the agent host has looked: then nothing is claimed. */}
+            {installed && <span className={styles.agentState}>{installed[id] ? "Not connected" : "Not installed"}</span>}
+          </li>
+        ))}
+      </ul>
+      <Button variant="primary" onClick={() => api.getState().openSettings("providers")}>
+        Open Settings
+      </Button>
+    </div>
+  );
+}
+
+/** The same in a chat that already has messages. */
+function Disconnected() {
+  const api = useEditorApi();
+  return (
+    <div className={styles.banner} role="note">
+      <CircleAlert size={15} aria-hidden />
+      <span>No agent is connected. Install Claude Code or Codex, then connect it in Settings.</span>
+      <Button onClick={() => api.getState().openSettings("providers")}>Open Settings</Button>
+    </div>
+  );
+}
+
+const SUGGESTIONS = [
+  { text: "Tighten the first ten seconds", icon: Scissors },
+  { text: "Find every pause longer than half a second", icon: AudioLines },
+  { text: "What would you cut?", icon: MessageSquare },
+];
+
+function NewChat({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement | null> }) {
+  const api = useEditorApi();
+  return (
+    <div className={styles.start}>
+      <h3 className={styles.startTitle}>What should change?</h3>
+      <p className={styles.startText}>Ask for an edit, a plan or advice. Type @ to point at something in the film.</p>
+      <p className={styles.startHint}>Or drag it here: a clip with Alt, a track by its icon, a range drawn on the ruler with Shift, a file from Media.</p>
+      {SUGGESTIONS.map(({ text, icon: Icon }) => (
+        <button
+          key={text}
+          type="button"
+          className={styles.suggestion}
+          onClick={() => {
+            // Only fills the draft; nothing is sent until the user chooses to.
+            api.getState().setDraft(text);
+            draftRef.current?.focus();
+          }}
+        >
+          <Icon size={16} aria-hidden />
+          {text}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -236,87 +293,157 @@ function ChatTitle({ chatId, title }: { chatId: string; title: string }) {
   );
 }
 
-const SUGGESTIONS = ["Plan a walkthrough", "Tighten the product intro", "Cut the pause in @0:11-0:14"];
+/** Within this many pixels of the end counts as at the end. */
+const AT_END = 24;
 
-function Thread({ messages, draftRef, lead }: { messages: ChatMessage[]; draftRef: RefObject<HTMLTextAreaElement | null>; lead: ReactNode }) {
+/**
+ * Where the conversation stands. A new request goes to the top at most, and its answer grows under it: text that
+ * arrives never moves what is being read. "Go to the end" follows the newest text until the reader scrolls away.
+ */
+function useReadingPlace(messages: ChatMessage[]) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const following = useRef(false);
+  const [more, setMore] = useState(false);
+  const asked = messages.findLast((m) => m.role === "user")?.id;
+  const seen = useRef<string | undefined>(undefined);
+  /** The answer still pushes its request up: ends once the reader scrolls. */
+  const climbing = useRef(false);
+  /** Where this hook last put the thread; anywhere else is the reader's doing. */
+  const place = useRef(0);
+
+  const look = useCallback(() => {
+    const el = viewport.current;
+    if (el) setMore(el.scrollHeight - el.clientHeight - el.scrollTop > AT_END);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el || messages.length === 0) return;
+    const end = el.scrollHeight - el.clientHeight;
+    const opened = seen.current === undefined;
+    if (asked !== seen.current) {
+      seen.current = asked ?? "";
+      climbing.current = true;
+      following.current = false;
+    }
+    if (opened || following.current) el.scrollTop = end;
+    else if (climbing.current) {
+      const request = [...el.querySelectorAll<HTMLElement>("[data-request]")].at(-1);
+      const top = request ? el.scrollTop + request.getBoundingClientRect().top - el.getBoundingClientRect().top - 14 : end;
+      el.scrollTop = Math.max(el.scrollTop, Math.min(end, top));
+    }
+    place.current = el.scrollTop;
+    look();
+  }, [messages, asked, look]);
+
+  const onScroll = () => {
+    const el = viewport.current;
+    if (!el) return;
+    if (Math.abs(el.scrollTop - place.current) > 1) {
+      climbing.current = false;
+      if (el.scrollTop < place.current) following.current = false;
+      place.current = el.scrollTop;
+    }
+    look();
+  };
+  const toEnd = () => {
+    const el = viewport.current;
+    if (!el) return;
+    following.current = true;
+    el.scrollTop = place.current = el.scrollHeight;
+    look();
+  };
+  // Opening the steps, a narrower panel: what is below changes without a message.
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => look());
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, [look, messages.length === 0]);
+  return { viewport, onScroll, more, toEnd };
+}
+
+function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; draftRef: RefObject<HTMLTextAreaElement | null>; connection: AgentConnection | null }) {
   const api = useEditorApi();
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
-  const scrollRef = useRef<HTMLDivElement>(null);
-
-  // Keep the newest message in view. An empty chat stays at the top, where the connection notice is.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el && messages.length > 0) el.scrollTop = el.scrollHeight;
-  }, [messages.length, messages.at(-1)?.text.length, messages.at(-1)?.activity]);
+  const { viewport, onScroll, more, toEnd } = useReadingPlace(messages);
+  const drafting = useEditor((s) => {
+    const c = selectActiveChat(s);
+    return !!c && (c.draft.trim() !== "" || c.draftReferences.length > 0);
+  });
 
   if (messages.length === 0) {
     return (
-      <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={scrollRef} data-testid="agent-thread">
-        {lead}
-        <div className={styles.empty}>
-          <p className={styles.emptyLead}>Ask for an edit, a plan or advice about this cut.</p>
-          <p className={styles.emptyHint}>Type @ to point at a clip, track or range, or drag one here: Alt-drag a clip, drag a track icon, or Shift-drag the ruler and drag the range.</p>
-          <div className={styles.emptySuggestions}>
-            {SUGGESTIONS.map((text) => (
-              <button
-                key={text}
-                type="button"
-                className={styles.suggestion}
-                onClick={() => {
-                  // Only fills the draft; nothing is sent until the user chooses to.
-                  api.getState().setDraft(text);
-                  draftRef.current?.focus();
-                }}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-        </div>
+      <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} data-testid="agent-thread">
+        {connection?.status === "demo" && <DemoNote />}
+        {connection?.status === "disconnected" ? <ConnectAgent /> : <NewChat draftRef={draftRef} />}
       </OverlayScroll>
     );
   }
 
+  // The last request once more, as it was. Not over a draft: that is already the next request.
+  const asked = messages.findLast((m) => m.role === "user");
+  const retry =
+    asked && !drafting && connection?.status === "connected"
+      ? () => {
+          const s = api.getState();
+          s.setDraft(asked.text);
+          for (const r of asked.references) s.addReference(r);
+          void s.send();
+        }
+      : undefined;
+  const last = messages.at(-1);
+  const waiting = last?.activity?.asks.some((q) => !q.answer);
+
   return (
-    <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={scrollRef} data-scroll-end data-testid="agent-thread">
-      {lead}
-      <div className={`${styles.log} selectable`} role="log" aria-label="Conversation">
-      {messages.map((m) => {
-        if (m.role === "user") {
-          return (
-            <div key={m.id} className={styles.userTurn}>
-              {m.text && <div className={styles.bubble}>{m.text}</div>}
-              {m.references.length > 0 && (
-                <ul className={styles.frozenRefs} aria-label="References sent with this request">
-                  {m.references.map((r) => (
-                    <li key={r.id}>{describeTarget(r.target, fps)}</li>
-                  ))}
-                </ul>
-              )}
-              {m.delivery === "not-sent" && (
-                <span className={styles.notSent}>
-                  <CircleAlert size={12} aria-hidden />
-                  Not sent
-                </span>
-              )}
-            </div>
-          );
-        }
-        if (m.role === "system") {
-          return (
-            <p key={m.id} className={styles.notice} role="status">
-              {m.text}
-            </p>
-          );
-        }
-        if (m.activity) return <AgentTurn key={m.id} message={{ ...m, activity: m.activity }} />;
-        return (
-          <div key={m.id} className={styles.agentTurn}>
-            {m.text}
-          </div>
-        );
-      })}
+    <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} onScroll={onScroll} data-scroll-end data-testid="agent-thread">
+      <div className={styles.reading}>
+        {connection?.status === "demo" && <DemoNote />}
+        {connection?.status === "disconnected" && <Disconnected />}
+        <div className={`${styles.log} selectable`} role="log" aria-label="Conversation">
+          {messages.map((m) => {
+            if (m.role === "user") {
+              return (
+                <div key={m.id} className={styles.userTurn} data-request>
+                  {m.text && <div className={styles.bubble}>{m.text}</div>}
+                  {m.references.length > 0 && (
+                    <ul className={styles.frozenRefs} aria-label="References sent with this request">
+                      {m.references.map((r) => (
+                        <li key={r.id}>{describeTarget(r.target, fps)}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {m.delivery === "not-sent" && (
+                    <span className={styles.notSent}>
+                      <CircleAlert size={14} aria-hidden />
+                      Not sent
+                    </span>
+                  )}
+                </div>
+              );
+            }
+            const onRetry = m === last ? retry : undefined;
+            if (m.role === "system") {
+              return (
+                <div key={m.id} className={styles.notice}>
+                  <p role="status">{m.text}</p>
+                  {onRetry && <Button onClick={onRetry}>Try again</Button>}
+                </div>
+              );
+            }
+            if (m.activity) return <AgentTurn key={m.id} message={{ ...m, activity: m.activity }} onRetry={onRetry} />;
+            return <Answer key={m.id} text={m.text} />;
+          })}
+        </div>
       </div>
+      {more && (
+        <Button className={styles.toEnd} onClick={toEnd}>
+          <ArrowDown size={15} aria-hidden />
+          {waiting ? "Waiting for your answer" : "Go to the end"}
+        </Button>
+      )}
     </OverlayScroll>
   );
 }

@@ -196,8 +196,8 @@ describe("Agent panel", () => {
 
   it("suggestions only fill the draft", async () => {
     const { store, user, draft } = await setup();
-    await user.click(screen.getByRole("button", { name: "Plan a walkthrough" }));
-    expect(draft().value).toBe("Plan a walkthrough");
+    await user.click(screen.getByRole("button", { name: "Tighten the first ten seconds" }));
+    expect(draft().value).toBe("Tighten the first ten seconds");
     expect(selectActiveChat(store.getState())!.messages).toHaveLength(0);
   });
 
