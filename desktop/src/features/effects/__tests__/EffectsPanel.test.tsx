@@ -125,6 +125,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     const s = await setup();
     act(() => s.store.getState().selectClips(["c-product"]));
     await act(() => s.store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "Applied Blur to product.mp4"));
+    await s.user.click(screen.getByRole("button", { name: /^Effects/ }));
     return s;
   }
   const radius = (store: Store) => product(store).effects?.[0]?.radius;
@@ -228,8 +229,10 @@ describe("Properties: a clip's Blur (17B)", () => {
   it("opens Effects from +, and has no Effects section for sound clips", async () => {
     const { store, user } = await blurred();
     act(() => store.getState().setRailTool("media"));
+    act(() => useLayout.getState().setCollapsed("left", true));
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
+    expect(useLayout.getState().layout.left.collapsed).toBe(false);
     act(() => store.getState().selectClips(["c-music"]));
     expect(screen.queryByRole("button", { name: /^Effects/, expanded: false })).toBeNull();
   });

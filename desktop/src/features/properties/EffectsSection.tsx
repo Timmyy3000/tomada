@@ -11,6 +11,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
+import { setMediaCollapsed } from "../media/ToolRail";
 import { Diamond, KeyCard } from "./Keys";
 import { Why } from "./parts";
 import styles from "./parts.module.css";
@@ -101,7 +102,14 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         );
       })}
       {!locked && <Why>{blocked}</Why>}
-      <Button variant="quiet" className={styles.add} onClick={() => api.getState().setRailTool("effects")}>
+      <Button
+        variant="quiet"
+        className={styles.add}
+        onClick={() => {
+          api.getState().setRailTool("effects");
+          setMediaCollapsed(false);
+        }}
+      >
         <Plus size={15} aria-hidden />
         Add effect
       </Button>
