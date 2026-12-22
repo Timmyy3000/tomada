@@ -18,9 +18,9 @@
 .field input::-webkit-search-cancel-button { display: none; }
 .field:has(:disabled) { color: var(--color-text-off); cursor: default; }
 .field:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--color-error); }
-.field input::placeholder { color: var(--color-text-dim); }
-.unit { flex: none; color: var(--color-text-dim); }
-.icon { display: inline-flex; flex: none; color: var(--color-text-dim); }
+.field input::placeholder { color: var(--control-hint, var(--color-text-dim)); }
+.unit { flex: none; color: var(--control-hint, var(--color-text-dim)); }
+.icon { display: inline-flex; flex: none; color: var(--control-hint, var(--color-text-dim)); }
 .clear { width: 24px; height: 24px; margin-inline-end: -6px; }
 
 /* Room for four digits, a sign and the unit. */

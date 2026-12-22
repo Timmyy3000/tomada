@@ -1,7 +1,11 @@
 .anchor { position: relative; display: inline-flex; }
 /* Placed by Popover.tsx: fixed to the window, left/top set from the trigger. */
 .popover {
-  --control-fill: var(--color-control);
+  /* What stands in a menu is told apart from it, and pointed at; its small text is the readable grey. */
+  --color-popover: var(--color-menu);
+  --control-fill: var(--color-menu-control);
+  --control-hover: var(--color-pressed);
+  --control-hint: var(--color-text-muted);
   position: fixed;
   top: 0;
   left: 0;

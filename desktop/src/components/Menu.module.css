@@ -1,6 +1,9 @@
 .menu { display: flex; flex-direction: column; min-width: 180px; }
 .surface {
-  --control-fill: var(--color-control);
+  --color-popover: var(--color-menu);
+  --control-fill: var(--color-menu-control);
+  --control-hover: var(--color-pressed);
+  --control-hint: var(--color-text-muted);
   padding: 6px;
   border: 1px solid var(--color-control-border);
   border-radius: var(--radius-popover);
