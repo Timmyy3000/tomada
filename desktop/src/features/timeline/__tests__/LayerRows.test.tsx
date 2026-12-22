@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { layersOf } from "../../../adapter/engine/mapping";
@@ -31,14 +32,17 @@ async function setup(blocked: string | null = null, raw: object[] = RAW) {
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   store.setState({ frame: 60, zoom: 8 });
+  let setDrawn = (_: boolean) => {};
   function App() {
+    const [isDrawn, set] = useState(true);
+    setDrawn = set;
     const now = useEditor((s) => s.project)!;
     const at = useEditor((s) => s.frame);
     return (
       <>
         <Timeline />
         <PropertiesPanel />
-        <LayerPicker project={now} frame={at} />
+        <LayerPicker project={now} frame={at} drawn={isDrawn} />
       </>
     );
   }
@@ -53,7 +57,7 @@ async function setup(blocked: string | null = null, raw: object[] = RAW) {
     kept.sequence.layers = layersOf(now, FPS, 960);
     await act(async () => void (await store.getState().syncExternal()));
   };
-  return { store, layerBox, agent, client };
+  return { store, layerBox, agent, client, drawn: (is: boolean) => act(() => setDrawn(is)) };
 }
 /** A click in the picture, at a canvas pixel. */
 const click = (x: number, y: number) => {
@@ -623,6 +627,40 @@ describe("text and graphics on the timeline", () => {
       expect(document.querySelector("[data-corner]")).toBeNull();
       await act(async () => answer());
       await vi.waitFor(() => expect(document.querySelectorAll("[data-corner]")).toHaveLength(4));
+    });
+
+    it("carries the picture with the hand until the engine has drawn it anew, and only the box where it can't", async () => {
+      const it = await setup();
+      const region = { x: 410, y: 110, width: 180, height: 80 };
+      const frameParts = vi.fn(async (_p: string, _ids: string[], _f: number) => ({ rest: "rest.png", layers: { url: "are.png", region }, over: null }));
+      Object.assign(it.client, { frameParts });
+      click(500, 150);
+      await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));
+      const carried = () => document.querySelector<HTMLElement>("[data-carried-layers]");
+      const place = () => [carried()!.style.left, carried()!.style.top, carried()!.style.width].map((v, i) => Math.round((parseFloat(v) / 100) * (i === 1 ? 1080 : 1920)));
+      // Quicker than the parts: the box alone.
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 520, clientY: 150 });
+      expect(carried()).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+      await vi.waitFor(() => expect(frameParts).toHaveBeenCalledWith("p-walkthrough", ["line-are-3"], 60, expect.anything()));
+      await act(async () => void (await new Promise((f) => setTimeout(f, 20))));
+      expect(frameParts).toHaveBeenCalledTimes(1);
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 550, clientY: 130 });
+      expect(place()).toEqual([460, 90, 180]);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(carried()).toBeNull();
+      // Twice as big about the opposite corner, which is where the box began.
+      fireEvent.pointerDown(document.querySelector('[data-corner="se"]')!, { button: 0, clientX: 600, clientY: 200 });
+      fireEvent.pointerMove(window, { clientX: 800, clientY: 300 });
+      expect(place()).toEqual([420, 120, 360]);
+      it.drawn(false);
+      await act(async () => void fireEvent.pointerUp(window));
+      await vi.waitFor(() => expect(layer(it.store, "line-are-3").size).toBe(248));
+      expect(place()).toEqual([420, 120, 360]);
+      it.drawn(true);
+      expect(carried()).toBeNull();
     });
 
     it("still selects what is clicked inside the box, and holds a locked layer", async () => {

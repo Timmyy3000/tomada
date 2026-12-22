@@ -93,6 +93,9 @@
 /* Over the engine's frame: clicks that select text and graphics, and the box round what is selected. */
 .picker { position: absolute; inset: 0; z-index: 5; container-type: inline-size; }
 .picked { position: absolute; margin: -4px; padding: 4px; box-sizing: content-box; border: 2px solid var(--color-accent); border-radius: 3px; pointer-events: none; }
+/* The frame in parts while a hand moves something: laid over the engine's picture. */
+.carried, .carried > img { position: absolute; display: block; pointer-events: none; }
+.carried { inset: 0; overflow: hidden; }
 /* By hand: the box moves it, a corner resizes it. The corner's reach is wider than what is drawn. */
 .picked[data-editable] { pointer-events: auto; cursor: move; touch-action: none; }
 .corner { position: absolute; width: 20px; height: 20px; }

@@ -119,6 +119,21 @@ export interface AgentSendResult {
  * that talks to the local app server (same contract the MCP endpoint exposes).
  * UI code must only depend on this interface.
  */
+/** A picture of a part of the frame, and the canvas pixels it covers. */
+export interface FramePart {
+  url: string;
+  region: { x: number; y: number; width: number; height: number };
+}
+/** A frame in parts: laid over each other they are the frame. */
+export interface FrameParts {
+  /** The whole frame without the layers. */
+  rest: string;
+  /** The layers alone, see-through around them; null when they draw nothing here. */
+  layers: FramePart | null;
+  /** What is drawn over them. */
+  over: FramePart | null;
+}
+
 export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
@@ -160,6 +175,10 @@ export interface TomadaClient {
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
   layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
+  /** The same for all that shows in a frame, in one question (docs/engine-process.md, Editing by hand): what isn't in it draws nothing there. Null when this engine can't. */
+  layerBoxes?(projectId: Id, frame: number): Promise<Map<Id, { x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } }> | null>;
+  /** A frame taken apart round some layers, so that they can follow a hand before the engine has drawn anything. Null when this engine can't. */
+  frameParts?(projectId: Id, layerIds: Id[], frame: number, signal?: AbortSignal): Promise<FrameParts | null>;
   /** The point a layer turns about (`mid` of its box), where it rests, in canvas pixels, also while it isn't on screen; null when that isn't known. */
   layerMiddle?(projectId: Id, layerId: Id): Promise<{ x: number; y: number } | null>;
 

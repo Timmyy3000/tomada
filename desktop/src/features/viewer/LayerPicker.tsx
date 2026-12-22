@@ -8,6 +8,7 @@ import { useEditor, useEditorApi, type EditorState } from "../../state/store";
 import { FieldWhy, isTheirs, useDraft, type Began } from "../properties/useDraft";
 import { track } from "../timeline/track";
 import { LayerBoxes, type Box } from "./layerBoxes";
+import { useCarried } from "./useCarried";
 import styles from "./Viewer.module.css";
 
 /** At most this many of a selection are measured for its box, which grows as they come: each takes the engine a sixth of a second. */
@@ -106,9 +107,10 @@ const selection = (s: EditorState) => [s.selectedLayerIds, s.selectedClipIds, s.
 /**
  * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it, with
  * a dashed one round the group it is part of. Dragging the box moves it and a corner resizes it: the box goes with the
- * hand, and the picture is drawn anew when it is let go. The engine says where each layer's ink is in this frame (layerBoxes.ts).
+ * hand, and so does the picture where the engine can take the frame apart (useCarried.tsx); it is drawn anew when it is
+ * let go. The engine says where each layer's ink is in this frame (layerBoxes.ts).
  */
-export function LayerPicker({ project, frame }: { project: Project; frame: Frames }) {
+export function LayerPicker({ project, frame, drawn = true }: { project: Project; frame: Frames; /** The engine has drawn this frame as the project is now. */ drawn?: boolean }) {
   const api = useEditorApi();
   const client = useEditor((s) => s.client);
   const picking = useEditor((s) => s.picking !== null);
@@ -120,7 +122,19 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     () => [...(seq.layers ?? [])].filter((l) => !l.hidden && l.start <= frame && frame < l.end).reverse().sort((a, b) => (b.belowTrack ?? Infinity) - (a.belowTrack ?? Infinity) || 0),
     [seq.layers, frame],
   );
-  const boxes = useMemo(() => new LayerBoxes(async (id, at) => new Map([[id, (await client.layerBox?.(project.id, id, at)) ?? null]])), [client, project.id]);
+  const showing = useRef(here);
+  showing.current = here;
+  const boxes = useMemo(
+    () =>
+      new LayerBoxes(async (id, at) => {
+        const asked = showing.current;
+        const all = client.layerBoxes ? await client.layerBoxes(project.id, at) : null;
+        // Everything in one answer: what it leaves out draws nothing.
+        if (all) return new Map([...asked.map((l): [Id, null] => [l.id, null]), ...all]);
+        return new Map([[id, (await client.layerBox?.(project.id, id, at)) ?? null]]);
+      }),
+    [client, project.id],
+  );
   boxes.at(frame, seq.layers);
 
   const [box, setBox] = useState<Box | null>(null);
@@ -199,6 +213,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       live = false;
     };
   }, [whole, editable, bar, client, project.id, boxes]);
+  const carried = useCarried({ project, frame, ids: shown, box: whole && editable ? box : null, busy: holding, waiting, settled, drawn });
   const turns = editable && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
@@ -270,6 +285,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     const stop = () => {
       holding.current = false;
       setHeld(waiting.current ? now : null);
+      carried.back(now, turning);
       setLines({ x: null, y: null });
     };
     track(
@@ -284,6 +300,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
           setLines({ x: to_.x, y: to_.y });
         }
         setHeld(to.box);
+        carried.to(to.box, turning);
       },
       () => {
         setLines({ x: null, y: null });
@@ -318,6 +335,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         by = Math.round((ev.shiftKey || (api.getState().snapping && Math.abs(own + angle - stops) < REACH / 2) ? stops - own : angle) * 10) / 10;
         setHeld(now);
         setTurning(was + by);
+        carried.to(now, was + by);
       },
       () => {
         holding.current = false;
@@ -330,6 +348,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         holding.current = false;
         setTurning(was);
         setHeld(waiting.current ? now : null);
+        carried.back(now, was);
       },
     );
   };
@@ -361,6 +380,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   const place = (b: Box) => ({ left: pct(b.x0, seq.frame.width), top: pct(b.y0, seq.frame.height), width: pct(b.x1 - b.x0, seq.frame.width), height: pct(b.y1 - b.y0, seq.frame.height) });
   return (
     <div className={styles.picker} onPointerDown={press} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
+      {carried.picture}
       {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
       {lines.x !== null && <span className={styles.line} style={{ left: pct(lines.x, seq.frame.width), top: 0, bottom: 0 }} data-guide="x" aria-hidden />}
       {lines.y !== null && <span className={styles.line} style={{ top: pct(lines.y, seq.frame.height), left: 0, right: 0 }} data-guide="y" aria-hidden />}

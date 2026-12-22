@@ -5,7 +5,7 @@ import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layersOf, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -102,6 +102,14 @@ export interface EngineClientOptions {
 const LAYERS_SINCE = "0.38.0";
 /** The first that stores hide and lock, of tracks and of layers. */
 const STATE_SINCE = "0.41.0";
+
+/** One thing of a frame, topmost first (layer_inspect without a layer). */
+interface EngineItemBox {
+  layer?: string;
+  clip?: string;
+  bounds: Rect;
+  corners: [number, number][];
+}
 
 interface Rect {
   x0: number;
@@ -414,6 +422,68 @@ export class EngineClient implements TomadaClient {
   async layerBox(projectId: Id, layer: Id, frame: number): Promise<(Rect & { mid?: { x: number; y: number } }) | null> {
     const { ink_bounds: ink, mid } = await this.inspectLayer(projectId, layer, frame);
     return ink ? { ...ink, ...(mid ? { mid } : {}) } : null;
+  }
+
+  async layerBoxes(projectId: Id, frame: number): Promise<Map<Id, Rect & { mid?: { x: number; y: number } }> | null> {
+    const o = this.open.get(projectId);
+    const engine = await this.partsEngine();
+    if (!o || !engine) return null;
+    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, revision: o.head, frame });
+    const known = new Map((o.seq.layers ?? []).map((l) => [l.id, l]));
+    return new Map(
+      items.flatMap((i): [Id, Rect & { mid?: { x: number; y: number } }][] => {
+        const l = i.layer === undefined ? undefined : known.get(i.layer);
+        if (!l) return [];
+        // Its own box's middle is where it turns, unless it is on the move: then it isn't where it rests.
+        const still = !l.path && !l.moves?.some(([a, b]) => frame >= Math.floor(a) && frame <= Math.ceil(b)) && !this.anchored(o, l.id);
+        const mid = { x: (i.corners[0]![0] + i.corners[2]![0]) / 2, y: (i.corners[0]![1] + i.corners[2]![1]) / 2 };
+        return [[l.id, { ...i.bounds, ...(still ? { mid } : {}) }]];
+      }),
+    );
+  }
+
+  /** The layers' engine, when it draws parts of a frame and says where everything in one lies: its tools say so. */
+  private async partsEngine(): Promise<McpClient | null> {
+    const engine = this.closing ? null : await this.sideEngine("layers", "layers' engine");
+    if (!engine) return null;
+    if (this.parts?.engine !== engine) {
+      const can = engine.forward("tools/list", {}).then((r) => !!(r as { tools?: { name: string; inputSchema?: { properties?: object } }[] }).tools?.some((t) => t.name === "render_png" && "without" in (t.inputSchema?.properties ?? {})));
+      this.parts = { engine, can: can.catch(() => false) };
+    }
+    return (await this.parts.can) ? engine : null;
+  }
+  private parts: { engine: McpClient; can: Promise<boolean> } | null = null;
+
+  private anchored(o: Open, layer: Id): boolean {
+    return !!(o.state.layers as { id: string; anchor?: unknown }[] | undefined)?.find((l) => l.id === layer)?.anchor;
+  }
+
+  /** In the layers' engine too: a hand is waiting, and the picture's may be seconds into something else. */
+  async frameParts(projectId: Id, ids: Id[], frame: number, signal?: AbortSignal): Promise<FrameParts | null> {
+    const o = this.open.get(projectId);
+    const folder = this.options.previewFolder;
+    if (!o || !folder || !this.options.mediaUrl || this.held(o)) return null;
+    const engine = await this.partsEngine();
+    if (!engine) return null;
+    this.previewStore ??= folder().then((f) => new PreviewStore(f));
+    const store = await this.previewStore;
+    const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, revision: o.head, frame }, signal ? { signal } : {});
+    const top = items.findIndex((i) => i.layer !== undefined && ids.includes(i.layer));
+    const mine = ids.map((layer) => ({ layer }));
+    const draw = async (part: string, args: object): Promise<FramePart | null> => {
+      const file = `drag-${nameOf([o.rel, String(o.head), String(frame), ...ids])}-${part}.png`;
+      const r = await engine.callTool<{ region?: FramePart["region"] }>("render_png", { project: o.rel, revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      await store.added(file);
+      const url = this.options.mediaUrl!(joinRoot(this.root, `${store.folder}/${file}`));
+      const region = r.region ?? (part === "rest" ? { x: 0, y: 0, width: o.canvas.width, height: o.canvas.height } : undefined);
+      return url && region ? { url, region } : null;
+    };
+    const rest = await draw("rest", { without: mine });
+    if (!rest) return null;
+    const layers = top < 0 ? null : await draw("layers", { only: mine });
+    // What lies over the topmost of them; what lies between them stays below.
+    const over = top > 0 ? await draw("over", { only: items.slice(0, top).map(({ layer, clip }) => (layer !== undefined ? { layer } : { clip })) }) : null;
+    return { rest: rest.url, layers, over };
   }
 
   async layerMiddle(projectId: Id, layer: Id): Promise<{ x: number; y: number } | null> {
