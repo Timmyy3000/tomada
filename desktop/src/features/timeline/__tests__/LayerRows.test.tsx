@@ -235,6 +235,10 @@ describe("text and graphics on the timeline", () => {
     const clip = sequence.clips.find((c) => c.id === store.getState().selectedClipIds[0])!;
     expect(sequence.tracks.find((t) => t.id === clip.trackId)!.ref).toMatch(/^V/);
     expect(document.querySelector("[data-clip-box]")).toHaveAttribute("data-clip-box", clip.id);
+    // Also on a frame with no text or graphic at all.
+    act(() => (store.setState({ project: { ...store.getState().project!, sequence: { ...sequence, layers: [] } } }), store.getState().selectClips([])));
+    click(1500, 1000);
+    await vi.waitFor(() => expect(store.getState().selectedClipIds).toContain(clip.id));
   });
 
   it("doesn't pick a layer behind footage that covers it, and does where the footage is see-through", async () => {
@@ -695,6 +699,26 @@ describe("text and graphics on the timeline", () => {
       expect(place()).toEqual([420, 120, 360]);
       it.drawn(true);
       expect(carried()).toBeNull();
+    });
+
+    it("saves a drag in no other project than the one it began in", async () => {
+      const { store, client } = await setup();
+      const edits = vi.spyOn(client, "applyEdit");
+      click(500, 150);
+      await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 550, clientY: 130 });
+      const other = { ...store.getState().project!, id: "p-other" };
+      act(() => store.setState({ project: other }));
+      await act(async () => void fireEvent.pointerUp(window));
+      // A bar on the timeline as well.
+      act(() => store.setState({ project: { ...other, id: "p-walkthrough" } }));
+      fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0, clientX: 300 });
+      fireEvent.pointerMove(window, { clientX: 360 });
+      act(() => store.setState({ project: other }));
+      await act(async () => void fireEvent.pointerUp(window));
+      expect(edits).not.toHaveBeenCalled();
+      expect(store.getState().project!.sequence.layers).toBe(other.sequence.layers);
     });
 
     it("still selects what is clicked inside the box, and holds a locked layer", async () => {

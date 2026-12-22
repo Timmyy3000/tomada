@@ -514,6 +514,8 @@ function ViewerBody({ project }: { project: Project }) {
     if (playing && !isSource && !engine.holding && picture && ((onTimeline(picture) && isPrepared(picture.clip)) || layers.length === 1)) lastRight.current = { of: project.id, layer: picture };
   }
   const prior = lastPresented.current;
+  // Paused on footage that hasn't loaded, the picture before stays over it: a scrub never flashes black.
+  const onTop = engine.still ?? (!playing && topKey && presented !== topKey ? engine.last : null);
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
   const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   useEffect(() => {
@@ -729,9 +731,9 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
-          {engine.still && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={engine.still} alt="" />}
+          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
           {live.canvas}
-          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
+          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>

@@ -347,7 +347,8 @@ export interface EditorActions {
    * ("Deleted beach.mov"); `undoLabel` is the imperative name the engine keeps
    * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
    */
-  edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
+  /** `project`: the one it was made in. When that isn't open any more, nothing is changed. */
+  edit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<boolean>;
   /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
   tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
   /** Keeps a field's typed text in mind until `release`: settle() saves it. */
@@ -1304,7 +1305,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         return result && mergeImport(p.id, result);
       },
 
-      edit: (op, label, undoLabel) => ((waiting++), serial(() => runEdit(op, label, undoLabel)).finally(() => waiting--)),
+      edit: (op, label, undoLabel, project) => ((waiting++), serial(() => runEdit(op, label, undoLabel, undefined, project)).finally(() => waiting--)),
       tryEdit: async (op, label, undoLabel, project) => {
         waiting++;
         let why: string | null = null;

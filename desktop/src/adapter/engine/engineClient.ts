@@ -477,6 +477,9 @@ export class EngineClient implements TomadaClient {
     return !!(o.state.layers as { id: string; anchor?: unknown }[] | undefined)?.find((l) => l.id === layer)?.anchor;
   }
 
+  /** The files for drag pictures: this window's own, written over in turn. Two sets, as one may still be on screen. */
+  private readonly dragFiles = { mine: Math.random().toString(36).slice(2, 8), set: 0 };
+
   /** In the layers' engine too: a hand is waiting, and the picture's may be seconds into something else. */
   async frameParts(projectId: Id, ids: Id[], frame: number, signal?: AbortSignal): Promise<FrameParts | null> {
     const o = this.open.get(projectId);
@@ -491,14 +494,16 @@ export class EngineClient implements TomadaClient {
     const stack = stackOf(items, ids, dissolve ? [dissolve.from, dissolve.to] : []);
     // Never an empty `only`: that is the whole frame.
     if (!stack?.length) return null;
+    const set = (this.dragFiles.set = 1 - this.dragFiles.set);
+    const what = nameOf([o.rel, String(o.head), String(frame), ...ids]);
     const draw = async (part: string, args: object): Promise<FramePart | null> => {
-      const file = `drag-${nameOf([o.rel, String(o.head), String(frame), ...ids])}-${part}.png`;
+      const file = `drag-${this.dragFiles.mine}-${set}-${part}.png`;
       const r = await engine.callTool<{ region?: Rect }>("render_png", { project: o.rel, revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
       await store.added(file);
       const url = this.options.mediaUrl!(joinRoot(this.root, `${store.folder}/${file}`));
       const { x0, y0, x1, y1 } = r.region ?? { x0: 0, y0: 0, x1: o.canvas.width, y1: o.canvas.height };
       // No region is nothing to show, but for the rest: that is the whole frame.
-      return url && (r.region || part === "rest") ? { url, region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } } : null;
+      return url && (r.region || part === "rest") ? { url: `${url}?${what}`, region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } } : null;
     };
     // Without what lies over them too: laid back on top, something see-through would show twice.
     const rest = await draw("rest", { without: stack.flatMap((r) => r.items) });

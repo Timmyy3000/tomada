@@ -77,6 +77,29 @@ describe("what only the engine can draw", () => {
     expect(at(dissolve({ mask: 1 }, {}))).toEqual([true, true, true, true, true, false, false]); // its lead-out shows under b
   });
 
+  it("goes on playing the footage itself when a track or a layer is locked or hidden", () => {
+    const tracks = (...video_tracks: object[]) => plan({ timeline: { video_tracks } });
+    const plain = plan();
+    for (const p of [tracks({ track: 0, locked: true }), tracks({ track: 1, hidden: true }), tracks({ track: 0, locked: true, hidden: false })]) {
+      expect(p.engineOnly(0, 300)).toBe(false);
+      expect(p.key(0, 60)).toBe(plain.key(0, 60));
+    }
+    // What is hidden is in no picture, whatever it would take to draw it, nor is a dissolve of it.
+    const masked = { ...clip("m", "1", "1", { mask: { shape: "oval" } }), track: 1 };
+    const over = plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5"), masked], timeline: { video_tracks: [{ track: 1, hidden: true }], transitions: [{ id: "x", transition: "wipe", from: "m", to: "m" }] } });
+    expect(over.engineOnly(0, 300)).toBe(false);
+    expect(over.key(0, 60)).toBe(plain.key(0, 60));
+    expect(tracks({ track: 0, hidden: true }).key(0, 60)).not.toBe(plain.key(0, 60));
+    expect(plan({ layers: [title({ hidden: true })] }).engineOnly(120, 150)).toBe(false);
+    expect(plan({ layers: [title({ hidden: true })] }).key(120, 180)).toBe(plain.key(120, 180));
+    expect(plan({ layers: [title({ locked: true })] }).key(120, 180)).toBe(plan({ layers: [title()] }).key(120, 180));
+    // Hidden, it still counts for what is cut out by it.
+    const cut = (text: string) => plan({ layers: [title({ mask: { layer: "shape" } }), { id: "shape", kind: "text", text, hidden: true, motion: { start: "4", duration: "1" } }] });
+    expect(cut("one").key(120, 180)).not.toBe(cut("two").key(120, 180));
+    // Something new said of a track may change every picture.
+    expect(tracks({ track: 0, blend: "add" }).engineOnly(0, 1)).toBe(true);
+  });
+
   it("takes more pictures at once than the viewer decodes", () => {
     const stack = (n: number) => plan({ clips: Array.from({ length: n }, (_, i) => ({ ...clip(`c${i}`, "1", "1"), track: i })) });
     expect(stack(3).engineOnly(0, 300)).toBe(false);

@@ -344,7 +344,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       await b.applyEdit(project.id, { type: "move", clipIds: withLinked(theirs.sequence, [first]), delta: 3 }, "Move clip.mp4");
       // Pushed, not polled: well inside the old one-second tick, caught up from timeline_diff with no status read.
       await waitFor(() => expect(store.getState().project!.sequence.clips.map((c) => c.start)).toEqual([3, 3]), { timeout: 500 });
-      expect(tools.mock.calls.map((c) => c[0])).toEqual(["timeline_diff"]);
+      // The history follows, for Undo; in the app another engine reads that.
+      expect(tools.mock.calls.map((c) => c[0]).filter((name) => name !== "history_list")).toEqual(["timeline_diff"]);
       tools.mockRestore();
       expect(store.getState().toast?.text).toBe("Updated from agent");
       // Selection and playhead stay; the agent's edit is the one Undo would take back.

@@ -65,7 +65,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
       const s = api.getState();
       if (s.tool !== "select" || s.unsupported("layers") || bar.layers.some((l) => l.locked)) return;
       const from = e.clientX;
-      const { sequence: seq, media } = s.project!;
+      const { id: projectId, sequence: seq, media } = s.project!;
       const mine = new Set(bar.layers.map((l) => l.id));
       const others = [...new Set((seq.layers ?? []).filter((l) => !mine.has(l.id)).flatMap((l) => [l.start, l.end]))].map((frame) => ({ frame, label: "" }));
       const targets = [...snapTargets(seq, media, [], s.frame), ...others];
@@ -94,7 +94,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
           setDrag(left);
           const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
           // It stays where it was let go until the project says so too.
-          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`).finally(() => setDrag((d) => (d === left ? null : d)));
+          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
         },
         () => setDrag(null),
       );

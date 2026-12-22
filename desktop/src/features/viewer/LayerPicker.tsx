@@ -328,7 +328,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       () => {
         setLines({ x: null, y: null });
         // Not dragged: a click, on what is under it.
-        if (!to) if (!to) return corner ? undefined : click(x, y);
+        if (!to) return corner ? undefined : click(x, y);
         if (to.move ? !to.move[0] && !to.move[1] : to.grow![0] === 1) return stop();
         holding.current = false;
         const at = barNow(from, ids);
@@ -389,7 +389,8 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     waiting.current++;
     void api
       .getState()
-      .edit({ type: "layers", ids, act }, done, what)
+      // In the project it was dragged in: by now another may be open.
+      .edit({ type: "layers", ids, act }, done, what, project.id)
       .finally(() => {
         if (--waiting.current) return;
         ahead.current = null;
@@ -398,13 +399,14 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       });
   };
 
-  if (!here.length || !client.layerBox) return null;
+  const footage = footageAt(project, frame);
+  if (!(here.length || footage.length) || !client.layerBox) return null;
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   const place = (b: Box) => ({ left: pct(b.x0, seq.frame.width), top: pct(b.y0, seq.frame.height), width: pct(b.x1 - b.x0, seq.frame.width), height: pct(b.y1 - b.y0, seq.frame.height) });
   return (
     <div className={styles.picker} onPointerDown={press} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
       {carried.picture}
-      {footageAt(project, frame).filter((c) => clipIds.includes(c.id)).map((c) => {
+      {footage.filter((c) => clipIds.includes(c.id)).map((c) => {
         const r = pictureOf(project, c, frame);
         return <div key={c.id} className={styles.clipBox} style={{ ...place({ x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h }), rotate: `${r.rotation}deg` }} data-clip-box={c.id} aria-hidden />;
       })}
