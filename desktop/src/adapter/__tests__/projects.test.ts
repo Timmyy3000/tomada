@@ -35,12 +35,14 @@ function fake(folder: string) {
 }
 
 /** `roots`: what the native side has noted, which outlasts the app. */
-function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), mediaIn: boolean | null = null) {
+function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), media: { here: string[]; beside: string[]; all: string[] } = { here: [], beside: [], all: [] }) {
+  const finds = (which: string[]) => vi.fn(async () => ({ found: new Set(which), all: which.length === media.all.length }));
   const base = fake(WORK);
-  Object.assign(base.client, { rootedInOwnFolder: vi.fn(async () => mediaIn) });
+  Object.assign(base.client, { mediaFound: finds(media.here) });
   const opened = new Map<string, ReturnType<typeof fake>>();
   const open = vi.fn(async (folder: string) => {
     const f = fake(folder);
+    Object.assign(f.client, { mediaFound: finds(media.beside) });
     opened.set(folder, f);
     return f.client;
   });
@@ -50,7 +52,7 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     forgetProject: vi.fn(async () => {}),
     restoreProject: vi.fn(async () => {}),
     projectRooted: vi.fn(async (p: string) => roots.get(p) ?? null),
-    rootProject: vi.fn(async (p: string, own: boolean) => void roots.set(p, own)),
+    rootProject: vi.fn(async (p: string, own: boolean, made = false) => void ((made || !roots.has(p)) && roots.set(p, own))),
     newProjectsFolder: vi.fn(async () => null),
     pickNewProjectsFolder: async () => "E:\\films",
     resetNewProjectsFolder: async () => {},
@@ -166,21 +168,34 @@ describe("projects anywhere", () => {
     expect(again.base.calls).toEqual([]);
   });
 
-  it("never changes where an existing project's media is found from, whatever folder new projects go to", async () => {
-    const roots = new Map<string, boolean>();
-    // Opened by the workspace's engine: nothing in it yet, so nothing is noted, and its imports go to the workspace.
-    const first = setup(chosen, null, roots);
-    expect((await first.client.openProject(first.client.projectAt!(ONE)!)).id).toBe("Clients/one.toma");
-    expect(roots.size).toBe(0);
-    // A restart, and its folder is where new projects go now. Its media says it is the workspace's: noted for good.
-    const again = setup(chosen, CLIENTS, roots, false);
-    for (const id of ["Clients/one.toma", ONE]) expect((await again.client.openProject(id)).id).toBe("Clients/one.toma");
-    expect(again.base.client.rootedInOwnFolder).toHaveBeenCalledTimes(1);
-    expect(roots.get(ONE)).toBe(false);
-    expect(again.open).not.toHaveBeenCalled();
-    // A project of that folder from before roots were noted is known by its media too.
-    const older = setup(chosen, null, new Map(), true);
-    expect((await older.client.openProject("Clients/one.toma")).id).toBe(ONE);
+  it("opens an existing project from the workspace unless its own folder finds all that does and more", async () => {
+    const all = ["a", "b", "new"];
+    const cases: [here: string[], beside: string[], opens: "workspace" | "folder", noted: boolean | undefined][] = [
+      [[], [], "workspace", undefined],
+      // All there: nothing to ask its folder about, and nothing to note.
+      [all, [], "workspace", undefined],
+      // An editable copy brought here: its copies are found either way, its newest import only from its own folder.
+      [["a", "b"], all, "folder", true],
+      [["a", "b"], ["a"], "workspace", false],
+      // Each has something the other lacks, or both the same: no telling, so it stays and nothing is noted.
+      [["a"], ["b", "new"], "workspace", undefined],
+      [["a"], ["a"], "workspace", undefined],
+    ];
+    for (const [here, beside, opens, noted] of cases) {
+      const roots = new Map<string, boolean>();
+      const { client, open } = setup(chosen, CLIENTS, roots, { here, beside, all });
+      const why = `${here} / ${beside}`;
+      expect([why, (await client.openProject("Clients/one.toma")).id]).toEqual([why, opens === "folder" ? ONE : "Clients/one.toma"]);
+      expect([why, roots.get(ONE)]).toEqual([why, noted]);
+      if (here.length === all.length) expect(open).not.toHaveBeenCalled();
+    }
+  });
+
+  it("notes a new project's folder over what was noted for one of that name that is gone", async () => {
+    const roots = new Map([[ONE, false]]);
+    const { client } = setup(chosen, CLIENTS, roots);
+    await client.createProject({ name: "one", folder: client.defaultFolder });
+    expect(roots.get(ONE)).toBe(true);
   });
 
   it("removes a project in a folder of the workspace from both lists, and puts it back in both", async () => {

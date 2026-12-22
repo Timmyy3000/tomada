@@ -84,7 +84,7 @@ async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> 
     ensureInWorkspace: vi.fn(async (root: string, abs: string) => (abs.startsWith(root) ? abs.slice(root.length + 1).replace(/\\/g, "/") : `media/${abs.split("\\").pop()}`)) as typeof ensureInWorkspace,
     resolveInWorkspace: (root: string, rel: string) => `${root}\\${rel.replace(/\//g, "\\")}`,
     fileUrl: (abs: string) => `asset://${abs}`,
-    fileExists: async () => true,
+    fileOnDisk: async () => true,
     outsideMedia: async () => [],
     answerOutsideMedia: async () => null,
     reportProjects: async () => {},

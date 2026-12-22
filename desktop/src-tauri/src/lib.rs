@@ -78,9 +78,17 @@ fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     dev_app::workspace()
 }
 
-/// Whether each file is on disk. One in a folder the app wasn't given counts as there: never a false "missing".
+/// A file as the webview hears of it: its size, or only whether it is there.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum OnDisk {
+    Bytes(u64),
+    There(bool),
+}
+
+/// Each file on disk. One in a folder the app wasn't given counts as there: never a false "missing".
 #[tauri::command(async)]
-fn files_exist(app: tauri::AppHandle, paths: Vec<std::path::PathBuf>) -> Vec<bool> {
+fn files_on_disk(app: tauri::AppHandle, paths: Vec<std::path::PathBuf>) -> Vec<OnDisk> {
     use tauri_plugin_fs::FsExt;
     let scope = app.fs_scope();
     // A film's files are in a folder or two, and asking the scope takes far longer than looking at the disk: a folder
@@ -90,7 +98,10 @@ fn files_exist(app: tauri::AppHandle, paths: Vec<std::path::PathBuf>) -> Vec<boo
         .iter()
         .map(|p| {
             let folder = p.parent().is_some_and(|d| *given.entry(d).or_insert_with(|| scope.is_allowed(d)));
-            !(folder || scope.is_allowed(p)) || p.exists()
+            if !(folder || scope.is_allowed(p)) {
+                return OnDisk::There(true);
+            }
+            p.metadata().map_or(OnDisk::There(false), |m| OnDisk::Bytes(m.len()))
         })
         .collect()
 }
@@ -244,7 +255,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session_projects,
             session_roots,
-            files_exist,
+            files_on_disk,
             outside::outside_media,
             outside::answer_outside_media,
             scraps::remove_scrap,

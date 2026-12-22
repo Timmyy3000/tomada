@@ -115,11 +115,21 @@ class Projects {
     if (!/[\\/]/.test(rel)) return false;
     const noted = await this.host.projectRooted(path).catch(() => null);
     if (noted !== null) return noted;
-    // From before that was noted: where its media is says it. Without any the workspace's opens it, as it always did,
-    // and nothing is noted until there is some.
-    const own = await this.base.rootedInOwnFolder(rel).catch(() => null);
-    if (own !== null) await this.host.rootProject(path, own).catch(() => {});
-    return own ?? false;
+    // From before that was noted, or brought here: the workspace's engine opens it, as it always did, unless its own
+    // folder's really finds all that one does and more. Each is asked, as only it knows what it makes of a path.
+    const here = await this.base.mediaFound(rel).catch(() => null);
+    if (!here || here.all) return false;
+    const [folder, name] = split(path);
+    const running = this.folders.has(keyOf(folder));
+    const beside = await this.folder(folder)
+      .then((f) => f.client.mediaFound(name))
+      .catch(() => null);
+    const more = (a: Set<string>, b: Set<string>) => a.size > b.size && [...b].every((h) => a.has(h));
+    const own = !!beside && more(beside.found, here.found);
+    // A guess would stay for good: noted only when it is none.
+    if (own || (beside && more(here.found, beside.found))) await this.host.rootProject(path, own).catch(() => {});
+    if (!own && !running) this.drop(keyOf(folder));
+    return own;
   }
 
   async openProject(id: Id): Promise<Project> {
@@ -150,7 +160,7 @@ class Projects {
     const project = await f.client.createProject({ ...input, folder: "" });
     const path = await this.host.openChosenProject(joinNative(input.folder, project.id));
     // Its media will be found from here, wherever new projects go later.
-    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true);
+    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true, true);
     return this.named(project, path);
   }
 

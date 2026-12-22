@@ -238,8 +238,12 @@ impl Looks {
             }
             now = tell.wait_timeout(now, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        // Said once: the next ask looks again.
-        files.iter().map(|p| if matches!(now.get(p), Some(Some(_))) { now.remove(p).flatten().map(Result::ok) } else { None }).collect()
+        let said = files.iter().map(|p| now.get(p).cloned().flatten().map(Result::ok)).collect();
+        // Kept while others are pending, so a slow share gets through them all. Once all have been said the next ask looks again.
+        if !files.iter().any(|p| matches!(now.get(p), Some(None))) {
+            files.iter().for_each(|p| drop(now.remove(p)));
+        }
+        said
     }
 }
 
@@ -407,7 +411,32 @@ mod tests {
         // Asked again meanwhile, the slow one isn't started a second time; when it answers, it is said.
         let later = ask(3000);
         assert_eq!(later[1], Some(None));
-        assert_eq!(*asked.lock().unwrap(), 5);
+        assert_eq!(*asked.lock().unwrap(), 3, "what was found meanwhile isn't looked for again");
+        ask(3000);
+        assert_eq!(*asked.lock().unwrap(), 6);
+    }
+
+    #[test]
+    fn a_steadily_slow_share_gets_through_all_its_files() {
+        let looks = Looks::default();
+        let files: Vec<PathBuf> = (0..12).map(|i| PathBuf::from(format!("{}{i}.mp4", if cfg!(windows) { r"D:\slow" } else { "/slow" }))).collect();
+        let left = || {
+            let found = looks.at(&files, Instant::now() + std::time::Duration::from_millis(150), |p| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Ok(p.into())
+            });
+            found.iter().filter(|f| f.is_none()).count()
+        };
+        let mut before = left();
+        for _ in 0..20 {
+            if before == 0 {
+                return;
+            }
+            let now = left();
+            assert!(now < before, "{now} of {before} left");
+            before = now;
+        }
+        panic!("never all ready");
     }
 
     #[test]

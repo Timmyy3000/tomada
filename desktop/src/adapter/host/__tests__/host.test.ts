@@ -58,9 +58,9 @@ vi.mock("@tauri-apps/api/path", () => ({ documentDir: async () => "C:\\Users\\me
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => false,
   invoke: async (cmd: string, args: { paths: string[] }) => {
-    if (cmd !== "files_exist") throw new Error(`no ${cmd} here`);
+    if (cmd !== "files_on_disk") throw new Error(`no ${cmd} here`);
     fake.asked.push(args.paths);
-    return args.paths.map((p) => fake.files.has(norm(p)));
+    return args.paths.map((p) => fake.files.get(norm(p))?.length ?? false);
   },
   convertFileSrc: (p: string) => `asset://localhost/${encodeURIComponent(p)}`,
 }));
@@ -78,11 +78,11 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-describe("fileExists", () => {
+describe("fileOnDisk", () => {
   it("asks about a project's files in one call, and answers each its own", async () => {
     fake.files.set("C:/w/a.mp4", bytes("a"));
-    expect(await Promise.all(["C:\\w\\a.mp4", "C:\\w\\gone.mp4"].map(host.fileExists))).toEqual([true, false]);
-    expect(await host.fileExists("C:\\w\\gone.mp4")).toBe(false);
+    expect(await Promise.all(["C:\\w\\a.mp4", "C:\\w\\gone.mp4"].map(host.fileOnDisk))).toEqual([1, false]);
+    expect(await host.fileOnDisk("C:\\w\\gone.mp4")).toBe(false);
     expect(fake.asked).toEqual([["C:\\w\\a.mp4", "C:\\w\\gone.mp4"], ["C:\\w\\gone.mp4"]]);
   });
 });

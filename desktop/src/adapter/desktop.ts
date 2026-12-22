@@ -37,7 +37,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder">> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileOnDisk" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -46,7 +46,7 @@ export class DesktopEngineClient extends EngineClient {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
       // A moved or deleted original shows missing in Media, and Export names it before starting anything.
-      mediaPresent: (abs) => os.fileExists(abs),
+      mediaPresent: (abs) => os.fileOnDisk(abs),
       // Outside the workspace: preview gets the files the user allowed (export still can't read them, and says so).
       outsideMedia: (project, paths) => os.outsideMedia(project, paths),
       answerOutsideMedia: (project, paths, allow) => os.answerOutsideMedia(project, paths, allow),

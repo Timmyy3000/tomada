@@ -327,6 +327,8 @@ export interface MediaOptions {
   mediaUrl?: (absolutePath: string) => string | undefined;
   /** False when the host knows the file is gone. Undefined: not checked. */
   present?: boolean;
+  /** A file is there under its name, but not this one. */
+  other?: true;
   /** The user's answer about a file outside the workspace. */
   answer?: { state: "ask" | "refused" | "blocked" | "looking" | "ready" | "missing"; network: boolean };
   addedAt: number;
@@ -355,7 +357,9 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
   const url = outside && !opened ? undefined : o.mediaUrl?.(abs);
   const asks = status === "noPreview" && o.answer && o.answer.state !== "blocked" ? { path: abs, network: o.answer.network, refused: o.answer.state === "refused" } : undefined;
   const statusDetail =
-    status === "missing"
+    status === "missing" && o.other
+      ? `The file at ${stripVerbatim(m.path)} is another one with the same name. Put this one back, or choose Locate… to show where it is now.`
+      : status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
       : asks
         ? `It's outside this project's folder${asks.network ? ", on another computer" : ""}, at ${abs}. Choose Allow in Media to use it.`
