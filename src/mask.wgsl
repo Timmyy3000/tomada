@@ -32,7 +32,17 @@ fn between(t: texture_2d<f32>, at: vec2<f32>) -> f32 {
 // a: source pixels per grid pixel; 1 to load what is not covered instead.
 @fragment
 fn fs_load(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let v = between(one, pos.xy * m.a.xy);
+    // A mask larger than the grid is averaged over each grid pixel, so what is
+    // thinner than one still counts: a sample for every source pixel across it.
+    let n = vec2<i32>(clamp(ceil(m.a.xy), vec2<f32>(1.0), vec2<f32>(16.0)));
+    var v = 0.0;
+    for (var y = 0; y < n.y; y = y + 1) {
+        for (var x = 0; x < n.x; x = x + 1) {
+            let part = (vec2<f32>(vec2<i32>(x, y)) + vec2<f32>(0.5)) / vec2<f32>(n);
+            v = v + between(one, (floor(pos.xy) + part) * m.a.xy);
+        }
+    }
+    v = v / f32(n.x * n.y);
     return vec4<f32>(select(v, 1.0 - v, m.a.z > 0.5));
 }
 
