@@ -21,7 +21,11 @@ import styles from "./ExportDialog.module.css";
 export function ExportHost() {
   const open = useEditor((s) => s.exportOpen);
   const project = useEditor((s) => s.project);
-  return open && project ? <ExportDialog project={project} /> : null;
+  const api = useEditorApi();
+  // Each opening starts afresh, also the one Export makes of a card that is already up.
+  const [opening, setOpening] = useState(0);
+  useEffect(() => api.subscribe((s, was) => s.exportOpen && !was.exportOpen && setOpening((n) => n + 1)), [api]);
+  return open && project ? <ExportDialog key={opening} project={project} /> : null;
 }
 
 type View = "form" | "settings" | "missing";
@@ -84,14 +88,36 @@ export function ExportDialog({ project }: { project: Project }) {
     api.getState().closeExport();
     if (returnTo?.isConnected) returnTo.focus();
   };
-  // A new view takes the focus to its main control; from the card it is never taken from somewhere else in the editor.
+  // Whether the card or the dialog had the focus, read before this render changes what is on screen.
+  const inside = !!document.activeElement?.closest('[data-export], [aria-modal="true"]');
+  // A job can end by itself, also in a card opened after it began: what it ended with is taken up here.
+  const [wasExporting, setWasExporting] = useState(exporting);
+  const [cancelledElsewhere, setCancelledElsewhere] = useState(false);
+  const [copyWas, setCopyWas] = useState(copy?.status);
+  /** A copy refused while the focus was elsewhere stays a card: no dialog comes up over someone at work. */
+  const [held, setHeld] = useState(false);
+  if (wasExporting !== exporting) {
+    setWasExporting(exporting);
+    if (!exporting && !done && !cancelled.current) {
+      // A cancel from the status bar says so there; anything else is why it failed.
+      if (toast?.text.startsWith("Export cancelled")) setCancelledElsewhere(true);
+      else setFailed(toast?.text ?? "Couldn't export.");
+    }
+  }
+  if (copyWas !== copy?.status) {
+    setCopyWas(copy?.status);
+    setHeld(copyWas === "running" && copy?.status === "failed" && !inside);
+  }
+  useEffect(() => {
+    if (cancelledElsewhere) api.getState().closeExport();
+  }, [cancelledElsewhere, api]);
+  // A new view takes the focus to its main control. A card that changes by itself takes it only if it had it.
   const mounted = useRef(false);
   useEffect(() => {
     const to = document.querySelector<HTMLElement>("[data-export-focus]");
-    const now = document.activeElement;
-    if (!mounted.current || now === document.body || now === returnTo || to?.closest('[role="dialog"]')?.contains(now)) to?.focus();
+    if (!mounted.current || inside || to?.closest('[aria-modal="true"]')) to?.focus();
     mounted.current = true;
-  }, [view, tab, exporting, !!done, !!failed, copy?.status, returnTo]);
+  }, [view, tab, exporting, !!done, !!failed, copy?.status, held]);
   useEffect(() => {
     if (tab !== "project" || copySize !== null || projectBlocked || !client.projectCopySize) return;
     let live = true;
@@ -114,10 +140,9 @@ export function ExportDialog({ project }: { project: Project }) {
   const exportVideo = async () => {
     if (missing.length) return setView("missing");
     setFailed(null);
+    setCancelledElsewhere(false);
     cancelled.current = false;
-    const r = await api.getState().exportVideo({ name: fileName, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
-    // A cancel is the user's own; the status bar says nothing was saved. Anything else shows here.
-    if (!r && !cancelled.current) setFailed(api.getState().toast?.text ?? "Couldn't export.");
+    await api.getState().exportVideo({ name: fileName, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
     if (missing.length) return setView("missing");
@@ -225,6 +250,9 @@ export function ExportDialog({ project }: { project: Project }) {
             Try again
           </Button>
           <Button onClick={() => change("settings")}>Change settings</Button>
+          <Button variant="quiet" className={styles.end} onClick={close}>
+            Close
+          </Button>
         </div>
       </>,
     );
@@ -276,6 +304,33 @@ export function ExportDialog({ project }: { project: Project }) {
           </Button>
         </div>
         {unreachedNote(copy.result.path)}
+      </>,
+    );
+  }
+
+  if (tab === "project" && held && copy?.status === "failed") {
+    return card(
+      {
+        title: (
+          <>
+            <TriangleAlert size={15} aria-hidden className={styles.warnIcon} />
+            Couldn’t make the copy
+          </>
+        ),
+        sub: copy.folder,
+      },
+      <>
+        <p className={styles.said} role="alert">
+          {copy.originals?.length ? "Original media is missing or has changed." : copy.error}
+        </p>
+        <div className={styles.cardRow}>
+          <Button variant="primary" data-export-focus onClick={() => setHeld(false)}>
+            Show details
+          </Button>
+          <Button variant="quiet" className={styles.end} onClick={close}>
+            Close
+          </Button>
+        </div>
       </>,
     );
   }
@@ -563,6 +618,7 @@ function Card({ poster, title, sub, onClose, children }: { poster: string | unde
     <div
       role="dialog"
       aria-label="Export"
+      data-export
       className={styles.card}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;

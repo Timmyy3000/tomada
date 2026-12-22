@@ -1,12 +1,14 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Button, IconButton } from "../../components/Button";
+import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { IconButton } from "../../components/Button";
 import { KeyDiamond } from "../../components/KeyDiamond";
+import { eased } from "../../domain/easing";
 import type { EditOp } from "../../domain/edits";
-import { keyframesOf, positionAt, sameTarget, targetKey, valueAt } from "../../domain/properties";
+import { keyframesOf, positionAt, sameTarget, valueAt } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Ease, KeyTarget } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import styles from "./PropertiesPanel.module.css";
+import styles from "./parts.module.css";
+import { seconds } from "./parts";
 
 const EASES: { id: Extract<Ease, string>; name: string }[] = [
   { id: "linear", name: "Linear" },
@@ -14,6 +16,14 @@ const EASES: { id: Extract<Ease, string>; name: string }[] = [
   { id: "ease_out", name: "Ease out" },
   { id: "smooth", name: "Smooth" },
 ];
+
+/** One that only the agent sets, by its name: Back, Spring, or Custom for a curve of its own. */
+const easeName = (ease: Ease) => {
+  if (typeof ease !== "string") return "Custom";
+  const words = ease.replace(/_/g, " ");
+  return words[0]!.toUpperCase() + words.slice(1);
+};
+const curve = (ease: Ease) => `M${Array.from({ length: 41 }, (_, i) => `${(3 + (28 * i) / 40).toFixed(1)} ${(23 - 16 * eased(ease, i / 40)).toFixed(1)}`).join("L")}`;
 
 /** A row's keyed property, in the contract's tagged form (Position is one property, X and Y together). */
 export interface Animated {
@@ -58,7 +68,7 @@ export function Diamond({ clip, animated, disabled }: { clip: Clip; animated: An
   );
 }
 
-/** The selected key's card under its row (60334): the clip's keys, previous / next, Remove and incoming easing. */
+/** The selected key, under its row: the clip's keys, previous and next, when it is, Remove, and how the value comes to it. */
 export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animated: Animated; fps: number; disabled: string | null }) {
   const api = useEditorApi();
   const selected = useEditor((s) => s.selectedKey);
@@ -80,78 +90,70 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
   };
   const edit = (op: EditOp, text: string, undo: string) => void api.getState().edit(op, text, undo);
   const playhead = frame - clip.start;
+  const agents = !EASES.some((e) => e.id === key.ease);
   return (
-    <div className={styles.keyCard} role="group" aria-label={`${label} keyframe at ${when}`}>
-      <div className={styles.keyStrip}>
-        {/* Filled from the first key to the selected one, the playhead's flag above (60334). */}
-        <span className={styles.keyFill} style={{ left: pos(keys[0]!.at), width: `calc(${pos(key.at)} - ${pos(keys[0]!.at)})` }} aria-hidden />
-        {playhead >= lo && playhead <= hi && <span className={styles.keyPlayhead} style={{ left: pos(playhead) }} aria-hidden />}
-        {keys.map((k, j) => (
-          <button
-            key={k.at}
-            type="button"
-            className={styles.keyDot}
-            style={{ left: pos(k.at) }}
-            data-selected={j === i || undefined}
-            aria-label={`${label} keyframe at ${keyTime(clip, k.at, fps)}`}
-            aria-current={j === i || undefined}
-            onClick={() => go(k.at)}
-          />
-        ))}
-        {keys.map((k, j) => (
-          <span key={`t${k.at}`} className={styles.keyTime} style={{ left: pos(k.at) }} data-selected={j === i || undefined} aria-hidden>
-            {keyTime(clip, k.at, fps)}
-          </span>
-        ))}
+    <div className={styles.keys} role="group" aria-label={`${label} keyframe at ${when}`}>
+      <div className={styles.lane}>
+        <div className={styles.strip}>
+          {/* Filled from the first key to the selected one. */}
+          <span className={styles.keyFill} style={{ left: pos(keys[0]!.at), width: `calc(${pos(key.at)} - ${pos(keys[0]!.at)})` }} aria-hidden />
+          {playhead >= lo && playhead <= hi && <span className={styles.keyPlayhead} style={{ left: pos(playhead) }} aria-hidden />}
+          {keys.map((k, j) => (
+            <button
+              key={k.at}
+              type="button"
+              className={styles.keyDot}
+              style={{ left: pos(k.at) }}
+              data-selected={j === i || undefined}
+              aria-label={`${label} keyframe at ${keyTime(clip, k.at, fps)}`}
+              title={seconds(k.at, fps)}
+              aria-current={j === i || undefined}
+              onClick={() => go(k.at)}
+            />
+          ))}
+        </div>
       </div>
       <div className={styles.keyNav}>
         <IconButton label="Previous keyframe" disabled={i === 0} onClick={() => go(keys[i - 1]!.at)}>
           <ChevronLeft size={16} />
         </IconButton>
-        <span className={styles.keyCount}>
-          Keyframe {i + 1} of {keys.length}
-        </span>
         <IconButton label="Next keyframe" disabled={i === keys.length - 1} onClick={() => go(keys[i + 1]!.at)}>
           <ChevronRight size={16} />
         </IconButton>
-        <Button
-          variant="quiet"
-          compact
+        <span className={styles.keyCount}>
+          Key {i + 1} of {keys.length}
+        </span>
+        <span className={styles.time}>{seconds(key.at, fps)}</span>
+        <IconButton
+          label="Remove"
+          title="Remove this key"
           className={styles.keyRemove}
           disabled={!!disabled}
           onClick={() => {
             api.getState().selectKey(null);
-            edit(
-              { type: "keyframe", clipId: clip.id, target, at: key.at, remove: true },
-              `Removed the ${label} keyframe at ${when}`,
-              `Remove ${label} keyframe`,
-            );
+            edit({ type: "keyframe", clipId: clip.id, target, at: key.at, remove: true }, `Removed the ${label} keyframe at ${when}`, `Remove ${label} keyframe`);
           }}
         >
-          Remove
-        </Button>
+          <Trash2 size={14} />
+        </IconButton>
       </div>
-      <span className={styles.hint} id={`ease-${clip.id}-${targetKey(target)}`}>
-        Incoming easing
-      </span>
-      <div className={styles.segments} role="radiogroup" aria-labelledby={`ease-${clip.id}-${targetKey(target)}`}>
-        {EASES.map((e) => (
+      <div className={styles.eases} role="radiogroup" aria-label="Incoming easing">
+        {[...EASES, ...(agents ? [{ id: key.ease, name: easeName(key.ease) }] : [])].map((e) => (
           <button
-            key={e.id}
+            key={e.name}
             type="button"
             role="radio"
             aria-checked={key.ease === e.id}
-            className={styles.segment}
+            className={styles.ease}
             disabled={!!disabled}
             onClick={() =>
               key.ease !== e.id &&
-              edit(
-                { type: "keyframe", clipId: clip.id, target, at: key.at, set: { value: key.value, ease: e.id } },
-                `Set the ${label} keyframe at ${when} to ${e.name}`,
-                `Set ${label} easing`,
-              )
+              edit({ type: "keyframe", clipId: clip.id, target, at: key.at, set: { value: key.value, ease: e.id } }, `Set the ${label} keyframe at ${when} to ${e.name}`, `Set ${label} easing`)
             }
           >
+            <svg width="34" height="26" viewBox="0 0 34 26" aria-hidden>
+              <path d={curve(e.id)} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
             {e.name}
           </button>
         ))}

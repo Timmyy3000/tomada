@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -29,13 +29,27 @@ const transitions = (store: Store) => store.getState().project!.sequence.transit
 const dissolveTile = () => screen.getByRole("button", { name: /^Dissolve/ });
 
 describe("Effects: a dissolve on a cut (17C/D)", () => {
-  it("asks for a cut first, and Dissolve does nothing until then", async () => {
+  it("asks for a cut first and lists them all, those on a locked track left out; back returns to the list", async () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Transitions" }));
-    expect(screen.getByText("Point at a cut between two clips on a picture track and press + to pick a transition for it.")).toBeInTheDocument();
-    expect(dissolveTile()).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Which cut? Choose one here, or press + on it in the timeline.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Dissolve/ })).toBeNull();
+    const cuts = () => within(screen.getByRole("list", { name: "Cuts" })).getAllByRole("button").map((b) => b.textContent);
+    expect(cuts()).toEqual(["street.mov to interview-b.mp4 0:06", "interview-b.mp4 to beach-01.mov 0:24"]);
+    await user.click(screen.getByRole("button", { name: /^street\.mov to/ }));
+    expect(store.getState().selectedCut).toEqual(CUT);
     await user.click(dissolveTile());
-    expect(store.getState().transitionPreview).toBeNull();
+    await user.click(screen.getByRole("button", { name: "All cuts" }));
+    expect(store.getState()).toMatchObject({ selectedCut: null, transitionPreview: null });
+    await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 } }, "x"));
+    expect(cuts()[0]).toBe("street.mov to interview-b.mp4 Dissolve, 0:06");
+    await user.click(screen.getByRole("button", { name: /^street\.mov to/ }));
+    expect(store.getState().selectedTransitionId).toBe("tr1");
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(transitions(store)).toBeUndefined());
+    const p = store.getState().project!;
+    act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, tracks: p.sequence.tracks.map((t) => ({ ...t, locked: true })) } } }));
+    expect(screen.queryByRole("list", { name: "Cuts" })).toBeNull();
   });
 
   it("opens Transitions for a picked cut and previews 12 frames, 6 a side; Cancel saves nothing", async () => {

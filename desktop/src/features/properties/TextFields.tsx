@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { FieldWhy, isTheirs, useDraft, type Began } from "../../components/useDraft";
 import css from "./LayerProperties.module.css";
-import styles from "./PropertiesPanel.module.css";
 
 /** What a text says. Enter or leaving the field saves it, Shift and Enter starts a line; left empty, it stays as it was. */
 export function WordsField({ words, disabled, onCommit }: { words: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
@@ -37,7 +36,7 @@ export function ColorField({ color, disabled, onCommit }: { color: string; disab
     const typed = text.trim().replace("#", "").toLowerCase();
     if (!typed) return null;
     const hex = `#${/^[0-9a-f]{3}$/.test(typed) ? [...typed].map((c) => c + c).join("") : typed}`;
-    if (!/^#[0-9a-f]{6}$/.test(hex)) return { why: "Type a colour as six digits or letters from A to F, like #FF8800." };
+    if (!/^#[0-9a-f]{6}$/.test(hex)) return { why: "Type a colour as six digits or letters from A to F, like FF8800." };
     return hex === shown ? null : { value: hex };
   }, onCommit);
   const swatch = useRef<HTMLInputElement>(null);
@@ -53,14 +52,14 @@ export function ColorField({ color, disabled, onCommit }: { color: string; disab
   useEffect(() => void (swatch.current!.value = color), [color]);
   return (
     <>
-      <span className={`${styles.unitField} ${css.color}`}>
+      <span className={css.color}>
         <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
         <input
           type="text"
           aria-label="Colour"
           aria-invalid={draft.why ? true : undefined}
           spellCheck={false}
-          value={draft.text ?? color.toUpperCase()}
+          value={draft.text ?? color.slice(1).toUpperCase()}
           disabled={disabled}
           onChange={(e) => draft.type(e.currentTarget.value)}
           onKeyDown={(e) => {

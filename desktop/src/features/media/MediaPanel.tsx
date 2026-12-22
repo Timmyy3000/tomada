@@ -14,7 +14,7 @@ import type { ImportResult } from "../../adapter/client";
 import { selectUsedAssetIds, useEditor, useEditorApi } from "../../state/store";
 import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { EffectsPanel } from "../effects/EffectsPanel";
-import { TextPanel } from "../captions/TextPanel";
+import { CaptionsPanel } from "../captions/CaptionsPanel";
 import { MEDIA_COLLAPSE_ID, RAIL_MEDIA_ID, setMediaCollapsed, useMediaOpen } from "./ToolRail";
 import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
@@ -448,7 +448,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const tabStop = activeIdx >= drawn.from && activeIdx < drawn.to ? activeIdx : drawn.from;
 
   if (docked && effects) return <EffectsPanel />;
-  if (docked && captions) return <TextPanel />;
+  if (docked && captions) return <CaptionsPanel />;
 
   return (
     <div
