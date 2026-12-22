@@ -103,6 +103,9 @@ import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
+import { track } from "./track";
+import { moveInTime } from "../../domain/layerEdits";
+import { barsFor, groupsOf } from "../../domain/layers";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -180,34 +183,6 @@ function moveReadout(project: Project, plan: MovePlan, draggedId: Id): string {
     ? placementConsequence({ ...seq, tracks: plan.placement.tracks }, project.media, plan.placement.rows[picture.id]!, picture.start + plan.delta, clipEnd(picture) + plan.delta, moving)
     : null;
   return [landing, consequence].filter(Boolean).join(" · ");
-}
-
-/** Window-level pointer tracking with Escape to cancel. */
-function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => void, onCancel: () => void) {
-  const stop = () => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", cancel);
-    window.removeEventListener("keydown", key, true);
-  };
-  const up = (e: PointerEvent) => {
-    stop();
-    onUp(e);
-  };
-  const cancel = () => {
-    stop();
-    onCancel();
-  };
-  const key = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    e.stopPropagation();
-    cancel();
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", cancel);
-  window.addEventListener("keydown", key, true);
 }
 
 /**
@@ -502,6 +477,12 @@ function TimelineBody({ project }: { project: Project }) {
       if (await s.edit({ type: "removeCue", cueId: cue.id }, `Deleted the caption at ${when}`, "Delete caption")) s.selectCue(null);
       return;
     }
+    const layers = (s.project.sequence.layers ?? []).filter((l) => s.selectedLayerIds.includes(l.id) && !l.locked);
+    if (layers.length) {
+      const name = barsFor(groupsOf(s.project.sequence.layers!, s.project.sequence.fps), s.selectedLayerIds)?.at(-1)?.label ?? `${layers.length} layers`;
+      await s.edit({ type: "removeLayers", ids: layers.map((l) => l.id) }, `Deleted ${name}`, `Delete ${name}`);
+      return;
+    }
     if (s.selectedClipIds.length === 0) return;
     const locked = new Set(s.project.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
     const ids = s.project.sequence.clips.filter((c) => s.selectedClipIds.includes(c.id) && !locked.has(c.trackId)).map((c) => c.id);
@@ -513,6 +494,12 @@ function TimelineBody({ project }: { project: Project }) {
   const nudge = useCallback(
     async (dir: number) => {
       const s = api.getState();
+      const bar = s.selectedLayerIds.length ? barsFor(groupsOf(s.project?.sequence.layers ?? [], s.project?.sequence.fps ?? 30), s.selectedLayerIds)?.at(-1) : undefined;
+      if (bar && !bar.layers.some((l) => l.locked)) {
+        const { changes, by } = moveInTime(bar, dir);
+        if (changes.length) await s.edit({ type: "layers", changes }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
+        return;
+      }
       if (!s.project || s.selectedClipIds.length === 0) return;
       // Frame nudges ignore snapping.
       const { delta } = moveDelta({ ...ctx(), snapping: false }, s.selectedClipIds, dir);
@@ -1154,7 +1141,8 @@ function TimelineBody({ project }: { project: Project }) {
   };
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
   const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
-  const canDelete = editable && api.getState().unsupported("delete") === null;
+  const layerPicked = useEditor((s) => s.selectedLayerIds.length > 0 && !!s.project?.sequence.layers?.some((l) => !l.locked && s.selectedLayerIds.includes(l.id)));
+  const canDelete = layerPicked || (editable && api.getState().unsupported("delete") === null);
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;

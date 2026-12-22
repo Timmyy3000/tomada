@@ -93,6 +93,16 @@
 /* Over the engine's frame: clicks that select text and graphics, and the box round what is selected. */
 .picker { position: absolute; inset: 0; z-index: 5; }
 .picked { position: absolute; margin: -4px; padding: 4px; box-sizing: content-box; border: 2px solid var(--color-accent); border-radius: 3px; pointer-events: none; }
+/* By hand: the box moves it, a corner resizes it. The corner's reach is wider than what is drawn. */
+.picked[data-editable] { pointer-events: auto; cursor: move; touch-action: none; }
+.corner { position: absolute; width: 20px; height: 20px; }
+.corner::before { content: ""; position: absolute; inset: 5px; box-sizing: border-box; border: 2px solid var(--color-accent); border-radius: 2px; background: #fff; }
+.corner[data-corner^="n"] { top: -11px; }
+.corner[data-corner^="s"] { bottom: -11px; }
+.corner[data-corner$="w"] { left: -11px; }
+.corner[data-corner$="e"] { right: -11px; }
+.corner:is([data-corner="nw"], [data-corner="se"]) { cursor: nwse-resize; }
+.corner:is([data-corner="ne"], [data-corner="sw"]) { cursor: nesw-resize; }
 /* The group a selected layer is part of. */
 .around { position: absolute; margin: -9px; padding: 8px; box-sizing: content-box; border: 1px dashed rgb(255 255 255 / 0.75); outline: 1px dashed rgb(0 0 0 / 0.35); border-radius: 4px; pointer-events: none; }
 /* A timeline layer: its box is placed in frame percentages; the picture fills it (framing already sized it). */

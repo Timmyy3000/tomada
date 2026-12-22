@@ -287,15 +287,199 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     fireEvent.pointerDown(bar(/^We, 2 layers/), { button: 0 });
     expect(screen.getByText("Text · 0:01.0 – 0:03.3")).toBeInTheDocument();
-    expect(screen.getByText("Scale").nextElementSibling).toHaveTextContent("50 %");
+    expect(screen.getByText("Scale").nextElementSibling).toHaveTextContent("%");
+    expect(screen.getByLabelText("Scale in percent")).toHaveValue("50");
     expect(within(screen.getByRole("list", { name: "Animation" })).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Fades in0:01.0", "Moves up into place0:01.0", "Orange, then white0:01.3"]);
     fireEvent.click(screen.getByRole("button", { name: "We are" })); // the link to its group
     expect(store.getState().selectedLayerIds).toHaveLength(3);
     const inside = within(screen.getByRole("list", { name: "In this group" }));
     expect(inside.getAllByRole("button").map((b) => b.textContent)).toEqual(["We2", "are"]);
-    expect(screen.getByText("Position").nextElementSibling).toHaveTextContent("X 10 pxY 20 px");
-    expect(screen.getByText("Scale").nextElementSibling).toHaveTextContent("Mixed");
+    expect(screen.getByLabelText("Position X in pixels")).toHaveValue("10");
+    expect(screen.getByLabelText("Scale in percent")).toHaveValue("100");
     fireEvent.click(inside.getByRole("button", { name: "are" }));
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]);
+  });
+
+  it("changes a word by hand in Properties, each change one undo", async () => {
+    const { store } = await setup();
+    const now = (key: string) => store.getState().project!.sequence.layers!.slice(1, 4).map((l) => (l as unknown as Record<string, unknown>)[key]);
+    const type = async (label: string, value: string) => {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      await act(async () => void fireEvent.blur(screen.getByLabelText(label)));
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
+    fireEvent.pointerDown(bar(/^We, 2 layers/), { button: 0 });
+    await type("Words", "They");
+    expect(now("words")).toEqual(["They", "They", "are"]);
+    await type("Words", "  ");
+    expect(screen.getByLabelText("Words")).toHaveValue("They");
+    await type("Size in pixels", "90");
+    expect(now("size")).toEqual([90, 90, 124]);
+    await type("Colour", "00FF00");
+    expect(now("color")).toEqual(["#ff6a4d", "#00ff00", "#ffffff"]);
+    await type("Colour", "green");
+    expect(screen.getByLabelText("Colour")).toHaveValue("#00FF00");
+    // The swatch: saved when the system's picker is left, not on its every move.
+    const swatch = screen.getByLabelText<HTMLInputElement>("Pick a colour");
+    fireEvent.input(swatch, { target: { value: "#0000ff" } });
+    expect(now("color")[1]).toBe("#00ff00");
+    await act(async () => void swatch.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(now("color")[1]).toBe("#0000ff");
+    await type("Scale in percent", "150");
+    await type("Opacity in percent", "250");
+    expect([now("scale"), now("opacity")]).toEqual([[150, 150, undefined], [100, 100, 100]]);
+    await act(async () => void fireEvent.click(bar(/^Reset Transform on/)));
+    expect(now("scale")).toEqual([100, 100, undefined]);
+    await act(() => store.getState().undo());
+    expect(now("scale")).toEqual([150, 150, undefined]);
+    await act(async () => void fireEvent.click(bar(/^End \+1 frame$/)));
+    expect(now("end")).toEqual([40, 101, 100]);
+  });
+
+  it("changes, and deletes, everything in a group as one undo", async () => {
+    const { store } = await setup();
+    const layers = () => store.getState().project!.sequence.layers!;
+    fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
+    fireEvent.change(screen.getByLabelText("Position X in pixels"), { target: { value: "110" } });
+    await act(async () => void fireEvent.blur(screen.getByLabelText("Position X in pixels")));
+    expect(layers().map((l) => l.x)).toEqual([0, 110, 110, 190, 0]);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Delete group" })));
+    expect(layers().map((l) => l.id)).toEqual(["shade-1", "under-1"]);
+    expect(store.getState().selectedLayerIds).toEqual([]);
+    await act(() => store.getState().undo());
+    expect(layers().map((l) => l.x)).toEqual([0, 110, 110, 190, 0]);
+  });
+
+  it("holds a locked layer's values", async () => {
+    await setup(null, RAW.map((l) => ({ ...l, locked: true })));
+    fireEvent.pointerDown(bar(/^Shade, graphic/), { button: 0 });
+    expect(screen.getByText("Shade is locked.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Position X in pixels")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
+  });
+
+  describe("by hand on the timeline", () => {
+    /** From a press on an element to where it is let go, in px; `on` is looked at while it is held. */
+    const drag = async (el: Element, by: number, on?: () => void, end: "up" | "Escape" = "up") => {
+      fireEvent.pointerDown(el, { button: 0, clientX: 500 });
+      fireEvent.pointerMove(window, { clientX: 500 + by });
+      on?.();
+      await act(async () => void (end === "up" ? fireEvent.pointerUp(window, { clientX: 500 + by }) : fireEvent.keyDown(window, { key: "Escape" })));
+    };
+    const edge = (name: RegExp, at: "start" | "end") => bar(name).querySelector(`[data-edge="${at}"]`)!;
+    const ready = async () => {
+      const it = await setup();
+      it.store.setState({ snapping: false, zoom: 40 });
+      fireEvent.click(await screen.findByRole("button", { name: "Open We are" }));
+      const line = bar(/^We are, 3 layers/);
+      const ppf = (parseFloat(line.style.width) + 2) / 70;
+      const times = () => it.store.getState().project!.sequence.layers!.map((l) => [l.start, l.end]);
+      const left = (name: RegExp) => Math.round(parseFloat(bar(name).style.left) / ppf);
+      return { ...it, ppf, times, left };
+    };
+
+    it("moves a group with everything in it, following the hand, as one undo", async () => {
+      const { store, ppf, times, left } = await ready();
+      const before = times();
+      await drag(bar(/^We are, 3 layers/), 10 * ppf, () => {
+        expect([left(/^We are, 3/), left(/^We, 2/), left(/^are, text/)]).toEqual([40, 40, 55]);
+        expect(times()).toEqual(before);
+      });
+      expect(times()).toEqual([[30, 960], [40, 50], [50, 110], [55, 110], [0, 60]]);
+      expect(left(/^We are, 3/)).toBe(40);
+      await act(() => store.getState().undo());
+      expect(times()).toEqual(before);
+      await drag(bar(/^We are, 3 layers/), 10 * ppf, undefined, "Escape");
+      expect(times()).toEqual(before);
+      expect(left(/^We are, 3/)).toBe(30);
+    });
+
+    it("trims by an edge, a click only selects, and the razor leaves it", async () => {
+      const { store, ppf, times } = await ready();
+      await drag(edge(/^are, text/, "end"), -20 * ppf);
+      expect(times()[3]).toEqual([45, 80]);
+      await drag(edge(/^We are, 3 layers/, "end"), 5 * ppf);
+      expect(times().slice(1, 4)).toEqual([[30, 40], [40, 105], [45, 80]]);
+      const now = times();
+      await drag(bar(/^are, text/), 1);
+      act(() => store.getState().setTool("razor"));
+      await drag(bar(/^are, text/), 10 * ppf);
+      expect(times()).toEqual(now);
+    });
+
+    it("snaps to another layer's edge", async () => {
+      const { store, ppf, times } = await ready();
+      store.setState({ snapping: true, frame: 900 });
+      // 'are' comes on a little after 'We' settles at 40.
+      await drag(edge(/^are, text/, "start"), -5 * ppf + 1, () => expect(document.querySelector("[class*=snapLine]")).not.toBeNull());
+      expect(times()[3]).toEqual([40, 100]);
+      expect(document.querySelector("[class*=snapLine]")).toBeNull();
+    });
+
+    it("deletes what is selected with the Delete key, and moves it by a frame with Alt and an arrow", async () => {
+      const { store, times } = await ready();
+      fireEvent.pointerDown(bar(/^are, text/), { button: 0 });
+      expect(screen.getByRole("button", { name: "Delete selection" })).toBeEnabled();
+      await act(async () => void fireEvent.keyDown(document.body, { key: "ArrowRight", altKey: true }));
+      expect(times()[3]).toEqual([46, 101]);
+      await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
+      expect(store.getState().project!.sequence.layers!.map((l) => l.id)).not.toContain("line-are-3");
+    });
+  });
+
+  describe("by hand in the picture", () => {
+    const shown = () => document.querySelector<HTMLElement>("[data-layer-box]")!;
+    const at = () => [shown().style.left, shown().style.top, shown().style.width].map((v) => Math.round((parseFloat(v) / 100) * (v === shown().style.top ? 1080 : 1920)));
+    const layer = (store: Awaited<ReturnType<typeof setup>>["store"], id: string) => store.getState().project!.sequence.layers!.find((l) => l.id === id)!;
+    const pressed = async () => {
+      const it = await setup();
+      click(500, 150);
+      await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));
+      return it;
+    };
+
+    it("moves what is selected with the hand, and asks where it is once let go", async () => {
+      const { store, layerBox } = await pressed();
+      layerBox.mockClear();
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 550, clientY: 130 });
+      expect(at()).toEqual([450, 80, 200]);
+      expect(layer(store, "line-are-3").x).toBe(90);
+      expect(layerBox).not.toHaveBeenCalled();
+      BOXES["line-are-3"] = { x0: 450, y0: 80, x1: 650, y1: 180 };
+      await act(async () => void fireEvent.pointerUp(window));
+      await vi.waitFor(() => expect(layerBox).toHaveBeenCalled());
+      expect([layer(store, "line-are-3").x, layer(store, "line-are-3").y]).toEqual([140, 0]);
+      expect(at()).toEqual([450, 80, 200]);
+      BOXES["line-are-3"] = { x0: 400, y0: 100, x1: 600, y1: 200 };
+    });
+
+    it("resizes by a corner about the opposite one, and Escape puts it back", async () => {
+      const { store } = await pressed();
+      const corner = (c: string) => document.querySelector(`[data-corner="${c}"]`)!;
+      fireEvent.pointerDown(corner("se"), { button: 0, clientX: 600, clientY: 200 });
+      fireEvent.pointerMove(window, { clientX: 700, clientY: 250 });
+      expect(at()).toEqual([400, 100, 300]);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(at()).toEqual([400, 100, 200]);
+      fireEvent.pointerDown(corner("nw"), { button: 0, clientX: 400, clientY: 100 });
+      fireEvent.pointerMove(window, { clientX: 500, clientY: 150 });
+      await act(async () => void fireEvent.pointerUp(window));
+      const are = layer(store, "line-are-3");
+      expect([are.size, are.x, are.y]).toEqual([62, 345, 110]);
+    });
+
+    it("still selects what is clicked inside the box, and holds a locked layer", async () => {
+      const { store } = await setup();
+      fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
+      await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));
+      await vi.waitFor(() => expect(at()[2]).toBe(500));
+      click(500, 150);
+      await act(async () => void fireEvent.pointerUp(window));
+      await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+      await act(async () => void (await store.getState().edit({ type: "layerState", ids: ["line-are-3"], patch: { locked: true } }, "Locked")));
+      await vi.waitFor(() => expect(shown()).not.toHaveAttribute("data-editable"));
+      expect(document.querySelector("[data-corner]")).toBeNull();
+    });
   });
 });

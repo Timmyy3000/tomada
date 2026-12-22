@@ -23,6 +23,10 @@ export interface Layer {
   opacity: number;
   /** Per cent; absent is 100. */
   scale?: number;
+  /** It has no end of its own: it is there to the end of the film. */
+  open?: true;
+  /** What has keyframes of its own, more than one. */
+  keyed?: ("position" | "scale" | "opacity")[];
   /** What its motion does and when, in words. */
   animation?: { at: Frames; what: string }[];
   /** Under the clips of this video track (0 is the lowest) and of those above it; absent is over every clip. */

@@ -1,11 +1,14 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
-import { groupsOf, rowsOf, stateOf, type LayerBar, type LayerRow } from "../../domain/layers";
+import { moveInTime, patched, trimTo, type LayerChange } from "../../domain/layerEdits";
+import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
-import type { Id, Sequence } from "../../domain/types";
+import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { LayerMenu, LayerSwitches } from "./LayerState";
-import { timeToX } from "./timelineMath";
+import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
+import { snapThresholdFrames, timeToX, trimZoneWidth } from "./timelineMath";
+import { track } from "./track";
 import { inView, type Viewport } from "./viewport";
 import styles from "./Timeline.module.css";
 import css from "./LayerRows.module.css";
@@ -29,6 +32,23 @@ export function useLayerRows(seq: Sequence): { over: LayerRow[]; below: Map<numb
   }, [groups, open]);
 }
 
+/** A bar being moved or trimmed: its layers as they would be, and the edge it has snapped to. */
+interface Drag {
+  layers: Map<Id, Layer>;
+  /** How far all of it moves; 0 while it is trimmed. */
+  by: Frames;
+  guide: Frames | null;
+}
+
+/** The bar as the hand has it now; one with nothing in the drag is the same object, so it doesn't render again. */
+function held(bar: LayerBar, drag: Drag | null): LayerBar {
+  if (!drag || !bar.layers.some((l) => drag.layers.has(l.id))) return bar;
+  const now = bar.layers.map((l) => drag.layers.get(l.id) ?? l);
+  return { ...bar, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + drag.by })) } : {}) };
+}
+
+type Grip = "move" | "start" | "end";
+
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
@@ -39,6 +59,48 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const grab = useCallback(
+    (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => {
+      const s = api.getState();
+      if (s.tool !== "select" || s.unsupported("layers") || bar.layers.some((l) => l.locked)) return;
+      const from = e.clientX;
+      const { sequence: seq, media } = s.project!;
+      const mine = new Set(bar.layers.map((l) => l.id));
+      const others = [...new Set((seq.layers ?? []).filter((l) => !mine.has(l.id)).flatMap((l) => [l.start, l.end]))].map((frame) => ({ frame, label: "" }));
+      const targets = [...snapTargets(seq, media, [], s.frame), ...others];
+      const edges = grip === "move" ? [bar.start, bar.end] : [bar[grip]];
+      const plan = (raw: Frames): { changes: LayerChange[]; by: Frames } => {
+        if (grip === "move") return moveInTime(bar, raw);
+        const { changes, at } = trimTo(bar, grip, bar[grip] + raw);
+        return { changes, by: at - bar[grip] };
+      };
+      let now: { changes: LayerChange[]; by: Frames } | null = null;
+      let shown: Drag | null = null;
+      track(
+        (ev) => {
+          if (!now && Math.abs(ev.clientX - from) < 3) return;
+          const raw = Math.round((ev.clientX - from) / ppf);
+          const snap = api.getState().snapping ? nearestSnap(edges.map((x) => x + raw), targets, snapThresholdFrames(ppf)) : null;
+          const to = raw + (snap?.offset ?? 0);
+          now = plan(to);
+          const patches = new Map(now.changes.map((c) => [c.id, c.patch]));
+          shown = { layers: new Map(bar.layers.filter((l) => patches.has(l.id)).map((l) => [l.id, patched(l, patches.get(l.id)!)])), by: grip === "move" ? now.by : 0, guide: snap && now.by === to ? snap.target.frame : null };
+          setDrag(shown);
+        },
+        () => {
+          if (!now?.changes.length) return setDrag(null);
+          const left = { ...shown!, guide: null };
+          setDrag(left);
+          const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
+          // It stays where it was let go until the project says so too.
+          void api.getState().edit({ type: "layers", changes: now.changes }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`).finally(() => setDrag((d) => (d === left ? null : d)));
+        },
+        () => setDrag(null),
+      );
+    },
+    [api, ppf],
+  );
   const [menu, setMenu] = useState<{ bar: LayerBar; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   // Drawn wherever it is: a bar that goes takes the keyboard's place on the page with it.
@@ -50,7 +112,8 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
       {/* Behind an open group's contents, as wide as the group. */}
       {rows.flatMap((row, i) => {
         let from = i + 1;
-        return (row.opened ?? []).map(({ bar, rows: n }) => {
+        return (row.opened ?? []).map(({ bar: still, rows: n }) => {
+          const bar = held(still, drag);
           const y = top + from * step - gap;
           from += n;
           if (y > view.y1 || y + n * step < view.y0) return null;
@@ -84,7 +147,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
                 if (e.target === e.currentTarget && e.button === 0 && !picking) api.getState().selectClips([]);
               }}
             >
-              {inView(row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)], (b) => b.key === focused).map((bar) => (
+              {inView(drag ? row.bars.map((b) => held(b, drag)) : row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)], (b) => b.key === focused).map((bar) => (
                 <Bar
                   key={bar.key}
                   bar={bar}
@@ -96,22 +159,26 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
                   sticks={timeToX(bar.start, ppf) < view.left}
                   picking={picking}
                   onMenu={setMenu}
+                  onGrab={grab}
                 />
               ))}
             </div>
           </div>
         );
       })}
+      {drag?.guide != null && <span className={styles.snapLine} style={{ left: headerWidth + timeToX(drag.guide, ppf) - 1, top: 0, bottom: 0 }} aria-hidden />}
       {menu && <LayerMenu name={menu.bar.label} layers={menu.bar.layers} at={menu} onClose={closeMenu} />}
     </div>
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void }) {
+const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
+  // A bar too short for both edges and a middle only moves; Properties trims it.
+  const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
   const Arrow = open ? ChevronDown : ChevronRight;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
@@ -143,6 +210,8 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         if (e.button !== 0) return;
         e.stopPropagation(); // the lane behind starts a marquee or clears the selection
         onSelect();
+        // Its edge zones trim it, the rest moves it.
+        if (!picking) onGrab(e, bar, ((e.target as HTMLElement).dataset.edge as Grip | undefined) ?? "move");
       }}
       onDoubleClick={onToggle}
       onKeyDown={(e) => {
@@ -177,6 +246,12 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         )}
         {width > NAME_MIN && <span className={css.text}>{bar.label}</span>}
       </span>
+      {!picking && locked === false && zone > 0 && (
+        <>
+          <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />
+          <span className={styles.handle} style={{ width: zone }} data-edge="end" aria-hidden />
+        </>
+      )}
       {many && width > COUNT_MIN && (
         <span className={css.count} aria-hidden>
           {bar.layers.length}

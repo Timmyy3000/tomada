@@ -240,6 +240,12 @@ export type EngineOp =
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_clip_gain"; clip: string; gain_db: number }
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
+  | { op: "update_text"; id: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
+  | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
+  | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null }
+  | { op: "remove_layer"; id: string }
+  | { op: "set_keyframes"; layer: string; property: "position" | "scale"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }
+  | { op: "clear_keyframes"; layer: string; property: "scale" }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
   | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }

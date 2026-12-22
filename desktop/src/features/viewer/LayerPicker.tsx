@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { clipEnd } from "../../domain/edits";
+import { growAbout, moveBy, type LayerChange } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
+import { track } from "../timeline/track";
 import { LayerBoxes, type Box } from "./layerBoxes";
 import styles from "./Viewer.module.css";
 
@@ -31,12 +33,29 @@ function behindFootage(project: Project, l: Layer, box: Box, frame: Frames): boo
   });
 }
 
+const CORNERS = ["nw", "ne", "sw", "se"] as const;
+/** The box and the change as the pointer has gone by dx, dy canvas px from a press on it: moved, or by a corner bigger or smaller about the opposite one. */
+export function dragged(box: Box, corner: (typeof CORNERS)[number] | undefined, dx: number, dy: number): { box: Box; move?: [number, number]; grow?: [number, { x: number; y: number }] } {
+  if (!corner) {
+    const [x, y] = [Math.round(dx), Math.round(dy)];
+    return { box: { x0: box.x0 + x, y0: box.y0 + y, x1: box.x1 + x, y1: box.y1 + y }, move: [x, y] };
+  }
+  const [w, h] = [box.x1 - box.x0, box.y1 - box.y0];
+  const [right, down] = [corner[1] === "e" ? 1 : -1, corner[0] === "s" ? 1 : -1];
+  const about = { x: right > 0 ? box.x0 : box.x1, y: down > 0 ? box.y0 : box.y1 };
+  // Along the diagonal, as a picture keeps its shape; never to nothing.
+  const by = Math.max(0.05, 1 + (dx * right * w + dy * down * h) / (w * w + h * h));
+  const at = (v: number, o: number) => o + (v - o) * by;
+  return { box: { x0: at(box.x0, about.x), y0: at(box.y0, about.y), x1: at(box.x1, about.x), y1: at(box.y1, about.y) }, grow: [by, about] };
+}
+
 /** What is selected, whatever it is: another value once anyone has selected anything since. */
 const selection = (s: EditorState) => [s.selectedLayerIds, s.selectedClipIds, s.selectedCueId, s.selectedCut, s.selectedTransitionId, s.selectedAssetId];
 
 /**
  * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it, with
- * a dashed one round the group it is part of. The engine says where each layer's ink is in this frame (layerBoxes.ts).
+ * a dashed one round the group it is part of. Dragging the box moves it and a corner resizes it: the box goes with the
+ * hand, and the picture is drawn anew when it is let go. The engine says where each layer's ink is in this frame (layerBoxes.ts).
  */
 export function LayerPicker({ project, frame }: { project: Project; frame: Frames }) {
   const api = useEditorApi();
@@ -61,6 +80,9 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   const shown = here.filter((l) => selected.includes(l.id)).map((l) => l.id);
   const rest = parent ? here.filter((l) => parent.layers.includes(l)).map((l) => l.id) : [];
   const key = `${shown.join("|")}/${rest.join("|")}`;
+  // Where the hand has put it: shown until the engine says where it is after the edit.
+  const [held, setHeld] = useState<Box | null>(null);
+  const holding = useRef(false);
   useEffect(() => {
     let live = true;
     setBox(null);
@@ -74,6 +96,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         got.push(b);
         setBox(union(got));
       }
+      if (!holding.current) setHeld(null);
       if (rest.length < 2 || rest.length > MEASURED) return;
       const all = await Promise.all(rest.map((id) => boxes.box(id)));
       if (live && !all.includes(undefined)) setAround(union(all.filter((b) => !!b)));
@@ -92,10 +115,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   }, [over, picking, here, boxes]);
 
   const clicks = useRef(0);
-  const pick = async (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || picking) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const [x, y] = [((e.clientX - r.left) / r.width) * seq.frame.width, ((e.clientY - r.top) / r.height) * seq.frame.height];
+  const pick = async (x: number, y: number) => {
     const mine = ++clicks.current;
     // At once: finding what is under the pointer can take a moment.
     api.getState().selectLayers([]);
@@ -122,13 +142,60 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     if (whole) select(whole);
   };
 
+  const bar = path?.at(-1);
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !api.getState().unsupported("layers");
+  const press = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || picking) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const per = seq.frame.width / r.width;
+    const [x, y] = [(e.clientX - r.left) * per, (e.clientY - r.top) * per];
+    const [fromX, fromY] = [e.clientX, e.clientY];
+    const now = held ?? box;
+    const corner = (e.target as HTMLElement).dataset.corner as (typeof CORNERS)[number] | undefined;
+    if (!editable || !now || (!corner && (x < now.x0 || x > now.x1 || y < now.y0 || y > now.y1))) return void pick(x, y);
+    e.preventDefault();
+    let to: ReturnType<typeof dragged> | null = null;
+    const stop = () => {
+      holding.current = false;
+      setHeld(null);
+    };
+    track(
+      (ev) => {
+        const [dx, dy] = [ev.clientX - fromX, ev.clientY - fromY];
+        if (!to && Math.hypot(dx, dy) < 3) return;
+        holding.current = true;
+        to = dragged(now, corner, dx * per, dy * per);
+        setHeld(to.box);
+      },
+      () => {
+        // Not dragged: a click, on what is under it.
+        if (!to) return corner ? undefined : void pick(x, y);
+        const changes: LayerChange[] = to.move ? moveBy(bar, ...to.move) : growAbout(bar, ...to.grow!);
+        if (to.move ? !to.move[0] && !to.move[1] : to.grow![0] === 1) return stop();
+        holding.current = false;
+        const [done, what] = to.move ? [`Moved ${bar.label}`, `Move ${bar.label}`] : [`Made ${bar.label} ${to.grow![0] < 1 ? "smaller" : "bigger"}`, `Resize ${bar.label}`];
+        void api
+          .getState()
+          .edit({ type: "layers", changes }, done, what)
+          .then((ok) => {
+            if (!ok) stop();
+          });
+      },
+      stop,
+    );
+  };
+
   if (!here.length || !client.layerBox) return null;
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   const place = (b: Box) => ({ left: pct(b.x0, seq.frame.width), top: pct(b.y0, seq.frame.height), width: pct(b.x1 - b.x0, seq.frame.width), height: pct(b.y1 - b.y0, seq.frame.height) });
   return (
-    <div className={styles.picker} onPointerDown={(e) => void pick(e)} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
+    <div className={styles.picker} onPointerDown={press} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
       {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
-      {box && <div className={styles.picked} style={place(box)} data-layer-box aria-hidden />}
+      {(held ?? box) && (
+        <div className={styles.picked} style={place((held ?? box)!)} data-layer-box data-editable={editable || undefined} aria-hidden>
+          {editable && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
+        </div>
+      )}
     </div>
   );
 }

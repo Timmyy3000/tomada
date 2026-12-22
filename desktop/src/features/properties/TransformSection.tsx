@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Minus, Plus } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import type { EditOp } from "../../domain/edits";
 import { framedSize, framingOf, keyframesOf, positionAt, sameTarget, targetKey, valueAt, type NumberTarget } from "../../domain/properties";
@@ -149,7 +149,7 @@ export function NumberField({ label, value, unit, disabled, onCommit }: { label:
 }
 
 /** Opacity's slider: saved once, on release. */
-function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
+export function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled: boolean; onCommit: (v: number) => void }) {
   const [draft, setDraft] = useState<number | null>(null);
   const end = () => {
     if (draft === null) return;
@@ -171,6 +171,21 @@ function OpacitySlider({ value, disabled, onCommit }: { value: number; disabled:
       onKeyUp={end}
       onBlur={end}
     />
+  );
+}
+
+/** A time with − and + for one frame. */
+export function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
+  return (
+    <span className={styles.stepper}>
+      <IconButton className={styles.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
+        <Minus size={14} />
+      </IconButton>
+      <span className={styles.tc}>{value}</span>
+      <IconButton className={styles.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
+        <Plus size={14} />
+      </IconButton>
+    </span>
   );
 }
 

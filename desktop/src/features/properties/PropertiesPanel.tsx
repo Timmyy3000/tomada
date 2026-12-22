@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Minus, Plus, Trash2 } from "lucide-react";
-import { Button, IconButton } from "../../components/Button";
+import { Trash2 } from "lucide-react";
+import { Button } from "../../components/Button";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { formatDuration, formatTimecode } from "../../domain/time";
@@ -11,7 +11,7 @@ import styles from "./PropertiesPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { EffectsSection } from "./EffectsSection";
 import { isPictureClip } from "../effects/EffectsPanel";
-import { TransformSection } from "./TransformSection";
+import { Stepper, TransformSection } from "./TransformSection";
 import { CaptionStyleSection } from "../captions/CaptionStyleSection";
 import { CutProperties, PairThumb, TransitionProperties } from "./TransitionProperties";
 
@@ -31,7 +31,7 @@ export function PropertiesPanel() {
   const links = new Set(clips.map((c) => c.linkId ?? c.id));
   const cue = cueId ? project.sequence.captions?.cues.find((c) => c.id === cueId) : undefined;
   let body: ReactNode;
-  if (layerIds.length) body = <LayerProperties project={project} ids={layerIds} />;
+  if (layerIds.length) body = <LayerProperties key={layerIds[0]} project={project} ids={layerIds} />;
   else if (cue) body = <CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} />;
   else if (transition) body = <TransitionProperties project={project} transition={transition} />;
   else if (selectedCut) body = <CutProperties project={project} cut={selectedCut} />;
@@ -162,20 +162,6 @@ function ClipProperties({ project, clip }: { project: Project; clip: Clip }) {
         </Button>
       </div>
     </>
-  );
-}
-
-function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
-  return (
-    <span className={styles.stepper}>
-      <IconButton className={styles.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
-        <Minus size={14} />
-      </IconButton>
-      <span className={styles.tc}>{value}</span>
-      <IconButton className={styles.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
-        <Plus size={14} />
-      </IconButton>
-    </span>
   );
 }
 

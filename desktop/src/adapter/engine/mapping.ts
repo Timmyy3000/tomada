@@ -5,6 +5,7 @@ import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import type { Layer } from "../../domain/layers";
 import { animationOf, type RawLane, type RawMotion } from "./layerMotion";
+import { layerOps, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
@@ -105,7 +106,12 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
     const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
-    const scale = typeof l.scale === "object" ? l.scale?.x : l.scale;
+    // One key is a fixed value, not an animation.
+    const lane = (property: string) => l.keyframes?.find((k) => k.property === property)?.keys ?? [];
+    const fixed = lane("scale").length === 1 ? (lane("scale")[0]!.value as number | { x: number }) : 1;
+    const base = typeof l.scale === "object" ? l.scale?.x : l.scale;
+    const scale = (base ?? 1) * (typeof fixed === "object" ? fixed.x : fixed);
+    const keyed = (["position", "scale", "opacity"] as const).filter((k) => lane(k).length > (k === "opacity" ? 0 : k === "position" ? 0 : 1));
     return {
       id: l.id,
       kind: l.kind === "vector" ? "vector" : "text",
@@ -120,7 +126,9 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.hidden ? { hidden: true } : {}),
       ...(l.locked ? { locked: true } : {}),
-      ...(scale != null && scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(own.duration == null ? { open: true as const } : {}),
+      ...(keyed.length ? { keyed } : {}),
       ...(animation.length ? { animation } : {}),
     };
   });
@@ -531,6 +539,8 @@ export interface EditContext {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   fps: Rational;
+  /** The rest of the engine's state: its layers. */
+  state?: Record<string, unknown>;
   /** Audio tracks the engine itself holds soloed (a legacy solo another client stored). */
   storedSolo?: ReadonlySet<Id>;
 }
@@ -885,6 +895,13 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "captionTrack":
       return [{ op: "set_caption_track", ...op.patch }];
+
+    case "layers": {
+      const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
+      return op.changes.flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+    }
+    case "removeLayers":
+      return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
 
     case "layerState":
     case "props":

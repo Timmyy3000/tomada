@@ -20,7 +20,7 @@ export interface RawMotion {
 }
 export interface RawLane {
   property: string;
-  keys?: { at: Time }[];
+  keys?: { at: Time; value?: unknown }[];
 }
 
 const instant = (t: Time | undefined) => t === undefined || toNumber(parseTime(t)) === 0;
@@ -61,7 +61,8 @@ export function animationOf(motion: RawMotion | undefined, lanes: RawLane[] | un
   each(motion?.tracking, (t) => (t.amount > 0 ? "Letters spread" : "Letters close up"));
   for (const l of lanes ?? []) {
     const n = l.keys?.length ?? 0;
-    if (n) say(`${l.property[0]!.toUpperCase()}${l.property.slice(1)}, ${n} ${n === 1 ? "keyframe" : "keyframes"}`, l.keys![0]!.at);
+    // One key is a fixed value.
+    if (n > 1) say(`${l.property[0]!.toUpperCase()}${l.property.slice(1)}, ${n} keyframes`, l.keys![0]!.at);
   }
   return out.sort((a, b) => a.at - b.at);
 }
