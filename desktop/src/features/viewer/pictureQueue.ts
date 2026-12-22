@@ -36,7 +36,8 @@ export const NO_ROOM = "There isn't enough free disk space for it.";
 /**
  * The preview engine's work, one job at a time: the frame at a paused playhead first, then the stretches just ahead of
  * it, and the rest of the film only while the user is idle. A new frame, or work that is no longer wanted, stops the
- * stretch being drawn (its finished frames stay in the engine's cache); a frame being drawn is let finish, and only the
+ * stretch being drawn (its finished frames stay in the engine's cache), but not one the playhead has only just left:
+ * playing the same seconds again and again would never get them ready. A frame being drawn is let finish, and only the
  * latest one asked for meanwhile is drawn next.
  */
 export class PictureQueue {
@@ -62,7 +63,7 @@ export class PictureQueue {
     if (work?.engine !== this.work?.engine) this.failed.clear();
     this.work = work;
     const now = this.running;
-    if (now && !now.still && (this.nextStill() || !work?.stretches.some((s) => s.key === now.key && this.wanted(s)))) now.stop.abort();
+    if (now && !now.still && (this.nextStill() || !work?.stretches.some((s) => s.key === now.key && (this.wanted(s) || this.justLeft(s))))) now.stop.abort();
     void this.run();
   }
 
@@ -92,6 +93,11 @@ export class PictureQueue {
   private wanted(s: Stretch): boolean {
     const w = this.work!;
     return !w.exporting && (this.near(s) || w.idle);
+  }
+
+  private justLeft(s: Stretch): boolean {
+    const w = this.work!;
+    return !w.exporting && s.to <= w.playhead && w.playhead - s.to < s.to - s.from;
   }
 
   private nextStretch(): Stretch | null {

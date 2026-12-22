@@ -209,6 +209,23 @@ describe("the preview engine's queue", () => {
     expect(q.failed.size).toBe(0);
   });
 
+  it("finishes a stretch the playhead has only just left, and leaves it for one further on or a paused frame", async () => {
+    const { e, jobs } = engine();
+    const q = new PictureQueue(vi.fn());
+    const w = work(e, { stretches: [S(0), S(60), S(120)], playhead: 0, still: null });
+    q.set(w);
+    await settle();
+    expect(what(jobs)).toEqual(["0-60"]);
+    q.set({ ...w, playhead: 60 });
+    expect(jobs[0]!.signal.aborted).toBe(false);
+    q.set({ ...w, playhead: 120 });
+    expect(jobs[0]!.signal.aborted).toBe(true);
+    await settle();
+    expect(what(jobs)).toEqual(["0-60", "120-180"]);
+    q.set({ ...w, playhead: 180, still: { frame: 180, key: "f180" } });
+    expect(jobs[1]!.signal.aborted).toBe(true);
+  });
+
   it("without room: ahead of the playhead the farthest give way, and idle drawing ends instead", async () => {
     const { e, jobs, rooms, asked } = engine(["s600", "s1200"]);
     const q = new PictureQueue(vi.fn());
