@@ -99,3 +99,20 @@ it("plays backwards by single frames, the newest place first, and says when foot
   expect(at()).toBeLessThanOrEqual(300);
   expect(stretch).not.toHaveBeenCalled();
 });
+
+it("keeps the last picture under the first prepared one until that has been there a moment: no black between", async () => {
+  const { store, still, stretch, footage } = await shown(async (f) => `still-${f}.png`);
+  stretch.mockImplementation(async (from) => `part-${from}.mp4`);
+  await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
+  await vi.waitFor(() => expect(stretch).toHaveBeenCalled(), { timeout: 2000 });
+  act(() => store.setState({ playing: true }));
+  const under = () => document.querySelector("[data-under]")?.getAttribute("src");
+  await vi.waitFor(() => expect(footage()[0]?.getAttribute("src")).toMatch(/^part-0\.mp4/));
+  expect(under()).toMatch(/^still-0\.png/);
+  const video = footage()[0]!;
+  Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  fireEvent.loadedData(video);
+  // It says it has a frame: not yet on screen.
+  expect(under()).toMatch(/^still-0\.png/);
+  await vi.waitFor(() => expect(under()).toBeUndefined());
+});

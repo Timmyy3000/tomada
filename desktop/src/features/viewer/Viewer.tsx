@@ -29,6 +29,9 @@ import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
 import { FrameMessages, StageLabels } from "./ViewerMessages";
 import { addFromSource, markAt } from "./sourceMarks";
 
+/** How long after a prepared video says it has a frame the picture before it still lies under it. */
+const ARRIVES_MS = 250;
+
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
@@ -361,6 +364,13 @@ function ViewerBody({ project }: { project: Project }) {
   const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1 + STANDBY_PICTURES).fill(undefined));
   /** The top picture whose element has presented its frame, and the last top picture that did. */
   const [presented, setPresented] = useState<string | null>(null);
+  // A video says it has a frame a little before that is on screen: only then what it replaces may go.
+  const [arrived, setArrived] = useState<string | null>(null);
+  useEffect(() => {
+    if (presented === null) return;
+    const t = setTimeout(() => setArrived(presented), ARRIVES_MS);
+    return () => clearTimeout(t);
+  }, [presented]);
   /** The same, set at once: a hold cleared before paint (a standby ready at its cut) is no missed deadline. */
   const presentedNow = useRef<string | null>(null);
   /** The top picture's key at the last render, and who waits for it to present (scheduled sound's first window). */
@@ -488,9 +498,12 @@ function ViewerBody({ project }: { project: Project }) {
   const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
+  // A prepared picture fills the frame, so what stays under it while it arrives is never seen beside it.
+  const fills = forward && !!picture && onTimeline(picture) && isPrepared(picture.clip);
+  const here = presented === topKey && (!fills || arrived === topKey);
   if (!topKey) lastPresented.current = null;
   else if (presented === topKey) {
-    lastPresented.current = picture;
+    if (here) lastPresented.current = picture;
     if (playing && !isSource && !engine.holding && picture && ((onTimeline(picture) && isPrepared(picture.clip)) || layers.length === 1)) lastRight.current = { of: project.id, layer: picture };
   }
   const prior = lastPresented.current;
@@ -498,7 +511,9 @@ function ViewerBody({ project }: { project: Project }) {
   const loading = !forward && !engine.still && !!engine.last && !!topKey && presented !== topKey;
   const onTop = engine.still ?? (!forward && topKey && presented !== topKey ? engine.last : null);
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
-  const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
+  const held = forward && topKey && !here && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
+  // The first one prepared after a still: that still.
+  const under = fills && !here && !held ? engine.last : null;
   useEffect(() => {
     if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.
@@ -684,6 +699,7 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
+          {under && !isSource && <img className={styles.still} style={{ zIndex: -1 }} src={under} alt="" data-under />}
           {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
