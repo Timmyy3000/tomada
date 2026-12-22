@@ -1,3 +1,4 @@
+import engineMedia from "../../../../../src/media.rs?raw";
 import { describe, expect, it } from "vitest";
 import { cleanEngineMessage, plainEngineError, plainError } from "../errors";
 import { lackingOriginals } from "../engineClient";
@@ -58,8 +59,6 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: "Zoom_call.wav" has 6 audio channels${FOOTER}`, "Zoom_call.wav can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
       ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "GX_010.mp4" ends at 2 s (2.0); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of GX_010.mp4."],
       ["unsafe_path", `"exports/First_cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First_cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
-      ["media", "this is not a video or sound file the engine reads. The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that", "Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, by what is in them and not by their name. Convert it to one of those and import that."],
-      ["media", "ffprobe failed: x.mp4: Invalid data found when processing input. The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that", "Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, by what is in them and not by their name. Convert it to one of those and import that."],
       ["not_found", `the file at "media/DJI_0001.MP4" has changed since it was imported (sha256 is now abc)`, "DJI_0001.MP4 has changed since it was imported. Import it again to use the new version."],
       ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn't where it was imported from. Put it back, or import it again from its new place."],
       ["not_found", `the file at "media/clip.mp4" has changed since it was imported (sha256 is now abc); x is needed and a different file is never used in its place`, "clip.mp4 has changed since it was imported. Import it again to use the new version."],
@@ -169,5 +168,14 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
       { assetId: c, changed: false },
     ]);
     expect(lackingOriginals("no project at this path")).toEqual([]);
+  });
+
+  it("says which kinds of file it reads, in whatever words the engine lists them", () => {
+    // The engine's own sentence, as this tree has it.
+    const reads = /const READS: &str = "([^"]+)"/.exec(engineMedia)![1]!;
+    const kinds = /^The engine reads (.+?), by what /.exec(reads)![1]!;
+    expect(kinds).toContain("MP4");
+    for (const said of ["this is not a video or sound file the engine reads", 'reading "x.mp4" failed: Invalid data found when processing input'])
+      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
   });
 });

@@ -135,7 +135,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(r.rejected[0]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[1]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[2]!.reason).toMatch(/does not exist/);
-    expect(r.rejected[3]!.reason).toMatch(/ffprobe/);
+    // In the pinned engine's words, or a later one's.
+    expect(r.rejected[3]!.reason).toMatch(/ffprobe|reading "bad\.mp4" failed/);
     project = await a.openProject(project.id);
     expect(project.media.map((m) => m.id)).toEqual([r.imported[0]!.id]);
   });

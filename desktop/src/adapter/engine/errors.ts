@@ -87,9 +87,9 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn't in this project any more. Import it again." },
   { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn't change that text: it would break a styled part of it." },
   {
-    // Any refusal of a file by what it holds: "this is not a video or sound file the engine reads. The engine reads MP4,
-    // … and OGG files, by what they hold and not by their name, …"
-    re: /\bThe engine reads (.+? files), by what they hold/i,
+    // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,
+    // by what they hold and not by their name, …". The kinds are the engine's to word (src/media.rs READS).
+    re: /\bThe engine reads (.+?), by what /i,
     say: ([kinds]) => `Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
   },
   // Export (render_range).
