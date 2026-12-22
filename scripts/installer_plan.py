@@ -3,6 +3,7 @@
 
     python3 scripts/installer_plan.py --dir out          # writes `build` and `version` to $GITHUB_OUTPUT
     python3 scripts/installer_plan.py --say out          # says in the run's summary which file it is
+    python3 scripts/installer_plan.py --version          # says the version, or that there are several
     python3 scripts/installer_plan.py --tests            # waits for the commit's tests, and fails unless they passed
 
 A tag takes the installer of its own commit when this workflow already built and tested it there on a release branch:
@@ -182,7 +183,11 @@ def main():
     todo.add_argument("--dir", type=pathlib.Path, help="where a ready installer goes; must not exist")
     todo.add_argument("--tests", action="store_true")
     todo.add_argument("--say", type=pathlib.Path, help="the folder with the installer; $TAKEN: the run it is from, if any")
+    todo.add_argument("--version", action="store_true")
     args = parser.parse_args()
+    if args.version:
+        print(version(os.environ["GITHUB_REF"]))
+        return
     if args.say:
         text = say(args.say, os.environ.get("TAKEN"))
         print(text)

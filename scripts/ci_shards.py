@@ -87,8 +87,8 @@ def programs_in(paths):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("do", choices=["share", "verify", "times"])
-    parser.add_argument("--list", nargs="+", default=[])
-    parser.add_argument("--junit", nargs="+", default=[])
+    parser.add_argument("--list", nargs="*", default=[])
+    parser.add_argument("--junit", nargs="*", default=[])
     parser.add_argument("--job", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
@@ -105,7 +105,7 @@ def main():
         wanted = ["tomada", "tomada::bin/tomada-mcp", *(f"tomada::{file}" for file in test_files())]
         found = problems(tests, results, programs_in(args.list), wanted)
         for problem in found:
-            print(problem)
+            print(f"::error::{problem}")
         if found:
             sys.exit(f"error: {len(tests)} tests listed, {len(results)} results; {len(found)} problems")
         print(f"{len(tests)} tests, each ran once and passed")
