@@ -129,6 +129,8 @@ jobs:
         with:
           workspaces: engine-pin -> target
           shared-key: pinned-engine
+          # The one below tidies up first, and would take cargo itself away from this one.
+          cache-bin: false
       - name: Build the pinned engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: engine-pin
@@ -200,6 +202,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
+          cache-bin: false
       # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. Of its four
       # minutes, compressing takes almost three: LZMA, on one core. A feature branch's installer, which nobody
       # downloads from a release, is compressed with zlib instead: the same files inside, larger and sooner ready.
