@@ -46,11 +46,11 @@ fn add(id: &str, media: &str, stream: Stream, track: u32) -> Op {
 }
 
 fn blur(clip: &str, id: Option<&str>, radius: f64) -> Op {
-    Op::AddEffect { clip: clip.into(), effect: EffectKind::Blur, hash: None, radius: Some(radius), params: None, id: id.map(Into::into), index: None, bypass: false, keyframes: vec![] }
+    Op::AddEffect { clip: Some(clip.into()), layer: None, effect: EffectKind::Blur, hash: None, radius: Some(radius), params: None, id: id.map(Into::into), index: None, bypass: false, keyframes: vec![] }
 }
 
 fn update(clip: &str, id: &str, radius: Option<f64>, bypass: Option<bool>, index: Option<u32>) -> Op {
-    Op::UpdateEffect { clip: clip.into(), id: id.into(), effect: None, hash: None, params: None, radius, bypass, index }
+    Op::UpdateEffect { clip: Some(clip.into()), layer: None, id: id.into(), effect: None, hash: None, params: None, radius, bypass, index }
 }
 
 fn effects(ws: &mut Workspace, clip: &str) -> Vec<Effect> {
@@ -114,7 +114,7 @@ fn a_blur_is_a_gaussian_of_radius_over_three_at_the_framed_size() {
         assert!((got - want).abs() <= 6.0, "x {x}: {got}, a Gaussian of σ 5 gives {want:.1}");
     }
     // Two blurs in a stack are one: σ² adds, so 18 and 24 draw as 30.
-    let two = ws.edit_apply(P, small.revision, &[Op::RemoveEffect { clip: "edge".into(), id: "soft".into() }, blur("edge", Some("a"), 18.0), blur("edge", Some("b"), 24.0), Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(1.0), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let two = ws.edit_apply(P, small.revision, &[Op::RemoveEffect { clip: Some("edge".into()), layer: None, id: "soft".into() }, blur("edge", Some("a"), 18.0), blur("edge", Some("b"), 24.0), Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(1.0), rotation: None, opacity: None, framing: None }], None, None).unwrap();
     let one = pixels(&mut ws, blurred.revision);
     assert!(pixels(&mut ws, two.revision).iter().zip(&one).all(|(a, b)| a.abs_diff(*b) <= 1));
 }
@@ -130,7 +130,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     let plain = pixels(&mut ws, made.revision);
 
     // Assigned ids, the end of the stack by default, and an index.
-    let added = ws.edit_apply(P, made.revision, &[blur("v", None, 6.0), blur("v", Some("first"), 3.0), Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, hash: None, radius: Some(9.0), params: None, id: Some("mid".into()), index: Some(1), bypass: false, keyframes: vec![] }], None, None).unwrap();
+    let added = ws.edit_apply(P, made.revision, &[blur("v", None, 6.0), blur("v", Some("first"), 3.0), Op::AddEffect { clip: Some("v".into()), layer: None, effect: EffectKind::Blur, hash: None, radius: Some(9.0), params: None, id: Some("mid".into()), index: Some(1), bypass: false, keyframes: vec![] }], None, None).unwrap();
     let ids: Vec<String> = effects(&mut ws, "v").into_iter().map(|e| e.id).collect();
     assert_eq!(ids, [format!("fx-{}-0", added.revision), "mid".into(), "first".into()]);
     let auto = ids[0].clone();
@@ -165,7 +165,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     assert_eq!(pixels(&mut ws, redone.revision), plain);
 
     // Removed, and the removal undone: back in its place.
-    let removed = ws.edit_apply(P, redone.revision, &[Op::RemoveEffect { clip: "v".into(), id: "mid".into() }], None, None).unwrap();
+    let removed = ws.edit_apply(P, redone.revision, &[Op::RemoveEffect { clip: Some("v".into()), layer: None, id: "mid".into() }], None, None).unwrap();
     assert_eq!(effects(&mut ws, "v").len(), 2);
     let back = ws.edit_undo(P, removed.revision).unwrap();
     assert_eq!(effects(&mut ws, "v")[2].id, "mid");
@@ -173,7 +173,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     // A split keeps the stack on both halves; they join back only while it is the same.
     let split = ws.edit_apply(P, back.revision, &[Op::SplitClip { id: "v".into(), at: Some(Time::int(1)), frame: None, new_id: Some("v2".into()) }], None, None).unwrap();
     assert_eq!(effects(&mut ws, "v2"), effects(&mut ws, "v"));
-    let apart = ws.edit_apply(P, split.revision, &[Op::RemoveEffect { clip: "v2".into(), id: "mid".into() }], None, None).unwrap();
+    let apart = ws.edit_apply(P, split.revision, &[Op::RemoveEffect { clip: Some("v2".into()), layer: None, id: "mid".into() }], None, None).unwrap();
     let refused = ws.edit_apply(P, apart.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap_err();
     assert!(refused.message.contains("effects differ"), "{refused:?}");
 
@@ -195,12 +195,12 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
         (blur("v", None, f64::NAN), Code::InvalidOp, "not a number"),
         (blur("v", Some("mid"), 4.0), Code::InvalidOp, "an id the clip already has"),
         (blur("v", Some("no spaces"), 4.0), Code::InvalidOp, "a malformed id"),
-        (Op::AddEffect { clip: "v".into(), effect: EffectKind::Blur, hash: None, radius: Some(4.0), params: None, id: None, index: Some(5), bypass: false, keyframes: vec![] }, Code::InvalidOp, "past the end of the stack"),
+        (Op::AddEffect { clip: Some("v".into()), layer: None, effect: EffectKind::Blur, hash: None, radius: Some(4.0), params: None, id: None, index: Some(5), bypass: false, keyframes: vec![] }, Code::InvalidOp, "past the end of the stack"),
         (update("v", "nobody", Some(4.0), None, None), Code::InvalidOp, "no such effect"),
         (update("v", "mid", None, None, None), Code::InvalidOp, "nothing to change"),
         (update("v", "mid", Some(100.0), None, None), Code::InvalidOp, "changes nothing"),
         (update("v", "mid", None, None, Some(4)), Code::InvalidOp, "past the end of the stack"),
-        (Op::RemoveEffect { clip: "v".into(), id: "nobody".into() }, Code::InvalidOp, "no such effect"),
+        (Op::RemoveEffect { clip: Some("v".into()), layer: None, id: "nobody".into() }, Code::InvalidOp, "no such effect"),
         (blur("nobody", None, 4.0), Code::InvalidOp, "no such clip"),
         (blur("v", None, 100.0), Code::InvalidOp, "the stack would blur more than is drawn"),
         (update("v", &format!("fx-{wider}-0"), Some(100.0), None, None), Code::InvalidOp, "an update would make the stack blur more than is drawn"),

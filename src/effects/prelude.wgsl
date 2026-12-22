@@ -12,24 +12,40 @@ fn unpremultiply(c: vec4f) -> vec4f {
     return vec4f(c.rgb / c.a, c.a);
 }
 
+// Where a point of the picture, in its own pixels, lies in the texture. A
+// layer is drawn on the canvas as it is moved, scaled and turned.
+fn tomada_there(p: vec2f) -> vec2f {
+    let m = tomada_given.there;
+    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) + tomada_given.at.xy;
+}
+
 // The picture's pixel at a whole position; past the edge, the edge's.
 fn load(at: vec2i) -> vec4f {
-    return unpremultiply(textureLoad(tomada_picture, clamp(at, vec2i(0, 0), vec2i(size) - vec2i(1, 1)), 0));
+    let there = floor(tomada_there(vec2f(at) + vec2f(0.5, 0.5)));
+    let held = clamp(there, vec2f(0.0, 0.0), tomada_given.size.zw - vec2f(1.0, 1.0));
+    // Past the edge of a clip's picture its edge goes on; round a layer there is nothing.
+    let here = select(1.0, 0.0, tomada_given.clock.z > 0.5 && any(held != there));
+    return unpremultiply(textureLoad(tomada_picture, vec2i(held), 0) * here);
 }
 
 // The picture at uv, (0, 0) its top left corner and (1, 1) its bottom right,
 // between the four nearest pixels. Taken by hand so the weights are the same
 // on every card, to 1/256 of a pixel.
 fn sample(uv: vec2f) -> vec4f {
-    let last = size - vec2f(1.0, 1.0);
-    let at = clamp(round((uv * size - vec2f(0.5, 0.5)) * 256.0) / 256.0, vec2f(0.0, 0.0), last);
+    let last = tomada_given.size.zw - vec2f(1.0, 1.0);
+    let at = round((tomada_there(uv * size) - vec2f(0.5, 0.5)) * 256.0) / 256.0;
     let low = floor(at);
     let f = at - low;
-    let a = vec2i(low);
-    let b = vec2i(min(low + vec2f(1.0, 1.0), last));
-    let top = mix(textureLoad(tomada_picture, a, 0), textureLoad(tomada_picture, vec2i(b.x, a.y), 0), f.x);
-    let bottom = mix(textureLoad(tomada_picture, vec2i(a.x, b.y), 0), textureLoad(tomada_picture, b, 0), f.x);
-    return unpremultiply(mix(top, bottom, f.y));
+    let a = clamp(low, vec2f(0.0, 0.0), last);
+    let b = clamp(low + vec2f(1.0, 1.0), vec2f(0.0, 0.0), last);
+    // How much each side counts. Round a layer, what is outside the texture is nothing.
+    let near = (vec2f(1.0, 1.0) - f) * max(vec2f(a == low), vec2f(1.0 - tomada_given.clock.z));
+    let far = f * max(vec2f(b == low + vec2f(1.0, 1.0)), vec2f(1.0 - tomada_given.clock.z));
+    let p = vec2i(a);
+    let q = vec2i(b);
+    let top = textureLoad(tomada_picture, p, 0) * near.x + textureLoad(tomada_picture, vec2i(q.x, p.y), 0) * far.x;
+    let bottom = textureLoad(tomada_picture, vec2i(p.x, q.y), 0) * near.x + textureLoad(tomada_picture, q, 0) * far.x;
+    return unpremultiply(top * near.y + bottom * far.y);
 }
 
 // The picture round uv softened over `radius` pixels, from 32 samples on a

@@ -125,6 +125,7 @@ impl Clip {
             index: Index {
                 time_base: crate::contract::Time::new(1, 30),
                 pts: (0..60).collect(),
+                matrix: None,
             },
         }
     }

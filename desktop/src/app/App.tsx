@@ -5,6 +5,7 @@ import { isTauri, onProjectFromSystem } from "../adapter/host/host";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
 import { SettingsHost } from "../features/settings/SettingsDialog";
+import { ScreenBoundary } from "./Failure";
 import { EngineStopped } from "./EngineStopped";
 
 export function App({ client, initial }: { client: TomadaClient; initial?: Partial<EditorState> }) {
@@ -28,7 +29,9 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
     <ClientContext.Provider value={client}>
       <StoreContext.Provider value={store}>
         <ThemeSync />
-        <Screen />
+        <ScreenBoundary>
+          <Screen />
+        </ScreenBoundary>
         <EngineStopped />
         <ProjectsFromSystem />
         <SettingsHost />

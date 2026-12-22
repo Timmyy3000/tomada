@@ -5,7 +5,9 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::contract::{Code, Error, Result};
 
@@ -25,6 +27,44 @@ pub struct Root {
     extra: Vec<PathBuf>,
     /// The per-user Tomada folder, when the app's open projects are followed.
     app: Option<PathBuf>,
+    cleared: Arc<Mutex<Cleared>>,
+}
+
+/// Outputs this process wrote and had checked against the files no output may
+/// replace, so that writing one again, as a preview does over and over, need
+/// not look at every source file again.
+#[derive(Default)]
+struct Cleared {
+    /// The files they were checked against.
+    kept: Vec<Kept>,
+    /// Each output as it was left, by its path.
+    outputs: HashMap<PathBuf, Identity>,
+}
+
+/// Outputs remembered as cleared: more than the frames of a long sequence of
+/// stills written over and over, in a few megabytes.
+const MOST_CLEARED: usize = 16_384;
+
+impl Cleared {
+    /// Whether `target` is still the very file this process wrote there, under
+    /// no other name, and the files to keep are those it was checked against.
+    fn holds(&self, target: &Path, now: &Identity, kept: &[Kept]) -> bool {
+        now.links == 1 && self.outputs.get(target) == Some(now) && self.kept == kept
+    }
+
+    fn remember(&mut self, target: &Path, kept: &[Kept]) {
+        if self.kept != kept {
+            self.outputs.clear();
+            self.kept = kept.to_vec();
+        }
+        if self.outputs.len() >= MOST_CLEARED {
+            self.outputs.clear();
+        }
+        match Identity::of(target) {
+            Some(now) if now.links == 1 => self.outputs.insert(target.to_path_buf(), now),
+            _ => self.outputs.remove(target),
+        };
+    }
 }
 
 fn real_dir(dir: &Path) -> Result<PathBuf> {
@@ -35,9 +75,13 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+fn has_extension(file: &Path, extension: &str) -> bool {
+    file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() == Some(extension)
+}
+
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
-        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None })
+        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None, cleared: Arc::default() })
     }
 
     pub fn path(&self) -> &Path {
@@ -97,7 +141,7 @@ impl Root {
     /// part are followed first, so a link that leaves the root is refused.
     fn locate(&self, path: &str, extension: &str) -> Result<PathBuf> {
         let located = self.locate_named(path)?;
-        if located.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some(extension) {
+        if !has_extension(&located, extension) {
             return Err(refuse(format!("{path:?} must end in .{extension}")));
         }
         Ok(located)
@@ -124,15 +168,32 @@ impl Root {
 
     /// An existing regular file inside the root, following symlinks.
     pub fn existing(&self, path: &str, extension: &str) -> Result<PathBuf> {
-        let located = self.locate(path, extension)?;
+        self.existing_in(path, extension, &mut HashMap::new()).map(|(real, _)| real)
+    }
+
+    /// [`Root::existing`] with what the system says of the file, for many
+    /// files looked up at one time: `folders` holds where each folder met so
+    /// far really is, so that it is asked once.
+    pub fn existing_in(&self, path: &str, extension: &str, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<(PathBuf, fs::Metadata)> {
+        let joined = self.main.join(path);
+        let known = joined.parent().and_then(|folder| folders.get(folder)).zip(joined.file_name());
+        let located = match known {
+            // Checked like the file before it from this folder; only the name is new.
+            Some((folder, name)) if !path.contains('\0') && matches!(Path::new(path).components().next_back(), Some(Component::Normal(_))) && has_extension(Path::new(name), extension) => folder.join(name),
+            _ => {
+                let located = self.locate(path, extension)?;
+                if let (Some(folder), Some(real)) = (joined.parent(), located.parent()) {
+                    folders.insert(folder.to_path_buf(), real.to_path_buf());
+                }
+                located
+            }
+        };
         let real = fs::canonicalize(&located).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
         if !self.holds(&real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
         }
-        if !real.is_file() {
-            return Err(refuse(format!("{path:?} is not a regular file")));
-        }
-        Ok(real)
+        let meta = fs::metadata(&real).ok().filter(|m| m.is_file()).ok_or_else(|| refuse(format!("{path:?} is not a regular file")))?;
+        Ok((real, meta))
     }
 
     /// A path for a new file. Refuses anything already there, including a dangling symlink.
@@ -177,7 +238,7 @@ impl Root {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
         f.write_all(bytes).map_err(io)?;
         f.sync_all().map_err(io)?;
-        pending.commit()
+        pending.commit(kept)
     }
 
     /// Start an output file without ever opening or truncating an existing
@@ -190,7 +251,8 @@ impl Root {
         let target = self.locate(path, extension)?;
         let name = target.file_name().unwrap().to_string_lossy();
         let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: kept.to_vec() };
+        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), cleared: self.cleared.clone() };
+        pending.kept = pending.placed(kept);
         pending.check()?;
         Ok(pending)
     }
@@ -210,12 +272,57 @@ fn looks_like(extension: &str, head: &[u8]) -> bool {
     }
 }
 
-/// A file no output may replace, whatever the caller asks: where it is and
-/// what to call it in the refusal.
-#[derive(Clone, Debug)]
+/// A file no output may replace, whatever the caller asks: where it is, from
+/// the first root or in full, and what to call it in the refusal.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     pub file: PathBuf,
     pub what: String,
+}
+
+/// What the system says a file is, links followed. Two names of one file have
+/// one identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Identity {
+    volume: u64,
+    /// The file's number on its volume. Zero: the volume gives none.
+    number: u64,
+    size: u64,
+    links: u64,
+}
+
+impl Identity {
+    #[cfg(unix)]
+    fn of(path: &Path) -> Option<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| Identity { volume: m.dev(), number: m.ino(), size: m.len(), links: m.nlink() })
+    }
+
+    #[cfg(windows)]
+    fn of(path: &Path) -> Option<Identity> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+        // No access asked for: enough to be told about the file, and no program that has it open minds.
+        let file = fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return None;
+        }
+        let whole = |high: u32, low: u32| (high as u64) << 32 | low as u64;
+        Some(Identity { volume: info.dwVolumeSerialNumber as u64, number: whole(info.nFileIndexHigh, info.nFileIndexLow), size: whole(info.nFileSizeHigh, info.nFileSizeLow), links: info.nNumberOfLinks as u64 })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn of(_: &Path) -> Option<Identity> {
+        None
+    }
+
+    /// Whether both are one file, where that is certain: a volume that
+    /// numbers its files gives each a number of its own. Size says nothing: a
+    /// file that is being written has another one a moment later.
+    fn same(&self, other: &Identity) -> Option<bool> {
+        (self.volume == other.volume && self.number != 0 && other.number != 0).then_some(self.number == other.number)
+    }
 }
 
 /// True when two paths reach the same file: the same path once links are
@@ -246,9 +353,17 @@ pub struct Pending {
     extension: String,
     overwrite: bool,
     kept: Vec<Kept>,
+    /// Where paths of kept files start.
+    main: PathBuf,
+    cleared: Arc<Mutex<Cleared>>,
 }
 
 impl Pending {
+    /// The files to keep, by paths that stand on their own.
+    fn placed(&self, kept: &[Kept]) -> Vec<Kept> {
+        kept.iter().map(|k| Kept { file: self.main.join(&k.file), what: k.what.clone() }).collect()
+    }
+
     /// Where to write the output. Does not exist yet.
     pub fn tmp(&self) -> &Path {
         &self.tmp
@@ -263,7 +378,7 @@ impl Pending {
         let (path, kind) = (&self.path, self.extension.to_ascii_uppercase());
         let Ok(meta) = fs::symlink_metadata(&self.target) else { return Ok(()) };
         // Before anything else, and whatever `overwrite` says. A link to a kept file counts.
-        if let Some(kept) = self.kept.iter().find(|kept| same_file(&self.target, &kept.file)) {
+        if let Some(kept) = self.replaces() {
             return Err(refuse(format!("{path:?} is {}; an output never replaces it. Choose another name", kept.what)));
         }
         if !meta.is_file() {
@@ -283,10 +398,29 @@ impl Pending {
         Ok(())
     }
 
-    /// Rename the finished temporary file onto the target.
-    pub fn commit(self) -> Result<PathBuf> {
+    /// The kept file that is there under the target's name, if one is.
+    fn replaces(&self) -> Option<&Kept> {
+        let now = Identity::of(&self.target);
+        if now.is_some_and(|now| self.cleared.lock().unwrap_or_else(|e| e.into_inner()).holds(&self.target, &now, &self.kept)) {
+            return None;
+        }
+        self.kept.iter().find(|kept| {
+            let certain = now.zip(Identity::of(&kept.file)).and_then(|(target, kept)| target.same(&kept));
+            self.target == kept.file || certain.unwrap_or_else(|| same_file(&self.target, &kept.file))
+        })
+    }
+
+    /// Rename the finished temporary file onto the target. `kept` is read
+    /// again for this: a render takes a while, and what is there by now may
+    /// have become a source meanwhile.
+    pub fn commit(mut self, kept: &[Kept]) -> Result<PathBuf> {
+        self.kept = self.placed(kept);
         self.check()?;
+        let checked = self.overwrite && fs::symlink_metadata(&self.target).is_ok();
         fs::rename(&self.tmp, &self.target).map_err(|e| Error::new(Code::Io, format!("writing {:?}: {e}", self.path)))?;
+        if checked {
+            self.cleared.lock().unwrap_or_else(|e| e.into_inner()).remember(&self.target, &self.kept);
+        }
         Ok(self.target.clone())
     }
 }
@@ -588,4 +722,139 @@ fn hard_links(m: &fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn hard_links(_: &fs::Metadata) -> u64 {
     1
+}
+
+#[cfg(test)]
+mod kept_files {
+    use super::*;
+
+    struct Dir(PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder with two sources of one size, `a.png` and `b.png`.
+    fn folder(name: &str) -> (Dir, Root) {
+        let dir = Dir(std::env::temp_dir().join(format!("tomada-paths-{name}-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&dir.0);
+        fs::create_dir_all(dir.0.join("sub")).unwrap();
+        for file in ["a.png", "b.png"] {
+            fs::write(dir.0.join(file), png(file.as_bytes()[0])).unwrap();
+        }
+        let root = Root::new(&dir.0).unwrap();
+        (dir, root)
+    }
+
+    fn png(fill: u8) -> Vec<u8> {
+        [PNG_SIGNATURE, &[fill; 24]].concat()
+    }
+
+    fn kept(files: &[&str]) -> Vec<Kept> {
+        files.iter().map(|f| Kept { file: f.into(), what: format!("{f:?}, a source") }).collect()
+    }
+
+    fn refused(root: &Root, path: &str, kept: &[Kept]) -> bool {
+        match root.write_png(path, &png(0), true, kept) {
+            Ok(_) => false,
+            Err(e) => {
+                assert!(e.code == Code::UnsafePath && e.message.contains("never replaces it"), "{path}: {e:?}");
+                true
+            }
+        }
+    }
+
+    #[test]
+    fn no_name_of_a_source_is_written_over() {
+        let (dir, root) = folder("names");
+        let list = kept(&["a.png", "b.png", "gone.png"]);
+        fs::hard_link(dir.0.join("b.png"), dir.0.join("sub/other.png")).unwrap();
+        for name in ["a.png", "sub/../b.png", "sub/other.png"] {
+            assert!(refused(&root, name, &list), "{name}");
+            assert!(refused(&root, name, &list), "{name}, asked again");
+        }
+        assert!(fs::read(dir.0.join("a.png")).unwrap() == png(b'a') && fs::read(dir.0.join("b.png")).unwrap() == png(b'b'));
+    }
+
+    #[test]
+    fn an_output_written_again_and_again_is_still_checked_when_something_changed() {
+        let (dir, root) = folder("again");
+        let list = kept(&["a.png", "b.png"]);
+        let at = |name: &str| dir.0.join(name);
+        for _ in 0..3 {
+            assert!(!refused(&root, "out.png", &list));
+        }
+        let known = |root: &Root| root.cleared.lock().unwrap().outputs.len();
+        assert_eq!(known(&root), 1, "remembered after it was checked and replaced");
+        // It becomes a source itself.
+        assert!(refused(&root, "out.png", &kept(&["a.png", "b.png", "out.png"])));
+        assert!(!refused(&root, "out.png", &list));
+        // It gets a second name, which a source then goes by.
+        fs::hard_link(at("out.png"), at("c.png")).unwrap();
+        assert!(refused(&root, "out.png", &kept(&["a.png", "b.png", "c.png"])));
+        fs::remove_file(at("c.png")).unwrap();
+        // Something else is put in its place: a second name of a source.
+        assert!(!refused(&root, "out.png", &list));
+        fs::remove_file(at("out.png")).unwrap();
+        fs::hard_link(at("a.png"), at("out.png")).unwrap();
+        assert!(refused(&root, "out.png", &list));
+        assert!(fs::read(at("a.png")).unwrap() == png(b'a'));
+    }
+
+    #[test]
+    fn a_source_put_where_an_output_was_begun_is_not_replaced() {
+        let (dir, root) = folder("meanwhile");
+        let list = kept(&["a.png", "b.png"]);
+        let pending = root.begin("out.png", "png", true, &list).unwrap();
+        fs::write(pending.tmp(), png(0)).unwrap();
+        fs::hard_link(dir.0.join("b.png"), dir.0.join("out.png")).unwrap();
+        assert_eq!(pending.commit(&list).unwrap_err().code, Code::UnsafePath);
+        assert!(fs::read(dir.0.join("b.png")).unwrap() == png(b'b'));
+    }
+
+    #[test]
+    fn an_output_that_became_a_source_while_it_was_made_again_is_not_replaced() {
+        let (dir, root) = folder("became");
+        fs::write(dir.0.join("out.png"), png(b'o')).unwrap();
+        let pending = root.begin("out.png", "png", true, &kept(&["a.png"])).unwrap();
+        fs::write(pending.tmp(), png(0)).unwrap();
+        assert_eq!(pending.commit(&kept(&["a.png", "out.png"])).unwrap_err().code, Code::UnsafePath);
+        assert!(fs::read(dir.0.join("out.png")).unwrap() == png(b'o'));
+    }
+
+    #[test]
+    fn a_source_of_another_size_a_moment_later_is_the_same_source() {
+        let (dir, _root) = folder("sizes");
+        let was = Identity::of(&dir.0.join("a.png")).unwrap();
+        fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap().write_all(b"more").unwrap();
+        let now = Identity::of(&dir.0.join("a.png")).unwrap();
+        assert!(was.size != now.size && was.same(&now) == Some(true), "{was:?} {now:?}");
+        assert_eq!(was.same(&Identity::of(&dir.0.join("b.png")).unwrap()), Some(false));
+        // Without numbers, or on two volumes, nothing is certain and the files themselves decide.
+        assert_eq!(was.same(&Identity { number: 0, ..now }), None);
+        assert_eq!(was.same(&Identity { volume: now.volume ^ 1, ..now }), None);
+    }
+
+    /// A recorder, a copy or another export may be writing a source all the while.
+    #[test]
+    fn a_source_that_is_being_written_is_never_replaced() {
+        let (dir, root) = folder("growing");
+        fs::hard_link(dir.0.join("a.png"), dir.0.join("other.png")).unwrap();
+        let list = kept(&["a.png", "b.png"]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut file = fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap();
+                while !done.load(Ordering::Relaxed) {
+                    file.write_all(&[7; 512]).unwrap();
+                }
+            });
+            let safe = (0..300).all(|_| refused(&root, "a.png", &list) && refused(&root, "sub/../a.png", &list) && refused(&root, "other.png", &list));
+            done.store(true, Ordering::Relaxed);
+            assert!(safe);
+        });
+        assert!(fs::read(dir.0.join("a.png")).unwrap().starts_with(&png(b'a')));
+    }
 }

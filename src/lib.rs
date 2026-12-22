@@ -24,6 +24,7 @@ pub mod cutout;
 mod easing;
 pub mod effects;
 pub mod export;
+pub mod frames;
 pub mod image;
 pub mod mask;
 mod mask_pass;

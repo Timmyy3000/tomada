@@ -5,6 +5,7 @@ const fake = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
   dirs: new Set<string>(),
   copies: [] as [string, string][],
+  asked: [] as string[][],
   dialog: null as unknown,
 }));
 
@@ -56,6 +57,11 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => fake.dialog }));
 vi.mock("@tauri-apps/api/path", () => ({ documentDir: async () => "C:\\Users\\me\\Documents" }));
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => false,
+  invoke: async (cmd: string, args: { paths: string[] }) => {
+    if (cmd !== "files_on_disk") throw new Error(`no ${cmd} here`);
+    fake.asked.push(args.paths);
+    return args.paths.map((p) => fake.files.get(norm(p))?.length ?? false);
+  },
   convertFileSrc: (p: string) => `asset://localhost/${encodeURIComponent(p)}`,
 }));
 
@@ -70,6 +76,15 @@ beforeEach(() => {
   fake.copies = [];
   fake.dialog = null;
   localStorage.clear();
+});
+
+describe("fileOnDisk", () => {
+  it("asks about a project's files in one call, and answers each its own", async () => {
+    fake.files.set("C:/w/a.mp4", bytes("a"));
+    expect(await Promise.all(["C:\\w\\a.mp4", "C:\\w\\gone.mp4"].map(host.fileOnDisk))).toEqual([1, false]);
+    expect(await host.fileOnDisk("C:\\w\\gone.mp4")).toBe(false);
+    expect(fake.asked).toEqual([["C:\\w\\a.mp4", "C:\\w\\gone.mp4"], ["C:\\w\\gone.mp4"]]);
+  });
 });
 
 describe("ensureInWorkspace", () => {

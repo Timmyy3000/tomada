@@ -115,30 +115,42 @@ class Projects {
     if (!/[\\/]/.test(rel)) return false;
     const noted = await this.host.projectRooted(path).catch(() => null);
     if (noted !== null) return noted;
-    // From before that was noted: where its media is says it. Without any the workspace's opens it, as it always did,
-    // and nothing is noted until there is some.
-    const own = await this.base.rootedInOwnFolder(rel).catch(() => null);
-    if (own !== null) await this.host.rootProject(path, own).catch(() => {});
-    return own ?? false;
+    // From before that was noted, or brought here: the workspace's engine opens it, as it always did, unless its own
+    // folder's really finds all that one does and more. Each is asked, as only it knows what it makes of a path.
+    const here = await this.base.mediaFound(rel).catch(() => null);
+    if (!here || here.all) return false;
+    const [folder, name] = split(path);
+    const running = this.folders.has(keyOf(folder));
+    const beside = await this.folder(folder)
+      .then((f) => f.client.mediaFound(name))
+      .catch(() => null);
+    // What one side is sure of against all the other may have: a file that couldn't be looked at decides nothing.
+    type Finds = { found: Set<string>; maybe: Set<string> };
+    const more = (a: Finds, b: Finds) => a.found.size > b.found.size + b.maybe.size && [...b.found, ...b.maybe].every((h) => a.found.has(h));
+    const own = !!beside && more(beside, here);
+    // A guess would stay for good: noted only when it is none.
+    if (own || (beside && more(here, beside))) await this.host.rootProject(path, own).catch(() => {});
+    if (!own && !running) this.drop(keyOf(folder));
+    return own;
   }
 
-  async openProject(id: Id): Promise<Project> {
+  async openProject(id: Id, options?: { quick?: boolean }): Promise<Project> {
     // Shown already: a refresh after an edit, not the user choosing it again.
     const open = id === this.shown && isElsewhere(id) ? this.at(id) : null;
-    if (open) return this.openIn(open.folder, id);
-    if (id === this.shown) return this.base.openProject(id);
+    if (open) return this.openIn(open.folder, id, options);
+    if (id === this.shown) return this.base.openProject(id, options);
     const path = isElsewhere(id) ? id : joinNative(this.workspace, id);
     const inside = this.base.projectAt(path);
-    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id);
+    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id, options);
     // Inside the workspace the app has access already, whoever chose it; choosing puts it in Recent.
     const chosen = this.host.openChosenProject(path);
     const real = inside === null ? await chosen : await chosen.catch(() => path);
-    return this.openIn(await this.folder(split(real)[0]), real);
+    return this.openIn(await this.folder(split(real)[0]), real, options);
   }
 
-  private async openIn(f: Folder, path: string): Promise<Project> {
+  private async openIn(f: Folder, path: string, options?: { quick?: boolean }): Promise<Project> {
     f.used = ++this.uses;
-    return this.named(await f.client.openProject(split(path)[1]), path);
+    return this.named(await f.client.openProject(split(path)[1], options), path);
   }
 
   async createProject(input: NewProject): Promise<Project> {
@@ -150,7 +162,7 @@ class Projects {
     const project = await f.client.createProject({ ...input, folder: "" });
     const path = await this.host.openChosenProject(joinNative(input.folder, project.id));
     // Its media will be found from here, wherever new projects go later.
-    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true);
+    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true, true);
     return this.named(project, path);
   }
 

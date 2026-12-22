@@ -18,6 +18,11 @@ interface Fs {
   realpath(p: string): Promise<string>;
   copyFile(a: string, b: string): Promise<void>;
   access(p: string): Promise<void>;
+  stat(p: string): Promise<{ size: number }>;
+  cp(a: string, b: string, o: { recursive: boolean }): Promise<void>;
+  appendFile(p: string, data: string): Promise<void>;
+  rename(a: string, b: string): Promise<void>;
+  readdir(p: string): Promise<string[]>;
 }
 
 describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)", { timeout: 60_000 }, () => {
@@ -26,6 +31,7 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
   let clip: string;
   let procs: NodeTransport[] = [];
   const exists = (p: string) => fs.access(p).then(() => true, () => false);
+  const onDisk = (p: string) => fs.stat(p).then((f) => f.size, () => false as const);
 
   beforeAll(async () => {
     fs = await nodeModule<Fs>("node:fs/promises");
@@ -44,13 +50,36 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     await fs.rm(work, { recursive: true, force: true });
   });
 
+  /** A client of one folder, by itself. */
+  const alone = async (folder: string) => {
+    const os = {
+      fileUrl: (p: string) => p,
+      fileOnDisk: onDisk,
+      outsideMedia: async () => [],
+      reportProjects: async () => {},
+      resolveInWorkspace: (r: string, rel: string) => joinNative(r, rel),
+      prepareExport: async (r: string, dir: string, name: string) => (await fs.mkdir(joinNative(r, dir), { recursive: true }), `${dir}/${name}`),
+      ensureInWorkspace: async (r: string, from: string) => {
+        const name = from.split(/[\\/]/).pop()!;
+        await fs.mkdir(joinNative(r, "media"), { recursive: true });
+        await fs.copyFile(from, joinNative(r, "media", name));
+        return `media/${name}`;
+      },
+    } as unknown as Host;
+    const transport = await spawnEngine(BIN!, folder);
+    procs.push(transport);
+    const client = new DesktopEngineClient(transport, folder, os);
+    await client.connect();
+    return { client };
+  };
+
   /** The app, started: `newFolder` is where new projects go; `noted` is what the native side keeps between runs. */
   const start = async (newFolder: string | null, noted: Map<string, boolean>): Promise<TomadaClient> => {
     await quit();
     const root = joinNative(work, "Tomada");
     const os = {
       fileUrl: (p: string) => p,
-      fileExists: exists,
+      fileOnDisk: onDisk,
       outsideMedia: async () => [],
       reportProjects: async () => {},
       listProjects: async () => [],
@@ -58,8 +87,9 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
       // As host.ts copies an import in: into media/ of the folder the client was started for.
       ensureInWorkspace: async (r: string, from: string) => {
         await fs.mkdir(joinNative(r, "media"), { recursive: true });
-        await fs.copyFile(from, joinNative(r, "media", "a.mp4"));
-        return "media/a.mp4";
+        const name = from.split(/[\\/]/).pop()!;
+        await fs.copyFile(from, joinNative(r, "media", name === "outside.mp4" ? "a.mp4" : name));
+        return `media/${name === "outside.mp4" ? "a.mp4" : name}`;
       },
     } as unknown as Host;
     const client = async (folder: string) => {
@@ -75,7 +105,7 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
       forgetProject: async () => {},
       restoreProject: async () => {},
       projectRooted: async (p: string) => noted.get(p) ?? null,
-      rootProject: async (p: string, own: boolean) => void noted.set(p, own),
+      rootProject: async (p: string, own: boolean, made = false) => void ((made || !noted.has(p)) && noted.set(p, own)),
       newProjectsFolder: async () => newFolder,
       pickNewProjectsFolder: async () => newFolder,
       resetNewProjectsFolder: async () => {},
@@ -107,7 +137,7 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     await fs.mkdir(folder, { recursive: true });
     // As one copied there, or made by an agent: nothing in it yet.
     const maker = await spawnEngine(BIN!, joinNative(work, "Tomada"));
-    const bare = new DesktopEngineClient(maker, joinNative(work, "Tomada"), { fileUrl: (p: string) => p, fileExists: exists, reportProjects: async () => {} } as unknown as Host);
+    const bare = new DesktopEngineClient(maker, joinNative(work, "Tomada"), { fileUrl: (p: string) => p, fileOnDisk: onDisk, reportProjects: async () => {} } as unknown as Host);
     procs.push(maker);
     await bare.connect();
     await bare.createProject({ name: "old", folder });
@@ -122,7 +152,67 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     for (const newFolder of [folder, null]) {
       app = await start(newFolder, noted);
       for (const at of [path, id]) expect(await status(app, at)).toEqual(["ready"]);
-      expect(noted.get(path)).toBe(false);
+      // The workspace finds all of it, so there is nothing to guess or note.
+      expect(noted.size).toBe(0);
     }
+  });
+
+  it("an editable copy with a newer import, brought into the workspace, has all its media", async () => {
+    // Made and added to outside the workspace, by an engine of its own folder, as the app would.
+    const far = joinNative(work, "Elsewhere");
+    await fs.mkdir(joinNative(far, "media"), { recursive: true });
+    const { client: maker } = await alone(far);
+    const { id } = await maker.createProject({ name: "film", folder: "" });
+    const take = async (n: number) => {
+      const file = joinNative(work, `take${n}.mp4`);
+      await fs.copyFile(clip, file);
+      // Other bytes at the end: a file of its own, which still plays.
+      await fs.appendFile(file, "x".repeat(n));
+      return file;
+    };
+    expect((await maker.importDroppedPaths(id, [await take(1), await take(2)])).imported).toHaveLength(2);
+    const media = (await maker.openProject(id)).media;
+    await maker.applyEdit(id, { type: "batch", ops: media.map((m, i) => ({ type: "insert" as const, id: `c${i}`, clip: { trackId: "V1", assetId: m.id, start: i * 30, sourceIn: 0, duration: 15 } })) }, "Add");
+    await maker.exportProject(id, "copy");
+    const copy = joinNative(far, "exports", "copy");
+    const { client: own } = await alone(copy);
+    const file = (await fs.readdir(copy)).find((f) => f.endsWith(".toma"))!;
+    await own.openProject(file);
+    expect((await own.importDroppedPaths(file, [await take(3)])).imported).toHaveLength(1);
+    await quit();
+    await fs.cp(copy, joinNative(work, "Tomada", "copy"), { recursive: true });
+
+    const noted = new Map<string, boolean>();
+    const app = await start(null, noted);
+    const opened = await app.openProject(`copy/${file}`);
+    expect(opened.media.map((m) => m.status)).toEqual(["ready", "ready", "ready"]);
+    expect([...noted.values()]).toEqual([true]);
+  });
+
+  it("another file with the same name isn't the project's", async () => {
+    const folder = joinNative(work, "Tomada", "Camera");
+    await fs.mkdir(folder, { recursive: true });
+    const noted = new Map<string, boolean>();
+    let app = await start(folder, noted);
+    const { id } = await app.createProject({ name: "shoot", folder });
+    const shot = joinNative(work, "C0001.mp4");
+    await fs.copyFile(clip, shot);
+    await fs.appendFile(shot, "one");
+    expect((await app.importDroppedPaths!(id, [shot])).imported).toHaveLength(1);
+    // From before roots were noted, and the workspace has a C0001.mp4 of its own.
+    noted.clear();
+    await fs.appendFile(shot, "another day");
+    await fs.mkdir(joinNative(work, "Tomada", "media"), { recursive: true });
+    await fs.copyFile(shot, joinNative(work, "Tomada", "media", "C0001.mp4"));
+    app = await start(null, noted);
+    expect(await status(app, "Camera/shoot.toma")).toEqual(["ready"]);
+    expect([...noted.values()]).toEqual([true]);
+    // With its own file gone, the other one still isn't taken for it.
+    await fs.rename(joinNative(folder, "media", "C0001.mp4"), joinNative(folder, "kept.mp4"));
+    await fs.copyFile(shot, joinNative(folder, "media", "C0001.mp4"));
+    app = await start(null, noted);
+    const [m] = (await app.openProject("Camera/shoot.toma")).media;
+    expect(m).toMatchObject({ status: "missing" });
+    expect(m!.statusDetail).toContain("another one with the same name");
   });
 });

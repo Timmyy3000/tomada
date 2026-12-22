@@ -94,9 +94,10 @@ export const forgetProject = (path: string): Promise<void> => ask("forget_projec
 /** Undo of forgetProject, in the same run. */
 export const restoreProject = (path: string): Promise<void> => ask("restore_project", { path });
 
-/** Whether a project's media is found from its own folder, or from the workspace's; null when that was never noted. Noted once, it stays. */
+/** Whether a project's media is found from its own folder, or from the workspace's; null when that was never noted. */
 export const projectRooted = (path: string): Promise<boolean | null> => ask("project_rooted", { path });
-export const rootProject = (path: string, own: boolean): Promise<void> => ask("root_project", { path, own });
+/** Note it. What was noted stays, unless the project was just `made`: another of that name was there before. */
+export const rootProject = (path: string, own: boolean, made = false): Promise<void> => ask("root_project", { path, own, made });
 
 /** The folder new projects go to, when the user chose one. */
 export const newProjectsFolder = (): Promise<string | null> => ask<string | null>("new_projects_folder").catch(() => null);
@@ -227,14 +228,19 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
   };
 }
 
-/** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
-export async function fileExists(absPath: string): Promise<boolean> {
-  try {
-    return await exists(stripVerbatimPrefix(absPath));
-  } catch {
-    return true;
-  }
+/** A file's size on disk, false when it isn't there. A path the host may not look at is true: never a false "missing". */
+export function fileOnDisk(absPath: string): Promise<number | boolean> {
+  // A project asks about each of its files at once, a thousand for a long film: they go to the host as one question.
+  asking ??= Promise.resolve().then(async () => {
+    const paths = askedPaths.splice(0);
+    asking = null;
+    return invoke<(number | boolean)[]>("files_on_disk", { paths }).catch(() => paths.map(() => true));
+  });
+  const at = askedPaths.push(stripVerbatimPrefix(absPath)) - 1;
+  return asking.then((there) => there[at] ?? true);
 }
+let asking: Promise<(number | boolean)[]> | null = null;
+const askedPaths: string[] = [];
 
 /**
  * What the user said about media `project` lists outside its folder, one answer per path. The native side opens the
@@ -336,7 +342,7 @@ export interface Host {
   forgetProject(path: string): Promise<void>;
   restoreProject(path: string): Promise<void>;
   projectRooted(path: string): Promise<boolean | null>;
-  rootProject(path: string, own: boolean): Promise<void>;
+  rootProject(path: string, own: boolean, made?: boolean): Promise<void>;
   newProjectsFolder(): Promise<string | null>;
   pickNewProjectsFolder(): Promise<string | null>;
   resetNewProjectsFolder(): Promise<void>;
@@ -348,7 +354,7 @@ export interface Host {
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
   previewFolder(root: string, engine: string): Promise<PreviewFolder>;
-  fileExists(absPath: string): Promise<boolean>;
+  fileOnDisk(absPath: string): Promise<number | boolean>;
   outsideMedia(project: string, paths: string[]): Promise<OutsideMedia[]>;
   answerOutsideMedia(project: string, paths: string[], allow: boolean): Promise<string | null>;
   resolveInWorkspace(root: string, rel: string): string;
@@ -383,7 +389,7 @@ export const host: Host = {
   prepareExport,
   removeExportScraps,
   previewFolder,
-  fileExists,
+  fileOnDisk,
   outsideMedia,
   answerOutsideMedia,
   resolveInWorkspace,

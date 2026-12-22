@@ -87,7 +87,8 @@ every parameter:
 { "id": "fx3", "effect": "wash", "hash": "5f1c…", "params": { "amount": 0.25, "tint": "#ff8000" } }
 ```
 
-`add_effect` takes the version stored last, or the one whose hash is given as
+The effect ops and the keys on an effect take `layer` in place of `clip` for a
+text or vector layer. `add_effect` takes the version stored last, or the one whose hash is given as
 `effect`, and fills in defaults. `update_effect` changes only the `params`
 given, and with `effect` takes another version of the same file. See
 [effect-files.md](effect-files.md).

@@ -8,19 +8,21 @@
 //! happens only here, at the output grid.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::contract::*;
 use crate::media::Index;
 
+#[derive(Clone)]
 pub struct Media {
     pub info: MediaInfo,
     pub index: Index,
 }
 
-pub type Library = HashMap<String, Media>;
+pub type Library = HashMap<String, Arc<Media>>;
 
 fn lookup<'a>(library: &'a Library, clip: &Clip) -> Result<&'a Media> {
-    library.get(&clip.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", clip.id, clip.media)))
+    library.get(&clip.media).map(|m| &**m).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported in this project", clip.id, clip.media)))
 }
 
 pub fn of(state: &State) -> Result<&Timeline> {
@@ -542,14 +544,14 @@ mod tests {
     fn library() -> Library {
         let video = |frames: i64, rate: Time, tb: Time, step: i64| Media {
             info: MediaInfo { hash: String::new(), name: String::new(), path: String::new(), bytes: 0, video: None, audio: None, warnings: vec![] },
-            index: Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect() },
+            index: Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect(), matrix: None },
         }
         .with_rate(rate);
         let mut l = Library::new();
-        l.insert("film".into(), video(96, t(24000, 1001), t(1, 24000), 1001));
-        l.insert("screen".into(), video(240, Time::int(60), t(1, 60), 1));
+        l.insert("film".into(), Arc::new(video(96, t(24000, 1001), t(1, 24000), 1001)));
+        l.insert("screen".into(), Arc::new(video(240, Time::int(60), t(1, 60), 1)));
         let audio = AudioInfo { sample_rate: 48000, channels: 2, samples: 192_000, codec: String::new(), start: Time::ZERO, end: Time::int(4) };
-        l.get_mut("film").unwrap().info.audio = Some(audio);
+        Arc::make_mut(l.get_mut("film").unwrap()).info.audio = Some(audio);
         l
     }
 

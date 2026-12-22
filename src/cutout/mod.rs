@@ -26,7 +26,7 @@ pub use sheet::Sheet;
 
 /// Goes into the key a finished matte is found by. Change it when the same
 /// request gives a different matte.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Most frames one matte covers: two minutes at 30 frames a second.
 pub const MAX_FRAMES: i64 = 3600;
 /// Share of a person that points against something may take before it is said.
@@ -1581,7 +1581,7 @@ pub fn make(
         scope.spawn(move || {
             let cut = (part.0 as u32, part.1 as u32, w as u32, h as u32);
             let seek = order.index.seek(order.first, order.last);
-            let mut reader = match FrameReader::open_part(order.file, cut, true, order.first, order.last, seek.as_ref()) {
+            let mut reader = match FrameReader::open_part(order.file, cut, order.height as u32, order.first, order.last, seek.as_ref(), order.index.matrix.as_deref()) {
                 Ok(r) => r,
                 Err(e) => return drop(send.send(Err(e))),
             };
