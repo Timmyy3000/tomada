@@ -11,6 +11,8 @@
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
+#[cfg(feature = "dev-app")]
+mod dev_app;
 mod reveal;
 mod session;
 mod sidecar;
@@ -80,8 +82,14 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
 /// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
+#[cfg(not(feature = "dev-app"))]
 fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
+}
+
+#[cfg(feature = "dev-app")]
+fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    dev_app::workspace()
 }
 
 /// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
@@ -145,6 +153,10 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before anything reads the environment or opens a window.
+    #[cfg(feature = "dev-app")]
+    dev_app::separate(&context.config().identifier);
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
@@ -171,6 +183,9 @@ pub fn run() {
             {
                 use tauri_plugin_fs::FsExt;
                 if let Ok(dir) = workspace(app.handle()) {
+                    // Tomada Dev's configuration grants no folder of its own, for playback either.
+                    #[cfg(feature = "dev-app")]
+                    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
                     let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
@@ -194,13 +209,15 @@ pub fn run() {
             allow_media,
             pick_project,
             show_workspace,
+            #[cfg(feature = "dev-app")]
+            dev_app::dev_projects,
             reveal::reveal_path,
             reveal::play_video,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Tomada")
         .run(|app, event| {
             if let RunEvent::Exit = event {

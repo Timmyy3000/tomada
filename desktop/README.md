@@ -110,9 +110,32 @@ It checks the tools, builds the engine at the pinned commit, runs the engine smo
 | `-Build` | Run `bun run tauri build` instead of `tauri dev`. |
 | `-NoLaunch` | Do everything except start the app. |
 | `-Workspace <folder>` | Tester workspace. Only the default, `Documents\Tomada`, is supported for now; the script stops on any other folder. |
+| `-EngineSource <folder>` | Build that checkout of the engine as it is, uncommitted changes included. |
+| `-EngineOut <folder>` | Only build and test the engine and put it in that folder. |
 | `-EngineDir <folder>` | Where the engine is built. Default: `%LOCALAPPDATA%\Tomada\engine-build`. |
 
 The desktop and the engine are different commits of one repo, so the engine is built in a detached `git worktree` of your clone at `-EngineDir`. It is not a second clone, and it keeps its own cargo cache so later builds are incremental.
+
+### Tomada Dev
+
+A second app for trying engine and interface changes beside the released Tomada. It has its own name, icon, app identifier, web profile, session records (`%APPDATA%\\Tomada Dev`) and workspace, so both can be open at once and neither sees the other's projects. An orange **Dev** mark sits by its window buttons, and **Help** shows the engine's contract version and commit. Set it up once, from any checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\scripts\tomada-dev.ps1 update -Root E:\tomada-dev -Workspace E:\films
+```
+
+`-Root` gets everything it builds. `-Workspace` is the folder whose projects it opens, at any depth. That also puts **Tomada Dev** on the desktop, which starts it without a terminal. Afterwards, run the script in `<Root>\app\desktop\scripts`:
+
+| Command | What it does |
+| --- | --- |
+| `update -Engine <commit, branch or folder>` | Build that engine (a branch as it was last pushed), or a local checkout as it is, run its smoke test, link it and restart the app. The app stays open until the engine has passed, then closes, which stops an export in progress. |
+| `update -App <commit>` | Run another commit of the desktop app. Can go with `-Engine`. |
+| `back` | Return to the engine and app from before the last update. Run it again to go forward. |
+| `start`, `stop`, `status` | Open it, close it, or say what it runs. |
+
+It runs `tauri dev` in `<Root>\app`, a worktree of this clone, so an interface change saved there shows at once. Commit there before updating to another app commit. Tomada Dev expects the contract its engine reported when it was built, so an engine newer than `engine-pin.json` works without a change here; an older one is refused. The released app takes only the pinned contract. An agent's own `tomada-mcp` finds the released app unless `TOMADA_HOME` is set to `%APPDATA%\Tomada Dev`.
+
+None of this is in a release: the native side is behind the `dev-app` Cargo feature, which refuses to compile without debug assertions, and the web side is dropped from every `vite build`.
 
 ### The same steps by hand
 

@@ -112,7 +112,7 @@ export class DesktopEngineClient extends EngineClient {
         (rel): RecentProject => ({
           id: rel,
           name: baseName(rel).replace(/\.toma$/i, ""),
-          folder: this.workspace,
+          folder: this.os.resolveInWorkspace(this.workspace, rel).replace(/[\\/][^\\/]+$/, ""),
           path: this.os.resolveInWorkspace(this.workspace, rel),
           modifiedAt: 0,
           openedAt: 0,

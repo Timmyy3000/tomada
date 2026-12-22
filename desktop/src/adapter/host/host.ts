@@ -2,6 +2,7 @@ import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { devApp } from "../../devApp";
 import { isRenderScrap } from "../engine/paths";
 import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix, toEngineRelative, uniqueName } from "./paths";
 
@@ -30,6 +31,7 @@ export function isTauri(): boolean {
 
 /** `Documents/Tomada` for this user. Statically in fs and asset scope, so it works without a dialog. */
 export async function defaultWorkspace(): Promise<string> {
+  if (devApp) return devApp.workspace;
   return joinNative(await documentDir(), DEFAULT_WORKSPACE_NAME);
 }
 
@@ -91,6 +93,8 @@ export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 
 /** `*.toma` files at the top of the workspace, as engine-relative paths, sorted. */
 export async function listProjects(root: string): Promise<string[]> {
+  // Tomada Dev lists its workspace's projects at any depth (src-tauri/src/dev_app.rs).
+  if (devApp) return invoke("dev_projects");
   const entries = await readDir(stripVerbatimPrefix(root));
   return entries
     .filter((e) => e.isFile && /\.toma$/i.test(e.name))

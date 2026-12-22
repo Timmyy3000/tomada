@@ -1,4 +1,5 @@
 import pinText from "../../../engine-pin.json?raw";
+import { devApp } from "../../devApp";
 
 /**
  * The engine pair this desktop build is tested against, from `engine-pin.json`.
@@ -24,7 +25,8 @@ export function parsePin(text: string): EnginePin {
 }
 
 export const ENGINE_PIN: EnginePin = parsePin(pinText);
-export const EXPECTED_ENGINE_CONTRACT: string = ENGINE_PIN.contractVersion;
+/** The pin, exactly. Tomada Dev expects the contract of the engine it was built with instead. */
+export const EXPECTED_ENGINE_CONTRACT: string = devApp?.contract ?? ENGINE_PIN.contractVersion;
 
 export type Version = readonly [major: number, minor: number, patch: number];
 

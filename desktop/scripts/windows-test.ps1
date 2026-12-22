@@ -37,6 +37,11 @@ param(
   [string]$Workspace = '',
   # Where the engine worktree lives.
   [string]$EngineDir = (Join-Path $env:LOCALAPPDATA 'Tomada\engine-build'),
+  # Build this checkout of the engine as it is, uncommitted changes included, instead of -EngineRef in -EngineDir.
+  [string]$EngineSource = '',
+  # Only build and test the engine, then put it in this folder with an engine.json that says what it is. Nothing is
+  # linked or launched, and the tester workspace isn't touched. scripts\tomada-dev.ps1 uses this.
+  [string]$EngineOut = '',
   # Skip the engine smoke test (scripts\engine_smoke.py at the engine commit, 25 checks).
   [switch]$SkipSmoke,
   # Build a release bundle with `tauri build` instead of running `tauri dev`.
@@ -153,6 +158,7 @@ if (-not $EngineRef) { $EngineRef = $pin.engineCommit }
 Info "pin     engine $($pin.engineCommit), contract $($pin.contractVersion)"
 
 # --- workspace (never deleted) ------------------------------------------------
+if (-not $EngineOut) {
 Step 'Tester workspace'
 $DefaultWorkspace = Full (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tomada')
 if (-not $Workspace) { $Workspace = $DefaultWorkspace }
@@ -166,9 +172,15 @@ if ((IsInside $Workspace $Repo) -or (IsInside $Workspace $EngineDir)) {
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Workspace 'media') | Out-Null
 Info "$Workspace (kept across updates; this script never deletes from it)"
+}
 
 # --- engine worktree -----------------------------------------------------------
 Step 'Engine checkout'
+if ($EngineSource) {
+  $EngineDir = Full $EngineSource
+  $engineSha = NativeOut { & git -C $EngineDir rev-parse HEAD }
+  if (-not $engineSha -or -not (Test-Path -LiteralPath (Join-Path $EngineDir 'Cargo.toml'))) { Fail "$EngineDir isn't a checkout of the engine." }
+} else {
 Native 'git fetch' { & git -C $Repo fetch --quiet origin }
 $engineSha = RepoGit rev-parse --verify --quiet "$EngineRef^{commit}"
 if (-not $engineSha) { Fail "Engine ref '$EngineRef' not found in this clone after git fetch." }
@@ -184,7 +196,9 @@ if ($known -contains $EngineDir) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $EngineDir) | Out-Null
   Native 'git worktree add' { & git -C $Repo worktree add --detach $EngineDir $engineSha }
 }
-Info "engine  $engineSha in $EngineDir"
+}
+$engineChanged = [bool](NativeOut { & git -C $EngineDir status --porcelain })
+Info "engine  $engineSha$(if ($engineChanged) { ' (with uncommitted changes)' }) in $EngineDir"
 
 # --- build the engine ----------------------------------------------------------
 Step 'Building the engine (cargo build --release --bin tomada-mcp)'
@@ -192,7 +206,8 @@ $engineRustc = EnsureToolchain $EngineDir
 Info "engine rustc:  $engineRustc"
 Push-Location $EngineDir
 try { Native 'engine build' { & cargo build --release --bin tomada-mcp } } finally { Pop-Location }
-$engineExe = Join-Path $EngineDir 'target\release\tomada-mcp.exe'
+$engineTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $EngineDir 'target' }
+$engineExe = Join-Path $engineTarget 'release\tomada-mcp.exe'
 if (-not (Test-Path -LiteralPath $engineExe)) { Fail "Build finished but $engineExe is missing." }
 
 # --- smoke test ----------------------------------------------------------------
@@ -220,7 +235,7 @@ if ($SkipSmoke) {
       $ErrorActionPreference = 'Continue'
       try {
         # cmd merges stderr into stdout as plain text (PowerShell 5.1 would wrap it in error records).
-        & cmd /c "$py scripts\engine_smoke.py --server target\release\tomada-mcp.exe --root $smokeRoot 2>&1" | Tee-Object -FilePath $smokeLog
+        & cmd /c "$py scripts\engine_smoke.py --server `"$engineExe`" --root $smokeRoot --keep 2>&1" | Tee-Object -FilePath $smokeLog
         $smokeExit = $LASTEXITCODE
       } finally { $ErrorActionPreference = $old }
     } finally { Pop-Location }
@@ -228,6 +243,8 @@ if ($SkipSmoke) {
       Fail "Engine smoke test failed (exit code $smokeExit). Send the full output to core: $smokeLog`nThe smoke workspace is kept at $(Join-Path $EngineDir $smokeRoot)."
     }
     Info "smoke test passed; output in $smokeLog"
+    # Removed here, not by the test (--keep): antivirus can hold a file for a moment, which isn't the engine failing.
+    Remove-Item -LiteralPath (Join-Path $EngineDir $smokeRoot) -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -248,6 +265,13 @@ $contract = $null
 try { $contract = ($reply | ConvertFrom-Json).result.serverInfo.contract } catch { $contract = $null }
 if (-not $contract) { Fail "The engine's initialize reply has no serverInfo.contract: $reply" }
 Info "engine reports contract $contract; desktop expects $($pin.contractVersion)"
+if ($EngineOut) {
+  New-Item -ItemType Directory -Force -Path $EngineOut | Out-Null
+  Copy-Item -LiteralPath $engineExe -Destination $EngineOut
+  @{ commit = $engineSha; changed = $engineChanged; contract = $contract } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $EngineOut 'engine.json')
+  Info "engine in $EngineOut"
+  exit 0
+}
 if ($contract -ne $pin.contractVersion) {
   Fail "Contract mismatch: engine $contract, desktop expects $($pin.contractVersion). Use the engine commit in desktop\engine-pin.json, or update the pin."
 }
