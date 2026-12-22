@@ -205,20 +205,14 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
           cache-bin: false
-      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. Compressing
-      # takes about three minutes: LZMA, on one core. A feature branch's installer, which nobody downloads from a
-      # release, is compressed with zlib instead: the same files inside, 168 MB and not 126, in one minute.
+      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. How it is
+      # compressed is "compression" there. Measured on 0.2.0, one machine: bzip2 29 s and 157 MB, zlib 40 s and 168 MB,
+      # lzma (Tauri's default) 177 s and 126 MB.
       - name: Build the installer
         run: |
           # An installer of another version may be in the restored cache.
           if (Test-Path src-tauri/target/release/bundle) { Remove-Item -Recurse -Force src-tauri/target/release/bundle }
-          $config = @("--config", "src-tauri/tauri.release.conf.json")
-          if ($env:GITHUB_REF -match "^refs/heads/(feat|ui2)/") {
-            $quick = Join-Path $env:RUNNER_TEMP "quick.json"
-            [IO.File]::WriteAllText($quick, '{"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}')
-            $config += "--config", $quick
-          }
-          bunx tauri build --bundles nsis @config
+          bunx tauri build --bundles nsis --config src-tauri/tauri.release.conf.json
 
       # Dev-only hooks (window.__tomadaClient for captures) must never ship. Source maps keep the source text.
       - name: No dev hooks in the build
